@@ -26,7 +26,16 @@ from importlib.resources import files
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from cutpoint import __version__, cache, jsonout, paths, projectfiles, runstate, stage
+from cutpoint import (
+    __version__,
+    cache,
+    ffmpeg_build,
+    jsonout,
+    paths,
+    projectfiles,
+    runstate,
+    stage,
+)
 from cutpoint.config import (
     AUDIO_TRANSITIONS,
     COLOR_MODES,
@@ -1341,6 +1350,7 @@ def _cmd_setup(a: argparse.Namespace) -> int:
 def _setup_files(component: str) -> list[Path]:
     """The files ``cutpoint setup --only <component>`` installs (none for ``pip``)."""
     files = {
+        "ffmpeg": ffmpeg_build.programs,
         "panns": lambda: [event_paths.panns_labels(), event_paths.panns_ckpt()],
         "visual": lambda: [
             event_paths.aesthetic_head(),
@@ -1653,13 +1663,8 @@ def _cmd_style_features(a: argparse.Namespace) -> None:
 
 
 def _cmd_guide(a: argparse.Namespace) -> None:
-    # The wheel ships AGENTS.md inside the package; editable installs read the repo-root file.
-    packaged = files("cutpoint") / "AGENTS.md"
-    if packaged.is_file():
-        data = packaged.read_bytes()
-    else:
-        data = (Path(__file__).resolve().parents[2] / "AGENTS.md").read_bytes()
-    _write_stdout_bytes(data)
+    # guide.md sits inside the package, so wheels and editable installs read the same file.
+    _write_stdout_bytes((files("cutpoint") / "guide.md").read_bytes())
 
 
 def _write_stdout_bytes(data: bytes) -> None:
@@ -2097,6 +2102,13 @@ class _Parser(argparse.ArgumentParser):
             super().error(message)
         except SystemExit as exc:
             raise UsageError(self, message, exc.code) from None
+
+
+class _QuietParser(_Parser):
+    """:class:`_Parser` that prints nothing (its sub-commands' parsers get the same class)."""
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        pass
 
 
 def _add_style_parsers(sub: argparse._SubParsersAction) -> None:
@@ -2860,8 +2872,8 @@ def _add_setup_parser(sub: argparse._SubParsersAction) -> None:
     """``cutpoint setup`` (its options are in :mod:`cutpoint.events.setup`)."""
     su = sub.add_parser(
         "setup",
-        help="install the models: Whisper (into the Hugging Face cache) and the events "
-        "models (PANNs, CLIP, detector, Silero VAD) into CUTPOINT_HOME",
+        help="install the tested ffmpeg build and the models: Whisper (into the Hugging Face "
+        "cache) and the events models (PANNs, CLIP, detector, Silero VAD) into CUTPOINT_HOME",
     )
     from cutpoint.events.setup import add_arguments as add_setup_arguments  # noqa: PLC0415
     from cutpoint.events.setup import check_args as check_setup_args  # noqa: PLC0415
@@ -3007,10 +3019,10 @@ def _add_ui_parser(sub: argparse._SubParsersAction) -> None:
     ui.set_defaults(func=_cmd_ui)
 
 
-def build_parser(profile_verbs: bool = False) -> argparse.ArgumentParser:
+def build_parser(profile_verbs: bool = False, *, quiet: bool = False) -> argparse.ArgumentParser:
     """Build the argument parser; ``profile_verbs``: ``profile`` takes the library verbs
-    (:func:`_profile_verb`) instead of a project."""
-    p = _Parser(
+    (:func:`_profile_verb`) instead of a project; ``quiet``: errors raise without printing."""
+    p = (_QuietParser if quiet else _Parser)(
         prog="cutpoint",
         description="Cutpoint: local AI highlight finding, clipping and assembly",
     )
@@ -3201,6 +3213,7 @@ def _run(args: argparse.Namespace, argv: Sequence[str] = ()) -> int:
     from cutpoint.events import eventtypes  # noqa: PLC0415
 
     eventtypes.new_run()  # a preset warning is once per run, not per process (#1226)
+    ffmpeg_build.arm()  # so is the note about an ffmpeg that is not the tested build
     try:
         with _stop_signal_as_interrupt():
             with _recorded(args, argv):

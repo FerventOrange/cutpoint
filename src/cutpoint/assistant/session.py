@@ -5,7 +5,9 @@ timeline, :mod:`cutpoint.assistant.lookfor`), ``find_words`` (where words are sa
 word, :mod:`cutpoint.assistant.words`), ``get_moment``, ``get_transcript``,
 ``show_moments``, and ``view_moment`` for a model that takes images, :mod:`cutpoint.assistant.watch`)
 and the final ``propose_edit`` (or ``preview_ranking``, the whole list ranked in another style,
-:mod:`cutpoint.assistant.ranking`, for a project the page gives a ranking hook), for at most :data:`MAX_ROUNDS` model replies. The last of them
+:mod:`cutpoint.assistant.ranking`, for a project the page gives a ranking hook, or
+``best_talk``, an edit code makes of the talk it reads whole, :mod:`cutpoint.assistant.best_talk`,
+for a project with enough talk), for at most :data:`MAX_ROUNDS` model replies. The last of them
 is the closing round: it offers only
 ``propose_edit`` and asks for the answer (:data:`CLOSING`); a model that still looks something up
 gets that round once more, then the turn ends with the best it has (an earlier proposal, its
@@ -35,12 +37,12 @@ import logging
 import re
 import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cutpoint.assistant import context, errtext, intent, lookfor, ranking, watch
+from cutpoint.assistant import best_talk, context, errtext, intent, lookfor, ranking, talk, watch
 from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
@@ -59,6 +61,7 @@ from cutpoint.assistant.providers import (
     describe,
 )
 from cutpoint.assistant.toolcalls import FINAL_TOOL, ToolCalls
+from cutpoint.events.dialogue import Line
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +144,12 @@ class Project:
     files: list[dict[str, str]] = field(default_factory=list)
     # selfcheck.feed_state: whether the kill feed was read ("": unknown, "none": no kills)
     kill_feed: str = ""
-    # the absolute project folder: given only to a model on this machine (Turn.folder)
+    # the absolute project folder: given only to a model on this machine (Turn.folder), and
+    # where best_talk keeps what it read
     folder: str = ""
+    # the transcript lines of each source (edges.EdgePlanner.lines), the sources in footage order:
+    # with enough of them (talk.enough_talk) best_talk is offered
+    talk: Mapping[str, Sequence[Line]] = field(default_factory=dict)
     # the ids of the proposals the user applied (store.history): an earlier turn's proposal not
     # among them is "not applied" to the model (#1713); None: not known, nothing said
     applied: frozenset[str] | None = None
@@ -243,10 +250,11 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._proposals = 0
         self._sent_back: set[str] = set()  # summary problem sent back already (once a turn)
         self._searches: list[list[str]] = []  # real ids each search found, in order (top-up)
-        self._output_sent_back = False  # a set_output nobody asked for sent back (once a turn)
         self._closing = False  # the closing round is running its calls (no answer send-back)
         # the proposal sent back only for its answer, finished: offered if the turn ends without one
-        self._unanswered: tuple[str, dict[str, Any]] | None = None
+        self._unanswered: tuple[str, dict[str, Any], dict[str, Any] | None] | None = None
+        # the export-only proposal sent back (_checked): offered if the turn ends without one
+        self._left_out_pending: dict[str, Any] | None = None
         self._length_backs = 0  # proposals sent back for their length (up to MAX_LENGTH_BACKS)
         # the valid proposals sent back only for their length ((summary, checked, whether the
         # summary says a change the ops do not make)): the closest to the asked length is
@@ -271,6 +279,16 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._finder = lookfor.Finder(list(project.durations))
         self.found: list[dict[str, Any]] = []
         self._unsure: set[str] = set()  # ids of found windows that are only guesses
+        # best_talk: whether it is offered, and how far its reading is (best_talk.progress), for
+        # the page while it runs
+        self._talks = bool(project.folder) and talk.enough_talk(project.talk)
+        self.progress: dict[str, Any] | None = None
+        self._read_talk = False  # best_talk was called in this turn
+        self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
+        # it picked nothing and the turn went on (ToolCalls._none_picked), for what else the
+        # message asks (said as not done if the turn proposes nothing)
+        self._unpicked = False
+        self._rest_asked: tuple[best_talk.Also, ...] = ()
         # preview_ranking: the styles offered ((name, note), ranking.listed) and the one the
         # moments are ranked in now; no other style, no tool
         self._styles: list[tuple[str, str]] = []
@@ -333,6 +351,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 "events": self.events[max(0, after) :],
                 "next": len(self.events),
                 "error": self.error,
+                "progress": self.progress if self.status == "running" else None,
                 "ranking_key": self.project.ranking_key,
                 # earlier turns the model was not shown in its last request (0: all of them)
                 "earlier_left_out": self.earlier_left_out,
@@ -346,8 +365,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             reply = self.error or ""
             said = ""  # a reply line just before a proposal: its answer (#1713)
             for e in self.events:
-                if e["kind"] == "reply":
-                    reply = said = e["text"]
+                if e["kind"] == "reply":  # one of best_talk's can come before the model's
+                    reply = said = f"{said}\n{e['text']}" if said else e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
                     counts = change_counts(e["diff"], e.get("color"), e.get("output"))
@@ -426,6 +445,11 @@ class Turn(Prompting, ToolCalls, Proposing):
             return True
 
     def _finish(self, status: str, error: str | None = None) -> None:
+        if status == "done" and self._rest_asked and self.status == "running":
+            with self.lock:
+                proposed = any(e["kind"] == "proposal" for e in self.events)
+            if not proposed:
+                self._emit({"kind": "reply", "text": best_talk.not_done(self._rest_asked)})
         # the error is the turn's reply in chat.json, sent to the model on later turns: no
         # folders of this computer in it (#1017); the log has the full text
         cleaned = errtext.no_paths(error) if error else error
@@ -444,15 +468,24 @@ class Turn(Prompting, ToolCalls, Proposing):
             self._read_intent()
             self._loop()
         except RepeatAbortedError as err:
-            self._finish("failed", f"{err} Try again, or reword your message.")
+            self._failed(f"{err} Try again, or reword your message.")
         except ProviderError as err:
-            self._finish("failed", str(err))
+            self._failed(str(err))
         except Exception as err:  # a bug must not leave the turn running forever
             logger.exception("assistant turn %s failed", self.id)
-            self._finish("failed", f"the assistant stopped: {errtext.error_text(err)}")
+            self._failed(f"the assistant stopped: {errtext.error_text(err)}")
         finally:
             self._save()
             self.done.set()
+
+    def _failed(self, error: str) -> None:
+        """End the turn with ``error``, or with what ``best_talk`` picked before it: only the
+        rest of the message is not done, and reading the talk takes minutes."""
+        if self._picked is not None and self._offer_picked():
+            logger.info("assistant turn %s: proposed without the rest: %s", self.id, error)
+            self._finish("done")
+        else:
+            self._finish("failed", error)
 
     def _read_intent(self) -> None:
         """Join the model's reading of the message (:class:`IntentReader`) to the regexes' in
@@ -461,22 +494,40 @@ class Turn(Prompting, ToolCalls, Proposing):
 
         A message that gives a length, a change or a share of it (also one only the reader found) is not
         offered ``preview_ranking``, even with a ranking or style word: its tool, rules and
-        schema entry all follow :attr:`_styles` (#1371). Other edit asks keep it."""
+        schema entry all follow :attr:`_styles` (#1371). Other edit asks keep it.
+
+        ``best_talk`` is offered when the model read that the clips are chosen by what is said
+        (#1870), and when there is no reading of that."""
+        model = None
         if self.reader is not None:
+            regex = self.intent
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
             self.intent = intent.merge(self.intent, model)
+            if model is not None and "settings" not in model.unread:  # for _asked_output
+                named = set(model.settings or ()) | set(regex.settings or ())
+                self._read_settings = tuple(sorted(named))
         if self.intent.target_seconds or self.intent.length_change or self.intent.change_factor:
             self._styles = []
+        if model is not None and model.by_talk is None and "by_talk" not in model.unread:
+            self._talks = False
 
-    def _ask(self, messages: list[dict[str, Any]], json_mode: bool, closing: bool = False) -> Reply:
-        """One reply. A model that refuses the sheets sent (:func:`watch.rejected_image`) is
-        asked once more with them taken out, and is offered no more this session."""
+    def _ask(
+        self,
+        messages: list[dict[str, Any]],
+        json_mode: bool,
+        closing: bool = False,
+        lead: bool = False,
+    ) -> Reply:
+        """One reply; ``lead``: offered only ``best_talk``. A model that refuses the sheets sent
+        (:func:`watch.rejected_image`) is asked once more with them taken out, and is offered no
+        more this session."""
 
         def once() -> Reply:
+            tools = [best_talk.TOOL] if lead else self._tools(closing)
             return self.provider.chat(
                 messages,
-                tools=None if json_mode else self._tools(closing),
-                schema=self._schema(closing) if json_mode else None,
+                tools=None if json_mode else tools,
+                schema=self._schema(closing, lead) if json_mode else None,
                 cancelled=lambda: self.status != "running",
             )
 
@@ -517,6 +568,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # a change to the length ("30 s longer") or a share of it ("half that"): about the
         # planned length plus it, or times it (#1787)
         self.intent = self.intent.with_length(context.sequence_length(self.table))
+        # a length of the range kept's own numbers goes before the prompt is built, so the model
+        # is given no length the proposal drops (#1842)
+        self._keep_wins()
         self._watch = self.viewer is not None and watch.takes_images(self.provider, caps)
         messages = self._messages(json_mode)
         base = len(messages)  # the context built up front; what follows is this turn's exchange
@@ -535,8 +589,14 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages.append({"role": "user", "content": CLOSING_JSON if json_mode else CLOSING})
                 noted = True
             self._fit(messages, json_mode)
+            if self._read_talk:  # done: the rule to call it goes
+                rules = messages[0]["content"].replace(best_talk.TURN_RULE, "")
+                messages[0] = {**messages[0], "content": rules}
+            only = closing or self._picked is not None  # propose_edit alone
             try:
-                reply = self._ask(messages, json_mode, closing)
+                reply = self._ask(
+                    messages, json_mode, only, rnd < best_talk.LEAD_ROUNDS and self._leads()
+                )
                 last_cut = None
             except ToolsUnsupportedError:
                 json_mode = True
@@ -638,7 +698,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         if last_cut is not None:
             raise cut_again_error(self.provider, last_cut, again=False) from None
         # the rounds ran out after the nudge: the first answer stands; else the code's own
-        self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
+        if not any(e["kind"] == "reply" for e in self.events):  # best_talk's says why already
+            self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
         self._finish("done")
 
     def _nudge(self, text: str) -> str | None:
@@ -646,7 +707,12 @@ class Turn(Prompting, ToolCalls, Proposing):
         text (not for an advice question: its examples name moments), more work announced to an
         edit request, or an edit asked for and answered in text: :data:`NUDGE` (with a phrase
         found, :data:`SPLICE_NUDGE`). Otherwise a lookup promised and not made (#1013):
-        :data:`PROMISE_NUDGE`."""
+        :data:`PROMISE_NUDGE`. First, for an edit chosen by what is said:
+        :data:`best_talk.NUDGE`; none once ``best_talk`` ran, as its error is there to be told."""
+        if self._read_talk:
+            return None
+        if self._leads():
+            return best_talk.NUDGE
         if (
             (self._names_moments(text) and not self.intent.advice)
             or self._announces_work(text)

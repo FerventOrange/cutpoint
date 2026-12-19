@@ -337,6 +337,7 @@ def test_dialogue_is_named_by_its_words(text: str, named: bool) -> None:
 
 # -- the whole intent of a message ----------------------------------------------------------------
 
+ALL_SETTINGS = ("captions", "loudnorm", "smart_tail", "speech_aware", "transition", "vertical")
 INTENTS = [
     ("make it 4 minutes", {"target_seconds": 240, "edit": True}),
     (
@@ -360,14 +361,23 @@ INTENTS = [
     ),
     ("remove the intro", {"edit": True, "remove": True}),
     ("start over", {"remove": True, "clear": True}),
-    ("add an occasional funny moment to break up the action", {"edit": True}),  # mix: model
-    ("add some banter", {"edit": True, "dialogue": True}),
+    # mix: the model's
+    ("add an occasional funny moment to break up the action", {"edit": True, "adds": True}),
+    ("add some banter", {"edit": True, "dialogue": True, "adds": True}),
     ("hello there", {}),
     (
         "ok like that?",
-        {"advice": True, "advice_default": True, "question": True, "asks": True},
+        {
+            "advice": True,
+            "advice_default": True,
+            "question": True,
+            "asks": True,
+            # "ok" leaves any export setting to the model: every one named (#1855)
+            "settings": ALL_SETTINGS,
+        },
     ),  # only the question mark
-    ("turn on captions", {"edit": True, "output": True}),  # an export setting is an edit (#1385)
+    # an export setting is an edit (#1385)
+    ("turn on captions", {"edit": True, "output": True, "settings": ("captions",)}),
 ]
 
 
@@ -687,6 +697,60 @@ TRIMS_TIME = [
     ("skip the first 5 minutes", True),
     ("add 20 s to m3", False),
     ("start with the clip at 2:15", False),  # a moment's place
+    # negated: no time off (#1839)
+    ("please don't trim the first 4 minutes", False),
+    ("never shorten it", False),
+    ("do not cut the first 3 minutes", False),
+    # a removal right before an edge of the video takes time off it (#1839)
+    ("delete the opening 40 seconds", True),
+    ("drop the last minute", True),
+    ("don't delete the opening 40 seconds", False),
+    # another removal besides the edge's: a removal, no time off (#1839)
+    ("remove the first 5 minutes and drop the crowd shot", False),
+    ("drop the last minute and delete the blurry shot", False),
+    ("remove the first 2 minutes then remove the crowd shot", False),
+    # any negating word before the verb: no time off, the model decides (#1839)
+    ("I don't want to trim 30 s", False),
+    ("I don't want to cut 30 s", False),
+    ("no need to trim 30 s", False),
+    ("don't trim or cut 30 s", False),
+    ("don't trim or shorten it by 30 s", False),
+    ("don\u2019t trim 30 s", False),
+    ("dont trim 30 s", False),
+    ("please do not just cut 30 s", False),
+    ("you shouldn't trim the first 5 minutes", False),
+    ("I wouldn't trim the first 5 minutes", False),
+    ("I'd rather you didn't trim the first 5 minutes", False),
+    ("I don't want you to ever trim the first 5 minutes", False),
+    ("do not, under any circumstances, trim the first 5 minutes", False),
+    ("no trimming the first 5 minutes", False),
+    ("stop trimming the first 5 minutes", False),
+    ("avoid trimming the first 5 minutes", False),
+    ("without trimming the first 5 minutes", False),
+    ("I don't want to remove the first 5 minutes", False),
+    ("don't really want to drop the last minute", False),
+    ("don\u2019t trim the first 5 minutes", False),
+    ("don't trim the crowd shot, trim 20 s", False),
+    ("don't move clips and trim 30 s", False),
+    ("no transitions and trim 30 s", False),
+    ("it's not great so trim 30 s", False),
+    ("not too much - trim 30 s", False),
+    ("don't change anything just trim 30 s", False),
+    ("don't move clips just trim 30 s", False),
+    ("I do not care just trim 30 s", False),
+    ("don't fade instead trim 30 s", False),
+    ("never mind trim 30 s", False),
+    ("I don't mind if you trim 30 s", False),
+    ("don't mind me trim 30 s", False),
+    ("don't only trim 30 s", False),
+    ("not only trim 30 s but tighten too", False),
+    ("I wouldnt trim the first 5 minutes", False),
+    ("I shouldnt trim 30 s", False),
+    ("you didnt need to trim 30 s", False),
+    ("we wont trim 30 s", False),
+    ("I wouldnt remove the first 5 minutes", False),
+    ("don`t trim 30 s", False),
+    ("trim 30 s but don't touch the intro", True),  # a negation after the verb
 ]
 
 
@@ -766,6 +830,37 @@ CUT_SECONDS = [
     ("make it 30 s longer", None),  # lengthens
     ("trim the intro and add 20 s of the jump", None),
     ("trim 30 seconds, don't remove any clips", 30.0),  # #1750: a negated removal
+    # a negated trim takes nothing off (#1839)
+    ("please don't trim 45 seconds", None),
+    ("never cut 3 minutes from the opener", None),
+    # any negating word before the verb: no cut, the model decides (#1839)
+    ("I don't want to trim 30 s", None),
+    ("I don't want to cut 30 s", None),
+    ("no need to trim 30 s", None),
+    ("don't trim or cut 30 s", None),
+    ("don't trim or shorten it by 30 s", None),
+    ("don\u2019t trim 30 s", None),
+    ("dont trim 30 s", None),
+    ("please do not just cut 30 s", None),
+    ("don't trim the crowd shot, trim 20 s", None),
+    ("don't move clips and trim 30 s", None),
+    ("no transitions and trim 30 s", None),
+    ("it's not great so trim 30 s", None),
+    ("not too much - trim 30 s", None),
+    ("don't change anything just trim 30 s", None),
+    ("don't move clips just trim 30 s", None),
+    ("I do not care just trim 30 s", None),
+    ("don't fade instead trim 30 s", None),
+    ("never mind trim 30 s", None),
+    ("I don't mind if you trim 30 s", None),
+    ("don't mind me trim 30 s", None),
+    ("don't only trim 30 s", None),
+    ("not only trim 30 s but tighten too", None),
+    ("I shouldnt trim 30 s", None),
+    ("you didnt need to trim 30 s", None),
+    ("we wont trim 30 s", None),
+    ("don`t trim 30 s", None),
+    ("trim 30 s but don't touch the intro", 30.0),  # a negation after the verb
 ]
 
 
@@ -788,7 +883,10 @@ def test_the_time_a_message_asks_to_cut_is_read_only_from_one_plain_amount(
 CUT_EDGES = [
     ("trim the first 5 minutes", 300.0, "start"),
     ("cut the first 2 minutes", 120.0, "start"),
-    ("shorten the opening 90 s", 90.0, "start"),
+    # an edge after "shorten" or "tighten" is a part to shorten, no time off (#1839)
+    ("shorten the opening 90 s", None, None),
+    ("shorten the last minute", None, None),
+    ("tighten the first 4 minutes", None, None),
     ("Trim the first minute", 60.0, "start"),
     ("trim the last 30 seconds", 30.0, "end"),
     ("trim just the last minute", 60.0, "end"),
@@ -797,12 +895,53 @@ CUT_EDGES = [
     ("trim the closing 20 seconds", 20.0, "end"),
     ("trim the last minute", 60.0, "end"),
     ("cut the last second", 1.0, "end"),
-    ("don't cut anything else, trim the last minute", 60.0, "end"),  # another clause
+    ("don't cut anything else, trim the last minute", None, None),  # a negation before (#1839)
     ("trim 30 seconds", 30.0, None),  # no edge
-    ("trim 10 s off the end", 10.0, None),
+    # an edge after the length (#1839); not of a part
+    ("trim 10 s off the end", 10.0, "end"),
+    ("cut 40 seconds off the beginning", 40.0, "start"),
+    ("shave 12 s from the start", 12.0, "start"),
+    ("trim 8 s off the end of the video", 8.0, "end"),
+    ("trim 8 s off the end of the warmup", 8.0, None),
+    ("cut 2 minutes from the intro", 120.0, None),
+    ("trim 20 s from the start and the end", 20.0, None),  # both edges (#1839)
+    ("trim 20 s from the start and from the end", 20.0, None),
+    ("trim 20 s off the start and off the end", 20.0, None),
+    ("trim 20 s from the start, and the end", 20.0, None),
+    # an edge named after the first one: both (#1839)
+    ("trim 20 s from the start and then also the end", 20.0, None),
+    ("trim 20 s from the start as well as the end", 20.0, None),
+    ("trim 20 s from the start and at the end", 20.0, None),
+    ("trim 20 s from the start and the ending", 20.0, None),
+    ("trim 20 s from the start and the very end", 20.0, None),
+    ("trim 20 s off the start. Same for the end", 20.0, None),
+    ("trim 30 s off the end? no, the start", 30.0, None),  # a correction
+    ("trim the intro, not 30 s off the end", 30.0, None),  # the edge is refused
+    ("I wouldnt trim the first 5 minutes", None, None),
+    ("I wouldnt remove the first 5 minutes", None, None),
+    ("trim 20 s from the start and then the end", 20.0, None),
+    ("trim 20 s from the start, then from the end", 20.0, None),
+    ("trim 20 s off the start and also the end", 20.0, None),
+    # any negating word before the verb: no cut, no edge (#1839)
+    ("you shouldn't trim the first 5 minutes", None, None),
+    ("I wouldn't trim the first 5 minutes", None, None),
+    ("I'd rather you didn't trim the first 5 minutes", None, None),
+    ("I don't want you to ever trim the first 5 minutes", None, None),
+    ("do not, under any circumstances, trim the first 5 minutes", None, None),
+    ("no trimming the first 5 minutes", None, None),
+    ("stop trimming the first 5 minutes", None, None),
+    ("avoid trimming the first 5 minutes", None, None),
+    ("without trimming the first 5 minutes", None, None),
+    ("I don't want to remove the first 5 minutes", None, None),
+    ("don't really want to drop the last minute", None, None),
+    ("don\u2019t trim the first 5 minutes", None, None),
+    ("the end is not good so trim 10 s off the end", None, None),
+    ("don't move clips and trim the first 5 minutes", None, None),
+    ("don't remove the first 5 minutes", None, None),
     ("trim the next 5 minutes", 300.0, None),  # no edge of the video
     ("trim the first 5 minutes and the last minute", 300.0, None),  # two edges
-    ("don't trim the first 5 minutes", 300.0, None),  # negated
+    ("don't trim the first 5 minutes", None, None),  # negated: no cut (#1839)
+    ("please do not cut the last 40 seconds", None, None),
     ("don't trim the last minute", None, None),
     ("trim the last minutes", None, None),  # no number, no one minute
     ("trim the next minute", None, None),
@@ -813,8 +952,17 @@ CUT_EDGES = [
     ("move the last clip first", None, None),  # no trim
     ("make the first 5 minutes faster", None, None),
     ("make the last minute brighter", None, None),
-    ("remove the first 5 minutes", None, None),  # a removal: the regexes read no cut
-    ("drop the last minute", None, None),
+    # a removal right before an edge of the video: time off that edge (#1839)
+    ("remove the first 5 minutes", 300.0, "start"),
+    ("drop the last minute", 60.0, "end"),
+    ("delete the closing 45 seconds", 45.0, "end"),
+    ("remove the first 4 minutes of the warmup", None, None),  # a part: a removal
+    ("don't remove the first 4 minutes", None, None),
+    ("remove the crowd shot and the last 30 seconds", None, None),  # no edge right after it
+    # another removal besides the edge's: no cut (#1839)
+    ("remove the first 5 minutes and drop the crowd shot", None, None),
+    ("drop the last minute and delete the blurry shot", None, None),
+    ("remove the first 2 minutes then remove the crowd shot", None, None),
     # a part of the video after the length: not the whole edit's edge; of the video is
     ("trim the last minute of the intro", None, None),
     ("trim the first 5 minutes of the interview", 300.0, None),
@@ -829,7 +977,7 @@ CUT_EDGES = [
     ("trim it down, the last 30 seconds drag", 30.0, None),  # no trim verb in its clause
     ("trim everything to keep the last 30 seconds", 30.0, None),  # a keep in its clause
     ("trim the intro and the last 30 seconds", 30.0, None),
-    ("shorten the intro then the last 30 seconds", 30.0, None),
+    ("shorten the intro then the last 30 seconds", None, None),  # shorten's part (#1839)
     # more than one minute
     ("trim the last minute and a half", None, None),
     ("trim the first minute or two", None, None),
@@ -864,6 +1012,35 @@ def test_the_models_reading_of_the_cut_wins_over_the_regexes_edge(
 ) -> None:
     merged = intent.merge(intent.Intent.from_regex("trim the first 5 minutes"), model)
     assert (merged.cut_seconds, merged.cut_from) == want
+
+
+# The rule a turn gets from the regexes' reading alone, or with a model reply that gives no number
+# (its change unread: the regexes' cut stands), #1839
+CUT_TURNS = [
+    ("don't trim the first 4 minutes", ""),  # negated: no cut and no cut rule
+    ("tighten the first 4 minutes", "remove pauses"),  # the pause rule, no length
+    ("shorten the first 4 minutes", "cut time:"),  # no amount
+    ("remove the first 4 minutes", '"seconds": 240, "from": "start"'),
+    ("trim 12 s off the end", '"seconds": 12, "from": "end"'),
+]
+
+
+@pytest.mark.parametrize(("text", "rule"), CUT_TURNS, ids=[t for t, _ in CUT_TURNS])
+@pytest.mark.parametrize("numberless", [False, True], ids=["regex", "numberless-model"])
+def test_a_negated_or_part_edge_gives_no_cut_and_an_edge_after_the_length_is_read(
+    text: str, rule: str, numberless: bool
+) -> None:
+    from cutpoint.assistant import prompting  # noqa: PLC0415
+
+    read = intent.Intent.from_regex(text)
+    if numberless:  # a reply with no number and no pauses: the regexes' cut and pauses stand
+        model = intent.Intent(edit=True, unread=("change_from", "change_seconds", "pauses"))
+        read = intent.merge(read, model)
+    got = prompting.cut_rule(read)
+    assert rule in got if rule else got == ""
+    # a removal of an edge stays a removal (#1839); tighten's edge is the pauses' part
+    assert read.remove is text.startswith("remove")
+    assert read.tightens is text.startswith("tighten")
 
 
 @pytest.mark.parametrize(("msg", "want"), INTENTS)

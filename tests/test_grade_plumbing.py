@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from conftest import media_info, set_config, write
-from cutpoint import clips, color, encode, jsonout, sources
+from cutpoint import clips, color, encode, folders, jsonout, sources
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.clips import ClipPlan, RenderResult, _entry
 from cutpoint.color import AutoGrade
@@ -213,7 +213,7 @@ def _old_manifest(project: Path, clips_entry: dict, **top) -> None:
     folder = project / "clips"
     write(folder / "001_a.mp4")
     data = {"generator": "cutpoint", "clips": [{"file": "001_a.mp4", **clips_entry}]} | top
-    write(folder / "manifest.json", json.dumps(data))
+    folders.save_manifest(folder, data)  # stamped: Cutpoint's, so --force replaces it
 
 
 def _run(home, monkeypatch, *, force=True, lut=None, old: dict | str | None = None, **top):
@@ -289,8 +289,10 @@ def test_no_warning_for_an_unreadable_manifest(tmp_path, caplog):
 
 
 def test_a_foreign_manifest_still_stops_the_run_before_the_warning(home, monkeypatch, caplog):
-    with pytest.raises(FileExistsError, match="may not be one cutpoint wrote"):
-        _run(home, monkeypatch, old=GRADED, generator="other-tool")
+    with pytest.raises(FileExistsError, match="Cutpoint cannot tell that they are its own"):
+        # another tool's: written without Cutpoint's record of its size and time
+        foreign = {"generator": "other-tool", "clips": [{"file": "001_a.mp4", **GRADED}]}
+        _run(home, monkeypatch, old=json.dumps(foreign))
     assert "were graded" not in caplog.text
 
 

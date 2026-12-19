@@ -517,7 +517,7 @@ def _log_sdk_status() -> dict[str, Any]:
 def cmd_status(a: argparse.Namespace) -> None:
     """The SDK, then per clip: files, cached layers and the render source that would be used."""
     from cutpoint.pano.project import find_studio_export, sdk_output  # noqa: PLC0415
-    from cutpoint.pano.views import views_current  # noqa: PLC0415
+    from cutpoint.pano.views import track_pending, views_current  # noqa: PLC0415
 
     s = _log_sdk_status()
     jsonout.output(
@@ -540,6 +540,11 @@ def cmd_status(a: argparse.Namespace) -> None:
         else:
             mode, render_file = "dfisheye (preview)", None
         pv = bool(c.lrv) and views_current(Path(c.source))
+        # A layer with no orientation track yet (the track version was raised by an update) is
+        # taken as it is until the track exists; it may then be rejected. Fusing the track
+        # reads the IMU, which this command does not do: the layer is not reported as present.
+        unchecked = pv and track_pending(Path(c.source))
+        pv = pv and not unchecked
         report.append(
             {
                 "id": c.clip_id,
@@ -555,7 +560,7 @@ def cmd_status(a: argparse.Namespace) -> None:
             c.clip_id,
             c.mode,
             c.duration,
-            "yes" if pv else "no",
+            "yes" if pv else "old?" if unchecked else "no",
             mode,
             render_file or why,
         )

@@ -23,6 +23,7 @@ from cutpoint.backends import ollama_post, ollama_ps, ollama_url
 from cutpoint.config import path_key, source_path
 from cutpoint.errors import LowMemoryError
 from cutpoint.projectfiles import TRANSCRIPT
+from cutpoint.transcript_head import heading_path
 
 logger = logging.getLogger(__name__)
 
@@ -164,9 +165,6 @@ def parse_clock(s: str) -> float:
     return -t if neg else t
 
 
-_PART_FROM_RE = re.compile(r" \(from [\d:.]+\)$")  # a recovered part's heading suffix
-
-
 def is_line_of(line: dict[str, Any], source: str | Path) -> bool:
     """Whether the transcript ``line`` (:func:`load_transcript_lines`) is of ``source``: the
     file name matches and, when the line sits under a ``# <path>`` heading, so does the
@@ -190,8 +188,8 @@ def load_transcript_lines(project: Path) -> list[dict[str, Any]]:
     out = []
     head: str | None = None  # the "# <path>" heading the lines below belong to
     for line in text.splitlines():
-        if line.startswith("# "):
-            head = _PART_FROM_RE.sub("", line[2:])
+        if (heading := heading_path(line)) is not None:
+            head = heading
             continue
         m = _TRANSCRIPT_RE.match(line)
         if m:

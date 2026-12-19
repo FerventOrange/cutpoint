@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient
 
 from assistant_helpers import FakeProvider, FakeRing, Reply, _Resp, call
 from conftest import set_config
-from cutpoint import cache, config, ui
-from cutpoint.assistant import cliproxy, keys, lookfor, ops, providers, session
+from cutpoint import cache, config, sources, ui
+from cutpoint.assistant import cliproxy, keys, lookfor, ops, providers, session, talk
 from cutpoint.assistant import store as ai_store
 from cutpoint.moments import moments_view
 from proxy_helpers import FakeLauncher
@@ -1707,3 +1707,88 @@ def test_a_rebased_auto_row_that_changes_nothing_now_loses_its_mark(
     assert res.status_code == 200, res.text
     rows = {r["id"]: r for r in res.json()["diff"]}
     assert rows[ids[0]]["changes"] == [] and "auto" not in rows[ids[0]]
+
+
+# -- best_talk (#1870) -----------------------------------------------------------------------------
+SAID = "they keep talking about it for quite a while and nobody wants to stop"
+CONSENT = "assistant-v3:anthropic@api.anthropic.com"
+
+
+def _talk(p: Path, seq: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project's source is 400 s long and has a cached transcript with enough talk."""
+    hl = cache.load_json(p / "highlights.json")
+    hl["sources"][0]["duration"] = 400.0
+    cache.save_json(p / "highlights.json", hl)
+    said = [
+        {"start": t, "end": t + 5.0, "text": f"{SAID} {t}", "words": []} for t in range(0, 400, 5)
+    ]
+    monkeypatch.setattr(sources, "source_segments", lambda *_a, **_k: said)
+    assert talk.enough_talk({seq[0]["source"]: [(s["start"], s["end"], s["text"]) for s in said]})
+
+
+def _reads(theme: str = "what they say") -> list[Any]:
+    """The replies of a whole best_talk turn: the call, the part read, the comparison, the edges."""
+    part = {
+        "about": "x",
+        "exchanges": [{"first_line": 8, "last_line": 11, "title": "Long", "reason": "why"}],
+    }
+    order = {"ranking": [{"id": 1, "fit": "strong", "reason": "best"}]}
+    return [
+        call("best_talk", theme=theme),
+        *(Reply(json.dumps(x), [], {}) for x in (part, order, {"exchanges": []})),
+    ]
+
+
+def test_the_talk_goes_to_a_hosted_model_only_after_consent_and_without_paths(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
+) -> None:
+    p, seq, _ids = proj
+    _talk(p, seq, monkeypatch)
+    fake = use(monkeypatch, HostedFake(_reads()))
+    fake.context_tokens = 50_000
+    turns = "/api/projects/cli/assistant/turns"
+    res = ui_client.post(turns, json={"text": "the best conversations", "segments": seq})
+    assert res.status_code == 409
+    assert "when you ask the chat to choose by what is said" in res.json()["detail"]
+    assert fake.requests == []
+    assert ui_client.post("/api/assistant/consent", json={"key": CONSENT}).status_code == 200
+
+    view = ask(ui_client, "the best conversations", seq)
+    assert view["status"] == "done", view
+    assert view["events"][-1]["kind"] == "proposal" and view["progress"] is None
+    sent = json.dumps(fake.requests, default=str)
+    assert f"{SAID} 395" in sent  # the whole talk
+    for secret in {str(tmp_path), str(p), str(p.parent), getpass.getuser(), socket.gethostname()}:
+        for spelling in {secret, json.dumps(secret)[1:-1]}:
+            assert spelling not in sent, secret
+    reader = json.dumps([r["messages"] for r in fake.requests[1:]], default=str)
+    assert "clip.mp4" not in reader  # not even the file name
+
+
+def test_a_missing_source_file_does_not_stop_the_chat(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """Its transcript lines were read without a guard: every message failed with a 500."""
+    _p, seq, _ids = proj
+    use(monkeypatch, FakeProvider([Reply("hi", [], {})]))
+    Path(seq[0]["source"]).unlink()
+    view = ask(ui_client, "hello", seq)
+    assert (view["status"], view["events"][-1]["text"]) == ("done", "hi")
+
+
+def test_a_best_talk_proposal_is_applied_like_any_other(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    p, seq, _ids = proj
+    _talk(p, seq, monkeypatch)
+    fake = use(monkeypatch, FakeProvider(_reads()))
+    fake.context_tokens = 50_000
+    view = ask(ui_client, "the best conversations", seq)
+    event = view["events"][-1]
+    assert event["kind"] == "proposal", view
+    assert event["talk"]["picks"][0]["title"] == "Long"
+    url = f"/api/projects/cli/assistant/proposals/{event['id']}/applied"
+    res = ui_client.post(url, json={"segments": seq})
+    assert res.status_code == 200, res.text
+    after = res.json().get("after") or event["after"]
+    assert [(r["label"], r["id"]) for r in after] == [("Long", event["talk"]["picks"][0]["id"])]

@@ -180,9 +180,17 @@ def _movie(info: MediaInfo, stream: str) -> str:
 # The filters that turn a clip's frames upright, as ffmpeg turns an -i input's; a movie source's
 # frames come as stored. The key is MediaInfo.rotation, counter-clockwise like ffprobe's display
 # matrix, and the frame is turned that way: 90 is cclock, and a phone's portrait clip, -90 in
-# ffprobe, is 270 and clock. The frames keep the display matrix, which ffmpeg 7.1 writes to the
-# output, so a player would turn the joined video again (#1881): UNTAG drops it.
+# ffprobe, is 270 and clock. MIRRORED is for a matrix that also mirrors (MediaInfo.mirrored): the
+# same angle then takes other filters, those ffmpeg picks for an -i input (#1936). The frames keep
+# the display matrix, which ffmpeg 7.1 writes to the output, so a player would turn the joined
+# video again (#1881): UNTAG drops it.
 UPRIGHT = {90: "transpose=cclock,", 180: "hflip,vflip,", 270: "transpose=clock,"}
+MIRRORED = {
+    0: "vflip,",
+    90: "transpose=clock_flip,",
+    180: "hflip,",
+    270: "transpose=cclock_flip,",
+}
 UNTAG = "sidedata=mode=delete:type=DISPLAYMATRIX,"
 
 
@@ -256,7 +264,8 @@ def _video_chain(
         # frame starts, an -i input where it ends, so fps would drop that frame: one clone of
         # it marks the end.
         shift = f"setpts=PTS-{info.fstart:.6f}/TB," if info.fstart else ""
-        upright = UPRIGHT[info.rotation] + UNTAG if info.rotation in UPRIGHT else ""
+        turn = (MIRRORED if info.mirrored else UPRIGHT).get(info.rotation)
+        upright = turn + UNTAG if turn else ""
         source = f"{_movie(info, 'V')}{upright}tpad=stop=1:stop_mode=clone,{shift}"
     return (
         f"{source}fps={fps},setpts=PTS-STARTPTS,fps={fps},{trim}"
@@ -585,10 +594,11 @@ def _why_no_copy(
 ) -> str | None:
     """Why the clips cannot be joined by :func:`crossfade_copy`, or None if they can.
 
-    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, tagged BT.709
-    TV range (the join's frames are, see :func:`_normalize_inputs`). With their ``packets``,
-    also constant rate from a keyframe, as many frames as their video lasts, and one time base
-    and set of encoder settings."""
+    The clips (``infos``) must be H.264 4:2:0 of the first one's size and rate, without a
+    display rotation or mirror (the re-encoded fades turn it upright, the copied video keeps or
+    loses the tag, #1902, #1936), tagged BT.709 TV range (the join's frames are, see
+    :func:`_normalize_inputs`). With their ``packets``, also constant rate from a keyframe, as
+    many frames as their video lasts, and one time base and set of encoder settings."""
     if len(infos) < 2 or infos[0].fps <= 0:
         return "fewer than two clips or no frame rate"
     ref = infos[0]
@@ -596,6 +606,10 @@ def _why_no_copy(
         name = info.path.name
         if info.vcodec != "h264" or info.pix_fmt != "yuv420p":
             return f"{name} is not H.264 yuv420p"
+        if info.rotation:  # a copied clip would keep or lose its display matrix (#1902)
+            return f"{name} has a display rotation of {info.rotation} degrees"
+        if info.mirrored:
+            return f"{name} has a display matrix that mirrors the picture"
         if (info.width, info.height, info.fps) != (ref.width, ref.height, ref.fps):
             return f"{name} differs from {ref.path.name} in size or frame rate"
         tags = (info.color_space, info.color_primaries, info.color_transfer, info.color_range)
@@ -1577,7 +1591,9 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
         limit = join.loudnorm or join.compress_peaks != "off"
         # Written to a temporary name: final.mp4 only appears once complete.
         with folders.atomic_output(out) as part:
-            stage = out.with_name(f".{out.stem}.stage.mp4") if (limit or join.captions) else part
+            # never over a file of that name: the project folder holds the user's files too
+            staged = limit or join.captions
+            stage = folders.new_temp(out.parent, f".{out.stem}", ".stage.mp4") if staged else part
             try:
                 used_fade = _join(files, infos, clips_dir, stage, join, peaks=peaks, kinds=kinds)
                 captions = _captions(clips_dir, files, infos, used_fade) if join.captions else None

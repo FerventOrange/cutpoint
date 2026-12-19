@@ -401,7 +401,7 @@ def test_preview_key_is_stable_and_covers_what_changes_pixels(monkeypatch) -> No
     base = key()
     assert len(base) == 16 and int(base, 16) >= 0
     assert base == key(json.loads(json.dumps(path)), s=dict(reversed(settings.items())))
-    assert base == "b2781e2f66c113c7"  # the same on every run and OS (no hash())
+    assert base == "32d830e78ac9a891"  # the same on every run and OS (no hash())
 
     changed = {
         "path": key(p=path | {"level": R.UPRIGHT}),

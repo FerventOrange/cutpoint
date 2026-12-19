@@ -11,6 +11,7 @@ too, and :func:`merge` joins the two (#1167).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -553,6 +554,37 @@ _NEG = re.compile(
 _CLAUSE_BREAK = re.compile(r"[,;:.!?]|(?<![\w-])(?:but|just|instead|rather|then)(?![\w-])", re.I)
 
 
+# Any negating word anywhere before a cut verb ("don't trim", "I wouldn't trim", "no transitions
+# and trim 30 s"): in doubt the backup reading stays silent and the model decides (#1839)
+# ("don't", "don`t", "wouldnt"; not "want" or "front")
+_NEGATOR = re.compile(
+    r"(?<![\w-])(?:not|never|no|without|stop|avoid|cannot|dont|cant"
+    r"|(?:did|does|is|are|was|were|has|have|had|could|should|would|must|need|wo)nt"
+    r"|\w+n['\u2019\u2018\u02bc`\u00b4]t)(?![\w-])",
+    re.I,
+)
+
+
+@state.register_cache
+@lru_cache(maxsize=64)
+def _first_negator_end(text: str) -> int:
+    """Where the first :data:`_NEGATOR` of ``text`` ends, else past its end: one search per
+    message, not one per verb (#1839)."""
+    m = _NEGATOR.search(text)
+    return m.end() if m else len(text) + 1
+
+
+def _verb_negated(text: str, start: int) -> bool:
+    """Whether a negating word (:data:`_NEGATOR`) comes anywhere before the verb at ``start`` in
+    ``text``; one after it does not count ("trim 30 s but don't touch the intro")."""
+    return _first_negator_end(text) <= start
+
+
+def _verb_wanted(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``pattern`` (a verb) matches ``text`` somewhere with no negating word before it."""
+    return any(not _verb_negated(text, m.start()) for m in pattern.finditer(text))
+
+
 def _wanted(pattern: re.Pattern[str], text: str) -> bool:
     """Whether ``pattern`` matches ``text`` somewhere that the words before it do not negate."""
     return any(not _negated(text, m.start()) for m in pattern.finditer(text))
@@ -1048,13 +1080,20 @@ def trims_time(text: str) -> bool:
     length an English rule sets aside (any, :func:`_set_aside`: "cut 2 minutes from the
     intro", "cut the first 5 minutes"), as is a take, lose or skip verb or "shorter" with one
     ("take 30 seconds off the end", "skip the first 5 minutes", "make it 30 s shorter"; not
-    "make it 30 s longer" or "the clip at 1:30"). Such a turn gets a late rule to cut with
-    ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
-    if _TRIMS_TIME.search(text):
+    "make it 30 s longer" or "the clip at 1:30"), and a remove, delete or drop verb right before
+    an edge of the video (:func:`_removes_edge`: "remove the first 5 minutes"). Not where any
+    negating word comes before the verb (:func:`_verb_negated`: "don't trim the first 5 minutes",
+    "no transitions and trim 30 s"; in doubt the model decides, #1839). Such a turn gets a late
+    rule to cut with ``shorten`` or ``cut_range`` (``Prompting._messages``)."""
+    if _verb_wanted(_TRIMS_TIME, text):
         return True
     if not _set_aside(text)[0]:
         return False
-    return bool(_TRIMS.search(text)) or bool(_TAKES_OFF.search(text) and not _LONGER.search(text))
+    return (
+        _verb_wanted(_TRIMS, text)
+        or (_verb_wanted(_TAKES_OFF, text) and not _LONGER.search(text))
+        or _removes_edge(text) is not None
+    )
 
 
 # A shorter whole edit asked in English: "shorter" or "tighter" after it, this, that or the edit
@@ -1113,7 +1152,8 @@ _FORGET_ADD = re.compile(r"\b(?:don'?t|do\s+not)\s+forget\s+to\s+(?:add|include|
 def asks_add(text: str) -> bool:
     """Whether ``text`` asks in English to add or swap in clips (:data:`_ADDS`), not negated in
     its clause ("shorter, but don't add anything"; "don't forget to add" asks): such a turn's
-    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852)."""
+    proposal may add clips that make a shorter edit longer (``Proposing._send_back``, #1852).
+    :attr:`Intent.adds` with no model reading of the clips (:func:`merge`, #1855)."""
     text = text.replace("\u2019", "'")  # _NEG reads a straight apostrophe
     return bool(_FORGET_ADD.search(text)) or _wanted(_ADDS, text)
 
@@ -1147,17 +1187,24 @@ _PAUSE_LENGTH = re.compile(
     rf"\s+{_NUM}{_UNIT}|(?<![\w:.]){_NUM}{_UNIT}\s+(?:long\s+)?{_PAUSE_WORDS}(?![\w-])",
     re.I,
 )
+# An edge of the video after "tighten": a part to tighten, not time to cut ("tighten the first 5
+# minutes", #1839)
+_TIGHTEN_EDGE = re.compile(
+    r"(?<![\w-])tighten(?:s|ed|ing)?\s+(?:(?:just|only)\s+)?the\s+"
+    rf"(?:first|opening|last|final|closing)\s+{_NUM}{_UNIT}",
+    re.I,
+)
 
 
 def tightens(text: str) -> bool:
     """Whether an English message asks to take the pauses out of its clips: a verb that takes
     out pauses, silences or dead air with no clip between them ("cut the dead air", "remove
     long pauses in clip 3"; not "remove the clip with the long silence"), or "tighten"; either
-    with no length in English units but one of the pauses ("remove pauses longer than 2 s";
-    "tighten it by 20 s", "remove the pauses and cut 20 s" take time off). Negated, it asks
-    none ("don't remove the pauses"). Such a turn gets a late rule to use ``tighten``
-    (``prompting.cut_rule``)."""
-    if _NUM_UNIT.search(_PAUSE_LENGTH.sub(" ", text)):  # a length to cut: shorten
+    with no length in English units but one of the pauses or an edge it tightens ("remove pauses
+    longer than 2 s", "tighten the first 5 minutes"; "tighten it by 20 s", "remove the pauses
+    and cut 20 s" take time off). Negated, it asks none ("don't remove the pauses"). Such a turn
+    gets a late rule to use ``tighten`` (``prompting.cut_rule``)."""
+    if _NUM_UNIT.search(_TIGHTEN_EDGE.sub(" ", _PAUSE_LENGTH.sub(" ", text))):  # a cut: shorten
         return False
     return _wanted(_TIGHTENS, text) or _wanted(_TIGHTEN_VERB, text)
 
@@ -1283,6 +1330,17 @@ _OTHER_LANGUAGE = re.compile(
 )
 
 
+def named_settings(text: str) -> tuple[str, ...] | None:
+    """:attr:`Intent.settings` as the English words read them: every field when the message
+    leaves the settings to the model or an earlier turn (:data:`_OPEN_OUTPUT`), so beside a
+    model's names nothing is left out (a model names vertical for "for tiktok"); else
+    :func:`output_fields`, sorted."""
+    if _OPEN_OUTPUT.search(text):
+        return tuple(sorted(_FIELDS))
+    named = output_fields(text)
+    return tuple(sorted(named)) if named else None
+
+
 def output_fields(text: str) -> frozenset[str] | None:
     """The set_output fields (``ops.OUTPUT_FIELDS``) an English message names, by their words
     (:data:`_FIELD_WORDS`: "vertical", "subtitles", "loudness", "fade", "smart tails",
@@ -1290,7 +1348,8 @@ def output_fields(text: str) -> frozenset[str] | None:
     others from a set_output op (#1821). None when it names none (another language, or no
     setting), leaves the settings to the model or an earlier turn (:data:`_OPEN_OUTPUT`: a
     platform, "the export settings", "what you suggested") or is in part in another language
-    (:data:`_OTHER_LANGUAGE`): then no field is dropped."""
+    (:data:`_OTHER_LANGUAGE`): then no field is dropped. :attr:`Intent.settings` with no model
+    reading of them; beside one, the names it adds (:func:`merge`)."""
     if _OPEN_OUTPUT.search(text) or _OTHER_LANGUAGE.search(text):
         return None
     named = frozenset(k for k, words in _FIELDS.items() if words.search(text))
@@ -1428,18 +1487,80 @@ _EDGE_OF_PART = re.compile(
 # and trim the rest": the edge is the keep's, not the trim's)
 _EDGE_CLAUSE = re.compile(r"[,;:.!?]|\b(?:and|then|but|instead|rather)\b", re.I)
 _KEEPS = re.compile(r"\bkeep\w*\b", re.I)
+# A remove, delete or drop verb right before an edge of the whole edit: time off that edge, with
+# the removal still asked ("remove the first 5 minutes", "drop the last minute"; #1839)
+_REMOVE_VERB = r"\b(?:remov(?:e|es|ing)|delet(?:e|es|ing)|drop(?:s|ping)?)\b"
+_REMOVES_EDGE = re.compile(
+    rf"{_REMOVE_VERB}\s+(?:(?:just|only)\s+)?the\s+(?:first|opening|last|final|closing)\s+"
+    rf"(?:{_NUM}{_UNIT}|(?:minute|min|second|sec)\b)",
+    re.I,
+)
+# The verb that takes off a length: the last one before it (a trim or cut verb, or one of
+# _REMOVES_EDGE's)
+_CUT_VERB = re.compile(rf"\b(?:{_TRIM_VERBS}|cut(?:s|ting)?)\b|{_REMOVE_VERB}", re.I)
+# Verbs that make an edge after them a part to shorten or tighten, not time off it ("shorten the
+# first 5 minutes", "tighten the last minute"; #1839)
+_SHORTENS = re.compile(r"(?:shorten|tighten)\w*", re.I)
+# An edge after the length it takes off ("trim 10 s off the end", "cut 30 s from the beginning")
+# ("trim 20 s from the start and the end" names both: none)
+_EDGE_AFTER = re.compile(r"\s+(?:off|from)\s+the\s+(?:(start|beginning)|end)\b", re.I)
+# Another edge named after it ("... and the end", "Same for the end", "? no, the start"): none
+_OTHER_EDGE = re.compile(r"\b(?:start|beginning|end(?:ing)?)\b", re.I)
+
+
+@state.register_cache
+@lru_cache(maxsize=4)
+def _removes_edge(text: str) -> re.Match[str] | None:
+    """The first :data:`_REMOVES_EDGE` of ``text`` that is not negated (:func:`_verb_negated`),
+    names no part of the video after it ("remove the first 5 minutes of the intro" removes, as
+    before) and is the message's only removal ("remove the first 5 minutes and drop the crowd
+    shot" removes a clip too: no cut), else None. The removals are found once, so a long message
+    with many edges stays linear."""
+    edges = list(_REMOVES_EDGE.finditer(text))
+    if not edges:
+        return None
+    removals = [r.start() for r in _REMOVES.finditer(text) if not _negated(text, r.start())]
+    for m in edges:
+        inside = bisect_left(removals, m.end()) - bisect_left(removals, m.start())
+        if (
+            not _verb_negated(text, m.start())
+            and not _EDGE_OF_PART.match(text, m.end())
+            and len(removals) == inside  # no removal besides this one
+        ):
+            return m
+    return None
+
+
+def _cut_verb(text: str, start: int) -> re.Match[str] | None:
+    """The last :data:`_CUT_VERB` before ``start`` in ``text``, else None."""
+    verbs = list(_CUT_VERB.finditer(text, 0, start))
+    return verbs[-1] if verbs else None
+
+
+def _not_cut(text: str, start: int, edge: bool) -> bool:
+    """Whether the length at ``start`` (the "the" of its edge when ``edge``) is no time to take
+    off: a negating word anywhere before its verb (:func:`_verb_negated`: "don't trim the first 5
+    minutes", "I wouldn't trim 30 s"), or it is an edge after "shorten"
+    or "tighten", a part to shorten ("shorten the first 5 minutes"; #1839)."""
+    verb = _cut_verb(text, start)
+    if verb is None:
+        return False
+    return _verb_negated(text, verb.start()) or (edge and bool(_SHORTENS.fullmatch(verb.group(0))))
 
 
 def cut_seconds(text: str) -> float | None:
     """The seconds an English message asks to take off the sequence ("trim 30 seconds" 30, "cut
     2 minutes from the intro" 120, "trim the first 5 minutes" 300, "shorten it by 20 seconds"
     20, "trim 10 s off the end" 10), else None: only for a trim or cut verb (:func:`trims_time`)
-    with no removal, no length of the video, no word that lengthens or goes clip by clip ("add",
+    with no negating word before it (:func:`_verb_negated`: "don't trim 30 s", "no transitions
+    and trim 30 s"; in doubt the model decides), or a removal right before an edge of the video ("remove
+    the first 5 minutes", :data:`_REMOVES_EDGE`), with no other removal, no length of the video, no word that lengthens or goes clip by clip ("add",
     "longer", "each clip"), no clock time and exactly one length in English units that is
     neither a clip's ("10 s clips", "m3 by 10 s") nor a moment's place ("trim the clip at 3
     minutes"), and no clip named anywhere (:func:`names_one_clip`). It goes in that late rule, and a proposal that trims or removes instead gets
     a suggestion to shorten by it (``Proposing._cut_suggestion``). "The last minute" or "the
-    first second" alone is one (:func:`cut_edge`)."""
+    first second" alone is one (:func:`cut_edge`). An edge after "shorten" or "tighten" is a part
+    to shorten, no time to take off ("shorten the first 5 minutes": none, #1839)."""
     return _cut(text)[0]
 
 
@@ -1449,18 +1570,20 @@ def cut_edge(text: str) -> str | None:
     ("trim the first 5 minutes", "trim the first minute"), :data:`END` for "the last", "the
     final" or "the closing" ("trim the last 30 seconds", "trim the last minute"), else None (also
     when the words before it negate the edge, or another edge of the video is named:
-    "trim the first 5 minutes and the last minute"). Without a reading of the model it makes
+    "trim the first 5 minutes and the last minute"). An edge right after the length counts too
+    ("trim 10 s off the end", "cut 30 s from the beginning"; not "from the end of the intro").
+    Without a reading of the model it makes
     the ``shorten`` send-back for a part named (``Proposing._outside_edge``, #1830)."""
     return _cut(text)[1]
 
 
 def _edge_asked(text: str, start: int, end: int) -> bool:
     """Whether the edge of :func:`_cut` from ``start`` (its "the") to ``end`` (its length) is
-    the cut's: a trim or cut verb before it in its clause, no keep there, no negation and no part
+    the cut's: a trim, cut or remove verb before it in its clause, no keep there, no negation and no part
     of the video after it ("of the intro")."""
     clause = _EDGE_CLAUSE.split(text[:start])[-1]
     return (
-        bool(_TRIMS.search(clause))
+        bool(_CUT_VERB.search(clause))
         and not _KEEPS.search(clause)
         and not _negated(text, start)
         and not _EDGE_OF_PART.match(text, end)
@@ -1469,9 +1592,10 @@ def _edge_asked(text: str, start: int, end: int) -> bool:
 
 def _cut(text: str) -> tuple[float | None, str | None]:
     """(:func:`cut_seconds`, :func:`cut_edge`) of ``text``."""
+    removes_edge = _removes_edge(text) is not None  # "remove the first 5 minutes" (#1839)
     if (
-        not (trims_time(text) and _TRIMS.search(text))
-        or wants_removal(text)
+        not (trims_time(text) and (_TRIMS.search(text) or removes_edge))
+        or (wants_removal(text) and not removes_edge)
         or target_seconds(text) is not None  # a length of the video ("cut it to 2 minutes")
         or not excludes_length(text)
         or _NOT_A_CUT.search(text)
@@ -1484,7 +1608,12 @@ def _cut(text: str) -> tuple[float | None, str | None]:
     if not found and len(edges) == 1:
         one = _CUT_EDGE_ONE.match(text, edges[0].start())
         # pauses asked: their rule stands ("trim the first minute, then tighten the rest")
-        if one is None or not _edge_asked(text, one.start(), one.end()) or tightens(text):
+        if (
+            one is None
+            or not _edge_asked(text, one.start(), one.end())
+            or tightens(text)
+            or _not_cut(text, one.start(), edge=True)
+        ):
             return None, None
         return (60.0 if one.group(2) else 1.0), (START if one.group(1) else END)
     if len(found) != 1:
@@ -1501,6 +1630,18 @@ def _cut(text: str) -> tuple[float | None, str | None]:
         return None, None
     seconds = _count(m.group(1)) * (60 if minutes else 1)
     edge = _CUT_EDGE.search(before, _last_words(before, 2))
+    if _not_cut(text, m.start(), edge=edge is not None):
+        return None, None
+    after = _EDGE_AFTER.match(text, m.end())  # "trim 10 s off the end" (#1839)
+    if (
+        edge is None
+        and not edges
+        and after
+        and not _EDGE_OF_PART.match(text, after.end())
+        and not _OTHER_EDGE.search(text, after.end())
+        and not _negated(text, m.start())  # "trim the intro, not 30 s off the end"
+    ):
+        return seconds, (START if after.group(1) else END)
     if (
         edge is None
         or edges
@@ -1576,8 +1717,8 @@ class Intent:
     (:func:`colors`) also set ``edit``.
 
     The roles, read by the regexes in English and by the model in any language
-    (:mod:`cutpoint.assistant.intent_reader`); the model's reading wins where it gives one
-    (:func:`merge`):
+    (:mod:`cutpoint.assistant.intent_reader`); the model's reading wins where it gives one, the
+    regexes only switch a flag on beside it (:func:`merge`):
 
     - ``target_seconds`` and ``length_bound``: the whole video's length and how it bounds the
       sequence (:data:`BOUNDS`; ``exactly`` is checked as about). A window the model read both
@@ -1599,6 +1740,14 @@ class Intent:
       whole edit asked with no amount (an amount makes a target); ``longer`` (the model's) a
       longer one, read but used by nothing yet.
     - ``output`` (:func:`outputs`) and ``renames`` (:func:`renames`): an export setting, names.
+    - ``by_talk`` (the model's alone, #1870): clips chosen by what is said, for ``best_talk``:
+      ``new`` for an edit of them, ``add`` to add them to the sequence, None otherwise.
+    - ``adds`` (:func:`asks_add`, or the model's ``clips`` add or add_one): clips asked in, which
+      may make a shorter edit longer (#1852); ``keeps`` (the model's ``clips`` kept): only some
+      of the clips there stay, which may remove half of them (#1855).
+    - ``settings`` (:func:`named_settings`, or the model's): the export settings the message
+      names (``ops.OUTPUT_FIELDS``, sorted), for the turn to leave the others out of a
+      set_output op (#1821); None when it names none or leaves them to the model.
 
     ``remove`` and ``clear`` unlock the removal guards; ``clear_model`` is a clear the model read
     and the regexes did not: it never lets the model's own proposal remove every clip, but code
@@ -1636,6 +1785,10 @@ class Intent:
     clear_model: bool = False
     shorter: bool = False
     longer: bool = False
+    by_talk: str | None = None
+    adds: bool = False
+    keeps: bool = False
+    settings: tuple[str, ...] | None = None  # sorted; a tuple, as unread
     unread: tuple[str, ...] = ()  # sorted; a tuple, so the intent stays JSON-friendly
 
     def with_length(self, length: float) -> Intent:
@@ -1703,6 +1856,8 @@ class Intent:
             renames=renames(text),
             keep_range=kept_range(text),
             shorter=asks_shorter(text),
+            adds=asks_add(text),
+            settings=named_settings(text),
         )
 
 
@@ -1719,16 +1874,20 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
     (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).
 
-    The model's reading wins for every number and role it gives (#1787): the length, its bound
-    and window; the change and the factor; the time taken off and where; a clip's length; the
-    range kept or cut; the pauses, the names and a longer length with no amount
-    (``length_direction``, #1833). Where its reply left a field out, or gave a number as null
-    (:attr:`Intent.unread`), the regexes' stands: the model wins a number only with a number, so
-    a null length keeps the regexes' length and bound ("at least 2 minutes"). A change or a
-    factor takes the place of a length, so the turn works it out from the planned length
-    (:meth:`Intent.with_length`). ``trims_time`` is either's (the model reads no time
-    taken off without an amount), and ``names_part`` the model's when it read a change and a
-    range, else either's when it read a range but no change.
+    The regexes are the fallback, frozen (#1749): once the model answered they may only switch a
+    flag on; they never set, change or veto a number, a range or a part. The model's
+    reading wins for every number and role it gives (#1787): the length, its bound and window;
+    the change and the factor; the time taken off and where; a clip's length; the range kept or
+    cut; the pauses, the names and a longer length with no amount (``length_direction``,
+    #1833). Once its reply gives any number or range, a number or range it gave as null or left
+    out is none ("the video is 2 minutes long, make the first clip 30 s": no length); only a
+    reply with no number at all leaves the regexes' numbers there ("no shorter than a minute"
+    read with no number keeps the regexes' length and bound), and a field
+    :attr:`Intent.unread` names leaves the regexes' value. A change or a factor takes the place
+    of a length, so the turn works it out from the planned length (:meth:`Intent.with_length`).
+    ``names_part`` and ``trims_time`` go with the numbers: the model's once it gave one ("make it
+    only 2 to 3 minutes" names no part, #1807); with no number, the regexes' (``trims_time``
+    either's: the model reads no time taken off without an amount).
 
     A flag (``edit``, ``dialogue``, ``color``, ``output``) is set when either sets it (a model's
     false means "not said": "turn off smart tails" still sets an export setting), and so is
@@ -1737,17 +1896,25 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     beside the regexes' shorter leaves both set; :func:`asks_shorter` is false whenever the
     message says "longer", so the two do not meet in practice. The exceptions:
 
-    - mix: the model's alone (#1478);
+    - mix and by_talk: the model's alone (#1478, #1870); clips added to a sequence the message
+      clears, whoever read that, are a new edit of them;
+    - adds and keeps: the model's alone (its ``clips``), the regexes' only when its reply left
+      ``clips`` out: "make it shorter, I didn't ask you to add clips" asks no add (#1855);
+    - settings: the model's names, to which the regexes' may only add (a setting kept that
+      nobody named costs less than one lost; a platform or the settings as a whole name every
+      one, :func:`named_settings`); none when the model names none, the regexes' when its reply
+      left ``settings`` out;
     - advice: when the regexes read it only from the question mark (``advice_default``) and the
       model reads an edit and no advice, it is no advice ("Kannst du ...?" asks for a change);
       when the regexes read an export or color setting and no advice, the model's advice does not
       count ("don't normalize the loudness" asks for a change, #1478), but a message that ends in
       a question mark is left to the model's reading ("Ist die Farbe ok?"); a question the regexes
       read as advice stays advice;
-    - removal and clearing: the model's count only when the message has no English trim, cut or
-      shorten verb and no length an English rule set aside (``trim_excluded``) and the model read
-      no range: "trim the first 5 minutes" or "cut out 1:00 to 1:30" takes time off, it removes
-      no clip. A removal in another language ("lösche den Clip bei 1:30") still counts. A clear
+    - removal and clearing: none counts, the regexes' or the model's, when the model read a
+      range: "cut out 1:00 to 1:30" takes time off, it removes no clip (#1462). The model's count
+      only when the message also has no English trim, cut or shorten verb and no length an
+      English rule set aside (``trim_excluded``): "trim the first 5 minutes" removes no clip
+      either. A removal in another language ("lösche den Clip bei 1:30") still counts. A clear
       only the model read is ``clear_model``: it never opens the guard against removing every
       clip, which only the regexes' ``clear`` does.
 
@@ -1786,25 +1953,47 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     tightens, every = regex.tightens, regex.every_pause
     if given("pauses"):
         tightens, every = model.tightens, model.every_pause
-    part = regex.names_part
-    if given("change_seconds", "range_action"):
-        part = model.names_part
-    elif given("range_action"):  # a null change: the regexes' change, the model's range
-        part = regex.names_part or model.names_part
+    # the model's numbers stand once it gave one: the part and the time taken off go with them
+    # (#1807); a reply with no number leaves the regexes' numbers, and theirs with them
+    numbered = any(
+        n is not None
+        for n in (
+            model.target_seconds,
+            model.length_change,
+            model.cut_seconds,
+            model.change_factor,
+            model.clip_seconds,
+            model.keep_range,
+            model.cut_range,
+        )
+    )
+    part = model.names_part if numbered else regex.names_part
+    trims = model.trims_time if numbered else regex.trims_time or model.trims_time
     renames = model.renames if given("rename") else regex.renames
     longer = model.longer if given("length_direction") else regex.longer
     clip = model.clip_seconds if given("clip_seconds") else regex.clip_seconds
     overruled = regex.advice_default and model.edit and not model.advice
     setting = (regex.output or regex.color) and not regex.advice and not regex.question
     advice = False if overruled else regex.advice or (model.advice and not setting)
-    # a range the model read takes time off: its remove or clear removes no clip (#1787)
-    off = regex.trim_excluded or model.keep_range is not None or model.cut_range is not None
+    # a range the model read takes time off: no remove or clear, the regexes' or its own, removes
+    # a clip ("cut out 1:00 to 1:30", #1462, #1787); an English trim holds back only the model's
+    ranged = model.keep_range is not None or model.cut_range is not None
+    off = regex.trim_excluded or ranged
+    clear = regex.clear and not ranged
+    by_talk = model.by_talk
+    if by_talk == "add" and (clear or (model.clear and not off)):
+        by_talk = "new"
+    adds, keeps = (model.adds, model.keeps) if given("clips") else (regex.adds, regex.keeps)
+    settings = regex.settings
+    if given("settings"):
+        named = set(model.settings or ()) | set(regex.settings or ())
+        settings = tuple(sorted(named)) if model.settings else None
     return Intent(
         target_seconds=target,
         edit=regex.edit or model.edit,
         advice=advice,
-        remove=regex.remove or (model.remove and not off),
-        clear=regex.clear,
+        remove=(regex.remove and not ranged) or (model.remove and not off),
+        clear=clear,
         mix=model.mix,
         dialogue=regex.dialogue or model.dialogue,
         names_part=part,
@@ -1812,7 +2001,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         question=regex.question,
         asks=regex.asks,
         trim_excluded=regex.trim_excluded,
-        trims_time=regex.trims_time or model.trims_time,
+        trims_time=trims,
         cut_seconds=cut,
         clip_seconds=clip,
         tightens=tightens,
@@ -1830,4 +2019,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clear_model=not regex.clear and model.clear and not off,
         shorter=regex.shorter or model.shorter,
         longer=longer,
+        by_talk=by_talk,
+        adds=adds,
+        keeps=keeps,
+        settings=settings,
     )

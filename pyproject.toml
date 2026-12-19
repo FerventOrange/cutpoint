@@ -17,6 +17,7 @@ classifiers = [
 # uv.lock, cannot pick up a breaking release; uv.lock pins the exact versions for a clone.
 dependencies = [
     "faster-whisper>=1.2.1,<2",
+    "av==19.0.2",  # PyAV: the timing map; exact, as its ffmpeg libraries decide what is read (#1978)
     "scenedetect>=0.7.2,<1",
     "opencv-python>=5.0.0.93,<6",
     "numpy>=2.5.4,<3",
@@ -61,7 +62,7 @@ all = ["cutpoint[events,gpu]"]
 
 [dependency-groups]
 # Installed by default by `uv sync` / `uv run`; not part of the published wheel.
-dev = ["pytest>=8", "pytest-xdist>=3.6", "ruff==0.17.1", "pre-commit>=3.7", "httpx>=0.27"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "pytest-timeout>=2.4", "ruff==0.17.1", "pre-commit>=3.7", "httpx>=0.27"]
 # Everything optional (events, gpu), so a clone's plain `uv sync` installs it all, torch
 # included. Skip it with `--no-group full` (or UV_NO_GROUP=full) for a lite environment.
 full = ["cutpoint[all]"]
@@ -78,14 +79,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cutpoint"]
 
-# AGENTS.md stays at the repository root; ship a copy for `cutpoint guide`.
-[tool.hatch.build.targets.wheel.force-include]
-"AGENTS.md" = "cutpoint/AGENTS.md"
-
 [tool.hatch.build.targets.sdist]
 include = [
     "src/cutpoint",
-    "AGENTS.md",
     "LICENSE",
     "README.md",
     "config.example.json",
@@ -113,6 +109,11 @@ explicit = true
 testpaths = ["tests"]
 # Only `hardware` is deselected by default; CI runs everything else (slow and ffmpeg included).
 addopts = "-m \"not hardware\" --strict-markers -n auto --dist loadfile"
+# Per-test time limit (pytest-timeout, thread method on every OS: a hung test fails with its name
+# and stack in the log, its worker restarts). A slower test takes @pytest.mark.timeout(N); a
+# debugger run or --timeout=0 turns it off. See tests/timeout_helpers.py and CONTRIBUTING.md.
+timeout = 300
+timeout_method = "thread"
 markers = [
     "slow: real subprocess or interpreter spawns, process trees, or over about 2 s",
     "ffmpeg: runs the real ffmpeg or ffprobe",

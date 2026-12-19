@@ -16,7 +16,7 @@ say what you recorded. Settings such as the style are overrides, not requirement
 `analyze` and `edit` detect the footage by default (`--style auto`); the vision rating is off by default, and the goal is to make it
 automatic. What you ask for, such as funny moments or a length, steers the scoring.
 
-[Are you an AI agent? Start here](https://github.com/FerventOrange/cutpoint/blob/main/AGENTS.md)
+[Are you an AI agent? Start here](https://github.com/FerventOrange/cutpoint/blob/main/src/cutpoint/guide.md)
 
 (Installed from PyPI? Run `cutpoint guide`.)
 
@@ -48,7 +48,7 @@ To reorder, remove or trim clips, edit the sequence in `cutpoint ui`, or let the
 
 Without an agent, `cutpoint edit D:\Videos\clip.mp4 --kind montage` does it in one command
 (see [commands](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#edit)). The agent works from
-[AGENTS.md](https://github.com/FerventOrange/cutpoint/blob/main/AGENTS.md); to let an agent find
+[the guide](https://github.com/FerventOrange/cutpoint/blob/main/src/cutpoint/guide.md); to let an agent find
 Cutpoint on its own, see [Using Cutpoint from an agent](https://github.com/FerventOrange/cutpoint/blob/main/docs/agents.md).
 
 ### Local browser workspace
@@ -69,8 +69,8 @@ its session token. See the
 
 ## Install
 
-Run the installer. It sets up uv, ffmpeg and Cutpoint as a global `cutpoint` command, with the
-torch build for your machine.
+Run the installer. It sets up uv and Cutpoint as a global `cutpoint` command, with the
+torch build for your machine, and the ffmpeg build Cutpoint is tested with.
 
 Linux and macOS:
 

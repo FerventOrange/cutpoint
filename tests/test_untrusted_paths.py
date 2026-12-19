@@ -201,6 +201,7 @@ def test_the_swap_journal_is_written_durably(tmp_path, durable_saves) -> None:
     new, dst = tmp_path / "new", tmp_path / "clips"
     write(new / "001_a.mp4", "new")
     write(dst / "001_a.mp4", "old")
+    folders.save_manifest(dst, {"clips": [{"file": "001_a.mp4"}]})  # Cutpoint's file
     folders.swap_in(new, dst)
     assert (folders._SWAP_JOURNAL, True) in durable_saves
     assert (dst / "001_a.mp4").read_text(encoding="utf-8") == "new"

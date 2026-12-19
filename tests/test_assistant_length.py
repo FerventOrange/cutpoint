@@ -416,18 +416,6 @@ def test_a_removal_that_makes_a_shorter_edit_shorter_goes_through(gone: str) -> 
     assert not any("asked for shorter" in text for text in sent_back(fake))
 
 
-def test_the_longer_note_waits_for_a_round_without_the_shorten_edge_note(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#1815 after #1814: two notes asking for other ops do not go out in one round."""
-    monkeypatch.setattr(proposing.Proposing, "_outside_edge", lambda _self, _main: True)
-    turn, fake = run_on("a bit shorter", {"op": "remove", "id": "m5"})
-    notes = sent_back(fake)
-    assert "outside the" in notes[0] and "asked for shorter" not in notes[0]
-    assert "asked for shorter" in notes[1]
-    assert kinds(turn) == ["rejected", "rejected", "proposal"]
-
-
 def test_an_add_asked_with_a_shorter_part_is_not_sent_back_for_a_longer_edit() -> None:
     """An add the user asked for may make the edit longer: nothing is sent back (#1815)."""
     turn, fake = run_on("keep the intro shorter but add the outro", {"op": "add", "id": "m2"})
@@ -509,7 +497,7 @@ def test_an_add_asked_in_english_is_read(text: str, asked: bool) -> None:
 
 
 class _Direction:
-    """An intent reader that reads every message as the reply ``fields`` of schema 6 (#1833)."""
+    """An intent reader that reads every message as the reply ``fields`` (#1833)."""
 
     def __init__(self, **fields: Any) -> None:
         self.fields = fields
@@ -557,6 +545,36 @@ def test_no_shorter_edit_read_by_either_sends_nothing_back(direction: str) -> No
     reader = _Direction(length_direction=direction, edit=True)
     turn, fake = run_on_read("mach es etwas länger", reader, {"op": "remove", "id": "m5"})
     assert not turn.intent.shorter and kinds(turn) == ["proposal"]
+    assert not any("asked for shorter" in t for t in sent_back(fake))
+
+
+ADD_AND_SHORTEN = ({"op": "add", "id": "m2"}, {"op": "shorten", "seconds": 2})
+
+
+def test_an_add_the_reader_reads_as_not_asked_is_sent_back_once() -> None:
+    """#1855: the English words read an add in "I didn't ask you to add clips"; the reader's
+    clips none does not, so a shorter edit an add makes longer goes back once."""
+    text = "make it shorter, I didn't ask you to add clips"
+    assert intent.asks_add(text)
+    reader = _Direction(length_direction="shorter", edit=True)
+    turn, fake = run_on_read(text, reader, *ADD_AND_SHORTEN)
+    assert turn.status == "done", turn.error
+    assert not turn.intent.adds
+    assert kinds(turn) == ["rejected", "proposal"]
+    assert (
+        "the user asked for shorter. Leave out the adds the user did not ask for"
+        in (sent_back(fake)[0])
+    )
+
+
+@pytest.mark.parametrize("clips", ["add", "add_one"])
+def test_an_add_the_reader_read_may_make_a_shorter_edit_longer(clips: str) -> None:
+    """#1855: an add asked in another language, which the English words do not read."""
+    text = "mach es kürzer, aber nimm das Tor wieder rein"
+    assert not intent.asks_add(text)
+    reader = _Direction(length_direction="shorter", subject_is="event", clips=clips, edit=True)
+    turn, fake = run_on_read(text, reader, *ADD_AND_SHORTEN)
+    assert turn.intent.adds and kinds(turn) == ["proposal"]
     assert not any("asked for shorter" in t for t in sent_back(fake))
 
 
@@ -1816,12 +1834,30 @@ def test_sorted_by_time_over_added_clips_is_not_a_move_claim() -> None:
 
 
 # a position out of range appends (T4)
-@pytest.mark.parametrize("at", [0, 4, 9])
+@pytest.mark.parametrize("at", [4, 9])
 def test_an_add_at_a_position_out_of_range_is_appended(at: int) -> None:
     out = ops.apply_ops(SEQ, [{"op": "add", "id": "c1", "at": at}], CANDS, durations())
     assert out.error is None and out.after[-1]["id"] == "c1"
     empty = ops.apply_ops([], [{"op": "add", "id": "c1", "at": at}], CANDS, durations())
     assert empty.error is None and [r["id"] for r in empty.after] == ["c1"]
+
+
+@pytest.mark.parametrize(
+    ("op", "first"),
+    [
+        ({"op": "add", "id": "c1", "at": 0}, "c1"),
+        ({"op": "add_range", "source": "/v/a.mp4", "start": 1.0, "end": 2.0, "at": 0}, "r"),
+        ({"op": "move", "id": "x9", "to": 0}, "x9"),
+        ({"op": "move", "id": "x9", "to": "0"}, "x9"),
+    ],
+)
+def test_a_position_0_is_the_first_as_a_model_counting_from_0_means_it(
+    op: dict[str, Any], first: str
+) -> None:
+    """An add at 0 was appended, though the model's summary said it went first."""
+    out = ops.apply_ops(SEQ, [op], CANDS, durations())
+    assert out.error is None, out.error
+    assert out.after[0]["id"].startswith(first)
 
 
 @pytest.mark.parametrize("at", [-1, 1.5, "two", "-1", "1.5", True])
@@ -1853,6 +1889,20 @@ def test_a_negated_removal_does_not_loosen_the_half_guard() -> None:  # #1750
     sent = fake.requests[1]["messages"][-1]["content"]
     assert "you removed 2 of 3 clips; the user didn't ask to remove any" in sent
     assert "proposal" not in kinds(turn)
+
+
+def test_clips_the_reader_reads_as_kept_open_the_half_guard() -> None:  # #1855
+    drop = [{"op": "remove", "id": "m2"}, {"op": "remove", "id": "m3"}]
+    reader = _Direction(subject_is="event", clips="kept", edit=True)
+    fake = FakeProvider([propose("Only the kills", *drop)] * 2)
+    turn = session.Turn(fake, project(), "keep only the kills", reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.intent.keeps and not turn.intent.remove
+    assert kinds(turn) == ["proposal"]
+    # with no reading the guard holds, as before
+    alone = run(FakeProvider([propose("Only the kills", *drop)] * 2), "keep only the kills")
+    assert "proposal" not in kinds(alone)
 
 
 def test_a_range_cut_does_not_let_other_removes_past_the_half_guard() -> None:
@@ -2852,39 +2902,39 @@ def test_a_fit_to_proposal_is_not_sent_back_for_its_length_and_a_short_one_is_fi
     assert not shown["suggestions"]  # no cut or fit suggestion next to a fit_to
 
 
-def test_a_fit_to_far_off_the_length_asked_is_sent_back_once_naming_it() -> None:
+def test_a_fit_to_far_off_the_length_asked_gets_code_s_fit_first() -> None:
+    """D4: code's fit_to of the length read first, the model's proposal its second choice."""
     off = propose("Fit it", {"op": "fit_to", "seconds": 12})
     fake = FakeProvider([off, off])
     turn = run(fake, "make it 20 s")
-    assert kinds(turn) == ["rejected", "proposal"]
-    sent = fake.requests[1]["messages"][-1]["content"]
-    assert 'The user asked for 20 s, not 12 s: give {"op": "fit_to", "seconds": 20}' in sent
-    assert turn.view()["events"][0]["text"] == (
-        "The proposal fit the edit to 12 s, not the 20 s asked; asked again."
-    )
-    both = propose(
-        "Fit it", {"op": "fit_to", "seconds": 12}, {"op": "set_output", "vertical": True}
-    )
-    fake_both = FakeProvider([both, both])
-    run(fake_both, "make it 20 s and export vertical")
-    assert (
-        "keep your other ops (such as set_output"
-        in fake_both.requests[1]["messages"][-1]["content"]
-    )
+    assert kinds(turn) == ["proposal"] and len(fake.requests) == 1
+    shown = turn.view()["events"][0]
+    assert shown["ops"] == [{"op": "fit_to", "seconds": 20.0, "bound": "about"}]
+    assert shown["summary"].startswith(
+        "Fit the edit to 20 s for the 20 s you asked for (the assistant's fit was 12 s)."
+    ), shown["summary"]
+    [second] = shown["suggestions"]
+    assert second["summary"] == proposing.AS_PROPOSED
+    assert second["ops"] == [{"op": "fit_to", "seconds": 12}]
+    vertical = {"op": "set_output", "vertical": True}
+    both = propose("Fit it", {"op": "fit_to", "seconds": 12}, vertical)
+    turn = run(FakeProvider([both, both]), "make it 20 s and export vertical")
+    assert turn.view()["events"][0]["ops"] == [
+        {"op": "fit_to", "seconds": 20.0, "bound": "about"},
+        vertical,
+    ]
     near = propose("Fit it", {"op": "fit_to", "seconds": 18})  # within 15%: taken
     assert kinds(run(FakeProvider([near]), "make it 20 s")) == ["proposal"]
 
 
-def test_a_fit_to_in_minutes_is_sent_back() -> None:
+def test_a_fit_to_in_minutes_gets_code_s_fit_in_seconds_first() -> None:
     slip = propose("Fit it", {"op": "fit_to", "seconds": 2})
-    fake = FakeProvider([slip, propose("Fit it", {"op": "fit_to", "seconds": 120})])
+    fake = FakeProvider([slip, slip])
     turn = run(fake, "make it 2 minutes")
-    sent = fake.requests[1]["messages"][-1]["content"]
-    assert (
-        "op 1 (fit_to): seconds counts seconds, not minutes: the user asked for 120 s, so give "
-        '"seconds": 120' in sent
-    )
-    assert kinds(turn)[0] == "rejected"
+    assert kinds(turn) == ["proposal"] and len(fake.requests) == 1
+    shown = turn.view()["events"][0]
+    assert shown["ops"] == [{"op": "fit_to", "seconds": 120.0, "bound": "about"}]
+    assert shown["suggestions"][0]["ops"] == [{"op": "fit_to", "seconds": 2}]
     assert "fit_to" in proposing.CUT_BY  # code picks the cut: no "cut exactly" suggestion
 
 

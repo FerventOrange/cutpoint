@@ -44,6 +44,9 @@ from cutpoint.assistant.intent_reader import (
     INTENT_VERSION,
     JSON_ONLY,
     LOCAL_DEADLINE_S,
+    ONE_JSON_ONLY,
+    ONE_PROMPT,
+    ONE_SCHEMA,
     PROMPT,
     SCHEMA,
     IntentReader,
@@ -76,9 +79,26 @@ def without(*names: str, **fields: Any) -> dict[str, Any]:
     return {k: v for k, v in answer(**fields).items() if k not in names}
 
 
-def nulls(raw: dict[str, Any]) -> tuple[str, ...]:
-    """The numbers ``raw`` gives as null: unread, so the regexes' stand (#1787)."""
-    return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
+def nulls(raw: dict[str, Any], read: Intent | None = None) -> tuple[str, ...]:
+    """The numbers ``raw`` gives as null, or that its reading ``read`` drops ("change_seconds":
+    0, F4 of #1998): unread, so the regexes' stand (#1787), when ``read`` has no number or range
+    at all; once it has one, none (#1749)."""
+    if read is not None and any(
+        n is not None
+        for n in (
+            read.target_seconds,
+            read.length_change,
+            read.cut_seconds,
+            read.change_factor,
+            read.clip_seconds,
+            read.keep_range,
+            read.cut_range,
+        )
+    ):
+        return ()
+    if read is None:
+        return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw and raw[n] is None))
+    return tuple(sorted(n for n in intent_reader.UNREAD_NULL if n in raw))
 
 
 NULLS = nulls(answer())  # every number of a reply that gives none
@@ -151,6 +171,49 @@ PARSED = [
     (answer(pauses="every_pause"), Intent(every_pause=True)),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
+    # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
+    (answer(subject="x", subject_is="topic", clips="new"), Intent(edit=True, by_talk="new")),
+    (
+        answer(subject_is="talk", clips="add", advice=True),
+        Intent(edit=True, by_talk="add", adds=True),
+    ),
+    (
+        answer(subject_is="topic", clips="new", target_seconds=120),
+        Intent(120, edit=True, by_talk="new"),
+    ),
+    # ... what else the message asks for stays read (a second request was lost)
+    (
+        answer(subject_is="topic", clips="new", output=True, color=True, rename=True),
+        Intent(edit=True, output=True, color=True, renames=True, by_talk="new"),
+    ),
+    (
+        answer(subject_is="topic", clips="add", remove=True, pauses="every_pause"),
+        Intent(edit=True, remove=True, every_pause=True, by_talk="add", adds=True),
+    ),
+    # ... not what one has to see, how good the clips are, one thing pointed at, or a choice of
+    # the clips already there
+    (answer(subject_is="event", clips="new"), Intent()),
+    (answer(subject_is="quality", clips="new", target_seconds=120), Intent(120)),
+    (answer(subject_is="none", clips="new"), Intent()),
+    (answer(subject_is="topic", clips="add_one", edit=True), Intent(edit=True, adds=True)),
+    (answer(subject_is="topic", clips="kept", edit=True), Intent(edit=True, keeps=True)),
+    # ... but they are clips asked in, or only some of those there kept, whatever the subject
+    # (#1855); a reply that names none is no add
+    (answer(subject_is="event", clips="add_one", edit=True), Intent(edit=True, adds=True)),
+    (answer(subject_is="event", clips="add"), Intent(adds=True)),
+    (answer(subject_is="event", clips="kept", edit=True), Intent(edit=True, keeps=True)),
+    (answer(clips="none", edit=True, length_direction="shorter"), Intent(edit=True, shorter=True)),
+    # the export settings it names (#1855), sorted; none for an empty list
+    (
+        answer(output=True, settings=["vertical", "captions"]),
+        Intent(output=True, settings=("captions", "vertical")),
+    ),
+    (
+        answer(output=True, settings=["loudnorm", "loudnorm"]),
+        Intent(output=True, settings=("loudnorm",)),
+    ),
+    (answer(output=True, settings=[]), Intent(output=True)),
+    (answer(subject_is="topic", clips="none", advice=True), Intent(advice=True)),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
     (answer(length_direction="longer"), Intent(longer=True)),
@@ -182,6 +245,10 @@ INVALID = [
     answer(length_direction="less"),  # #1833
     answer(length_direction=None),
     answer(length_direction=True),
+    answer(settings="vertical"),  # a list of the settings (#1855)
+    answer(settings=None),
+    answer(settings=["portrait"]),  # not one of them
+    answer(settings=[True]),
     answer(target_seconds="90"),
     answer(target_seconds=True),
     answer(target_seconds=0),  # no length: null
@@ -200,7 +267,7 @@ INVALID = [
 
 @pytest.mark.parametrize(("raw", "want"), PARSED)
 def test_a_valid_reply_is_an_intent(raw: dict[str, Any], want: Intent) -> None:
-    assert parse(raw) == dataclasses.replace(want, unread=nulls(raw))
+    assert parse(raw) == dataclasses.replace(want, unread=nulls(raw, want))
 
 
 @pytest.mark.parametrize("raw", INVALID)
@@ -213,14 +280,15 @@ def test_a_field_left_out_is_unread_not_a_failed_reading(name: str) -> None:
     """A hosted model without a schema may drop a field: the reading stands, the field is
     marked unread for the merge (#1787)."""
     got = parse(without(name))
-    assert got is not None and got.unread == tuple(sorted({name, *NULLS}))
+    also = {"by_talk"} if name in ("subject_is", "clips") else set()  # the role read from both
+    assert got is not None and got.unread == tuple(sorted({name, *NULLS, *also}))
     assert parse(answer()) == Intent(unread=NULLS)
     json.dumps(dataclasses.asdict(got))  # the evals write intents as JSON
 
 
 def test_a_reply_of_only_the_version_reads_nothing() -> None:
     got = parse({"v": INTENT_VERSION})
-    assert got is not None and got.unread == tuple(sorted(intent_reader.FIELDS[1:]))
+    assert got is not None and got.unread == tuple(sorted((*intent_reader.FIELDS[1:], "by_talk")))
     regex = Intent.from_regex("make it vertical, about 2 minutes")
     assert intent.merge(regex, got) == regex
 
@@ -241,6 +309,10 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_to",
         "pauses",
         *FLAGS,
+        "settings",
+        "subject",
+        "subject_is",
+        "clips",
     }
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
     assert {"output", "rename"} <= set(FLAGS)
@@ -250,7 +322,17 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 6
+    assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
+    assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
+    assert props["settings"]["items"]["enum"] == [
+        "vertical",
+        "captions",
+        "loudnorm",
+        "transition",
+        "smart_tail",
+        "speech_aware",
+    ]
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
     assert SCHEMA["additionalProperties"] is False
 
 
@@ -356,6 +438,21 @@ MERGED = [
     (Intent(), Intent(output=True), Intent(output=True)),
     # the roles: the model's value stands, its "none" too (#1787)
     (Intent(renames=True), Intent(), Intent()),
+    (Intent(), Intent(by_talk="new"), Intent(by_talk="new")),
+    (Intent(), Intent(by_talk="add"), Intent(by_talk="add")),
+    # ... added to a sequence the message clears, whoever read that: a new edit
+    (
+        Intent(),
+        Intent(clear=True, by_talk="add"),
+        Intent(clear_model=True, by_talk="new"),
+    ),
+    (Intent(clear=True), Intent(by_talk="add"), Intent(clear=True, by_talk="new")),
+    # ... but not where the model's clear does not count
+    (
+        Intent(trim_excluded=True),
+        Intent(clear=True, by_talk="add"),
+        Intent(trim_excluded=True, by_talk="add"),
+    ),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),
@@ -380,11 +477,11 @@ MERGED = [
     (Intent(target_seconds=120), Intent(length_change=30), Intent(length_change=30)),
     (Intent(), Intent(target_seconds=279.5, length_change=30), Intent(length_change=30)),
     (Intent(length_change=30), Intent(edit=True), Intent(edit=True)),
-    # ... the regexes' where its reply left the change out, still over the model's length
+    # ... the regexes' where a reply with no number left the change out (#1749)
     (
         Intent(length_change=30),
-        Intent(target_seconds=279.5, unread=UNREAD_CHANGE),
-        Intent(length_change=30),
+        Intent(edit=True, unread=UNREAD_CHANGE),
+        Intent(edit=True, length_change=30),
     ),
     # a cut of time: the model's, where it comes off too
     (
@@ -615,11 +712,182 @@ def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, remov
     ],
 )
 def test_a_cut_range_the_model_read_blocks_its_removal(text: str) -> None:
-    """v4 read "cut out X to Y" as a removal; the model's range takes time off (#1787)."""
+    """v4 read "cut out X to Y" as a removal; the model's range takes time off (#1787), and the
+    regexes' removal no longer counts beside it either (#1462)."""
     model = Intent(edit=True, remove=True, cut_range=(60.0, 90.0), trims_time=True)
     merged = intent.merge(Intent.from_regex(text), model)
     assert merged.cut_range == (60.0, 90.0) and not merged.clear_model
-    assert merged.remove is Intent.from_regex(text).remove
+    assert merged.remove is False
+
+
+# -- the regexes are the fallback, frozen (#1749): beside a reading they only switch a flag on ---
+
+
+def test_a_null_beside_a_number_the_model_gave_is_none() -> None:
+    """#1749: the regexes read a statement of the length as a target; the model's clip length
+    with a null target is no target. Before, the null was unread and the regexes' 120 stood."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    assert Intent.from_regex(text).target_seconds == 120
+    model = parse(answer(clip_seconds=30, edit=True))
+    assert model is not None and model.unread == ()
+    got = intent.merge(Intent.from_regex(text), model)
+    assert (got.target_seconds, got.clip_seconds, got.length_bound) == (None, 30, "about")
+
+
+def test_both_lengths_the_model_gave_stand() -> None:
+    """#1740: a clip's length and the whole video's in one message; the regexes read the clip."""
+    text = "make the first clip 30 seconds and the whole video 2 minutes"
+    got = merged(text, clip_seconds=30, target_seconds=120, edit=True)
+    assert (got.target_seconds, got.clip_seconds) == (120, 30)
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "bound"),
+    [("no shorter than a minute", 60, AT_LEAST), ("keep it under 90 seconds", 90, AT_MOST)],
+)
+def test_a_reply_with_no_number_still_keeps_the_regexes_length(
+    text: str, target: float, bound: str
+) -> None:
+    """The rescue the rule keeps (D6): a reply with no number at all leaves the regexes'."""
+    got = merged(text, edit=True)
+    assert (got.target_seconds, got.length_bound) == (target, bound)
+
+
+@pytest.mark.parametrize(
+    ("text", "fields", "role", "want"),
+    [
+        ("trim the first 5 minutes", {"change_seconds": 0}, "cut_seconds", 300),
+        ("make each clip 5 s", {"clip_seconds": 0}, "clip_seconds", 5),
+    ],
+)
+def test_a_number_code_drops_is_unread_as_a_null_is(
+    text: str, fields: dict[str, Any], role: str, want: float
+) -> None:
+    """F4 of #1998: a reply with no number but a change of 0 (or a clip of 0 s, a factor of 1)
+    gets the rescue a null gets. Before, the model's empty value took the regexes' number away."""
+    model = parse(answer(edit=True, **fields))
+    assert model is not None and set(fields) <= set(model.unread)
+    assert getattr(intent.merge(Intent.from_regex(text), model), role) == want
+
+
+def test_an_add_is_the_models_reading_of_the_clips() -> None:
+    """#1855: the English words read "add" in a negated ask; the model's clips decide, the
+    regexes' only when the reply left ``clips`` out."""
+    text = "make it shorter, I didn't ask you to add clips"
+    assert Intent.from_regex(text).adds
+    assert not merged(text, length_direction="shorter", edit=True).adds
+    model = parse(without("clips", length_direction="shorter", edit=True))
+    assert model is not None and intent.merge(Intent.from_regex(text), model).adds
+    assert intent.merge(Intent.from_regex(text), None).adds  # no reading: the regexes' whole
+    # an add in another language, which the English words do not read
+    german = "mach es kürzer, aber nimm das Tor wieder rein"
+    assert not Intent.from_regex(german).adds
+    got = merged(german, subject_is="event", clips="add_one", edit=True, length_direction="shorter")
+    assert got.adds and not got.keeps
+
+
+def test_clips_kept_are_the_models_alone() -> None:
+    """#1855: "keep only the kills" keeps some of the clips there (the half-removed guard)."""
+    assert not Intent.from_regex("keep only the kills").keeps
+    assert merged("keep only the kills", subject_is="event", clips="kept", edit=True).keeps
+    assert not merged("keep only the kills", edit=True).keeps
+
+
+@pytest.mark.parametrize(
+    ("text", "settings", "want"),
+    [
+        # the model's names, and the regexes' beside them
+        ("vertical, and level the sound", ["vertical"], ("loudnorm", "vertical")),
+        ("make it vertical", ["vertical"], ("vertical",)),
+        # in another language the regexes name none; the model does
+        ("mach es hochkant mit Untertiteln", ["vertical", "captions"], ("captions", "vertical")),
+        # none named by the model (a platform, the settings as a whole): nothing left out
+        ("vertical, and level the sound", [], None),
+        ("export it for tiktok", [], None),
+        # a platform or the settings as a whole name every one in English: nothing left out,
+        # though the model names vertical for it
+        ("export it for tiktok", ["vertical"], tuple(sorted(intent_reader.SETTINGS))),
+        (
+            "vertical, and use the best export settings",
+            ["vertical"],
+            tuple(sorted(intent_reader.SETTINGS)),
+        ),
+    ],
+)
+def test_the_settings_named_are_the_models_and_the_regexes_only_add(
+    text: str, settings: list[str], want: tuple[str, ...] | None
+) -> None:
+    got = merged(text, output=True, edit=True, settings=settings)
+    assert got.settings == want
+
+
+def test_settings_a_reply_left_out_are_the_regexes() -> None:
+    text = "vertical, and level the sound"
+    model = parse(without("settings", output=True, edit=True))
+    assert model is not None and "settings" in model.unread
+    assert intent.merge(Intent.from_regex(text), model).settings == ("loudnorm", "vertical")
+
+
+def test_the_regexes_switch_flags_on_beside_a_reading_with_numbers() -> None:
+    """A flag the model missed is still the regexes' (remove, output, dialogue)."""
+    text = "don't remove the intro, remove the outro, and make it 60 s"
+    assert Intent.from_regex(text).remove
+    assert merged(text, target_seconds=60, edit=True).remove
+    got = merged("add a fade between the clips and make it 60 s", target_seconds=60, edit=True)
+    assert got.output and got.target_seconds == 60
+    regex = Intent(dialogue=True, output=True, color=True, remove=True, advice=True)
+    got = intent.merge(regex, Intent(clip_seconds=5))
+    assert got.dialogue and got.output and got.color and got.remove and got.advice
+
+
+def test_a_part_the_regexes_read_does_not_stand_beside_the_models_numbers() -> None:
+    """#1807: "only" read as naming a part; the model's window names none."""
+    text = "make it only 2 to 3 minutes"
+    assert Intent.from_regex(text).names_part
+    got = merged(text, target_seconds=120, max_seconds=180, edit=True)
+    assert not got.names_part
+    assert (got.target_seconds, got.max_seconds, got.length_bound) == (120, 180, BETWEEN)
+
+
+def test_time_taken_off_goes_with_the_numbers() -> None:
+    """``trims_time`` is the model's once it gave a number; with none, the regexes' stands
+    ("trim it a bit" has no amount for the model to give)."""
+    regex = Intent(trims_time=True)
+    assert not intent.merge(regex, Intent(target_seconds=120, edit=True)).trims_time
+    assert intent.merge(regex, Intent(edit=True)).trims_time
+    got = intent.merge(regex, Intent(cut_seconds=20, trims_time=True))
+    assert got.trims_time and got.cut_seconds == 20
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("cut out 1:00 to 1:30", (60.0, 90.0)),
+        ("delete the section between 0:20 and 0:35", (20, 35)),
+    ],
+)
+def test_a_regex_removal_does_not_count_beside_a_range_the_model_read(
+    text: str, span: tuple[float, float]
+) -> None:
+    """#1462: the regexes read a removal; the model reads a range and no removal. Before, the
+    regexes' removal unlocked the removal guard."""
+    assert Intent.from_regex(text).remove
+    got = merged(text, range_action="cut", range_from=span[0], range_to=span[1], edit=True)
+    assert got.cut_range == span and got.remove is False
+    # a clear the regexes read does not count beside a range either
+    got = intent.merge(Intent(clear=True, remove=True), Intent(keep_range=(60.0, 90.0)))
+    assert not (got.clear or got.remove or got.clear_model)
+
+
+def test_a_removal_beside_a_range_does_not_count_either() -> None:
+    """The known cost of the range veto (measured in intent_eval, kept by the owner's rule):
+    a message that asks for a removal and a range cut loses its removal, the regexes' and the
+    model's alike."""
+    text = "remove clip 2 and cut 1:00 to 1:30"
+    assert Intent.from_regex(text).remove
+    fields = {"range_action": "cut", "range_from": 60, "range_to": 90, "remove": True}
+    got = merged(text, edit=True, **fields)
+    assert got.cut_range == (60, 90) and got.remove is False
 
 
 @pytest.mark.parametrize(
@@ -645,7 +913,7 @@ def test_a_question_asks_an_edit_as_the_merge_reads_it(
 def test_a_schema_provider_gets_the_schema_and_only_the_message() -> None:
     fake = FakeProvider([reply(target_seconds=90, edit=True)])
     got = IntentReader(fake).read("mach daraus ein 90-Sekunden-Video")
-    assert got == Intent(target_seconds=90.0, edit=True, unread=nulls(answer(target_seconds=90)))
+    assert got == Intent(target_seconds=90.0, edit=True)  # a number given: its nulls are none
     (sent,) = fake.requests
     assert sent["schema"] == SCHEMA and sent["tools"] is None
     assert sent["messages"] == [
@@ -724,6 +992,140 @@ def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
     make: Any, deadline: float
 ) -> None:
     assert IntentReader(make()).deadline == deadline
+
+
+ADD = {"subject_is": "topic", "clips": "add", "edit": True}  # clips to add about a subject
+# a message, whether it wants one particular thing in, and the reading that stands
+ONE_OR_MORE = [
+    ("add the dead twin theory", True, None),
+    ("füg die Geschichte mit dem Hund noch ein", True, None),
+    ("añade la parte en la que habla de su abuela", True, None),
+    ("犬が逃げた話も入れて", True, None),
+    ("add more about the war", False, "add"),
+    ("nimm noch mehr über ihre Arbeit dazu", False, "add"),
+    ("ajoute d'autres moments où ils parlent de cuisine", False, "add"),
+    ("仕事についての話をもっと足して", False, "add"),
+]
+
+
+@pytest.mark.parametrize(("text", "one", "by_talk"), ONE_OR_MORE, ids=[o[0] for o in ONE_OR_MORE])
+def test_clips_to_add_are_asked_whether_they_are_one_thing(
+    text: str, one: bool, by_talk: str | None
+) -> None:
+    """ "add the dead twin theory" was read as more about the theory: best_talk added another
+    conversation (#1870). One particular thing is found by the chat as before; the question is
+    its own request, with only the message, as a field of the reading moved its other answers."""
+    fake = FakeProvider(
+        [reply(**ADD), Reply(json.dumps({"wants": "single" if one else "several"}))]
+    )
+    got = IntentReader(fake).read(text)
+    assert got is not None and got.by_talk == by_talk and got.edit and not got.advice
+    first, second = fake.requests
+    assert first["schema"] == SCHEMA and second["schema"] == ONE_SCHEMA
+    assert second["messages"] == [
+        {"role": "system", "content": ONE_PROMPT},
+        {"role": "user", "content": text},
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"subject_is": "topic", "clips": "new"},
+        {"subject_is": "talk", "clips": "new"},
+        {"subject_is": "event", "clips": "add"},
+        {"subject_is": "topic", "clips": "add_one"},
+        {"edit": True},
+    ],
+    ids=str,
+)
+def test_only_clips_to_add_about_a_subject_get_the_question(fields: dict[str, Any]) -> None:
+    fake = FakeProvider([reply(**fields)])
+    assert IntentReader(fake).read("x") is not None
+    assert len(fake.requests) == 1
+
+
+def _fail(_messages: Any) -> Reply:
+    raise ProviderError("Ollama answered 500: boom")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [Reply("yes"), Reply(json.dumps({"wants": "one"})), Reply(json.dumps({})), _fail],
+    ids=["no JSON", "other", "left out", "error"],
+)
+def test_without_an_answer_to_the_question_the_reading_stands(second: Any) -> None:
+    fake = FakeProvider([reply(**ADD), second])
+    got = IntentReader(fake).read("add the dead twin theory")
+    assert got is not None and got.by_talk == "add"
+
+
+def test_a_reading_without_an_answer_to_the_question_is_not_cached() -> None:
+    """F18 of #1967: a failed question cached "add", and the same message later went to
+    best_talk alone without being asked."""
+    fake = FakeProvider([reply(**ADD), _fail, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake)
+    first = reader.read("add the dead twin theory")
+    assert first is not None and first.by_talk == "add"
+    again = reader.read("add the dead twin theory")
+    assert again is not None and again.by_talk is None
+    assert len(fake.requests) == 4
+
+
+class _Cancellable(FakeProvider):
+    """A fake that keeps each request's ``cancelled``, for a step that honours it."""
+
+    def chat(self, messages: Any, **kw: Any) -> Reply:
+        self.cancelled = kw.get("cancelled")
+        return super().chat(messages, **kw)
+
+
+def test_the_deadline_during_the_question_keeps_the_reading() -> None:
+    """F19 of #1967: the two requests share the deadline; the first reading was lost when the
+    question passed it."""
+    gate = threading.Event()
+
+    def first(_messages: Any) -> Reply:
+        gate.wait(0.3)
+        return reply(**ADD)
+
+    def second(_messages: Any) -> Reply:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            if fake.cancelled is not None and fake.cancelled():
+                raise providers.CancelledError("given up")
+            time.sleep(0.02)
+        return Reply('{"wants":"single"}')
+
+    fake = _Cancellable([first, second, reply(**ADD), Reply('{"wants":"single"}')])
+    reader = IntentReader(fake, deadline=0.6)
+    t0 = time.monotonic()
+    got = reader.read("add the dead twin theory")
+    assert time.monotonic() - t0 < 0.9
+    assert got is not None and got.by_talk == "add" and got.edit
+    deadline = time.monotonic() + 2
+    while len(fake.requests) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.1)  # the given-up question ends without caching
+    assert reader.read("add the dead twin theory").by_talk is None  # asked again
+
+
+def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> None:
+    fake = FakeProvider(
+        [Reply(json.dumps(answer(**ADD))), Reply('{"wants": "single"}')],
+        caps=Capabilities(True, False),
+    )
+    got = IntentReader(fake).read("add that story about the flat tyre")
+    assert got is not None and got.by_talk is None
+    assert fake.requests[1]["schema"] is None
+    assert fake.requests[1]["messages"][0]["content"] == ONE_PROMPT + ONE_JSON_ONLY
+
+
+def test_the_answer_to_the_question_is_cached_with_the_reading() -> None:
+    fake = FakeProvider([reply(**ADD), Reply('{"wants": "single"}')])
+    reader = IntentReader(fake)
+    assert reader.read("add the dead twin theory") == reader.read("add the dead twin theory")
+    assert len(fake.requests) == 2
 
 
 def test_a_reading_is_cached_per_model_and_text() -> None:
@@ -993,11 +1395,31 @@ def test_the_models_change_stands_where_the_regexes_set_it_aside(text: str) -> N
     assert intent.merge(Intent.from_regex(text), Intent(edit=True)).length_change is None
 
 
-def test_30_s_longer_keeps_its_change_when_the_reply_left_the_change_out() -> None:
+def test_a_change_left_out_is_none_beside_a_number_the_reply_gave() -> None:
+    """#1749: a reply with a number gives its numbers whole, so a change it left out is none and
+    its length stands (before, the regexes' 30 s change took the length's place). A reply with
+    no number that left the change out keeps the regexes' change."""
     regex = Intent.from_regex("make it 30 s longer")
-    reading = Intent(target_seconds=279.5, edit=True, unread=("change_seconds",))
-    merged = intent.merge(regex, reading)
+    model = parse(without("change_seconds", target_seconds=279.5, edit=True))
+    assert model is not None and "change_seconds" not in model.unread
+    merged = intent.merge(regex, model)
+    assert merged.target_seconds == 279.5 and merged.length_change is None
+    model = parse(without("change_seconds", edit=True))
+    assert model is not None and "change_seconds" in model.unread
+    merged = intent.merge(regex, model)
     assert merged.target_seconds is None and merged.length_change == 30
+
+
+def test_a_number_left_out_beside_a_number_given_is_none() -> None:
+    """#1749 on a provider that drops nulls: only the clip length given, the target left out."""
+    text = "the video is 2 minutes long, make the first clip 30 s"
+    reply = {"v": INTENT_VERSION, "clip_seconds": 30, "edit": True}
+    model = parse(reply)
+    assert model is not None
+    assert {"target_seconds", "range_action", "range_from"}.isdisjoint(model.unread)
+    assert {"pauses", "length_bound", "remove"} <= set(model.unread)  # choices and flags stay
+    got = intent.merge(Intent.from_regex(text), model)
+    assert (got.target_seconds, got.clip_seconds) == (None, 30)
 
 
 @pytest.mark.parametrize(

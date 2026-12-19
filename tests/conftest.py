@@ -10,14 +10,25 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import analyze, cache, clips, config, ffmpeg_utils, paths, reset_state
+from cutpoint import (
+    analyze,
+    cache,
+    clips,
+    config,
+    ffmpeg_build,
+    ffmpeg_utils,
+    folders,
+    movefile,
+    paths,
+    reset_state,
+)
 from cutpoint.errors import FFmpegNotFoundError
 from cutpoint.ffmpeg_utils import MediaInfo, find_tool
 
@@ -29,6 +40,7 @@ pytest_plugins = [
     "event_candidates_helpers",
     "export_helpers",
     "planning_helpers",
+    "timeout_helpers",
     "ui_helpers",
 ]
 
@@ -66,6 +78,11 @@ def _resolve_ffmpeg() -> dict[str, str]:
 _FFMPEG = _resolve_ffmpeg()
 
 
+def _same_file(found: str | None, exe: str) -> bool:
+    """Whether ``found`` is ``exe`` (Windows: ``ffmpeg.EXE`` from PATHEXT is ``ffmpeg.exe``)."""
+    return found is not None and os.path.normcase(found) == os.path.normcase(exe)
+
+
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path):
     """Point CUTPOINT_HOME and every platform default at ``tmp_path``; yields the home.
@@ -80,10 +97,15 @@ def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for name in list(os.environ):
         if name.startswith("CUTPOINT_"):
             monkeypatch.delenv(name)
-    # ffmpeg found off PATH (CUTPOINT_FFMPEG, WinGet folders) stays found once those are cleared.
+    # ffmpeg found off PATH (CUTPOINT_FFMPEG, the tested build of `cutpoint setup`, WinGet
+    # folders) stays found once those are cleared, also by tests that run plain `ffmpeg`.
     for name, exe in _FFMPEG.items():
-        if ffmpeg_utils._on_path(name) != exe:
+        if not _same_file(ffmpeg_utils._on_path(name), exe):
+            monkeypatch.setenv("PATH", str(Path(exe).parent), prepend=os.pathsep)
+        if not _same_file(ffmpeg_utils._on_path(name), exe):  # a CUTPOINT_FFMPEG named otherwise
             monkeypatch.setenv(f"CUTPOINT_{name.upper()}", exe)
+    # no warning about the developer's own ffmpeg in a test of a command's output
+    monkeypatch.setattr(ffmpeg_build, "arm", lambda: None)
     # A user's TORCH_HOME would point paths.detector_weights() at their real checkpoint. The
     # setenv records its value (or its absence), so a TORCH_HOME apply_torch_home sets during
     # the test is undone too.
@@ -119,6 +141,22 @@ class _NoNvidiaSmi:
         if isinstance(cmd, (list, tuple)) and cmd and Path(str(cmd[0])).stem == "nvidia-smi":
             raise FileNotFoundError("nvidia-smi")
         return subprocess.run(cmd, *args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def one_export_worker(isolated_env: Path):
+    """One export worker in every test, whatever the host's encoder.
+
+    Auto (:func:`cutpoint.clips.parallel_workers`) probes the encoder with a real ffmpeg
+    encode and picks two workers on a GPU (NVENC); tests that record the fake encoder's calls
+    in order would then see them in any order. A test of two workers, or of the choice itself,
+    sets or deletes ``CUTPOINT_EXPORT_WORKERS`` itself.
+
+    It runs after ``isolated_env`` (which drops every CUTPOINT_ variable) and patches through
+    a context of its own, as that does (#1607)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", "1")
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -250,6 +288,31 @@ def ui_client() -> Iterator:
     with TestClient(app, base_url=f"http://127.0.0.1:{port}") as c:
         c.headers["X-Cutpoint-Token"] = app.state.token
         yield c
+
+
+def stamp_manifest(folder: Path) -> None:
+    """Write ``folder``'s hand-made manifest.json again as Cutpoint does, with the size and
+    time of each listed file and its own (:func:`cutpoint.folders.save_manifest`): from then
+    on those files are Cutpoint's, which a swap may replace."""
+    path = folder / "manifest.json"
+    folders.save_manifest(folder, json.loads(path.read_text(encoding="utf-8")))
+
+
+def on_moves(monkeypatch: pytest.MonkeyPatch, before: Callable[[Path, Path], None]) -> None:
+    """Call ``before(src, dst)`` ahead of each move of a file: ``Path.replace`` and the
+    rename of :func:`cutpoint.movefile.move_new` (inside its retries, as a lock is)."""
+    real_replace, real_rename = Path.replace, movefile._rename_new
+
+    def replace(self: Path, target: str | os.PathLike[str]) -> Path:
+        before(self, Path(target))
+        return real_replace(self, target)
+
+    def rename(src: Path, dst: Path) -> None:
+        before(Path(src), Path(dst))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(movefile, "_rename_new", rename)
 
 
 def write(path: Path, text: str | bytes = "x") -> Path:

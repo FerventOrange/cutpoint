@@ -1,5 +1,6 @@
 """Proposals of a chat turn: the ops checked with :func:`cutpoint.assistant.ops.apply_ops`,
-sent back for their length or summary, topped up (:mod:`cutpoint.assistant.topup`) and paced
+sent back for their length or summary, built by code from the reading where the model's miss it
+(:meth:`Proposing._built_from_reading`), topped up (:mod:`cutpoint.assistant.topup`) and paced
 (:mod:`cutpoint.assistant.pacing`) by code, by :class:`Proposing`, the proposal part of
 :class:`cutpoint.assistant.session.Turn`.
 """
@@ -11,6 +12,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from cutpoint import default_fit, pool_record
@@ -21,6 +23,7 @@ from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import (
     EDGE_S,
     TIMING_FIELDS,
+    _whole,
     apply_ops,
     change_counts,
     diff,
@@ -44,51 +47,34 @@ ANSWER_ASKED = (
 OUTPUT_NOT_ASKED = (
     "The user did not ask to change the export settings: leave set_output out, or keep it only "
     "if the message asks for it."
-)
+)  # with no reading of the settings, a set_output op is sent back once (#1385), as before #2007
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 KEEPS_TIMES = ("set_output", "color", "rename")  # ops that leave every clip and its times alone
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
 FIT_LINE = "Fit the edit to "  # how a fit_to op's line starts (ops._fit_to), dropped after a fill
-FIT_OFF = 0.15  # a fit_to this far off the length asked is sent back once, naming it
-FIT_EDGE = (
-    "fit_to sets the length of the whole edit, which the user did not ask for: for the first or "
-    'last N use {"op": "cut_range", "edit_from": ..., "edit_to": ...}, for X to Y keep_range; '
-    "propose again."
-)  # a fit_to op sent back once where the message names only a part of the video
-FIT_EDGE_PAGE = "The proposal set the whole edit's length, but you named a part of it; asked again."
-SHORTEN_EDGE = (
-    "shorten changed clips outside the {edge} {seconds:g} s the user named: give "
-    '{{"op": "shorten", "seconds": {seconds:g}, "from": "{side}"}}, keep your other ops and '
-    "propose again."
-)  # a shorten sent back once where it cuts outside the edge the message names (#1814)
-SHORTEN_EDGE_PAGE = "The proposal changed clips outside the part you named; asked again."
-SHORTEN_RANGE = (
-    "shorten changed clips outside {start:g} s to {end:g} s of the edit, the part the user named: "
-    'in place of the shorten give {{"op": "cut_range", "edit_from": {start:g}, "edit_to": '
-    "{end:g}}}, keep your other ops and propose again."
-)  # ... where it cuts outside the range the message cuts (#1831); its page is SHORTEN_EDGE_PAGE
-# a cut_range sent back once where it misses the range the message cuts, or the time it takes off an
-# edge (#1851)
-CUT_MISSED_RANGE = (
-    "cut_range did not cut the part the user named, {start:g} s to {end:g} s of the edit: in place "
-    'of it give {{"op": "cut_range", "edit_from": {start:g}, "edit_to": {end:g}}}, keep your other '
-    "ops and propose again."
-)
-CUT_MISSED_EDGE = (
-    "cut_range cut {taken:.0f} s at {at:.0f} s of the edit, but the user asked to take {seconds:g} "
-    's off its {side}: in place of it give {{"op": "shorten", "seconds": {seconds:g}, "from": '
-    '"{side}"}}, keep your other ops and propose again.'
-)
-CUT_MISSED_PAGE = "The proposal did not cut the part you named; asked again."
+FIT_OFF = 0.15  # a fit_to this far off the length asked is the model's miss: code fits it
 CUT_OFF_S = 2.0  # each edge of a cut_range may be this far off the range asked ...
 CUT_OFF = 0.1  # ... or this share of its length: the model may pick a sentence's end
 CUT_OVER = 1.5  # a cut_range taking over this many times (and CUT_OFF_S) the time asked misses it
+SAME_S = 0.5  # a length read this close to a kept range's edge or length is made of its numbers
+# What code builds from the reading in the place of a proposal that misses it
+# (Proposing._built_from_reading): its key for the eval hook below, and the proposal's line
+BUILT = ("built_keep", "built_cut", "built_shorten", "built_fit", "built_minutes")
+KEPT_LINE = "Kept only the part you named."
+CUT_LINE = "Cut the part you named."
+SHORTEN_LINE = "Took the time off the part you named."
+AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
-# set_output's fields a local model adds unasked (#1821), the only ones code leaves out; never
-# vertical or captions, which a message names in more ways than its words read
+PROPOSED = "proposed"  # ... and the model's proposal with them, offered as AS_PROPOSED
+# set_output's fields a local model adds unasked (#1821), the only ones code leaves out of a
+# message that names other export settings; never vertical or captions, which a message names in
+# more ways than its words read. On a message that asks no export setting, every field its reading
+# does not name goes (Proposing._asked_output).
 DROPPABLE = frozenset({"loudnorm", "smart_tail", "speech_aware", "transition"})
-# The user's names of DROPPABLE, as the Export panel names them (web/chat.js OUTPUT_NAMES)
+# The user's names of set_output's fields, as the Export panel names them (web/chat.js OUTPUT_NAMES)
 LEFT_OUT_NAMES = {
+    "vertical": "vertical 9:16",
+    "captions": "burned-in captions",
     "loudnorm": "loudness normalization",
     "smart_tail": "Smart tails",
     "speech_aware": "Speech-aware cuts",
@@ -101,47 +87,277 @@ LEFT_OUT_NAMES = {
 LONGER_SLACK_S = 0.5
 LONGER_PAGE = "The proposal made the edit longer; asked again."
 
+# Slips in an op that apply_ops refuses, repaired by code in place of a send-back (_repaired): an
+# add or add_range whose at is a fraction goes in at that time of the edit, as the sequence block
+# gives each row's at in edit seconds (_at_time); one below 0 is added last; a remove of a
+# clip not in the sequence is left out; an add of a clip already there, with no times, is a move
+# to its at (left out without one, or at the place it has). A shorten "from each" of more than the
+# whole edit is sent back: no field of the reading tells time off each clip from time off the
+# whole edit. The key of each, for the eval hook below
+REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
+# The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
+_OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
+REPAIRED = "repaired"  # a proposal's lines on the slips code repaired
+LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made of an add
+
+# Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
+# the send-back checks, which of them are off, and who is told when one fires with the ops sent
+# back. A repair's key (REPAIRS) is told when code repaired the model's ops (it is told the model's
+# ops); switched off, the slip is sent back to the model as before the repairs. A key of BUILT is
+# told when code's proposal from the reading takes the place of the model's (told the model's
+# ops); switched off, the model's proposal goes on as if it missed nothing.
+SEND_BACKS = ("fit_to", "longer", "summary", "export", "export_only", "answer", *REPAIRS, *BUILT)
+SEND_BACK_OFF: frozenset[str] = frozenset()
+SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
+
 
 class Proposing(TurnHost):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
 
     _start_seconds: float | None = None  # the sequence's length as the turn began (_now_seconds)
+    # the export settings the reader's reading names, with those the regexes add; None with no
+    # reading of them (no reader, no reading or a reply without settings): Turn._read_intent
+    _read_settings: tuple[str, ...] | None = None
 
     def _checked(self, ops: Any, asked: bool = True) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
         or ``(None, why)``. ``asked``: the main proposal's, whose set_output fields the message
-        did not name are left out (:meth:`_asked_output`); a suggestion's are left alone."""
+        did not name are left out (:meth:`_asked_output`); a suggestion's are left alone. A
+        proposal with fields left out keeps the model's own, those fields with it, in
+        :data:`PROPOSED` (the user may pick it); one that only set them is sent back once where
+        the message asks an edit or other export settings (the ``export_only`` send-back; kept,
+        offered if the turn ends without a proposal: :meth:`_offer_left_out`), else no change
+        (:meth:`_no_change`)."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
+        sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
-            return None, (
-                "the proposal only changed export settings the user did not ask for "
-                f"({_listed(left)}); propose only what was asked"
+            # where the message asks an edit or other export settings, sent back once first (the
+            # model may have missed what was asked), as before #2007
+            again = (
+                (self.intent.output or self.intent.edit)
+                and "export_only" not in self._sent_back
+                and self._fires("export_only", {"ops": sets})
             )
-        checked, problem = self._checked_real(mapped)
+            full = self._checked_real(sets)[0]
+            if again or full is None:
+                self._sent_back.add("export_only")
+                if full is not None:  # offered if the turn ends without a proposal
+                    self._left_out_pending = {**self._no_change(), LEFT_OUT: left, PROPOSED: full}
+                return None, (
+                    "the proposal only changed export settings the user did not ask for "
+                    f"({_listed(left)}); propose only what was asked"
+                )
+            self._noted(full)
+            return {**self._no_change(), LEFT_OUT: left, PROPOSED: full}, ""
+        checked, problem = self._repaired(mapped) if asked else self._checked_real(mapped)
         if left and checked is None:  # the model learns why its set_output went
             problem = f"{problem} ({_left_out_note(left)})"
         elif left and checked is not None:
             checked[LEFT_OUT] = left
+            rest = [op for op in checked["ops"] if not _sets_output(op)]
+            full = self._checked_real([*rest, *sets])[0]
+            if full is not None:
+                self._noted(full)
+                checked[PROPOSED] = full
         return checked, problem
+
+    def _no_change(self) -> dict[str, Any]:
+        """A proposal that changes nothing: the sequence as it is, for a proposal whose
+        set_output fields were all left out (:meth:`_asked_output`), shown with the model's own
+        as its suggestion instead of being sent back (#2007)."""
+        p = self.project
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        rows = [dict(s) for s in p.segments]
+        return {
+            "ops": [],
+            "after": rows,
+            "diff": diff(p.segments, rows),
+            "length": round(length(p.segments, planned), 1),
+        }
+
+    def _repaired(self, mapped: Any) -> tuple[dict[str, Any] | None, str]:
+        """:meth:`_checked_real` of ``mapped``, with the slips of :data:`REPAIRS` repaired by
+        code (:meth:`_repair`, one op at a time, in the order apply_ops refuses them) when
+        that makes the ops apply: the proposal then has a user's line on each in
+        :data:`REPAIRED`, and the choice without the move made of an add in :data:`LEAVE`. When an
+        op is refused for anything else, a slip is not one of those or a repair is switched off,
+        the model's ops are refused for their first problem, as before the repairs."""
+        checked, problem = self._checked_real(mapped)
+        if checked is not None or not isinstance(mapped, list):
+            return checked, problem
+        ops = _orders_as_adds(mapped, bool(self.project.segments))
+        keys: list[str] = []
+        lines: list[str] = []
+        move: dict[str, Any] | None = None
+        now = problem
+        for _ in range(len(ops)):
+            fix = self._repair(ops, now)
+            if fix is None or fix[0] in SEND_BACK_OFF:
+                return None, problem
+            key, ops, line, made = fix
+            keys.append(key)
+            lines.append(line)
+            move = made or move
+            checked, now = self._checked_real(ops)
+            if checked is not None:
+                break
+        if checked is None:
+            return None, problem
+        for key in keys:
+            if SEND_BACK_SEEN is not None:
+                SEND_BACK_SEEN(key, list(mapped))
+        logger.info("assistant: code repaired the proposal's ops: %s", keys)
+        checked[REPAIRED] = lines
+        if move is not None:
+            label = f"Leave {self.table.name(move['id'])} where it is"
+            checked[LEAVE] = (label, [op for op in ops if op is not move])
+        return checked, ""
+
+    def _repair(
+        self, ops: list[Any], problem: str
+    ) -> tuple[str, list[Any], str, dict[str, Any] | None] | None:
+        """``(key, ops, line, move)``: ``ops`` with the slip apply_ops refused for ``problem``
+        repaired (:data:`REPAIRS`), the user's line on it and the move op made of an add (None
+        for any other repair); None when ``problem`` is no such slip or what the op meant is
+        unclear (a position in words, an add with times of its own)."""
+        found = _OP_ERROR.fullmatch(problem)
+        n = int(found[1]) if found else 0
+        op = ops[n - 1] if 0 < n <= len(ops) else None
+        if found is None or not isinstance(op, dict) or op.get("op") != found[2]:
+            return None
+        kind, why = found[2], found[3]
+        sid = op.get("id")
+        name = self.table.name(sid) if isinstance(sid, str) else ""
+        if kind == "add_range" and isinstance(op.get("source"), str):  # a range has no id
+            name = f"the clip from {self.table.file(op['source'])}"
+        head, tail = ops[: n - 1], ops[n:]
+        if kind in ("add", "add_range") and why.startswith("at must be a position"):
+            at = _num(op.get("at"))
+            if at is None:  # "end", "first": unclear
+                return None
+            if at < 0:
+                place, line = (
+                    None,
+                    (
+                        f"The assistant put {name} at position {at:g}, which is not one; "
+                        "Cutpoint adds it last."
+                    ),
+                )
+            else:  # a fraction: the edit seconds of the sequence block's at
+                rows = self._rows_after(head, ops)
+                if rows is None:
+                    return None
+                place, line = self._at_time(at, rows, name)
+            fixed = {k: v for k, v in op.items() if k != "at"}
+            if place is not None:
+                fixed["at"] = place
+            return "repair_add_at", [*head, fixed, *tail], line, None
+        if kind == "remove" and why.endswith("there is nothing to remove"):
+            line = (
+                f"The assistant removed {name}, which is not in the sequence; "
+                "Cutpoint left that out."
+            )
+            return "repair_remove", [*head, *tail], line, None
+        if kind == "add" and why.startswith("already in the sequence"):
+            if any(k in op for k in ("start", "end", "exact")):  # a trim, maybe: unclear
+                return None
+            at = _whole(op.get("at"))  # 3, 3.0 or "3", as apply_ops reads it
+            if at is not None and (isinstance(at, bool) or not isinstance(at, int) or at < 0):
+                return None  # a position in words or none: unclear
+            rows = self._rows_after(head, ops)
+            place = next((i for i, r in enumerate(rows or []) if r["id"] == sid), None)
+            if rows is None or place is None:
+                return None
+            to = 1 if at == 0 else None if at is None else min(at, len(rows))
+            if to is None or to == place + 1:  # no position, or the one it has
+                line = (
+                    f"The assistant added {name}, which is already in the sequence; "
+                    "Cutpoint left that out."
+                )
+                return "repair_add_present", [*head, *tail], line, None
+            move = {"op": "move", "id": sid, "to": to}
+            line = (
+                f"The assistant added {name} at position {at}, but it is already in the "
+                f"sequence; Cutpoint moves it to position {to}."
+            )
+            return "repair_add_present", [*head, move, *tail], line, move
+        return None
+
+    def _rows_after(self, head: list[Any], ops: list[Any]) -> list[dict[str, Any]] | None:
+        """The sequence rows after the ops ``head`` (a start of ``ops``), planned as ``ops``
+        plan them; None when one of them is wrong."""
+        p = self.project
+        snap = p.edges.phrase_end if p.edges is not None else None
+        moments = [*p.candidates, *self.found]
+        return rows_after(p.segments, head, moments, p.durations, snap, self._planner_for(ops))
+
+    def _at_time(self, t: float, rows: list[dict[str, Any]], name: str) -> tuple[int | None, str]:
+        """``(at, line)``: where an add whose ``at`` is ``t`` edit seconds goes in ``rows`` (the
+        sequence after the ops before it), and the user's line. It goes before the first clip
+        that starts at or after ``t`` in the sequence the model was shown, its starts as the
+        sequence block rounds them (:func:`context.sequence_block`): a time inside a clip puts it
+        after that clip, the one playing then. Adds placed in different gaps keep the order of
+        their times; adds in the same gap keep the proposal's order. A clip of those the ops
+        before it removed gives way to the next one; past every one, or past the end, it is last
+        (``at`` None). The line says "there" only where a clip starts at ``t`` or ``t`` is the
+        edit's end."""
+        p = self.project
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        spans = edit_map(p.segments, planned) if p.segments else []
+        said = f"The assistant put {name} at {t:g} s of the edit"
+        if spans and t > spans[-1][1] + 0.05:
+            return None, f"{said}, past its end; Cutpoint adds it last."
+        starts = [(s["id"], round(a, 1)) for s, (a, _z) in zip(p.segments, spans, strict=True)]
+        later = [sid for sid, a in starts if a >= t]
+        ids = [r["id"] for r in rows]
+        i = next((ids.index(x) for x in later if x in ids), None)
+        there = (i is not None and dict(starts)[ids[i]] == t) or (
+            i is None and bool(spans) and abs(t - spans[-1][1]) <= 0.05
+        )
+        playing = next(
+            (s["id"] for s, (a, z) in zip(p.segments, spans, strict=True) if a < t < z), None
+        )
+        if i == 0:
+            return 1, f"{said}; Cutpoint adds it {'there, ' if there else ''}first."
+        if not ids:
+            return None, f"{said}; Cutpoint adds it last."
+        before = ids[-1 if i is None else i - 1]
+        after = self.table.name(before)
+        if there:
+            how = f"there, after {after}"
+        elif before == playing:
+            how = f"after {after}, the clip playing then"
+        else:
+            how = f"after {after}"
+        return (None if i is None else i + 1), f"{said}; Cutpoint adds it {how}."
 
     def _asked_output(self, ops: Any) -> tuple[Any, list[str]]:
         """``(ops, left out)``: ``ops`` with the :data:`DROPPABLE` set_output fields the message
-        does not name (:func:`intent.output_fields`) taken out of its set_output op, and the op
-        dropped when none is left (#1821); the fields taken out, in the op's order. As they are
-        when the turn asks no export setting (the #1385 send-back asks the model instead) or the
-        message's words name none or leave them to the model."""
-        named = intent.output_fields(self.text) if self.intent.output else None
-        if named is None or not isinstance(ops, list):
+        does not name (:attr:`intent.Intent.settings`) taken out of its set_output op, and the op
+        dropped when none is left (#1821); the fields taken out, in the op's order. On a turn
+        that asks no export setting (:attr:`intent.Intent.output`) with a reading of the
+        settings (:attr:`_read_settings`), every field it does not name goes, vertical and
+        captions too ("make it look good on phones" read as vertical keeps it). With no such
+        reading, code cannot tell what was asked in every language: the ops are as they are and
+        the set_output op is sent back once (:meth:`_send_back`, #1385). As they are when the
+        message's words name no setting or leave them to the model."""
+        if not isinstance(ops, list):
+            return ops, []
+        if self.intent.output:
+            named, droppable = self.intent.settings, DROPPABLE
+        else:
+            named, droppable = self._read_settings, LEFT_OUT_NAMES
+        if named is None:
             return ops, []
         out: list[Any] = []
         left: list[str] = []
         for op in ops:
             if isinstance(op, dict) and op.get("op") == "set_output":
-                gone = [k for k in op if k in DROPPABLE and k not in named]
+                gone = [k for k in op if k in droppable and k not in named]
                 left += gone
                 op = {k: v for k, v in op.items() if k not in gone}
                 if gone and len(op) == 1:  # no field left: no op
@@ -167,8 +383,6 @@ class Proposing(TurnHost):
                     "confirm it with view_moment first, or tell the user it is uncertain "
                     "(they can add it from the chat)"
                 )
-            if slip := self._in_minutes(op):
-                return None, f"op {n} ({op['op']}): {slip}"
         p = self.project
         known = [c for c in self.found if c["id"] not in blocked]
         mapped = self._bounded(mapped)
@@ -207,7 +421,7 @@ class Proposing(TurnHost):
         if (
             p.segments
             and 2 * removed >= len(p.segments)
-            and not (self.intent.remove or wants_less or clears)
+            and not (self.intent.remove or self.intent.keeps or wants_less or clears)
         ):
             return None, (
                 f"you removed {removed} of {len(p.segments)} clips; the user didn't ask to "
@@ -250,28 +464,6 @@ class Proposing(TurnHost):
         given = {k: sets[k] for k in TIMING_FIELDS if isinstance(sets.get(k), bool)}
         after = edges.timing.with_output(given)
         return edges if not given or after == edges.timing else timed(after)
-
-    def _in_minutes(self, op: Any) -> str | None:
-        """Why a ``shorten`` op gives the minutes the user said as its seconds (``seconds`` x 60
-        is the :attr:`intent.Intent.cut_seconds` read: "cut 2 minutes", ``"seconds": 2``), or a
-        ``fit_to`` op the length asked (:attr:`intent.Intent.target_seconds`: "make it 2
-        minutes"); None for any other op."""
-        kind = op.get("op") if isinstance(op, dict) else None
-        cut = {"shorten": self.intent.cut_seconds, "fit_to": self.intent.target_seconds}.get(
-            str(kind)
-        )
-        if cut is None:
-            return None
-        seconds = _num(op.get("seconds"))
-        if seconds is None:
-            return None
-        if abs(seconds * 60 - cut) > 1e-6:
-            return None
-        asked = f"to cut {cut:g} s" if kind == "shorten" else f"for {cut:g} s"
-        return (
-            f"seconds counts seconds, not minutes: the user asked {asked}, so give "
-            f'"seconds": {cut:g}'
-        )
 
     def _fit_note(self, have: float) -> str:
         """The model's note on a proposal of ``have`` seconds outside the length asked that does
@@ -394,18 +586,111 @@ class Proposing(TurnHost):
         full = self._checked_real([*names, keep, *carried, *output])[0] if carried else None
         return full or bare
 
-    def _kept(self, main: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-        """``(summary, proposal)``: :meth:`_keep_built` from the proposal ``main`` in its place,
-        when ``main`` misses the range the message keeps: it has no keep_range at those times
-        (its edges or their aliases within :data:`WORD_EDGE_S`, as :meth:`_at_words` may move an
-        edge onto a word) or its length is not within :func:`amounts.tolerance` of code's; a
-        local model answers "keep only 2:00 to 3:00" with a cut_range of that part. None when
-        nothing is kept, ``main`` keeps it or code's keep_range does not apply."""
-        kept = self.intent.keep_range
+    def _keep_wins(self) -> None:
+        """A range kept and a length read of the same numbers are one ask (#1842): "keep only 2
+        to 3 minutes" may be read as the range 120-180 and also as a window of 120 to 180 s. The
+        range wins and the turn drops the length (its target, window, change and factor), so no
+        fit, length send-back or fill fights the keep. A length that is not the range's own edges
+        or its length (within :data:`SAME_S`) stays. Called before the prompt is built
+        (``Turn._loop``), so the model is given no length target or fit rule the proposal drops,
+        and where proposing starts."""
+        read = self.intent
+        kept, target, high = read.keep_range, read.target_seconds, read.max_seconds
+        if kept is None or not target:
+            return
+        own = (kept[0], kept[1], kept[1] - kept[0])
+
+        def same(x: float) -> bool:
+            return any(abs(x - n) <= SAME_S for n in own)
+
+        if same(target) and (high is None or same(high)):
+            logger.info("assistant: the length read is the range kept; the range wins (#1842)")
+            self.intent = replace(
+                read,
+                target_seconds=None,
+                max_seconds=None,
+                length_bound=intent.ABOUT,
+                length_change=None,
+                change_factor=None,
+            )
+
+    def _built_from_reading(self, main: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """``(line, proposal)``: the proposal code builds from the reading in the place of the
+        model's ``main`` when ``main`` misses what the reading asks in full, and the line that
+        starts its summary; None when ``main`` does it, the reading is not complete, or code's
+        ops do not apply (``main`` goes on). One rule, by what the reading names, first match:
+
+        - a range kept (:attr:`intent.Intent.keep_range`, #1788): code's ``keep_range``
+          (:meth:`_keep_built`) when ``main`` has no keep_range at those times (its edges within
+          :data:`WORD_EDGE_S`, as :meth:`_at_words` may move one onto a word) or its length is
+          not within :func:`amounts.tolerance` of code's. A length of the same numbers is gone
+          by then (:meth:`_keep_wins`);
+        - a part cut, with no length of the whole edit (:meth:`_part_asked`): a ``cut_range`` of
+          the range, a ``shorten`` off the edge, or both, in the place of ``main``'s fit_to,
+          shorten and cut_range ops (:func:`_cuts_part`) when ``main`` fits the whole edit's
+          length, shortens clips outside the part (:meth:`_outside_edge`,
+          :meth:`_outside_range`), its cuts miss it (:meth:`_missed_cut`) or its shorten gives
+          the minutes said (:meth:`_minutes`); its other ops after them (when those do not
+          apply, its set_output op alone);
+        - a length (:attr:`intent.Intent.target_seconds`, one fit_to can make): each fit_to of
+          ``main`` more than :data:`FIT_OFF` off it (a window: outside it) fits to it (a window:
+          its nearer end) instead;
+        - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
+          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read.
+
+        The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
+        read = self.intent
         ops = [op for op in main["ops"] if isinstance(op, dict)]
+        built: dict[str, Any] | None = None
+        key = line = ""
+        if read.keep_range is not None:
+            key, line = "built_keep", KEPT_LINE
+            if not self._keeps(main, ops):
+                built = self._keep_built(ops)
+        elif (part := self._part_asked()) is not None:
+            key, line = (
+                ("built_cut", CUT_LINE) if read.cut_range else ("built_shorten", SHORTEN_LINE)
+            )
+            if (
+                _fits(ops)
+                or self._outside_edge(main)
+                or self._outside_range(main)
+                or self._missed_cut(main)
+                or self._minutes(ops) is not None
+            ):
+                others = [op for op in ops if not _cuts_part(op)]
+                output = [op for op in ops if op.get("op") == "set_output"]
+                built = self._checked_real([*part, *others])[0]
+                built = built or self._checked_real([*part, *output])[0]
+        if built is None and (fitted := self._fitted(main, ops)) is not None:
+            (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
+        if built is None and (fixed := self._minutes(ops)) is not None:
+            (key, line), built = fixed[0], self._checked_real(fixed[1])[0]
+        if built is None or built["ops"] == main["ops"] or not self._built_fires(key, main):
+            return None
+        logger.info("assistant: the proposal missed the reading; code's proposal first (%s)", key)
+        return line, built
+
+    def _built_fires(self, key: str, main: dict[str, Any]) -> bool:
+        """:meth:`_fires` for the :data:`BUILT` ``key``: each key named once, as the eval reads
+        the keys a check fires from this module's source."""
+        fires = {
+            "built_keep": lambda: self._fires("built_keep", main),
+            "built_cut": lambda: self._fires("built_cut", main),
+            "built_shorten": lambda: self._fires("built_shorten", main),
+            "built_fit": lambda: self._fires("built_fit", main),
+            "built_minutes": lambda: self._fires("built_minutes", main),
+        }
+        return fires[key]()
+
+    def _keeps(self, main: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
+        """Whether the proposal ``main`` (its dict ``ops``) keeps the range the message keeps,
+        as :meth:`_built_from_reading` judges it; true when there is none or code's keep_range
+        does not apply."""
+        kept = self.intent.keep_range
         checked = self._keep_built(ops)
         if kept is None or checked is None:
-            return None
+            return True
         at = any(
             op.get("op") == "keep_range"
             and (edges := _range_edges(op)) is not None
@@ -415,10 +700,117 @@ class Proposing(TurnHost):
             for op in ops
         )
         span = kept[1] - kept[0]
-        if at and abs(main["length"] - checked["length"]) <= tolerance(span) + 0.05:
+        return at and abs(main["length"] - checked["length"]) <= tolerance(span) + 0.05
+
+    def _part_asked(self) -> list[dict[str, Any]] | None:
+        """The ops the reading asks for a part of the edit, in full, with no length of the whole
+        edit and no range kept: ``cut_range`` of the range it cuts
+        (:attr:`intent.Intent.cut_range`, its end at most the edit's) when the time taken off is
+        none or that range's own; that and a ``shorten`` of ``cut_seconds`` off the edge
+        ``cut_from`` when it names one (only the cut when the range is that much at that edge:
+        "the first 30 s, 0:00 to 0:30"); the shorten alone for time off an edge with no range.
+        None for anything else: time taken off besides or inside a range, with no edge, is not
+        one op ("cut 10 s out of 2:00-3:00")."""
+        read = self.intent
+        seconds, side = read.cut_seconds, read.cut_from
+        if read.target_seconds or read.keep_range is not None:
             return None
-        logger.info("assistant: the proposal missed the range kept; code's keep_range offered")
-        return "Kept only the part you named.", checked
+        shorten = {"op": "shorten", "seconds": seconds, "from": side}
+        if read.cut_range is None:
+            return [shorten] if side is not None and seconds else None
+        total = self._now_seconds()
+        low, high = read.cut_range[0], min(read.cut_range[1], total)
+        if low >= high:
+            return None
+        cut = {"op": "cut_range", "edit_from": low, "edit_to": high}
+        own = seconds is None or abs(seconds - (high - low)) <= tolerance(high - low)
+        near = tolerance(high - low)
+        at_edge = low <= near if side == intent.START else high >= total - near
+        if own and (side is None or at_edge):
+            return [cut]
+        return [cut, shorten] if side is not None else None
+
+    def _fitted(
+        self, main: dict[str, Any], ops: list[dict[str, Any]]
+    ) -> tuple[tuple[str, str], list[dict[str, Any]]] | None:
+        """``((key, line), ops)`` of :meth:`_built_from_reading` for a length: ``ops`` with each
+        fit_to more than :data:`FIT_OFF` off the length asked (a window: outside it) fitting to
+        it (a window: the end on its side); None when there is none, no length, or one fit_to
+        cannot make (:func:`intent.fits`)."""
+        target = None if self._as_is(main) else self.intent.target_seconds
+        if not target or not intent.fits(self.intent):
+            return None
+        low, high = self._window() if self.intent.length_bound == intent.BETWEEN else (None, None)
+
+        def right(x: float | None) -> float | None:
+            """The seconds a fit_to of ``x`` should have, None when it has them."""
+            if x is None:
+                return None
+            if low is not None and high is not None:  # a window: its ends, as asked
+                return None if low <= x <= high else (target if x < low else high)
+            return target if abs(x - target) > FIT_OFF * target else None  # type: ignore[operator]
+
+        given = [_num(op.get("seconds")) for op in _fits(ops)]
+        off = [(x, r) for x in given if (r := right(x)) is not None]
+        if not off:
+            return None
+        out = []
+        for op in ops:
+            fix = right(_num(op.get("seconds"))) if op.get("op") == "fit_to" else None
+            out.append(op if fix is None else {"op": "fit_to", "seconds": fix})
+        was, now = off[0]
+        line = (
+            f"Fit the edit to {now:g} s for the {self._asked('g')} you asked for "
+            f"(the assistant's fit was {was:g} s)."
+        )
+        return ("built_fit", line), out
+
+    def _minutes(
+        self, ops: list[dict[str, Any]]
+    ) -> tuple[tuple[str, str], list[dict[str, Any]]] | None:
+        """``((key, line), ops)`` of :meth:`_built_from_reading` for time taken off: ``ops`` with
+        each shorten whose ``seconds`` x 60 is the :attr:`intent.Intent.cut_seconds` read ("cut 2
+        minutes", ``"seconds": 2``) given those seconds; None when there is none."""
+        cut = self.intent.cut_seconds
+        if not cut:
+            return None
+        out = []
+        given = None
+        for op in ops:
+            seconds = _num(op.get("seconds")) if op.get("op") == "shorten" else None
+            if seconds is not None and abs(seconds * 60 - cut) <= 1e-6:
+                given = seconds
+                op = {**op, "seconds": cut}
+            out.append(op)
+        if given is None:
+            return None
+        line = f"Shortened by {cut:g} s as you asked (the assistant gave the minutes, {given:g})."
+        return ("built_minutes", line), out
+
+    def _show_built(
+        self, line: str, built: dict[str, Any], main: dict[str, Any], answer: str
+    ) -> tuple[str, bool]:
+        """Show code's proposal ``built`` (:meth:`_built_from_reading`) with ``line``, the slips
+        repaired in the model's ``main`` and the settings left out of it, and its own edge note;
+        with no fill or pacing of code's ops. ``main``, the model's proposal, stays under it as
+        the first suggestion, :data:`AS_PROPOSED` (with the set_output fields left out of it,
+        :data:`PROPOSED`). ``answer``: the answer to a question asked
+        with the edit, a reply line above it."""
+        lines = [line, *main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
+        summary = " ".join(x for x in lines if x)
+        note = self._edge_note(built, MAX_SUMMARY - len(summary) - 1)
+        self._noted(built)
+        summary = f"{summary} {note}".strip()
+        main.pop(LEAVE, None)
+        self._noted(main)
+        full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
+        second = self._numbered("s", AS_PROPOSED, full or main)
+        self._unanswered = self._left_out_pending = None
+        if answer and self.intent.asks:  # the answer to a question asked with the edit
+            self._emit({"kind": "reply", "text": answer})
+        event = {"kind": "proposal", **self._numbered("p", summary, built)}
+        self._emit({**event, "suggestions": [second]})
+        return "", True
 
     def _at_words(self, ops: Any, moments: list[dict[str, Any]]) -> Any:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
@@ -519,7 +911,20 @@ class Proposing(TurnHost):
             return op
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
+    @staticmethod
+    def _fires(key: str, main: dict[str, Any]) -> bool:
+        """Whether the send-back ``key`` (:data:`SEND_BACKS`), whose other conditions hold, is on;
+        the eval hook is told when it is."""
+        if key in SEND_BACK_OFF:
+            return False
+        if SEND_BACK_SEEN is not None:
+            SEND_BACK_SEEN(key, list(main["ops"]))
+        return True
+
     def _tool_propose_edit(self, args: dict[str, Any]) -> tuple[str, bool]:
+        if self._picked is not None:  # best_talk chose the clips: only the rest of the message
+            return self._rest(args)
+        self._keep_wins()
         # shown only above this call's own proposal; a placeholder ("None") is a real answer to a
         # question once the answer was asked for
         asked = self.intent.asks and "answer" in self._sent_back
@@ -534,19 +939,11 @@ class Proposing(TurnHost):
                 problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
-        if (kept := self._kept(main)) is not None:  # code's keep_range in place of a miss
-            summary, main = kept  # with its own line only: no fill or pacing of code's op
-            summary = f"{summary} {_left_out_line(proposed.get(LEFT_OUT, []))}".strip()
-            note = self._edge_note(main, MAX_SUMMARY - len(summary) - 1)
-            self._noted(main)
-            summary = f"{summary} {note}".strip()
-            self._unanswered = None
-            if answer and self.intent.asks:  # the answer to a question asked with the edit
-                self._emit({"kind": "reply", "text": answer})
-            self._emit(
-                {"kind": "proposal", **self._numbered("p", summary, main), "suggestions": []}
-            )
-            return "", True
+        leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
+        if (built := self._built_from_reading(main)) is not None:  # code's, the model's second
+            return self._show_built(*built, main, answer)
+        if PROPOSED in main and not main["ops"]:  # only set_output fields left out: no change
+            return self._show_left_out(main, answer)
         gap = summary_gap(summary, main["diff"], main.get("color"), main.get("output"))
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
@@ -569,10 +966,14 @@ class Proposing(TurnHost):
                 swapped = True
                 raw = []  # its suggestions were not kept
                 answer = ""  # it describes this call's proposal, not the one shown
-        over = target and self._rank(main)[0] and not _fits(main["ops"])
-        if over and self._length_backs < MAX_LENGTH_BACKS:  # over the length asked: fit_to
+                leave = main.get(LEAVE)
+        over = target and not self._as_is(main) and self._rank(main)[0] and not _fits(main["ops"])
+        if (
+            over and self._length_backs < MAX_LENGTH_BACKS and self._fires("fit_to", main)
+        ):  # over the length asked: fit_to
             self._length_backs += 1
             return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
+        full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
         summary, main = self._finished(summary, main, changed)
         if (
             unanswered
@@ -581,15 +982,20 @@ class Proposing(TurnHost):
             and self.intent.asks
             and not self._closing
             and "answer" not in self._sent_back
+            and self._fires("answer", main)
         ):
             self._sent_back.add("answer")  # once a turn, after the length checks above
-            self._unanswered = (summary, main)  # offered if the turn ends without a proposal
+            self._unanswered = (summary, main, full)  # offered if the turn ends without one
             logger.info("assistant: proposal sent back for the answer to a question")
             return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
         if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
             answer = ""  # answer describes the model's proposal, not the one shown
         own = self._cut_suggestion(main) or self._fit_suggestion(main)
         suggestions = [own] if own is not None else []
+        if (left_as := self._leave_suggestion(leave)) is not None:  # first: the model's reading
+            suggestions.insert(0, left_as)
+        if full is not None:  # before it, the model's own proposal with the settings left out
+            suggestions.insert(0, self._numbered("s", AS_PROPOSED, full))
         for sug in (raw if isinstance(raw, list) else [])[: MAX_SUGGESTIONS - len(suggestions)]:
             label = sug.get("label") if isinstance(sug, dict) else None
             checked = (
@@ -601,12 +1007,42 @@ class Proposing(TurnHost):
             for key in ("notes", "ignored", "adjustments"):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
-        self._unanswered = None
+        self._unanswered = self._left_out_pending = None
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         if answer:  # the answer to a question asked with the edit: a reply line above it, not
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
+
+    def _show_left_out(self, main: dict[str, Any], answer: str) -> tuple[str, bool]:
+        """Show the proposal ``main`` whose ops were only set_output fields left out
+        (:meth:`_checked`): no change, the user's line on them, and the model's own proposal as
+        the suggestion :data:`AS_PROPOSED`. Not sent back, so the model cannot loop on it
+        (#2007). ``answer``: the answer to a question asked with the edit, a reply line above
+        it."""
+        summary = _left_out_line(main.pop(LEFT_OUT, []))
+        second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
+        self._unanswered = self._left_out_pending = None
+        if answer and self.intent.asks:
+            self._emit({"kind": "reply", "text": answer})
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        self._emit({**event, "suggestions": [second]})
+        return "", True
+
+    def _leave_suggestion(self, leave: tuple[str, list[Any]] | None) -> dict[str, Any] | None:
+        """The "Leave m4 where it is" suggestion for a proposal whose add of a clip already in
+        the sequence code made a move (:meth:`_repair`; ``leave``, its :data:`LEAVE`): its ops
+        without that move. None for any other proposal, or when they change nothing or do not
+        apply."""
+        if leave is None:
+            return None
+        label, ops = leave
+        checked = self._checked_real(ops)[0]
+        if checked is None:
+            return None
+        for key in ("notes", "ignored", "adjustments"):
+            checked.pop(key, None)
+        return self._numbered("s", label, checked)
 
     @staticmethod
     def _ignored_line(count: int) -> str:
@@ -702,11 +1138,16 @@ class Proposing(TurnHost):
         """``(summary, proposal)`` as shown, within :data:`MAX_SUMMARY`: the model's text, then
         the fill's (:meth:`_filled`) and pace's (:meth:`_paced`) notes, the edge note
         (:meth:`_edge_note`) and, when ``changed`` (the model's summary says a change the ops do
-        not make), what the proposal shown does (#1478). The line on the export settings code
-        left out (#1821) comes first of code's notes. Only the model's text and the edge note
-        are cut."""
-        left = _left_out_line(main.pop(LEFT_OUT, []))
-        code, main = self._paced(*self._filled("", main))  # the fill's and the pace's notes
+        not make), what the proposal shown does (#1478). The lines on the slips code repaired
+        (:meth:`_repaired`), then the one on the export settings code left out (#1821), come
+        first of code's notes. Only the model's text and the edge note are cut."""
+        lines = [*main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
+        left = " ".join(line for line in lines if line)
+        main.pop(LEAVE, None)
+        main.pop(PROPOSED, None)
+        code = ""
+        if not self._as_is(main):  # the fill's and the pace's notes
+            code, main = self._paced(*self._filled("", main))
         code = f"{left} {code.strip()}".strip()
         self._drop_fit_line(main)
         changes = f" ({self._true_summary(main)})" if changed else ""
@@ -1019,116 +1460,62 @@ class Proposing(TurnHost):
         note = " ".join(parts)
         return f"{text[: MAX_SUMMARY - len(note) - 1]} {note}".strip(), done
 
+    def _as_is(self, main: dict[str, Any]) -> bool:
+        """Whether the proposal ``main`` is the rest of a message whose talk ``best_talk`` found
+        nothing for, and adds no clip: the length asked was the talk's, so it is neither sent
+        back for it nor filled or spread (``ToolCalls._none_picked``)."""
+        adds = any(
+            isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
+        )
+        return self._unpicked and not adds
+
     def _send_back(
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
         """``(for the model, for the page)``: why a valid proposal goes back to the model, or
         None to accept it. It goes back once a turn when it is outside the length asked
         (:meth:`_window`) without a ``fit_to`` op, told to use one (#1370; it counts toward
-        :data:`MAX_LENGTH_BACKS`); once a turn for a ``fit_to`` more than :data:`FIT_OFF` off
-        the length asked; once a turn for a ``shorten`` outside the edge the message names
-        (:meth:`_outside_edge`, #1814), once for one outside the range it cuts
-        (:meth:`_outside_range`, #1831), once for a ``cut_range`` that misses the part named
-        (:meth:`_missed_cut`, #1851); then also for a summary that says a change the ops do not
+        :data:`MAX_LENGTH_BACKS`); then also for a summary that says a change the ops do not
         make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
-        instead); once a turn for a proposal that makes the edit longer when the user asked for
-        a shorter one with no length, unless it adds clips and the message asks to add
-        (:func:`intent.asks_add`, #1852) or an edge note above asks for other ops (#1815); and,
-        once a turn, for a set_output op the message did not ask for (#1385). The page's line for
-        a proposal over the length is a plain one."""
+        instead); and once a turn for a proposal that makes the edit longer when the user asked
+        for a shorter one with no length, unless it adds clips and the message asks to add
+        (:attr:`intent.Intent.adds`, #1852, #1855); and, once a turn with no reading of the
+        export settings (:attr:`_read_settings`), for a set_output op the message did not ask
+        for (#1385). A proposal that misses a part, a length or
+        an amount the reading names in full is not sent back: code builds its own in its place
+        (:meth:`_built_from_reading`). The page's line for a proposal over the length is a plain
+        one."""
         notes: list[str] = []
         page: list[str] = []
         have = main["length"]
         by_length = False
-        target = self.intent.target_seconds
-        fits = _fits(main["ops"])
-        once = target and not fits and "fit_to" not in self._sent_back
+        target = None if self._as_is(main) else self.intent.target_seconds
+        once = target and not _fits(main["ops"]) and "fit_to" not in self._sent_back
         if (
             once
             and self._length_backs < MAX_LENGTH_BACKS
             and (self._short(have) or self._over(have))
+            and self._fires("fit_to", main)
         ):
             self._length_backs += 1
             self._sent_back.add("fit_to")
             by_length = True
             notes.append(self._fit_note(have))
             page.append(self._over_line(have) if self._over(have) else self._short_line(have))
-        asked = [_num(op.get("seconds")) for op in fits]
-        low, high = self._window() if self.intent.length_bound == intent.BETWEEN else (None, None)
-        if low is not None and high is not None:  # a window: a fit_to outside it
-            off = [x for x in asked if x is not None and not low <= x <= high]
-            right = (target or low) if off and off[0] < low else high  # its ends, as asked
-        else:
-            off = [
-                x
-                for x in asked
-                if x is not None and abs(x - (target or 0)) > FIT_OFF * (target or 0)
-            ]
-            right = target or 0.0
-        if target and off and "fit_seconds" not in self._sent_back and intent.fits(self.intent):
-            self._sent_back.add("fit_seconds")
-            note = (
-                f"The user asked for {self._asked('g')}, not {off[0]:g} s: give "
-                f'{{"op": "fit_to", "seconds": {right:g}}}, '
-                "keep your other ops (such as set_output, adds and moves), and propose again."
-            )
-            notes.append(note)
-            page.append(
-                f"The proposal fit the edit to {off[0]:g} s, not the {self._asked('g')} asked; asked "
-                "again."
-            )
-        # a fit_to op where every length of the message names a part of the video ("trim
-        # the first 5 min", "keep only 2:00 to 3:00"): asked once, the second proposal goes through
-        fit_edge = (
-            fits and not target and self.intent.names_part and "fit_edge" not in self._sent_back
-        )
-        if fit_edge:
-            self._sent_back.add("fit_edge")
-            notes.append(FIT_EDGE)
-            page.append(FIT_EDGE_PAGE)
-        # a shorten that changes clips outside the first or last N s the message names ("trim
-        # the first 5 minutes": evenly, or off the other end): asked once, as the fit_to above,
-        # and not with its note, which asks for other ops
-        outside = not fit_edge and not target and "shorten_edge" not in self._sent_back
-        shorten_edge = outside and self._outside_edge(main)
-        if shorten_edge:
-            self._sent_back.add("shorten_edge")
-            seconds = self.intent.cut_seconds or 0.0
-            side = self.intent.cut_from or intent.START
-            edge = "first" if side == intent.START else "last"
-            notes.append(SHORTEN_EDGE.format(edge=edge, seconds=seconds, side=side))
-            page.append(SHORTEN_EDGE_PAGE)
-        # ... or outside the range the message cuts ("cut 2:00 to 3:00", #1831): asked once, not
-        # with either note above (never with the edge's: a message that names an edge has it)
-        cut_range = self.intent.cut_range
-        outside = outside and "shorten_range" not in self._sent_back
-        shorten_range = outside and cut_range is not None and self._outside_range(main)
-        if shorten_range and cut_range is not None:
-            self._sent_back.add("shorten_range")
-            notes.append(SHORTEN_RANGE.format(start=cut_range[0], end=cut_range[1]))
-            page.append(SHORTEN_EDGE_PAGE)
-        # a cut_range that misses the range the message cuts or the time it takes off an edge: asked
-        # once, not with a note above, which asks for other ops (#1851)
-        missed = None
-        if not (fit_edge or target or shorten_edge or shorten_range):
-            missed = None if "cut_missed" in self._sent_back else self._missed_cut(main)
-        if missed:
-            self._sent_back.add("cut_missed")
-            notes.append(missed)
-            page.append(CUT_MISSED_PAGE)
         # a shorter edit asked with no length, and a proposal that makes it longer (removing clips
         # lets their neighbours run on, or it adds clips): asked once, the second goes through; an
-        # add this message asks for may lengthen it (#1852; read in English only, so the note
-        # leaves room for one asked in another language). Not with an edge note above, which asks
-        # for other ops
+        # add this message asks for may lengthen it (#1852, #1855; read by the model, so the note
+        # leaves room for one it missed)
         adds = any(
             isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
         )
-        edge_note = fit_edge or shorten_edge or shorten_range or missed
-        once = "longer" not in self._sent_back and not edge_note
-        shorter = self.intent.shorter and not target and once
-        shorter = shorter and not (adds and intent.asks_add(self.text))
-        if shorter and have > (was := self._now_seconds()) + LONGER_SLACK_S:
+        shorter = self.intent.shorter and not target and "longer" not in self._sent_back
+        shorter = shorter and not (adds and self.intent.adds)
+        if (
+            shorter
+            and have > (was := self._now_seconds()) + LONGER_SLACK_S
+            and self._fires("longer", main)
+        ):
             self._sent_back.add("longer")
             why = (
                 "Leave out the adds the user did not ask for, and shorten "
@@ -1142,15 +1529,22 @@ class Proposing(TurnHost):
                 f"now; the user asked for shorter. {why}your other ops, and propose again."
             )
             page.append(LONGER_PAGE)
-        if by_length and gap and "summary" not in self._sent_back:
+        if by_length and gap and "summary" not in self._sent_back and self._fires("summary", main):
             self._sent_back.add("summary")
             notes.append(gap)
             page.append(gap)
-        # a set_output op on a turn that did not ask to change the export: asked once, the second
-        # proposal goes through
-        unasked = bool(main.get("output")) and not self.intent.output and not self._output_sent_back
+        # a set_output op on a turn that did not ask to change the export, with no reading of the
+        # settings (_asked_output leaves them alone then): asked once, the second proposal goes
+        # through
+        unasked = (
+            bool(main.get("output"))
+            and not self.intent.output
+            and self._read_settings is None
+            and "export" not in self._sent_back
+            and self._fires("export", main)
+        )
         if unasked:
-            self._output_sent_back = True
+            self._sent_back.add("export")
             notes.append(OUTPUT_NOT_ASKED)
             page.append(OUTPUT_NOT_ASKED)
         # a candidate to offer later, with the ops' changes next to a summary that says more;
@@ -1216,9 +1610,9 @@ class Proposing(TurnHost):
         cuts, _total = self._cut_spans(main)
         return any(not (start < high + slack and end > low - slack) for start, end in cuts)
 
-    def _missed_cut(self, main: dict[str, Any]) -> str | None:
-        """The note for the proposal ``main`` whose ``cut_range`` ops miss what the message cuts
-        (#1851), or None. For a range it names (:attr:`intent.Intent.cut_range`): no cut, nor cuts
+    def _missed_cut(self, main: dict[str, Any]) -> bool:
+        """Whether the ``cut_range`` ops of the proposal ``main`` miss what the message cuts
+        (#1851). For a range it names (:attr:`intent.Intent.cut_range`): no cut, nor cuts
         that touch taken together, has both edges within :data:`CUT_OFF_S` or :data:`CUT_OFF` of
         its length. For time off an edge (``cut_from`` and ``cut_seconds``, no range): no cut
         reaches into that half of the edit and takes at most :data:`CUT_OVER` times it. That is
@@ -1234,34 +1628,30 @@ class Proposing(TurnHost):
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         cuts = [op for op in ops if op.get("op") == "cut_range"]
         if not cuts or any(op.get("op") not in ("cut_range", *KEEPS_TIMES) for op in ops):
-            return None
+            return False
         total = self._now_seconds()
         given = [edges for op in cuts if (edges := _range_edges(op)) is not None]
         if len(given) < len(cuts):
-            return None
+            return False
         spans, joined = _cut_times(given, total)
         named, seconds = self.intent.cut_range, self.intent.cut_seconds
         if named is not None:
             low, high = named[0], min(named[1], total)
             slack = max(CUT_OFF_S, CUT_OFF * (high - low))
             if low >= high or (seconds is not None and abs(seconds - named[1] + named[0]) > slack):
-                return None
-            if any(
+                return False
+            return not any(
                 abs(start - low) <= slack and abs(min(end, total) - high) <= slack
                 for start, end in (*given, *spans, *joined)
-            ):
-                return None
-            return CUT_MISSED_RANGE.format(start=low, end=high)
+            )
         side = self.intent.cut_from
         if side is None or not seconds:
-            return None
+            return False
         half, most = total / 2, CUT_OVER * seconds + CUT_OFF_S
-        for start, end in spans:
-            near = start < half if side == intent.START else end > half
-            if near and end - start <= most:
-                return None
-        start, end = spans[0]
-        return CUT_MISSED_EDGE.format(taken=end - start, at=start, seconds=seconds, side=side)
+        return not any(
+            (start < half if side == intent.START else end > half) and end - start <= most
+            for start, end in spans
+        )
 
     def _cut_spans(self, main: dict[str, Any]) -> tuple[list[tuple[float, float]], float]:
         """``(spans, total)``: the edit-time spans, in the sequence as planned now, of the clips
@@ -1352,17 +1742,22 @@ class Proposing(TurnHost):
         return best if best is not None and not self._rank(best[1])[0] else None
 
     def _offer_end(self) -> bool:
-        """At the end of a turn with no proposal, offer the first of: the proposal sent back for
-        its answer (:meth:`_offer_unanswered`), the closest one sent back for its length
+        """At the end of a turn with no proposal, offer the first of: what ``best_talk`` picked
+        (``ToolCalls._offer_picked``), the proposal sent back for
+        its answer (:meth:`_offer_unanswered`), the export-only one sent back
+        (:meth:`_offer_left_out`), the closest one sent back for its length
         (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
+        self._keep_wins()
         return (
-            self._offer_unanswered()
+            self._offer_picked()
+            or self._offer_unanswered()
+            or self._offer_left_out()
             or self._offer_fallback()
             or self._offer_keep()
-            or self._offer_clear()
-            or self._offer_own()
+            # best_talk found nothing to put there: no clear, no fill of other moments
+            or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
 
     def _offer_keep(self) -> bool:
@@ -1383,24 +1778,49 @@ class Proposing(TurnHost):
 
     def _offer_unanswered(self) -> bool:
         """Show the proposal that was sent back only for its answer, when the turn would end
-        without one: finished by code, with no reply line. False when there is none."""
+        without one: finished by code, with no reply line, and the model's own proposal with the
+        settings left out of it as the suggestion :data:`AS_PROPOSED`. False when there is
+        none."""
         if self._unanswered is None:
             return False
-        summary, main = self._unanswered
+        summary, main, full = self._unanswered
         self._unanswered = None
+        return self._offer_as_end(summary, main, full)
+
+    def _offer_left_out(self) -> bool:
+        """Show the proposal of only set_output fields left out that was sent back (the
+        ``export_only`` send-back of :meth:`_checked`), when the turn would end without one:
+        no change, with the model's own proposal as :data:`AS_PROPOSED`, as
+        :meth:`_show_left_out` but with no reply line. False when there is none."""
+        if self._left_out_pending is None:
+            return False
+        main, self._left_out_pending = self._left_out_pending, None
+        summary = _left_out_line(main.pop(LEFT_OUT, []))
+        second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
+        event = {"kind": "proposal", **self._numbered("p", summary, main)}
+        return self._emit({**event, "suggestions": [second]})
+
+    def _offer_as_end(
+        self, summary: str, main: dict[str, Any], full: dict[str, Any] | None
+    ) -> bool:
+        """Show ``main``, finished, at the end of a turn, with ``full`` (the model's proposal
+        with the settings left out of it, :data:`PROPOSED`) as :data:`AS_PROPOSED` when there
+        is one."""
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        suggestions = [self._numbered("s", AS_PROPOSED, full)] if full is not None else []
+        return self._emit({**event, "suggestions": suggestions})
 
     def _offer_fallback(self) -> bool:
-        """Show the closest proposal that was sent back, when the turn would end without one.
-        False when there is none."""
+        """Show the closest proposal that was sent back, when the turn would end without one, as
+        :meth:`_offer_as_end` (the model's own proposal as :data:`AS_PROPOSED`). False when there
+        is none."""
         found = self._closest()
         if found is None:
             return False
+        full = found[1].pop(PROPOSED, None)  # the model's, with the settings left out of it
         summary, main = self._finished(*found)
         self._candidates = []
-        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
+        return self._offer_as_end(summary, main, full)
 
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
@@ -1413,6 +1833,11 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+def _sets_output(op: Any) -> bool:
+    """Whether ``op`` is a set_output op."""
+    return isinstance(op, dict) and op.get("op") == "set_output"
 
 
 def _left_out_note(fields: list[str]) -> str:
@@ -1613,6 +2038,13 @@ def _part_shortens(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for op in ops
         if op.get("op") == "shorten" and op.get("from") != "each" and "to" not in op
     ]
+
+
+def _cuts_part(op: dict[str, Any]) -> bool:
+    """Whether ``op`` is one a part of the edit the reading names takes the place of
+    (``Proposing._built_from_reading``): a fit_to, a cut_range or a shorten (the reading's time
+    off is the part's; a second shorten would cut on past it)."""
+    return op.get("op") in ("fit_to", "cut_range", "shorten")
 
 
 def _fits(ops: Any) -> list[dict[str, Any]]:

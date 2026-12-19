@@ -10,6 +10,7 @@ functions.
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from collections.abc import Callable
@@ -168,6 +169,22 @@ def test_a_cut_in_speech_goes_to_the_nearest_sentence_end_within_3_s_else_betwee
     side = amounts.snap(15.1, amounts.guards([(14.0, 15.3, "dialogue")]), talk=talk)
     assert side.kinds == ("dialogue",) and side.t == pytest.approx(15.975)  # 15.7 is in w14
     assert not talk.in_word(side.t)
+
+
+def test_a_gap_a_longer_overlapping_word_covers_is_no_pause() -> None:
+    """Overlapping words (two speakers): the gap after a short word that a longer one still
+    covers is no cut point, and a cut asked there leaves the longer word whole."""
+    words = [
+        {"word": " long", "start": 10.0, "end": 12.0},  # the other speaker, over both
+        {"word": " a", "start": 10.2, "end": 10.5},
+        {"word": " b", "start": 11.0, "end": 11.4},
+        {"word": " c.", "start": 12.5, "end": 13.0},
+    ]
+    talk = amounts.Talk.of(words)
+    inner = [(a, b) for a, b, _ends in talk.gaps if math.isfinite(a) and math.isfinite(b)]
+    assert inner == [(12.0, 12.5)]  # not 10.5-11.0 nor 11.4-12.5, both inside "long"
+    cut = amounts.snap(10.8, [], talk=talk)
+    assert not 10.0 < cut.t < 12.0 and not talk.in_word(cut.t)
 
 
 def test_settle_moves_the_edge_by_what_is_missing_and_keeps_the_closest_try() -> None:
@@ -642,9 +659,9 @@ def test_shorten_exact_cuts_where_the_amount_says_and_makes_the_rows_exact() -> 
 
 def test_shorten_of_continuous_talk_takes_the_amount_asked_and_marks_the_end_sticky() -> None:
     out = shorten(4, PurePlanner({A: said(39.0, *[0.5] * 24)}, {}), [SEQ[0]])  # all talk
-    assert out.adjustments == [
+    assert out.adjustments == [  # asked at 4 s off the planned end, it moved earlier to a pause
         "Shortened 1 clip by 4.4 s in all (4 s asked); 1 end moved at a pause between words "
-        "(+0.2 s)."
+        "(-0.4 s)."
     ]
     assert out.after[0]["sticky_end"] is True and "sticky_start" not in out.after[0]
 
@@ -1076,7 +1093,7 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     got = [(r["start"], r["end"], r.get("exact")) for r in out.after]
     assert got == pytest.approx([(2.1, 5.5, True), (6.1, 6.3, True), (7.2, 9.5, True)])
     with monkeypatch.context() as m:
-        m.setattr(ops, "_pin_new", pin_new_refusing)
+        m.setattr(ops.walls, "_pin_new", pin_new_refusing)
         refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
     assert refused is not None and ops.CUT_FIX_START.format(at=3.4) in refused
     advised = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.5}
@@ -1177,21 +1194,36 @@ def test_a_trim_on_a_cut_time_turn_comes_with_a_suggestion_to_cut_exactly() -> N
     assert suggestion["summary"].startswith("Cut exactly 6 s. Shortened 3 clips by 6 s in all")
 
 
-def test_a_shorten_by_the_minutes_said_is_sent_back_and_the_opening_may_go() -> None:
-    slip, right = {"op": "shorten", "seconds": 0.25}, {"op": "shorten", "seconds": 15}
-    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[slip]),
-                         call("propose_edit", summary="Cut", ops=[{**right, "from": "start"}])])  # fmt: skip
-    turn = run(fake, "trim 0.25 minutes from the start")
-    sent = fake.requests[1]["messages"][-1]["content"]
-    assert (
-        "op 1 (shorten): seconds counts seconds, not minutes: the user asked to cut 15 s, so give "
-        '"seconds": 15'
-    ) in sent
+@pytest.mark.parametrize(
+    ("text", "built", "line"),
+    [
+        (
+            "trim 0.25 minutes",
+            {"op": "shorten", "seconds": 15.0},
+            "Shortened by 15 s as you asked",
+        ),
+        # #2008: the edge is read (cut_from), so code's shorten of the part takes it
+        (
+            "trim 0.25 minutes from the start",
+            {"op": "shorten", "seconds": 15.0, "from": "start"},
+            proposing.SHORTEN_LINE,
+        ),
+    ],
+)
+def test_a_shorten_by_the_minutes_said_gets_code_s_shorten_of_the_seconds(
+    text: str, built: dict, line: str
+) -> None:
+    """ "trim 0.25 minutes" read as 15 s, ``"seconds": 0.25`` given: code's 15 s first, the
+    model's proposal its second choice (it was sent back before)."""
+    slip = {"op": "shorten", "seconds": 0.25}
+    fake = FakeProvider([call("propose_edit", summary="Cut", ops=[slip])] * 2)
+    turn = run(fake, text)
+    assert len(fake.requests) == 1  # code builds the shorten read: nothing sent back
     event = turn.view()["events"][-1]
-    assert event["kind"] == "proposal"  # 2 of 3 clips removed: what the opening asked for
-    assert [r["id"] for r in event["after"]] == ["x9"] and event["summary"].endswith(
-        "Shortened the opening of the edit by 15 s (15 s asked): removed 2 clips, shortened 1."
-    )
+    assert event["kind"] == "proposal"
+    assert event["ops"] == [built]
+    assert event["summary"].startswith(line), event["summary"]
+    assert event["suggestions"][0]["ops"] == [slip]
 
 
 # -- the property: no op puts a planned edge that is not exact inside speech, talk or an event ----
@@ -1570,6 +1602,7 @@ def test_finished_drops_an_edge_line_that_does_not_fit_and_counts_it(monkeypatch
     code = "Auto-filled towards ~4:00: lengthened 5 clips. " * 2
     main: dict[str, Any] = {"adjustments": ["a" * 200, "b" * 200], "ignored": 0}
     plain = object.__new__(Proposing)
+    monkeypatch.setattr(Proposing, "_as_is", lambda self, m: False)  # a proposal of the model's
     monkeypatch.setattr(Proposing, "_filled", lambda self, text, m: (text, m))
     monkeypatch.setattr(Proposing, "_paced", lambda self, text, m: (code, m))
     monkeypatch.setattr(Proposing, "_noted", lambda self, m: None)

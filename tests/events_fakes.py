@@ -33,4 +33,8 @@ def stub_run_events(
     monkeypatch.setattr(pipeline, "bad_ranges", lambda *a: {})
     monkeypatch.setattr(pipeline, "load_transcript_lines", lambda project: [])
     monkeypatch.setattr(pipeline, "detect_audio_events", lambda *a, **k: [])
+    monkeypatch.setattr(pipeline, "has_cached_events", lambda *a: False)
+    monkeypatch.setattr(pipeline, "has_no_audio", lambda *a: False)
+    monkeypatch.setattr(pipeline, "_has_visual", lambda *a: False)
+    monkeypatch.setattr(pipeline, "_has_voice", lambda *a: False)
     monkeypatch.setattr(common, "gpu_memory_used_mib", lambda: None)

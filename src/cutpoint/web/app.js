@@ -5039,7 +5039,7 @@ const dismissedModels = () => {
   return Array.isArray(kept) ? kept : []; // an older or odd value: nothing dismissed
 };
 
-/** Ask the server which model files the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
+/** Ask the server which files (models, the tested ffmpeg) the install lacks (once per page load and after a download job); the banner shows them unless each was dismissed (a new one shows it again; a shorter list stays hidden). Never throws. */
 async function checkModels() {
   let models = [];
   try {
@@ -5068,7 +5068,7 @@ async function downloadModels() {
   if (!todo.length) return;
   const total = todo.reduce((n, m) => n + (m.size_bytes ?? 0), 0);
   const ok = await confirmAction(
-    'Download model files?',
+    'Download these files?',
     `Cutpoint will run ${todo.map((m) => m.command).join(' and ')}: ${todo.map((m) => m.name).join(', ')}${total ? `, about ${sizeText(total)} in all` : ''}. It runs as a job; you can stop it from Jobs.`,
     'Download',
     false,
@@ -5084,7 +5084,7 @@ async function downloadModels() {
     $('#modelsStatus').textContent = '';
     return fail(e);
   }
-  $('#modelsStatus').textContent = 'Downloading model files. Progress is in Jobs.';
+  $('#modelsStatus').textContent = 'Downloading. Progress is in Jobs.';
   pollJobs();
 }
 
@@ -5201,10 +5201,15 @@ async function deleteProject() {
     ...names.slice(0, LIST_SHOWN).map((n) => `  ${n}`),
     ...(count > Math.min(names.length, LIST_SHOWN) ? [`  and ${count - Math.min(names.length, LIST_SHOWN)} more`] : []),
   ];
+  const damaged = plan.damaged_count ?? 0; // other projects that keep the videos of this one
   const lines = [
-    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project, including the final videos and exported clips, to the Recycle Bin or Trash. Your source videos are not touched.`,
+    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${damaged ? '' : ', including the final videos and exported clips,'} to the Recycle Bin or Trash. Your source videos are not touched.`,
   ];
   if (plan.deleted_count) lines.push('Final videos and timelines that go:', ...list(gone, plan.deleted_count));
+  if (damaged) {
+    lines.push('Damaged projects that may use the videos of this one:', ...list(plan.damaged, damaged));
+    lines.push("Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.");
+  }
   if (plan.kept_count) lines.push('These stay in the project folder:', ...list(kept, plan.kept_count));
   if (!(await confirmAction(`Delete project ${plan.name} (${fmtBytes(plan.size)})?`, lines.join('\n'), 'Delete project'))) return;
   const btn = $('#setDelete');

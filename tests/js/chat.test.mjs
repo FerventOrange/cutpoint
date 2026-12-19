@@ -735,6 +735,27 @@ test('card Apply on the previewed proposal applies it', async (t) => {
   assert.equal(m.$('#propPanel').hidden, true);
 });
 
+test('a card that changes nothing has no Apply or Discard; Preview and its suggestions stay (#2007)', async (t) => {
+  const same = AFTER.map((s, i) => ({ id: s.id, label: s.label, changes: [], before: { pos: i + 1, start: s.start, end: s.end, label: s.label }, after: { pos: i + 1, start: s.start, end: s.end, label: s.label } }));
+  const asProposed = proposal({ id: 's1', summary: 'As the assistant proposed', ops: [{ op: 'set_output', vertical: true }], diff: same, output: { vertical: true } });
+  const none = proposal({ ops: [], diff: same, summary: "Left out vertical 9:16: you didn't ask to change it.", suggestions: [asProposed] });
+  const m = await cardPage(t, { events: [none] });
+  assert.deepEqual(acts(m), ['review']);
+  assert.equal(card(m).querySelector('[data-act="review"]').textContent, 'Preview');
+  assert.match(card(m).querySelector('.chips').textContent, /no change/);
+  await m.click('#chatLog [data-pid="pr1"] [data-act="review"]');
+  assert.equal(m.$('#propPanel').hidden, false, 'previewed');
+  assert.equal(m.$('#propApply').disabled, true, 'the panel has nothing to apply either');
+  await m.click('#propApply');
+  assert.equal(m.posts('/proposals/pr1/applied').length, 0, 'no empty undo step');
+  const sug = card(m).querySelector('[data-act="suggest0"]');
+  assert.equal(sug.textContent, 'As the assistant proposed');
+  sug.click();
+  await m.page.settle();
+  assert.equal(m.$('#propSummary').textContent, 'As the assistant proposed');
+  assert.equal(m.$('#propApply').disabled, false, 'the suggestion changes the export: it applies');
+});
+
 test('Apply failures from the card show in the chat tab', async (t) => {
   const cases = [
     [409, 'sequence moved on', /Can't apply: sequence moved on/],
@@ -1098,7 +1119,7 @@ test('the hosted chat consent names what each message sends, never audio, and th
   const consent = { needed: true, key: 'assistant-v3:anthropic@api.anthropic.com', host: 'api.anthropic.com' };
   const m = await chatPage(t, { assistant: { provider: { name: 'anthropic', label: 'Anthropic', local: false }, consent } });
   const text = m.$('#chatConsentText').textContent;
-  for (const part of ['labels', 'scores', 'signals', 'vision descriptions', 'transcript snippets', 'file names', 'times', 'your messages', 'never audio', 'whole transcripts']) {
+  for (const part of ['labels', 'scores', 'signals', 'vision descriptions', 'transcript snippets', 'file names', 'times', 'your messages', 'never audio', 'whole transcripts', 'when you ask the chat to choose by what is said']) {
     assert.ok(text.includes(part), part);
   }
 });
@@ -1310,4 +1331,70 @@ test('a toggle the user already set as the proposal\'s set_output sets is no tim
   await m.page.settle();
   assert.equal(m.$('#propNote').hidden, false);
   assert.equal(m.$('#propApply').disabled, true, 'a cut of the old timing: ask again');
+});
+
+// ---------- best_talk: an edit chosen by what is said (#1870) ----------
+
+test('a best_talk proposal shows the theme and why each conversation was picked, as text only', async (t) => {
+  const bad = '<img src=x onerror=alert(1)>';
+  const talk = { theme: `money ${bad}`, themes: [], picks: [
+    { id: 'h001', title: `The bet ${bad}`, reason: `He backs down ${bad}`, seconds: 95 },
+    { id: 'h002', title: '', reason: '', seconds: 61 },
+  ] };
+  const m = await chatPage(t, { routes: turnRoutes([
+    { kind: 'tool', n: 0, name: 'best_talk', theme: `money ${bad}`, found: 4, compared: true }, proposal({ talk }),
+  ]) });
+  await m.send('make a video about money');
+  await m.tick(1000);
+  const card = m.$('#chatLog .talk-picks');
+  assert.equal(card.querySelector('p').textContent, `Theme: money ${bad}`);
+  assert.deepEqual([...card.querySelectorAll('li')].map((li) => li.textContent), [
+    `The bet ${bad} (1:35): He backs down ${bad}`, 'Untitled (1:01)',
+  ]);
+  assert.equal(m.d.querySelector('#chatLog img'), null);
+  assert.ok(m.log().some((l) => l.includes('4 conversations found')));
+  m.page.assertNoUnhandled();
+});
+
+test('without a theme the card names the themes found in the talk; other proposals have no such card', async (t) => {
+  const talk = { theme: null, themes: ['family', 'work'], picks: [{ id: 'h001', title: 'One', reason: 'why', seconds: 60 }] };
+  const m = await chatPage(t, { routes: turnRoutes([proposal({ talk }), proposal({ n: 2, id: 'pr2' })]) });
+  await m.send('the best conversations');
+  await m.tick(1000);
+  const cards = m.d.querySelectorAll('#chatLog .talk-picks');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].querySelector('p').textContent, 'Themes in the talk: family, work');
+});
+
+test('the pending line says how far the talk is read, and Cancel stays there', async (t) => {
+  let progress = null;
+  const m = await chatPage(t, { routes: {
+    ...turnRoutes([]),
+    [`GET ${A}/turns/t1`]: () => ({ status: 'running', events: [], next: 0, progress }),
+  } });
+  await m.send('the best conversations');
+  const pending = () => m.$('#chatLog .msg.pending').textContent;
+  const said = [];
+  await m.tick(1000);
+  assert.match(pending(), /Thinking…/);
+  for (const [p, want] of [
+    [{ step: 'read', done: 1, total: 6, found: 0 }, /Reading the talk: 1 of 6 parts/],
+    [{ step: 'read', done: 2, total: 6, found: 3 }, /Reading the talk: 2 of 6 parts · 3 conversations found/],
+    [{ step: 'themes', done: 0, total: 1, found: 9 }, /Finding what the talk is about…/],
+    [{ step: 'compare', done: 0, total: 1, found: 9 }, /Weighing 9 conversations against each other…/],
+    [{ step: 'edges', done: 0, total: 1, found: 9 }, /Checking where they start and end…/],
+    [{ step: 'inside', done: 0, total: 1, found: 9 }, /Looking for a shorter part that is whole…/],
+  ]) {
+    progress = { tool: 'best_talk', ...p };
+    await m.tick(5000);
+    assert.match(pending(), want);
+    assert.ok(m.$('#chatLog .msg.pending button'), 'Cancel');
+    said.push(m.$('#chatLive').textContent);
+  }
+  // a screen reader hears each step once, not every part
+  assert.equal(said[0], 'Reading the talk: 1 of 6 parts');
+  assert.equal(said[1], said[0]);
+  assert.equal(said[2], 'Finding what the talk is about…');
+  assert.equal(new Set(said).size, 5);
+  m.page.assertNoUnhandled();
 });

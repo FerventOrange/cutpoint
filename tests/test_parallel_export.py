@@ -575,6 +575,7 @@ UNPROBED = "unprobed"  # the encoder must not be probed: the answer is certain w
     ids=["auto-gpu", "auto-cpu", "number", "one-clip", "360-clip", "one-worker", "no-encoder"],
 )
 def test_export_workers(home, monkeypatch, configured, plans, kind, expected):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; config.json decides here
     set_config(home, export_workers=configured)
     if kind == UNPROBED:
 
@@ -611,6 +612,7 @@ UNSET = object()
     ],
 )
 def test_config_export_workers_values(home, monkeypatch, env, value, expected):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; only `env` sets it
     set_config(home, **({} if value is UNSET else {"export_workers": value}))
     if env is not None:
         monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", env)
@@ -626,6 +628,7 @@ def test_config_export_workers_values(home, monkeypatch, env, value, expected):
 
 
 def test_env_export_workers_is_in_the_cache_key(home, monkeypatch):
+    monkeypatch.delenv("CUTPOINT_EXPORT_WORKERS")  # the suite sets 1; config.json decides
     set_config(home, export_workers=1)
     assert config.export_workers() == 1
     monkeypatch.setenv("CUTPOINT_EXPORT_WORKERS", "3")  # no cache_clear: the key changed
@@ -777,7 +780,11 @@ def test_manifest_and_names_are_the_same_for_one_and_two_workers(home, monkeypat
     assert files1 == files2
     assert [c["file"] for c in manifest1] == [c["file"] for c in manifest2]
     assert [c["file"] for c in manifest2] == sorted(c["file"] for c in manifest2)
-    assert manifest1 == manifest2
+    assert all("stamp" in c for c in manifest1 + manifest2)
+    times = ("stamp", "srt_stamp")  # the times differ between two runs
+    assert [{k: v for k, v in c.items() if k not in times} for c in manifest1] == [
+        {k: v for k, v in c.items() if k not in times} for c in manifest2
+    ]
     assert len(manifest2) == n
     out = home / "projects" / "p" / "clips"
     assert [(out / c["file"]).read_bytes() for c in manifest2] == [

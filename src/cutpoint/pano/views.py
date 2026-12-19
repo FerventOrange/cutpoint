@@ -202,8 +202,8 @@ def _current_meta(src: Path, params: ViewParams | None) -> tuple[Path, dict[str,
         if str(src) not in _STALE_AXIS:
             _STALE_AXIS.add(str(src))
             logger.info(
-                "%s: view layer computed on a track that lost the horizon in a fall; not used "
-                "until `cutpoint 360 analyze` recomputes it",
+                "%s: view layer computed on a track that lost the horizon (a fall or "
+                "missing motion data); not used until `cutpoint 360 analyze` recomputes it",
                 Path(src).name,
             )
         return None
@@ -271,6 +271,13 @@ def _missing_track(src: Path, params: ViewParams | None = None) -> Path | None:
     except OSError as err:
         logger.debug("%s: view layer not checked against its track (%s)", src.name, err)
         return None
+
+
+def track_pending(src: Path, params: ViewParams | None = None) -> bool:
+    """Whether ``src`` has a view layer but no orientation track yet, with an IMU file to fuse
+    one from (as after an update that raised ``ORIENT_VERSION``): :func:`views_current` takes
+    the layer as it is until the track exists, and may then reject it. Reads no IMU."""
+    return _missing_track(src, params) is not None
 
 
 def ensure_track(clip: Any, src: Path, params: ViewParams | None = None) -> None:

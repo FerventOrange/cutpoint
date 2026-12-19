@@ -27,10 +27,11 @@ from cutpoint.config import (
     update_section,
     vision_assistant_settings,
 )
+from cutpoint.events.dialogue import Line
 from cutpoint.pano import project as pano_project
 from cutpoint.projectfiles import EVENTS_JSON, TRANSCRIPT
 from cutpoint.ui.analysis import ProjectStyle, _color_after, _color_state, _flag, _seconds
-from cutpoint.ui.common import EVENT_TAILS, MAX_EXTEND_S, MAX_TIMING_S, REVERT, UI_DIR, bad
+from cutpoint.ui.common import EVENT_TAILS, MAX_EXTEND_S, MAX_TIMING_S, REVERT, UI_DIR, bad, logger
 from cutpoint.ui.files import _highlights, _inside, _load, _own, _ui_folder, read_meta
 from cutpoint.ui.projects import chat_files, project_dir, validate_segments
 from cutpoint.ui.ranking import RankingHook, ranking_key
@@ -135,6 +136,16 @@ def edge_planner(app: FastAPI, p: Path) -> ai_edges.EdgePlanner:
         if p.is_dir():  # a deleted project's running request must not re-add its planner
             planner = planners.setdefault(p, planner)
     return planner
+
+
+def _said(app: FastAPI, p: Path, source: str) -> list[Line]:
+    """The cached transcript lines of ``source``; [] (logged) when it is missing or its
+    transcript is damaged, so that the chat still answers."""
+    try:
+        return edge_planner(app, p).lines(source)
+    except Exception as err:  # noqa: BLE001  no lines: best_talk does without this source
+        logger.warning("no transcript lines for %s: %s", source, err)
+        return []
 
 
 def _timing(body: dict[str, Any]) -> ai_edges.Timing:
@@ -265,7 +276,8 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         raise bad(
             f"agree first to send this project's analysis results (moment labels, scores "
             f"and signals, vision descriptions, transcript snippets, file names and times) "
-            f"and, when analyzing, the whole transcripts of its footage to {provider.host}",
+            f"and, when analyzing or when you ask the chat to choose by what is said, the whole "
+            f"transcripts of its footage to {provider.host}",
             409,
         )
     text = body.get("text")
@@ -316,6 +328,7 @@ def start_turn(request: Request, pid: str, body: dict[str, Any]):
         files=chat_files(p),  # names only
         kill_feed=selfcheck.feed_state(events, hl),  # whether kills could be credited
         folder=str(p),  # only a model on this machine is given it (Turn.folder)
+        talk={s: _said(app, p, s) for s in durations},  # best_talk reads it whole
         applied=applied,
         target_total=_target_total(hl),  # a start over rebuilds to it (#1368)
     )

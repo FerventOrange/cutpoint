@@ -106,7 +106,7 @@ def test_interleaved_chat_and_vision_load_the_model_once(ollama, guarded):
     assert ollama.loads == 1  # the chat's first load; no reload per switch
 
 
-def test_the_retry_ladder_still_climbs_when_nothing_larger_is_loaded(
+def test_both_rating_attempts_ask_for_the_same_context_when_nothing_larger_is_loaded(
     ollama, guarded, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(vision, "grab_frame_jpeg", lambda *a, **k: b"jpeg")
@@ -114,8 +114,9 @@ def test_the_retry_ladder_still_climbs_when_nothing_larger_is_loaded(
     ollama.reply = "not json"
     rater = vision.VisionRater(URL, MODEL)
     assert rater._rate_frames(Path(tmp_path / "a.mp4"), [1.0, 2.0], "gaming") is None
-    assert ollama.sent == [a[0] for a in vision._ATTEMPTS]  # 8192, then 12288
-    assert guarded == [8192, 12288]  # each context change is checked
+    # 12288 both times, never 8192: qwen3.5 rates a moment differently at 8192 (#1771)
+    assert ollama.sent == [12288, 12288]
+    assert guarded == [12288]  # each context change is checked
     ollama.sent.clear()
     ollama.ctx = 50000
     rater._rate_frames(Path(tmp_path / "a.mp4"), [1.0, 2.0], "gaming")

@@ -13,12 +13,23 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from conftest import hard_link, link_file, media_info, messages, remap, run_json, write
+from conftest import (
+    hard_link,
+    link_file,
+    media_info,
+    messages,
+    on_moves,
+    remap,
+    run_json,
+    stamp_manifest,
+    write,
+)
 from cutpoint import (
     assemble,
     cache,
@@ -202,6 +213,7 @@ def _old_clip(project: Path) -> Path:
     (old.parent / "manifest.json").write_text(
         json.dumps({"clips": [{"file": old.name}]}), encoding="utf-8"
     )
+    stamp_manifest(old.parent)
     return old
 
 
@@ -216,16 +228,14 @@ def test_clips_force_retries_a_lock_that_clears(monkeypatch, home):
     project, seg = _project(home)
     old = _old_clip(project)
     _fake_export(monkeypatch)
-    real_replace = Path.replace
     attempts = []
 
-    def replace(self, target):
-        if self == old and not attempts:
+    def before(src, _target):
+        if src == old and not attempts:
             attempts.append(1)
             raise _locked(32)
-        return real_replace(self, target)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    on_moves(monkeypatch, before)
     clips.export_clips(project, selection=clips.Selection(segments=seg), force=True)
     assert attempts and old.read_bytes() == b"new"
 
@@ -310,6 +320,7 @@ def _setup(home: Path, monkeypatch) -> Path:
     (clips_dir / "manifest.json").write_text(
         json.dumps({"format": fmt, "clips": entries}), encoding="utf-8"
     )
+    stamp_manifest(clips_dir)
     _fake_export(monkeypatch)
     monkeypatch.setattr(extend, "probe", media_info)
     monkeypatch.setattr(extend, "export_clip_checked", clips.export_clip_checked)
@@ -359,20 +370,17 @@ def _fail_nth_swap_replace(monkeypatch, project: Path, n: int, mode: str, folder
     """Fail the n-th distinct move in or out of the folder (retries of it included)."""
     clips_dir = project / folder
     seen: list[tuple[Path, Path]] = []
-    real_replace = Path.replace
 
-    def replace(self, target):
-        target = Path(target)
-        if {self.parent.name, target.parent.name} & {folder, f".{folder}.cutpoint-bak"}:
-            if (self, target) not in seen:
-                seen.append((self, target))
-            if seen[n - 1 : n] == [(self, target)]:
+    def before(src, target):
+        if {src.parent.name, target.parent.name} & {folder, f".{folder}.cutpoint-bak"}:
+            if (src, target) not in seen:
+                seen.append((src, target))
+            if seen[n - 1 : n] == [(src, target)]:
                 if mode == "ctrl-c":
                     raise KeyboardInterrupt
                 raise _locked(32)
-        return real_replace(self, target)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    on_moves(monkeypatch, before)
     assert clips_dir.is_dir()
     return seen
 
@@ -598,19 +606,18 @@ def _killed_mid_swap(monkeypatch, project: Path, cmd: str, n: int) -> dict[str, 
     """Run the command until the n-th move, then 'kill' it: no rollback or cleanup runs."""
     before = _snapshot(project / "clips")
     clips_dir = project / "clips"
-    real_replace, real_unlink = Path.replace, Path.unlink
+    real_unlink = Path.unlink
     moves = []
     dead = []
 
-    def replace(self, target):
+    def kill(src, target):
         if dead:
             raise _HardKill
-        if {self.parent.name, Path(target).parent.name} & {"clips", ".clips.cutpoint-bak"}:
-            moves.append(self)
+        if {src.parent.name, target.parent.name} & {"clips", ".clips.cutpoint-bak"}:
+            moves.append(src)
             if len(moves) == n:
                 dead.append(1)
                 raise _HardKill
-        return real_replace(self, target)
 
     def unlink(self, *a, **kw):
         if dead:
@@ -618,7 +625,7 @@ def _killed_mid_swap(monkeypatch, project: Path, cmd: str, n: int) -> dict[str, 
         return real_unlink(self, *a, **kw)
 
     with monkeypatch.context() as m:  # the process is gone afterwards: real calls again
-        m.setattr(Path, "replace", replace)
+        on_moves(m, kill)
         m.setattr(Path, "unlink", unlink)
         with pytest.raises(_HardKill):
             cli.main(_argv(cmd, project, "--force"))
@@ -643,7 +650,7 @@ def test_next_run_after_a_kill_mid_swap_restores_the_originals(monkeypatch, home
     assert not (project / ".clips.cutpoint-tmp").exists()
 
 
-def test_backup_without_a_journal_means_the_swap_finished(monkeypatch, home):
+def test_backup_without_a_journal_is_kept_and_stops_a_swap_until_emptied(monkeypatch, home, caplog):
     project = _setup(home, monkeypatch)
     clips_dir = project / "clips"
     for n in NAMES:  # the finished new set
@@ -654,6 +661,13 @@ def test_backup_without_a_journal_means_the_swap_finished(monkeypatch, home):
     before = _snapshot(clips_dir)
     cli.main(_argv("clips", project))
     assert _snapshot(clips_dir) == before
+    # no record says the file is Cutpoint's: it stays, and no swap starts until it is moved
+    assert (bak / "001_a.mp4").read_bytes() == b"old"
+    assert cli.main(_argv("clips", project, "--force")) == 1
+    assert "Move what you want to keep" in caplog.text and str(bak) in caplog.text
+    assert _snapshot(clips_dir) == before
+    (bak / "001_a.mp4").unlink()
+    cli.main(_argv("clips", project))  # an empty one goes
     assert not bak.exists()
 
 
@@ -713,18 +727,16 @@ def test_rollback_with_one_stuck_original_restores_the_rest_and_finishes_next_ru
     clips_dir = project / "clips"
     before = _snapshot(clips_dir)
     locked = {"001_a.mp4": None, "003_c.mp4": None}  # moving 003 in fails, then 001 is stuck
-    real_replace = Path.replace
 
-    def replace(self, target):
+    def stuck_move(src, _target):
         stuck = (
-            self.name == "003_c.mp4" and self.parent.name == ".clips.cutpoint-tmp",
-            self.name == "001_a.mp4" and self.parent.name == ".clips.cutpoint-bak",
+            src.name == "003_c.mp4" and src.parent.name == ".clips.cutpoint-tmp",
+            src.name == "001_a.mp4" and src.parent.name == ".clips.cutpoint-bak",
         )
         if locked and any(stuck):
             raise _locked(32)
-        return real_replace(self, target)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    on_moves(monkeypatch, stuck_move)
     assert cli.main(_argv("clips", project, "--force")) == 1
     bak = project / ".clips.cutpoint-bak"
     assert (bak / "001_a.mp4").read_bytes() == before["001_a.mp4"]  # the stuck one
@@ -764,25 +776,24 @@ def test_failed_swap_keeps_an_original_named_in_another_case_than_its_replacemen
     if not (dst / "001_A.MP4").exists():
         pytest.skip("case-sensitive file system")
     monkeypatch.setattr(folders, "path_key", lambda p, _folder=None: p.lower())
-    write(dst / "manifest.json", "old manifest")
+    folders.save_manifest(dst, {"clips": [{"file": "001_A.mp4"}]})  # Cutpoint's, as edited
+    old_manifest = (dst / "manifest.json").read_bytes()
     new = tmp_path / "staged"
     write(new / "001_a.mp4", "new")
     write(new / "manifest.json", "new manifest")
-    real = cache.retry_locked
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
 
-    def locked_manifest(op, path, action, locked=None):
-        moving_in = getattr(getattr(op, "func", None), "__self__", None) == new / path.name
-        if action == "replace" and path.name == "manifest.json" and moving_in:
-            raise PermissionError("locked")
-        return real(op, path, action, locked)
+    def locked_manifest(src, _dst):
+        if src == new / "manifest.json":  # the last one moved in
+            raise PermissionError(13, "locked")
 
-    monkeypatch.setattr(cache, "retry_locked", locked_manifest)
+    on_moves(monkeypatch, locked_manifest)
 
     with pytest.raises(PermissionError):
         folders.swap_in(new, dst, ["001_A.mp4", "manifest.json"])
 
     assert (dst / "001_a.mp4").read_text(encoding="utf-8") == "old"
-    assert (dst / "manifest.json").read_text(encoding="utf-8") == "old manifest"
+    assert (dst / "manifest.json").read_bytes() == old_manifest
     assert sorted(p.name.lower() for p in dst.iterdir()) == ["001_a.mp4", "manifest.json"]
 
 
@@ -866,6 +877,8 @@ def _write_old_set(project: Path, manifest: str | None) -> Path:
         (out / "manifest.json").unlink()
     else:
         (out / "manifest.json").write_text(manifest, encoding="utf-8")
+        with suppress(ValueError):  # one that cannot be read gets no stamps
+            stamp_manifest(out)
     return out
 
 
@@ -880,7 +893,8 @@ def test_clips_force_replaces_only_clips_of_the_old_manifest(monkeypatch, home, 
     ]
     assert (out / "001_a.mp4").read_bytes() == b"new"
     assert (out / "009_user.mp4").read_bytes() == b"old"
-    assert not (out / ".004_x.part.mp4").exists()
+    # no record says a .part.mp4 is Cutpoint's: it stays
+    assert (out / ".004_x.part.mp4").read_bytes() == b"old"
     assert "009_user.mp4" in _warnings(caplog)
 
 
@@ -896,15 +910,15 @@ def test_clips_force_without_a_readable_manifest_replaces_no_clip(
     if manifest is not None:  # #145: an unreadable manifest.json may not be cutpoint's
         before = _snapshot(out)
         assert cli.main(_argv("clips", project, "--force")) == 1
-        assert "manifest.json may not be one cutpoint wrote" in _errors(caplog)
+        assert "Cutpoint cannot tell that they are its own" in _errors(caplog)
         assert not exported
         assert _snapshot(out) == before
         (out / "manifest.json").rename(out / "manifest.mine.json")
         caplog.clear()
     before = _snapshot(out)
     assert cli.main(_argv("clips", project, "--force")) == 1
-    assert "001_a.mp4" in _errors(caplog)
-    assert "no readable manifest.json" in _errors(caplog)
+    assert "Cannot replace 001_a.mp4" in _errors(caplog)
+    assert "so it is yours" in _errors(caplog)
     assert not exported
     assert _snapshot(out) == before
     # moved out of the way: the new clip is written and every other file stays
@@ -937,6 +951,7 @@ def test_force_refuses_a_hand_added_clip_under_a_new_clips_name_before_exporting
         data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         data["clips"] = [e for e in data["clips"] if e["file"] != "002_b.mp4"]
         (out / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        stamp_manifest(out)  # as Cutpoint would have written it
         name, module = "002_b.mp4", extend
         argv = ["extend", str(project / "clips"), "--seconds", "1", "--no-speech-aware"]
         argv += ["--out", str(out), "--force"]
@@ -946,7 +961,7 @@ def test_force_refuses_a_hand_added_clip_under_a_new_clips_name_before_exporting
     assert cli.main(argv) == 1
     errors = _errors(caplog)
     assert name in errors
-    assert "does not list" in errors
+    assert "so it is yours" in errors
     assert "Move or rename" in errors
     assert not exported
     assert _snapshot(out) == before
@@ -960,6 +975,7 @@ def _point_manifest_at(clips_dir: Path, name: str, source: Path) -> None:
         if e["file"] == name:
             e["source"] = str(source)
     path.write_text(json.dumps(data), encoding="utf-8")
+    stamp_manifest(clips_dir)
 
 
 @pytest.mark.parametrize("where", ["in-place", "out-is-source-folder"])
@@ -989,7 +1005,7 @@ def test_extend_refuses_to_overwrite_a_source_before_exporting(monkeypatch, home
 # --- a leftover that cannot be removed stops the run with a hint ---
 
 
-@pytest.mark.parametrize("leftover", [".clips.cutpoint-bak", ".clips.cutpoint-tmp"])
+@pytest.mark.parametrize("leftover", [".clips.cutpoint-tmp"])  # a backup: see above
 def test_locked_leftover_folder_stops_the_run_until_it_is_released(
     monkeypatch, home, caplog, leftover
 ):
@@ -1538,6 +1554,7 @@ def _sized_set(project: Path) -> Path:
         (clips_dir / e["file"]).write_bytes(b"old" * (i + 2))
         e["size"] = 3 * (i + 2)
     path.write_text(json.dumps(data), encoding="utf-8")
+    stamp_manifest(clips_dir)
     return clips_dir
 
 
@@ -1651,17 +1668,11 @@ def test_extend_names_a_clip_renamed_during_review(monkeypatch, home, caplog):
 
 @pytest.mark.parametrize("cmd", ["clips", "extend-out"])
 @pytest.mark.parametrize(
-    ("manifest", "why"),
-    [
-        ({"generator": "resolve", "clips": [{"file": "001_a.mp4"}]}, "its generator is 'resolve'"),
-        ({"name": "My app", "icons": []}, "it does not list clips as cutpoint does"),
-        ([1, 2], "it is not a clips manifest"),
-    ],
+    "manifest",
+    [{"generator": "resolve", "clips": [{"file": "001_a.mp4"}]}, {"name": "My app"}, [1, 2]],
     ids=["other-generator", "other-shape", "not-an-object"],
 )
-def test_force_refuses_a_manifest_cutpoint_did_not_write(
-    monkeypatch, home, caplog, cmd, manifest, why
-):
+def test_force_refuses_a_manifest_cutpoint_did_not_write(monkeypatch, home, caplog, cmd, manifest):
     project = _setup(home, monkeypatch)
     out = project / ("clips" if cmd == "clips" else "out")
     if cmd == "clips":  # the old clips stay: the manifest is checked before them
@@ -1676,8 +1687,10 @@ def test_force_refuses_a_manifest_cutpoint_did_not_write(
     monkeypatch.setattr(extend, "export_clip_checked", lambda *a, **_kw: exported.append(a))
     assert cli.main(argv) == 1
     errors = _errors(caplog)
-    assert f"{out / 'manifest.json'} may not be one cutpoint wrote ({why})" in errors
-    assert "Move or rename it" in errors
+    assert (
+        f"Cannot replace the clips in {out}: Cutpoint cannot tell that they are its own" in errors
+    )
+    assert "Rename the folder, or use --out with a new one" in errors
     assert not exported
     assert _snapshot(out) == before
     assert sorted(p.name for p in project.iterdir() if p.name.startswith(".")) == []

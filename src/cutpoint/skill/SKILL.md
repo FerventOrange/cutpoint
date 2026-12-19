@@ -17,8 +17,9 @@ it: it is the full reference.
 1. Check the CLI: `cutpoint paths`. From a clone of the repository, use `uv run cutpoint paths`
    and put `uv run` before every command below.
 2. Run `cutpoint capabilities --json` once (GPU, working encoders, what transcription runs
-   on). If it fails with `ffmpeg_missing`, ffmpeg or ffprobe was not found (`PATH`,
-   `CUTPOINT_FFMPEG`, the WinGet folders): tell the user to install ffmpeg 6.1 or newer and stop.
+   on). If it fails with `ffmpeg_missing`, ffmpeg or ffprobe was not found: ask
+   the user whether to run `cutpoint setup --only ffmpeg` (100 to 150 MB; not for macOS, where
+   they install ffmpeg 6.1 or newer themselves), else stop.
 3. Tell the user where projects are written: the `projects` line of `cutpoint paths`. They can
    change it in the `cutpoint ui` settings, with the `CUTPOINT_PROJECTS_DIR` environment
    variable or with `projects_dir` in config.json.
@@ -132,15 +133,16 @@ is missing: tell the user, and with their OK run the command the ERROR line name
   again when no progress.json was written yet).
 - If `clips`, `extend` or `assemble` stops with an `ERROR` that another run holds the folder's
   lock (`.<folder>.cutpoint-lock`; with `--json`, `error.code` is `folder_busy`), wait or
-  retry; delete the lock file only if no run is active. If `clips --force` or `extend` refuses
-  a `manifest.json` Cutpoint did not write, tell the user; never delete it.
+  retry; delete the lock file only if no run is active. If `clips --force` or `extend` stops
+  because Cutpoint cannot tell that the clips are its own, tell the user to rename the folder or
+  use `--out` with a new one; never delete their files.
 - `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` and a saving
   `rerank` hold `<project>/.analysis.run.cutpoint-lock`; on `folder_busy` wait or retry, and delete the lock
   only if no run is active.
 - Check `cutpoint <command> --help`; never invent options.
 - When done, report the absolute paths of `final.mp4` (and the `<name>-final.mp4` copy after
   `cutpoint edit`), its `.srt` and the clips folder, exactly as the last log lines print them;
-  do not shorten them. If a WARNING starts with "Kept" (clips renamed or added by hand), tell
+  do not shorten them. If a WARNING starts with "Kept" (clips renamed, changed or added by hand), tell
   the user which files it names.
 - A missing optional extra (an `ERROR` naming a module, "not available in Cutpoint lite"): tell
   the user the install command for their install; `cutpoint guide` lists both forms (installer

@@ -21,7 +21,7 @@ from cutpoint.pano import render
 from cutpoint.pano import views as VW
 from cutpoint.pano.x3 import X3Clip
 from pano_fakes import FAKE_TORCH, Models, Sampler, frames
-from pano_helpers import rot, swaying, write_orient, write_views
+from pano_helpers import rot, still_imu, swaying, write_orient, write_views
 
 FPS, DUR = 30.0, 12.0  # the defaults of swaying()
 
@@ -150,6 +150,27 @@ def test_views_sampled_on_a_track_lost_in_a_fall_are_not_used(home, tmp_path) ->
     np.savez(path, t=o.t, up=o.up, heading=o.heading, heading_smooth=o.heading, q=o.q, meta=meta)
     write_views(src, {"source": str(src)})
     assert VW.load_views(src) is None and not VW.views_current(src)
+    write_views(src, {"source": str(src), "gyro_lost": lost})
+    assert VW.load_views(src) is not None and VW.views_current(src)
+
+
+def test_views_sampled_on_a_track_with_a_hole_are_not_used(
+    home, tmp_path, monkeypatch, caplog
+) -> None:
+    """#1867: the span of a hole in the IMU samples reaches the cached track, so the view
+    layer from before it was levelled anew counts only once recomputed."""
+    src = tmp_path / "clip.lrv"
+    src.write_bytes(b"x")
+    t, acc, gyr = still_imu(12.0)
+    keep = (t <= 2.0) | (t >= 2.66)
+    monkeypatch.setattr(G, "load_imu", lambda _p: (t[keep], acc[keep], gyr[keep]))
+    G.orientation(src, Path("i00"), FPS, 300)
+    lost = G.cached_gyro_lost(src)
+    assert lost == [[2.0, 2.66]]
+    write_views(src, {"source": str(src)})
+    caplog.set_level("INFO", logger="cutpoint")
+    assert VW.load_views(src) is None and not VW.views_current(src)
+    assert "missing motion data" in caplog.text
     write_views(src, {"source": str(src), "gyro_lost": lost})
     assert VW.load_views(src) is not None and VW.views_current(src)
 

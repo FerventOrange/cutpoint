@@ -19,7 +19,6 @@ import bisect
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Any
 
 from cutpoint.boundaries import EPS, SpeechSettings
@@ -121,11 +120,15 @@ class Talk:
     def of(cls, words: Iterable[Mapping[str, Any]]) -> Talk:
         said = sorted(words, key=lambda w: float(w["start"]))
         gaps = []
-        for w, nxt in pairwise(said):
-            a, b = float(w["end"]), float(nxt["start"])
-            if b >= a:  # words that touch leave a cut point between them
-                ends = str(w.get("word") or "").strip().endswith(SENTENCE_ENDS)
-                gaps.append((a, b, ends or b - a >= _SPEECH.phrase_gap))
+        last: Mapping[str, Any] | None = None  # the word that ends last so far
+        for nxt in said:
+            if last is not None:  # a gap after a word a longer earlier one covers is no pause
+                a, b = float(last["end"]), float(nxt["start"])
+                if b >= a:  # words that touch leave a cut point between them
+                    ends = str(last.get("word") or "").strip().endswith(SENTENCE_ENDS)
+                    gaps.append((a, b, ends or b - a >= _SPEECH.phrase_gap))
+            if last is None or float(nxt["end"]) >= float(last["end"]):
+                last = nxt
         if said:  # the silence before the first word and after the last
             gaps = [(-math.inf, float(said[0]["start"]), True), *gaps]
             gaps.append((max(float(w["end"]) for w in said), math.inf, True))

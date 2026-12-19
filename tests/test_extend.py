@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
 
-from conftest import media_info, remap, write
+import test_case_blind_folder
+from conftest import media_info, remap, stamp_manifest, write
 from cutpoint import cache, extend, jsonout, planning, runstate, sources, srt
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.planning import Padding
 
 FMT = {"width": 1920, "height": 1080, "fps": 30, "vertical": False}
+
+blind = test_case_blind_folder.blind  # finds a name in any case, as a folder that folds it
 
 
 @pytest.fixture
@@ -74,6 +78,7 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
     entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
     entry["pick"] = {"start": 10.0, "end": 20.0}
     entry |= {"read_from": str(tmp_path / "copy.mp4"), "audio_fade": 0.25}
+    entry["audio_mix"] = extend.AUDIO_MIX_VERSION
     write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
 
     out = extend.extend_clips(
@@ -85,6 +90,40 @@ def test_extend_reuse_copies_unchanged_clips_when_only_the_file_read_differs(tmp
 
     assert reads == []
     assert (out / "001_a.mp4").read_text(encoding="utf-8") == "earlier"
+
+
+@pytest.mark.parametrize(
+    ("mix", "copied"),
+    [
+        (extend.AUDIO_MIX_VERSION, True),
+        (extend.AUDIO_MIX_VERSION - 1, False),
+        (None, False),  # a manifest from before the version was recorded
+        ("old", False),  # unreadable: encoded again, no crash
+    ],
+)
+def test_extend_reuse_encodes_a_clip_made_with_another_audio_mix_again(
+    tmp_path, reads, mix, copied
+):
+    """``extend --reuse`` copied clips made before an audio fix, which kept the old sound
+    (#1940); the new manifest records the audio mix of each clip."""
+    orig = write(tmp_path / "a.mp4")
+    prior = tmp_path / "proj" / "earlier"
+    write(prior / "001_a.mp4", "earlier")
+    entry = {"file": "001_a.mp4", "source": str(orig), "start": 9.0, "end": 21.0}
+    entry |= {"pick": {"start": 10.0, "end": 20.0}, "audio_fade": 0.25}
+    entry |= {} if mix is None else {"audio_mix": mix}
+    write(prior / "manifest.json", json.dumps({"format": FMT, "clips": [entry]}))
+
+    out = extend.extend_clips(
+        _clips_dir(tmp_path, source=str(orig)),
+        Padding(1.0, 1.0),
+        speech=SpeechSettings(enabled=False),
+        reuse_dir=prior,
+    )
+
+    assert (reads == []) is copied
+    assert (out / "001_a.mp4").read_text(encoding="utf-8") == ("earlier" if copied else "encoded")
+    assert _manifest(out)["audio_mix"] == extend.AUDIO_MIX_VERSION
 
 
 @pytest.mark.parametrize(("entry", "on"), [({}, True), ({"speech_aware": False}, False)])
@@ -124,6 +163,7 @@ def test_extend_writes_each_clips_srt_for_its_new_range(tmp_path, monkeypatch, r
     clips = _srt_clips(tmp_path)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
     out = clips if where == "in-place" else tmp_path / "proj" / "ext"
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
     # padded by 1 s on each side (9-21 s): both words are in, timed from 9 s
     want = srt.format_srt(srt.clip_cues(WORDS, 9.0, 21.0))
@@ -138,9 +178,66 @@ def test_extend_writes_each_clips_srt_for_its_new_range(tmp_path, monkeypatch, r
 def test_extend_in_place_without_a_transcript_removes_its_old_srt(tmp_path, monkeypatch, reads):
     clips = _srt_clips(tmp_path)
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
     assert not (clips / "001_a.srt").exists()  # listed, so an earlier run's: stale timing
     assert "srt" not in _manifest(clips)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows locks a folder that is open")
+def test_extend_in_place_with_the_clips_folder_open_elsewhere_names_it_and_stops(tmp_path, reads):
+    """A folder held by another program stopped the run with a raw [WinError 32] (#1961)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    clips = _srt_clips(tmp_path)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(clips), 0x80000000, 0, None, 3, 0x02000000, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value)
+    try:
+        with pytest.raises(PermissionError) as err:
+            _run(clips, out_dir=clips, force=True)
+    finally:
+        kernel.CloseHandle(handle)
+    assert str(clips) in str(err.value) and "Close it and re-run" in str(err.value)
+    assert "WinError" not in str(err.value)
+    assert reads == []  # nothing was exported
+
+
+def test_extend_in_place_ignores_a_folder_named_like_the_srt_of_a_clip_without_a_transcript(
+    tmp_path, monkeypatch, reads
+):
+    """extend in place refused a folder named like a clip's .srt (Cannot replace ...) even
+    when that clip gets no .srt because its source has no cached transcript."""
+    clips = _srt_clips(tmp_path)
+    data = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+    src = data["clips"][0]["source"]
+    data["clips"].append(
+        {
+            "file": "002_b.mp4",
+            "source": src,
+            "start": 30.0,
+            "end": 40.0,
+            "pick": {"start": 30.0, "end": 40.0},
+        }
+    )
+    write(clips / "manifest.json", json.dumps(data))
+    write(clips / "002_b.mp4", "old")
+    (clips / "002_b.srt").mkdir()  # not listed: a folder the user made
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
+
+    stamp_manifest(clips)  # as Cutpoint wrote it
+    out = extend.extend_clips(
+        clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False), out_dir=clips, force=True
+    )
+
+    assert (clips / "002_b.srt").is_dir()
+    assert (out / "002_b.mp4").read_text(encoding="utf-8") == "encoded"
+    doc = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert [c["file"] for c in doc] == ["001_a.mp4", "002_b.mp4"]
+    assert "srt" not in doc[1]  # no transcript: no .srt written for it
 
 
 def test_extend_never_overwrites_an_srt_the_manifest_does_not_list(
@@ -148,6 +245,7 @@ def test_extend_never_overwrites_an_srt_the_manifest_does_not_list(
 ):
     clips = _srt_clips(tmp_path, srt_file=None)  # 001_a.srt made by hand
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
     assert "stale" in (clips / "001_a.srt").read_text(encoding="utf-8")
     assert "srt" not in _manifest(clips)
@@ -183,6 +281,7 @@ def test_extend_removes_the_listed_srt_of_a_clip_deleted_during_review(
     write(out / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(out)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
 
     assert not (out / "002_b.srt").exists()  # listed by the old manifest, its clip gone
@@ -203,7 +302,7 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
     for n in ("001_a.mp4", "001_a.srt", "002_b.mp4", "002_b.srt"):
         write(out / n, "old")
     write(out / "009_mine.mp4", "mine")  # not listed: added by hand
-    write(out / ".001_x.part.mp4", "partial")  # left by a killed run
+    write(out / ".001_x.part.mp4", "partial")  # left by a killed run: kept until step 4
     entries = [
         {
             "file": "001_a.mp4",
@@ -225,9 +324,11 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
     write(out / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(out)  # as Cutpoint wrote it
     _run(clips, out_dir=out, force=True)
 
     assert sorted(p.name for p in out.iterdir()) == [
+        ".001_x.part.mp4",  # the swap deletes only what the manifest records
         "001_a.mp4",
         "001_a.srt",
         "009_mine.mp4",
@@ -247,22 +348,26 @@ def test_extend_out_force_removes_a_listed_clip_it_does_not_re_export_and_its_sr
 
 @pytest.mark.parametrize("where", ["in-place", "other-out"])
 def test_extend_without_a_transcript_removes_the_listed_srt_renamed_in_case(
-    tmp_path, monkeypatch, reads, where, case_insensitive
+    tmp_path, monkeypatch, reads, where, blind
 ):
     """The listed 001_a.srt (in place) or 001_a.mp4 and .srt (in out) were renamed to 001_A
     during review. 001_a.mp4 is written again with no transcript: its old .srt must go, not
     stay unlisted with the old timing."""
     clips = _srt_clips(tmp_path)
-    case_insensitive(clips)
+    blind(clips)
     if where == "in-place":
         out = clips
+        stamp_manifest(out)  # as Cutpoint wrote it
         (clips / "001_a.srt").rename(clips / "001_A.srt")
     else:
         out = tmp_path / "proj" / "ext"
-        case_insensitive(out)
-        write(out / "001_A.mp4", "old")
-        write(out / "001_A.srt", "old")
+        blind(out)
+        write(out / "001_a.mp4", "old")
+        write(out / "001_a.srt", "old")
         write(out / "manifest.json", (clips / "manifest.json").read_text(encoding="utf-8"))
+        stamp_manifest(out)  # as Cutpoint wrote it
+        for n in ("001_a.mp4", "001_a.srt"):
+            (out / n).rename(out / n.replace("_a", "_A"))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)
 
     _run(clips, out_dir=out, force=True)
@@ -272,12 +377,12 @@ def test_extend_without_a_transcript_removes_the_listed_srt_renamed_in_case(
 
 
 def test_extend_in_place_keeps_a_clip_renamed_in_case_only_and_its_srt(
-    tmp_path, monkeypatch, reads, caplog, case_insensitive
+    tmp_path, monkeypatch, reads, caplog, blind
 ):
     """The manifest lists 002_Joke; review renamed it 002_joke. It has no entry, so it is not
     re-exported, and the listed name must not remove it on a case-insensitive file system."""
     clips = _srt_clips(tmp_path)
-    case_insensitive(clips)
+    blind(clips)
     write(clips / "002_joke.mp4", "renamed")
     write(clips / "002_joke.srt", "renamed subs")
     data = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
@@ -295,12 +400,16 @@ def test_extend_in_place_keeps_a_clip_renamed_in_case_only_and_its_srt(
     write(clips / "manifest.json", json.dumps(data))
     monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: WORDS)
 
+    stamp_manifest(clips)  # as Cutpoint wrote it
     _run(clips, out_dir=clips, force=True)
 
     assert (clips / "002_joke.mp4").read_text(encoding="utf-8") == "renamed"
     assert (clips / "002_joke.srt").read_text(encoding="utf-8") == "renamed subs"
     # In place it stays in the folder (and in the edit): a Kept warning, not "skipped".
-    assert f"Kept 002_joke.mp4 in {clips.absolute()}: the old manifest.json" in caplog.text
+    assert (
+        f"Kept 002_joke.mp4 in {clips.absolute()}: Cutpoint exported 002_joke.mp4 as 002_Joke.mp4 "
+        "(renamed in case only)"
+    ) in caplog.text
     assert "skipped" not in caplog.text
 
 

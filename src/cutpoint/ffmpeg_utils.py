@@ -10,8 +10,10 @@ callers expect: :func:`decode_raw` tries the probed GPU decoder first (``hwaccel
 CUDA, then VAAPI), while :func:`grab_images` decodes on the CPU unless asked (``hwaccel=None``).
 
 The executables are located (in order) via the ``CUTPOINT_FFMPEG`` /
-``CUTPOINT_FFPROBE`` environment variables, ``PATH``, and on Windows the WinGet package folder
-(so a fresh ``winget install Gyan.FFmpeg`` works before the shell's PATH is refreshed).
+``CUTPOINT_FFPROBE`` environment variables, the tested build in Cutpoint's tools folder
+(:mod:`cutpoint.ffmpeg_build`), ``PATH``, and on Windows the WinGet package folder
+(so a fresh ``winget install Gyan.FFmpeg``, which the installer runs on a Windows system with no
+tested build, works before the shell's PATH is refreshed).
 """
 
 from __future__ import annotations
@@ -37,11 +39,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, NamedTuple
 
 import numpy as np
 
-from cutpoint import folders, paths, procs, state
+from cutpoint import ffmpeg_build, folders, paths, procs, state
 from cutpoint.cache import atomic_path, host_tag
 from cutpoint.config import get_config
 from cutpoint.errors import (
@@ -84,27 +86,44 @@ def exit_code(rc: int) -> str:
 def find_tool(name: str) -> str:
     """Return the absolute path of ``ffmpeg`` or ``ffprobe``.
 
+    In a command of the CLI the first lookup also warns when it is not the tested build
+    (:func:`cutpoint.ffmpeg_build.used`).
+
     Args:
         name: Either ``"ffmpeg"`` or ``"ffprobe"``.
 
     Raises:
         FFmpegNotFoundError: If the executable cannot be found anywhere.
     """
+    exe = _locate(name)
+    ffmpeg_build.used(exe)
+    return exe
+
+
+def _locate(name: str) -> str:
     env = paths.env(name.upper())
     if env:
         if not Path(env).is_file():
             raise FFmpegNotFoundError(
                 f"CUTPOINT_{name.upper()} is set to {env!r}, which is not a file. Set it to "
-                f"the full path of {name}, or unset it to find {name} on PATH."
+                f"the full path of {name}, or unset it to let Cutpoint find {name}."
             )
         return env
+    if tested := ffmpeg_build.installed_tool(name):
+        return str(tested)
     on_path = _on_path(name)
     if on_path:
         return on_path
+    tested_build = (
+        f"Get the build Cutpoint is tested with: {ffmpeg_build.SETUP_COMMAND}. Or install"
+        if ffmpeg_build.build_for_here()
+        else "There is no build Cutpoint is tested with for this system: install"
+    )
     if sys.platform != "win32":
+        by = "brew install" if sys.platform == "darwin" else "sudo apt install"
         raise FFmpegNotFoundError(
-            f"{name} not found. Install ffmpeg with your package manager (e.g. "
-            f"sudo apt install ffmpeg; 6.1 or newer) or set CUTPOINT_{name.upper()}=/path/to/{name}."
+            f"{name} not found. {tested_build} ffmpeg 6.1 or newer with your package manager "
+            f"(e.g. {by} ffmpeg) or set CUTPOINT_{name.upper()}=/path/to/{name}."
         )
     local = os.environ.get("LOCALAPPDATA", "")
     roots = [
@@ -126,7 +145,7 @@ def find_tool(name: str) -> str:
             logger.info("Using %s (not on PATH)", hits[0])
             return str(hits[0])
     raise FFmpegNotFoundError(
-        f"{name} not found. Install it (winget install --id Gyan.FFmpeg -e) or set "
+        f"{name} not found. {tested_build} it (winget install --id Gyan.FFmpeg -e) or set "
         f"the CUTPOINT_{name.upper()} environment variable to the full path of {name}.exe."
     )
 
@@ -505,7 +524,8 @@ class MediaInfo:
     # when a stream has no duration (MKV).
     audio_duration: float | None = None
     # End of each audio stream (s, from the container start), in track order: None for a
-    # stream without a duration (an MKV's ``DURATION`` tag counts, #1637); empty without audio.
+    # stream without a duration (in an MKV only the ``DURATION`` tag counts, #1637); empty
+    # without audio. In an MPEG-TS/PS it may be the container's end (:func:`ends_unsure`).
     audio_ends: tuple[float | None, ...] = ()
     # ffprobe's color tags of the video stream (``color_transfer``, ``color_primaries``,
     # ``color_space``, ``color_range``); None when untagged or "unknown".
@@ -526,6 +546,9 @@ class MediaInfo:
     # matrix: 0, 90, 180 or 270). ffmpeg turns decoded frames upright, so ``width`` and
     # ``height`` are the displayed size: a phone clip stored 1920x1080 at 90 is 1080x1920.
     rotation: int = 0
+    # Whether the display matrix also mirrors the picture (:func:`stream_mirrored`): top to bottom
+    # at ``rotation`` 0, left to right at 180, with a quarter turn at 90 and 270.
+    mirrored: bool = False
     # Where the earliest audio stream starts (s, from the container start); 0 without audio.
     astart: float = 0.0
     # Where each audio stream starts (s, from the container start), in track order; empty
@@ -555,6 +578,7 @@ class MediaInfo:
             self.pix_fmt,
             self.vindex,
             self.rotation,
+            self.mirrored,
             *colour,
         )
 
@@ -638,6 +662,29 @@ def _mkv_stream_end(stream: dict[str, Any], container_s: float, f_start: float) 
     return end if 0 < end <= container_s + 0.5 else None
 
 
+def video_end(info: MediaInfo) -> float:
+    """Where the video of ``info``'s file ends (s, from the container start) as the file tells
+    it, also when the file is cut off before. ffprobe gives no stream duration for MKV: there
+    the video's ``DURATION`` tag is read, else the container's end counts."""
+    if info.container.split(",")[0] == "matroska":
+        for s in ffprobe_json(info.path, show_streams=True).get("streams", []):
+            if s.get("index") != info.vindex:
+                continue
+            if _mkvmerge_tags(s):  # a length, not an end
+                length = _mkv_stream_end(s, info.duration, 0.0)
+                end = None if length is None else info.vstart + length
+            else:
+                end = _mkv_stream_end(s, info.duration, info.fstart)
+            return info.duration if end is None else end
+    return info.vstart + info.vduration
+
+
+def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
+    """Whether ``stream`` has mkvmerge's statistics tags: its ``DURATION`` is then the track's
+    length, not its end, which differ for a track that starts late (#1917)."""
+    return any(key.startswith("_STATISTICS_") for key in stream.get("tags") or {})
+
+
 def _probe(path: Path) -> MediaInfo:
     """:func:`probe` without the memo."""
     data = ffprobe_json(path, show_format=True, show_streams=True)
@@ -666,9 +713,15 @@ def _probe(path: Path) -> MediaInfo:
     )
     known = [e for e in a_ends if e is not None]
     audio_duration = max(known) if audios and len(known) == len(audios) else None
-    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637)
+    # an MKV's stream tags end only the read check's audio, not ``audio_duration`` (#1637); a
+    # duration ffprobe gives there is the container's, of a track it saw no packet of (#1917),
+    # whose start is not known either: mkvmerge's tag then does not tell the end
+    container = str(data.get("format", {}).get("format_name") or "")
+    mkv = container.split(",")[0] == "matroska"
     a_ends = tuple(
-        e if e is not None else _mkv_stream_end(s, duration, f_start)
+        (None if e is not None and _mkvmerge_tags(s) else _mkv_stream_end(s, duration, f_start))
+        if mkv or e is None
+        else e
         for e, s in zip(a_ends, audios, strict=True)
     )
     rotation = stream_rotation(video)
@@ -696,11 +749,12 @@ def _probe(path: Path) -> MediaInfo:
         color_range=_color_tag(video, "color_range"),
         vstart=float(video.get("start_time") or f_start) - f_start,
         fstart=f_start,
-        container=str(data.get("format", {}).get("format_name") or ""),
+        container=container,
         astart=min(a_starts, default=0.0),
         astarts=a_starts,
         vindex=int(video.get("index") or 0),
         rotation=rotation,
+        mirrored=stream_mirrored(video),
     )
 
 
@@ -723,6 +777,24 @@ def stream_rotation(stream: dict[str, Any]) -> int:
     return quarter % 4 * 90 if abs(angle - quarter * 90) <= 1 else 0
 
 
+def stream_mirrored(stream: dict[str, Any]) -> bool:
+    """Whether the display matrix of an ffprobe video ``stream`` mirrors the picture: the
+    determinant of its turn is negative. ffprobe's ``rotation`` is only an angle, -180 for a
+    left-to-right mirror and 0 for a top-to-bottom one (#1936). Only for the quarter turns of
+    :func:`stream_rotation`: ffmpeg does not mirror a frame it turns by another angle."""
+    for side in stream.get("side_data_list") or []:
+        if isinstance(side, dict) and side.get("rotation") is not None:
+            # three lines "00000000:   a   b   u", each number 16.16 fixed point
+            rows = [r.split(":")[-1].split() for r in str(side.get("displaymatrix")).split("\n")]
+            try:
+                (a, b, _), (c, d, _) = [[int(n) for n in row] for row in rows if row][:2]
+            except ValueError:
+                return False
+            angle = _number(side["rotation"]) or 0.0
+            return a * d - b * c < 0 and abs(angle - round(angle / 90) * 90) <= 1
+    return False
+
+
 def _number(value: Any) -> float | None:
     """``value`` as a float, or None when it is missing or not a number."""
     try:
@@ -738,6 +810,15 @@ def display_rotation(path: Path | str) -> int:
         return probe(Path(path)).rotation
     except (OSError, FFmpegError):
         return 0
+
+
+def display_turned(path: Path | str) -> bool:
+    """Whether ffmpeg turns or mirrors the decoded frames of ``path`` to show them upright
+    (memoised :func:`probe`); False when it cannot be probed."""
+    try:
+        return bool(display_rotation(path)) or probe(Path(path)).mirrored
+    except (OSError, FFmpegError):
+        return False
 
 
 def rotation_key(path: Path | str) -> dict[str, int]:
@@ -809,6 +890,11 @@ AUDIO_CLOCK = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
 # differs from it by up to 3 dB (a mono track after a stereo one 3 dB louder, a stereo track
 # after a mono one 3 dB quieter) (#1724).
 PCM_MIX_CLOCK = f"{AUDIO_CLOCK}:rematrix_maxval=1"
+# Follows the clock of the first track of a mix (:func:`clocked_mix`, #1917)
+MIX_FIRST_PAD = ",apad=pad_len=1"
+# Follows ``amix``: its frames are timed by their sample count, and a mix of one sample in all,
+# which is that pad, is dropped (in frames of 1024 only such a mix has a first frame of one)
+MIX_END = ",asetnsamples=n=1024:p=0,asetpts=N/SR/TB,aselect='gt(n+samples_n,1)'"
 
 
 def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CLOCK) -> str:
@@ -816,9 +902,21 @@ def clocked_mix(tracks: Sequence[int], input_idx: int = 0, clock: str = AUDIO_CL
     each put on the container's clock (``clock``, :data:`AUDIO_CLOCK`) first: ``amix`` lines its
     inputs up by sample count, so a track that starts later than another keeps its delay only
     when it is padded to the clock before the sum (#1724). No normalisation, so a game and a
-    separate mic track both keep their level; the output pad is left open for the next filter."""
-    pads, ins = clocked_tracks(tracks, input_idx, clock)
-    return f"{pads}{ins}amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    separate mic track both keep their level; the output pad is left open for the next filter.
+
+    The mix lasts as long as its longest track, whatever the order the tracks end in (#1917).
+    ``amix`` of ffmpeg before 7.0 throws away what its first input still has queued when that
+    input ends, i.e. all its sound after another track of the file ended: the one silent sample
+    :data:`MIX_FIRST_PAD` adds is handed out only once the queue is used up, so the input ends
+    after it. Once the first track has ended, the frames of ``amix`` have no timestamp in any
+    version, and ``afade`` takes them as time 0 (silence): they are timed by their sample count,
+    which is the container's clock, as every track is padded from 0 on. A read in which no track
+    has sound (a clip after all of them ended) gives no audio at all, not the one silent sample
+    (:data:`MIX_END`): a clip with such an audio stream cannot be joined."""
+    pads, ins = clocked_tracks(tracks[:1], input_idx, clock + MIX_FIRST_PAD)
+    rest, more = clocked_tracks(tracks[1:], input_idx, clock)
+    amix = f"amix=inputs={len(tracks)}:normalize=0:duration=longest"
+    return f"{pads}{rest}{ins}{more}{amix}{MIX_END}"
 
 
 def clocked_tracks(
@@ -831,15 +929,16 @@ def clocked_tracks(
     return pads, ins
 
 
-def mix_head(tracks: Sequence[int], input_idx: int = 0) -> str:
-    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``.
+def mix_head(tracks: Sequence[int], input_idx: int = 0, place: str = "") -> str:
+    """Start of a filter chain reading ``tracks`` (audio track indices) of input ``input_idx``,
+    each through the filters ``place`` first (of :func:`clip_window`, ending in a comma).
 
     One track gives its pad (``[0:a:0]``); several are summed on the container's clock
     (:func:`clocked_mix`), with a trailing comma. Either way the next filter follows directly.
     """
     if len(tracks) > 1:
-        return f"{clocked_mix(tracks, input_idx)},"
-    return "".join(f"[{input_idx}:a:{i}]" for i in tracks)
+        return f"{clocked_mix(tracks, input_idx, place + AUDIO_CLOCK)},"
+    return "".join(f"[{input_idx}:a:{i}]{place}" for i in tracks)
 
 
 # Containers whose timestamps may jump (ffprobe's format_name, first name): ffmpeg starts their
@@ -852,6 +951,62 @@ def ts_clock(info: MediaInfo) -> bool:
     """Whether ``info`` is of an MPEG-TS or MPEG-PS file, whose audio reads also read the video
     (:func:`video_clock_args`)."""
     return info.container.split(",")[0] in TS_CONTAINERS
+
+
+# Read this much (s) around a clip placed by the file's timestamps, so nothing of it is missing
+# where a version of ffmpeg seeks off by the file's start time (about 1.4 s in an MPEG-TS)
+PLACE_SLACK_S = 2.0
+# The picture is read from this much (s) before it: a seek in an MPEG-TS may land on any packet,
+# and nothing can be decoded before the next key frame (x264: every 250 frames at most)
+PLACE_LEAD_S = 12.0
+
+
+class ClipWindow(NamedTuple):
+    """How to read a span of a source (:func:`clip_window`)."""
+
+    seek: list[str]  # arguments before its ``-i``
+    video: str = ""  # filters the picture goes through first, ending in a comma
+    audio: str = ""  # filters each audio track goes through first, ending in a comma
+
+
+def clip_window(
+    info: MediaInfo,
+    start: float,
+    dur: float,
+    tracks: Sequence[int],
+    video: bool = True,
+    digits: int = 3,
+) -> ClipWindow:
+    """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
+    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, but by the file's own timestamps when an audio
+    track of an MPEG-TS/PS is left out and no stream in use starts as early as the file. ffmpeg
+    puts such a seek up to 1.4 s off, by version (#1968). Only then, as ffmpeg does not follow a
+    jump of the timestamps with ``-copyts``, which holds for every input of the command."""
+    plain = ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
+    if not ts_clock(info) or len(tracks) == info.audio_streams:
+        return plain
+    starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
+    if min(starts) < 5e-6:  # half a tick of the 90 kHz clock; the file's earliest stream has 0
+        return plain
+    return placed_window(info, start, dur, video, digits)
+
+
+def placed_window(
+    info: MediaInfo, start: float, dur: float, video: bool = True, digits: int = 3
+) -> ClipWindow:
+    """The read of :func:`clip_window` by the file's own timestamps, for any input of a command
+    with ``-copyts``."""
+    first = max(0.0, start - (PLACE_LEAD_S if video else PLACE_SLACK_S))
+    length = start - first + dur + PLACE_SLACK_S
+    pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
+    # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts,
+    # and the first one after the clip is held when there is no other. ``tpad`` repeats the last
+    # one of the source once, as ``fps`` gives none when all are at 0.
+    return ClipWindow(
+        ["-copyts", "-ss", f"{first:.3f}", "-t", f"{length:.3f}"],
+        f"setpts='max(0,{pts})',tpad=stop=1:stop_mode=clone,",
+        f"asetpts={pts},atrim=0:{dur:.3f},",
+    )
 
 
 # Containers (ffprobe's format_name, first name) without an index of where each track starts:
@@ -914,6 +1069,55 @@ def track_starts(
     return true, complete
 
 
+# Tracks that end less than this (s) apart end together: the ends ffprobe estimates for an
+# MPEG-TS are up to 0.3 s early
+SAME_END_S = 0.5
+
+
+def ends_unsure(info: MediaInfo, tracks: Sequence[int] | None = None) -> bool:
+    """Whether :func:`mix_cut` needs the true starts of ``tracks`` (None: all): in an MPEG-TS/PS,
+    ffprobe reports a track it saw no packet of as long as the container. The first track's end
+    does not matter: the container's is its worst case."""
+    spans = list(zip(info.astarts, info.audio_ends, strict=False))
+    picked = [i for i in (range(len(spans)) if tracks is None else tracks) if i < len(spans)]
+    return ts_clock(info) and any(
+        start < SAME_START_S and end is not None and abs(end - info.duration) < 0.01
+        for start, end in (spans[i] for i in picked[1:])
+    )
+
+
+def mix_cut(
+    info: MediaInfo,
+    tracks: Sequence[int] | None = None,
+    offset: float = 0.0,
+    starts: Sequence[float] | None = None,
+) -> float:
+    """How much sound (s) a mix of the audio ``tracks`` of ``info`` (None: all) read from
+    ``offset`` may lack when it was made before #1917: what the first track has after the
+    earliest end of another one; 0 below :data:`SAME_END_S` and for fewer than two tracks. A
+    track whose end ffprobe does not tell (an MKV that was not finalised or that mkvmerge wrote,
+    an MPEG-PS) may have ended anywhere, so it counts as the worst case. ``starts``: the true starts
+    (:func:`track_starts`). An MPEG-TS/PS track that starts later than reported has a made-up
+    end (:func:`ends_unsure`): it may have ended as soon as it started."""
+    ends = info.audio_ends
+    picked = [i for i in (range(len(ends)) if tracks is None else tracks) if i < len(ends)]
+    if len(picked) < 2:
+        return 0.0
+    first = ends[picked[0]]
+    last = info.duration if first is None else first
+    if first is not None and info.container.split(",")[0] == "matroska":
+        # mkvmerge's tag is the track's length, so a late track ends that much later
+        last = min(info.duration, first + max(0.0, info.astarts[picked[0]]))
+    others = [ends[i] for i in picked[1:]]
+    if starts is not None and ts_clock(info):
+        late = [starts[i] - info.astarts[i] >= SAME_START_S for i in picked[1:]]
+        others = [
+            starts[i] if moved else e for i, e, moved in zip(picked[1:], others, late, strict=True)
+        ]
+    cut = last - max(offset, min(offset if e is None else e for e in others))
+    return cut if cut >= SAME_END_S else 0.0
+
+
 def video_clock_args(duration: float | None = None) -> list[str]:
     """A second ffmpeg output that reads the video stream of input 0 and discards it (a stream
     copy to ``null``), so an audio read of an MPEG-TS/PS starts on the file's clock, where the
@@ -921,6 +1125,22 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     output ``-t`` of the audio read, so this output stops there too."""
     dur = ["-t", f"{duration:.3f}"] if duration is not None else []
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
+
+
+def audio_clock_args(tracks: Sequence[int]) -> list[str]:
+    """The opposite of :func:`video_clock_args`: an output that reads the audio ``tracks`` of
+    input 0 without decoding them and discards them, so a run that uses only the video of an
+    MPEG-TS/PS places it as one that uses these tracks too. ffmpeg refuses such an output for a
+    track without a known sample rate (:func:`sample_rates`)."""
+    maps = [a for i in tracks for a in ("-map", f"0:a:{i}")]
+    return [*maps, "-c:a", "copy", "-f", "null", "-"]
+
+
+def sample_rates(src: Path) -> list[int]:
+    """The sample rate of each audio track of ``src``; 0 when ffprobe cannot tell it, as for a
+    track of which nothing can be decoded."""
+    streams = ffprobe_json(src, entries="stream=sample_rate", streams="a").get("streams", [])
+    return [int(s.get("sample_rate") or 0) for s in streams]
 
 
 def _map_tracks(tracks: Sequence[int]) -> list[str]:
@@ -1277,7 +1497,13 @@ def clip_momentary(
     span = [*(["-ss", f"{start:.3f}"] if start is not None else [])]
     span += ["-t", f"{duration:.3f}"] if duration is not None else []
     clip = (start or 0.0, duration) if duration is not None else None
-    head = mix_head(export_tracks(src, streams, span=clip))
+    tracks = export_tracks(src, streams, span=clip)
+    place = ""
+    if clip and len(tracks) < streams:
+        window = clip_window(probe(src), *clip, tracks, video=False)
+        if window.audio:
+            span, place = window.seek, window.audio
+    head = mix_head(tracks, place=place)
     out = run(
         [
             "ffmpeg",
@@ -2189,7 +2415,7 @@ def _hw_passes(
     if dec is None:
         return (None,)
     # VAAPI frames stay on the GPU, where ffmpeg does not turn a rotated picture upright
-    if dec.kind == "vaapi" and display_rotation(path):
+    if dec.kind == "vaapi" and display_turned(path):
         return (None,)
     return (dec, None) if fallback_cpu else (dec,)
 
@@ -2508,7 +2734,7 @@ def decode_raw(
     if pix_fmt not in PIX_CHANNELS:
         raise ValueError(f"unsupported pix_fmt {pix_fmt!r} (expected one of {list(PIX_CHANNELS)})")
     passes = _hw_passes(hwaccel, fallback_cpu, path)
-    if vf_cuda is not None and passes[0] is not None and display_rotation(path):
+    if vf_cuda is not None and passes[0] is not None and display_turned(path):
         vf_cuda = None  # frames kept on the GPU are not turned upright: download them
     width, height = size
     channels = PIX_CHANNELS[pix_fmt]
@@ -2817,16 +3043,18 @@ def decode_tracks(
     """Decode the first ``streams`` audio tracks of ``path`` side by side, each downmixed to mono.
 
     Returns:
-        ``int16`` samples of shape ``(streams, samples)``, one row per track.
+        ``int16`` samples of shape ``(streams, samples)``, one row per track, ``duration`` long:
+        a track is 0 before its start and after its end.
 
     Raises:
         FFmpegError: If ffmpeg exits non-zero or times out.
     """
     # Each track goes on the container's clock first: ``amerge`` lines its inputs up by sample
-    # count, so a track that starts later would be compared shifted (#1761).
+    # count, so a track that starts later would be compared shifted (#1761). Each is padded to
+    # ``duration`` too, as ``amerge`` stops at the end of the shortest one (#1889).
     clocks, _ = clocked_tracks(range(streams))
     rows = "".join(
-        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono[t{i}];"
+        f"[ck0_{i}]aformat=sample_fmts=s16:sample_rates={sr}:channel_layouts=mono,apad[t{i}];"
         for i in range(streams)
     )
     merge = "".join(f"[t{i}]" for i in range(streams)) + f"amerge=inputs={streams}[a]"

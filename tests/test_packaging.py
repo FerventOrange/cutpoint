@@ -360,7 +360,7 @@ def test_the_wheel_ships_the_web_page_skill_guide_and_activity_profiles(tmp_path
     }
     assert {f"cutpoint/web/{n}" for n in web} <= names
     assert {f"cutpoint/presets/activities/{n}" for n in profiles} <= names
-    assert {"cutpoint/skill/SKILL.md", "cutpoint/AGENTS.md"} <= names
+    assert {"cutpoint/skill/SKILL.md", "cutpoint/guide.md"} <= names
     assert "base.json" in profiles and "index.html" in web  # the globs found the real folders
     assert {"events", "gpu"} <= set(meta.get_all("Provides-Extra"))
     assert {"ui", "keyring"}.isdisjoint(meta.get_all("Provides-Extra"))
@@ -446,7 +446,8 @@ def test_install_sh_ollama_install_prompt_still_defaults_to_no():
 
 @_POSIX_ONLY
 def test_install_sh_finds_ffmpeg_through_cutpoint_ffmpeg_off_path(tmp_path):
-    """CUTPOINT_FFMPEG/CUTPOINT_FFPROBE count as found: no package manager runs (#1490)."""
+    """CUTPOINT_FFMPEG/CUTPOINT_FFPROBE count as found: no package manager runs (#1490). This is the
+    old way (no tested build for the system); install_ffmpeg asks ``cutpoint setup`` first."""
     for name in ("ffmpeg", "ffprobe"):
         tool = tmp_path / f"my-{name}"
         tool.write_text("#!/bin/sh\n")
@@ -458,7 +459,7 @@ OS=Linux; DRY_RUN=0; NO_FFMPEG=0; FFMPEG_MISSING=0
 have() {{ return 1; }}
 run() {{ echo "RAN $*"; }}
 priv_run() {{ echo "PRIV $*"; }}
-install_ffmpeg
+install_ffmpeg_old_way
 echo "missing=$FFMPEG_MISSING"
 """
     )

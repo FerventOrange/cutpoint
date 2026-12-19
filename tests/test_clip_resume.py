@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
-from conftest import media_info
-from cutpoint import cache, cli, clips, extend, ffmpeg_utils, folders, planning, runstate
+from conftest import media_info, on_moves
+from cutpoint import cache, cli, clips, config, extend, ffmpeg_utils, folders, planning, runstate
 from cutpoint.utils import clip_files
 
 NAMES = ["001_a.mp4", "002_b.mp4", "003_c.mp4", "004_d.mp4"]
@@ -146,6 +147,20 @@ def test_a_changed_resume_record_is_not_trusted(home, monkeypatch):
     _Encoder(monkeypatch, stop_at="003_c.mp4")
     assert _clips(project) == 130
     (_resume_dir(project) / "002_b.mp4").write_bytes(b"truncated")  # another size
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == NAMES[1:]
+
+
+def test_a_resume_clip_of_the_same_size_and_another_time_is_exported_again(home, monkeypatch):
+    """Taken over only as recorded (size and time): one edited in place is not Cutpoint's."""
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    clip = _resume_dir(project) / "002_b.mp4"
+    st = clip.stat()
+    clip.write_bytes(b"X" * st.st_size)  # same size, an edit of the user's
+    os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns + 4_000_000_000))
     second = _Encoder(monkeypatch)
     assert _clips(project) == 0
     assert second.encoded == NAMES[1:]
@@ -348,6 +363,84 @@ def test_a_clip_with_a_read_error_is_exported_again(home, monkeypatch):
     assert second.encoded == ["001_a.mp4", "003_c.mp4", "004_d.mp4"]
 
 
+def test_clips_finished_under_an_older_version_are_exported_again(home, monkeypatch):
+    """Version 1: a clip may mix the audio track that ends early, not its longer copy (#1889)."""
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    path = _resume_dir(project) / "resume.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "version": 1}), encoding="utf-8")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == NAMES
+    assert not _resume_dir(project).exists()
+
+
+def test_after_a_refused_swap_a_clip_with_a_read_error_is_taken_over(home, monkeypatch):
+    """#1938: that export was complete, its trimmed clip included."""
+    project = _project(home)
+    mine = project / "clips" / "004_d.mp4"
+    record = {"end": 1.0, "failure_time": 1.0, "messages": ["bad packet"]}
+
+    class Trimmed(_Encoder):
+        def __call__(self, src, info, start, end, out, *a, **kw):
+            super().__call__(src, info, start, end, out, *a, **kw)
+            mine.parent.mkdir(exist_ok=True)
+            mine.write_bytes(b"mine")
+            return record if out.name == "001_a.mp4" else None
+
+    Trimmed(monkeypatch)
+    assert _clips(project) == 1
+    mine.rename(project / "moved.mp4")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == []
+    doc = json.loads((project / "clips" / "manifest.json").read_text(encoding="utf-8"))
+    assert doc["clips"][0]["read_error"] == record and doc["clips"][0]["end"] == 1.0
+
+
+def test_a_resume_folder_that_stays_locked_does_not_stop_later_runs(home, monkeypatch):
+    """Its refused name is cutpoint's own clip by then."""
+    project = _project(home)
+    mine = project / "clips" / "001_a.mp4"
+
+    class Adds(_Encoder):
+        def __call__(self, *a, **kw):
+            super().__call__(*a, **kw)
+            mine.parent.mkdir(exist_ok=True)
+            mine.write_bytes(b"mine")
+
+    Adds(monkeypatch)
+    assert _clips(project) == 1
+    mine.rename(project / "moved.mp4")
+    real = folders._remove_leftover
+
+    def locked(path, why):
+        if path == _resume_dir(project):
+            raise PermissionError(13, "locked")
+        real(path, why)
+
+    monkeypatch.setattr(folders, "_remove_leftover", locked)
+    _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert _resume_dir(project).is_dir() and mine.is_file()
+    assert _clips(project, "--force") == 0
+
+
+@pytest.mark.parametrize("refused", [None, 5, {"001_a.mp4": "x"}, [5, None]])
+def test_an_unreadable_refused_record_does_not_stop_the_run(home, monkeypatch, refused):
+    project = _project(home)
+    _Encoder(monkeypatch, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    path = _resume_dir(project) / "resume.json"
+    data = json.loads(path.read_text(encoding="utf-8")) | {"refused": refused}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == ["003_c.mp4", "004_d.mp4"]
+
+
 def test_a_locked_staging_folder_keeps_its_finished_clips(home, monkeypatch):
     """F4: a rename that fails right after Ctrl+C never deletes the finished clips."""
     project = _project(home)
@@ -472,23 +565,21 @@ def test_a_failed_swap_after_a_takeover_loses_no_new_clip(home, monkeypatch, whe
     _Encoder(monkeypatch, stop_at="003_c.mp4")
     assert _clips(project, "--force") == 130
     tmp = project / ".clips.cutpoint-tmp"
-    real = Path.replace
 
-    def replace(self, target):
-        old = self == clips_dir / "003_c.mp4"  # the old clip, to the backup
-        new = self == tmp / "003_c.mp4"  # the new one, into clips
+    def held(src, _dst):
+        old = src == clips_dir / "003_c.mp4"  # the old clip, to the backup
+        new = src == tmp / "003_c.mp4"  # the new one, into clips
         if old if where == "backing-up" else new:
             raise PermissionError(13, "locked")
-        return real(self, target)
 
-    monkeypatch.setattr(Path, "replace", replace)
-    second = _Encoder(monkeypatch)
-    assert _clips(project, "--force") == 1
+    with monkeypatch.context() as m:
+        on_moves(m, held)
+        second = _Encoder(monkeypatch)
+        assert _clips(project, "--force") == 1
     assert second.encoded == ["003_c.mp4", "004_d.mp4"]
     assert {p.name: p.read_bytes() for p in clips_dir.iterdir()} == before
     done = json.loads((_resume_dir(project) / "resume.json").read_text(encoding="utf-8"))
     assert sorted(done["clips"]) == NAMES
-    monkeypatch.setattr(Path, "replace", real)
     third = _Encoder(monkeypatch)
     assert _clips(project, "--force") == 0
     assert third.encoded == []
@@ -544,12 +635,15 @@ def test_recover_swap_after_a_hard_kill_mid_swap_keeps_the_moved_in_clips(home, 
     bak = project / ".clips.cutpoint-bak"
     bak.mkdir()
     olds = sorted(before)
+    recorded = folders.recorded_stamps(clips_dir)
+    old = [{"name": n, "stamp": recorded[config.path_key(n, clips_dir)]} for n in olds]
+    names = sorted(p.name for p in tmp.iterdir() if p.name != "resume.json")
+    stamps = [{"name": n, "stamp": folders._record(folders.entry_stamp(tmp / n))} for n in names]
     for n in olds:
         (clips_dir / n).replace(bak / n)
     for n in NAMES[:2]:
         (tmp / n).replace(clips_dir / n)
-    names = sorted(p.name for p in tmp.iterdir() if p.name != "resume.json")
-    journal = {"old": olds, "new": sorted({*names, *NAMES[:2]}), "created": False}
+    journal = {"version": 2, "created": False, "done": False, "old": old, "new": stamps}
     (bak / ".cutpoint-swap.json").write_text(json.dumps(journal), encoding="utf-8")
 
     folders.recover_swap(clips_dir)

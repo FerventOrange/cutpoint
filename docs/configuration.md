@@ -39,17 +39,18 @@ All optional.
 | `CUTPOINT_HOME` | Data root |
 | `CUTPOINT_CONFIG` | Alternative path to `config.json` |
 | `CUTPOINT_CACHE_DIR` | Cache location |
-| `CUTPOINT_MODELS_DIR`, `CUTPOINT_TOOLS_DIR` | Model weights, the CLIProxyAPI binary |
+| `CUTPOINT_MODELS_DIR`, `CUTPOINT_TOOLS_DIR` | Model weights; the tested ffmpeg build and the CLIProxyAPI binary |
 | `CUTPOINT_PROJECTS_DIR` | Projects folder (overrides `projects_dir`) |
 | `CUTPOINT_STAGE_DIR` | Folder for `cutpoint stage` copies (overrides `stage_dir`) |
 | `CUTPOINT_STYLES_DIR` | Your styles and learned styles (see [Custom styles](#custom-styles)) |
-| `CUTPOINT_FFMPEG`, `CUTPOINT_FFPROBE` | Full paths to ffmpeg and ffprobe |
+| `CUTPOINT_FFMPEG`, `CUTPOINT_FFPROBE` | Full paths to ffmpeg and ffprobe, used instead of the tested build (see [ffmpeg lookup](getting-started.md#ffmpeg-lookup)) |
 | `CUTPOINT_VIDEO_ENCODER` | Video encoder for exported clips, assembled videos and rendered 360 clips: `auto` (default), `nvenc`, `amf`, `vaapi` or `cpu`. Overrides `video_encoder` |
 | `CUTPOINT_EXPORT_WORKERS` | Clips `clips` and `edit` export at once: `auto` (default) or a number from 1 to 3. Overrides `export_workers` |
 | `CUTPOINT_VIDEO_DECODER` | `cpu` decodes every video on the CPU instead of NVDEC or VAAPI (analysis, HUD OCR, 360, UI proxies); unset or any other value detects the GPU decoder as usual (see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#which-video-encoder-is-used-and-why-not-the-gpu)) |
 | `CUTPOINT_ANALYZE_OVERLAP` | `0` turns off the background HUD OCR of `analyze` (on by default where it applies; see [analysis steps](commands.md#analysis-steps)). An escape hatch: the output is the same either way |
 | `CUTPOINT_ANALYZE_SCENE_OVERLAP` | Opt-in: `1` detects the scene cuts of each source in `analyze` while Whisper transcribes it, instead of after. Helps on long sources where both take about as long (long talks, screen recordings). Same output either way, apart from `timings` (see [analysis steps](commands.md#analysis-steps)) |
 | `CUTPOINT_SCENE_DECODE` | How the full scene detection pass of `analyze` decodes a source. `auto` (default, also any other value) splits it between NVDEC and the CPU, which decode the two parts of the source at once (about 1/3 faster), when an NVIDIA GPU decodes it, it is 8-bit 4:2:0 H.264 (the CPU decodes HEVC too slowly to help) in MP4, MOV, M4V or MKV whose video starts with the file, 2 to 30 minutes long, the machine has at least 6 logical CPUs (2 are left free) and nothing else uses the CPU then: no background HUD OCR read and no Whisper on the CPU (with `CUTPOINT_ANALYZE_SCENE_OVERLAP=1`); otherwise one decode, as before. `gpu`: always one decode (on the GPU decoder when there is one), as before this option. `cpu`: one decode on the CPU. `hybrid`: split whenever NVDEC decodes the source (a whole source of up to 30 minutes without read errors), also when it is short, not H.264 or the CPU is busy (for measuring; only MP4, MOV, M4V or MKV: other containers decode in one pass). The scene cuts match those of one decode, apart from a rare cut where the frames the CPU and NVDEC decode differ slightly; if a part of the split fails, a WARNING says so and the source decodes in one pass |
+| `CUTPOINT_SOUND_FILES` | Experimental: `1` makes `analyze` also save each recording's sound tracks, one WAV per track on the recording's clock, in its cache folder (`sound/`, about 1.4 GB per hour of a 48 kHz stereo track), for testing the coming sound rebuild. Nothing uses them yet; the analysis is the same either way |
 | `CUTPOINT_FADE_COPY` | `0` re-encodes the whole video of `assemble --transition fade` instead of stream-copying between the fades (see [assemble](commands.md#assemble)). An escape hatch: the same number of frames at the same times, the same audio and the same timelines either way |
 | `CUTPOINT_PANNS_URL` | URL for the PANNs checkpoint, tried before the built-in mirrors (see [models troubleshooting](troubleshooting/models.md#cutpoint-setup-fails-or-is-incomplete)) |
 | `CUTPOINT_VISION_MODEL` | Ollama vision model for the features in the [Ollama list](getting-started.md#optional-ollama-for-frame-rating-and-ai-chat) (default `qwen3.5:9b`; `qwen3-vl:8b`, the earlier default, still works); the AI Chat falls back to it when `qwen3.5:9b` is not pulled |
@@ -359,11 +360,12 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   host has its port when that is not the scheme's default); the AI Chat tab adds them. An entry without the `assistant-v3:` prefix (including `assistant-v2:`), saved by an earlier version
   under a shorter description, no longer counts, and AI Chat asks again. Version 3 names the whole
   transcripts that `cutpoint analyze` sends to a hosted chat model (or an Ollama on another machine) for
-  its [dialogue reader](commands.md#dialogue-reader); without it that step is skipped with a
+  its [dialogue reader](commands.md#dialogue-reader), and that AI Chat sends when you ask it to choose
+  by [what is said](commands.md#ai-chat); without it the `analyze` step is skipped with a
   `chat_consent_needed` warning.
   The assistant gets analysis results (moment labels, scores and detection signals,
   vision descriptions, transcript snippets, file names without paths, times) and your messages, and
-  whole transcripts (the dialogue reader sends them during `analyze`); frames only when you allow them for a project; never video or audio.
+  whole transcripts (sent by the dialogue reader during `analyze`, and when you ask the chat to choose by what is said); frames only when you allow them for a project; never video or audio.
   This consent never covers the [Vision role](#vision_assistant), which has its own.
   Remove an entry to be asked again. A provider is local when its host is `localhost` or a
   loopback address, except on the port of the [`cutpoint proxy`](commands.md#proxy) (the running
@@ -371,11 +373,14 @@ asks again; see [AI Chat](commands.md#ai-chat)), and Other model… takes any ot
   is hosted.
 - `read_intent`: `true` (default) or `false`. With `true`, AI Chat first asks its own model what
   your message asks for (the length of the whole video, an edit, advice, a removal, clearing the
-  sequence, a mix of kinds, dialogue), as a small JSON answer, so a message in any language gets
+  sequence, a mix of kinds, dialogue, clips chosen by what is said), as a small JSON answer, so a message in any language gets
   the length target, the nudges and the mix that English wording gets. It is one short extra
   request per message to the same provider and model (only your message, which the chat sends
-  anyway; the same consent), given up after 25 s for Ollama on this machine and 15 s for
-  other models (hosted or another machine), and asked at temperature 0 where the provider takes
+  anyway; the same consent), and a second one when the message adds clips about a subject (one
+  particular thing, or more about it). The two together are given up after 25 s for Ollama on this
+  machine and 15 s for other models (hosted or another machine); when only the second one is not
+  answered by then, or fails, the first answer is used without it (and asked again next time). Both
+  are asked at temperature 0 where the provider takes
   it (not through the subscription providers). The English rules still read every message and
   win where they find something; the model only fills in what they did not, gives no length where
   English rules set every time in the message aside as no length of the video (a place, a change, a

@@ -263,7 +263,7 @@ def test_evaluate_fails_a_turn_that_did_not_finish() -> None:
 # -- cases and fixtures ---------------------------------------------------------------------------
 def test_cases_file_is_valid_and_covers_every_group() -> None:
     cases = ce.load_cases()
-    assert 50 <= len(cases) <= 110
+    assert 50 <= len(cases) <= 125
     groups = {c["group"] for c in cases}
     assert groups >= {
         "kill_credit",
@@ -277,6 +277,7 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         "output",
         "color",
         "answer",
+        "best_talk",
     }
     output = [c for c in cases if c["group"] == "output"]
     assert output and all("set_output" in c["tags"] for c in output)
@@ -284,6 +285,10 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
     assert color and all("color" in c["tags"] for c in color)
     scalpel = [c for c in cases if c["group"] == "scalpel"]
     assert scalpel and all("scalpel" in c["tags"] for c in scalpel)
+    for c in cases:  # the themed and the plain requests want the tool, the controls forbid it
+        if c["group"] == "best_talk":
+            want = "tools_forbidden" if "control" in c["tags"] else "tools_required"
+            assert want in c["expect"], c["id"]
     for c in scalpel:  # a planned op's case is xfail (and every xfail cites an issue)
         planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
         assert planned <= bool(c.get("xfail")), c["id"]
@@ -797,10 +802,11 @@ def test_a_shorten_from_the_end_of_14_clips_plans_within_its_ceiling(
 def test_an_even_shorten_of_14_clips_reads_its_plan_inputs_once_per_op(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#1769: an even shorten plans the sequence over a hundred times, and each plan stamped
-    every source file and resolved the events' HUD presets again, cache hits included (about
-    1.6 s of a 14-clip shorten, 7.5 s of a fit_to). Within an op the planner reads them once;
-    the next op, and a plan outside an op, read them again."""
+    """#1769: an even shorten plans the sequence more than once (over a hundred times before
+    it chose its cuts by menus), and each plan stamped every source file and resolved the
+    events' HUD presets again, cache hits included (about 1.6 s of a 14-clip shorten, 7.5 s of
+    a fit_to). Within an op the planner reads them once; the next op, and a plan outside an
+    op, read them again."""
     from cutpoint.assistant import edges as ai_edges  # noqa: PLC0415
     from cutpoint.ui.routes.assistant import remap_source  # noqa: PLC0415
 
@@ -826,7 +832,7 @@ def test_an_even_shorten_of_14_clips_reads_its_plan_inputs_once_per_op(
         calls.update(dict.fromkeys(calls, 0))
         out = ops.apply_ops(seq, [{"op": "shorten", "seconds": 30}], view, d, planner=planner)
         assert out.error is None and len(seq) == 14
-        assert calls["plan"] > 100 and calls["source_inputs"] == calls["stamp"] == 1, calls
+        assert calls["plan"] > 1 and calls["source_inputs"] == calls["stamp"] == 1, calls
         calls.update(dict.fromkeys(calls, 0))
         both = [{"op": "shorten", "seconds": 10}, {"op": "shorten", "seconds": 10}]
         assert ops.apply_ops(seq, both, view, d, planner=planner).error is None
@@ -1252,3 +1258,135 @@ def test_a_tighten_op_lands_in_the_eval_band(work: Path, cid: str) -> None:
     for r in out.after:
         for t in after_edges[r["id"]]:
             assert not any(w["start"] + 0.02 < t < w["end"] - 0.02 for w in words), (r, t)
+
+
+# -- send-backs: recorded per run, and switched off with --without --------------------------------
+def _length_case() -> dict[str, Any]:
+    return next(c for c in ce.load_cases() if c["id"] == "in-length-at-least")
+
+
+COLOR = [{"op": "color", "mode": "underwater"}]
+
+
+def _vertical():
+    """A proposal that is short of the length asked and whose summary says an export change it
+    does not make: two send-backs at once (``fit_to``, ``summary``)."""
+    return call("propose_edit", summary="Made it vertical.", ops=COLOR)
+
+
+def _keys(run: dict[str, Any]) -> list[str]:
+    return [b["key"] for b in run["send_backs"]]
+
+
+def test_a_send_back_is_recorded_with_its_key_and_the_ops_sent_back(work: Path) -> None:
+    fit = call("propose_edit", summary="Made it longer", ops=[{"op": "fit_to", "seconds": 120}])
+    runner = ce.Runner(FakeProvider([_vertical(), fit]), ce.Budget(), work)
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert run["send_backs"] == [
+        {"key": "fit_to", "ops": COLOR},
+        {"key": "summary", "ops": COLOR},
+    ]
+    assert data["summary"]["send_backs"] == {
+        "runs": 1,
+        "keys": {"fit_to": {"runs": 1, "times": 1}, "summary": {"runs": 1, "times": 1}},
+    }
+
+
+def test_without_switches_a_send_back_off_for_the_run(work: Path) -> None:
+    from cutpoint.assistant import proposing  # noqa: PLC0415
+
+    runner = ce.Runner(FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["summary"])
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert _keys(run) == ["fit_to"]  # the other check still fires
+    assert "summary" not in data["summary"]["send_backs"]["keys"]
+    assert not proposing.SEND_BACK_OFF  # put back after the run
+    assert proposing.SEND_BACK_SEEN is None
+
+
+def test_without_takes_several_keys(work: Path) -> None:
+    runner = ce.Runner(
+        FakeProvider([_vertical()] * 3), ce.Budget(), work, without=["fit_to", "summary"]
+    )
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert run["send_backs"] == []
+    assert run["proposal"]["ops"][0]["op"] == "color"  # went through at once
+
+
+def test_count_send_backs_counts_runs_and_times_and_skips_skipped_runs() -> None:
+    runs = [
+        {"status": "done", "send_backs": [{"key": "a", "ops": []}, {"key": "a", "ops": []}]},
+        {"status": "done", "send_backs": [{"key": "b", "ops": []}]},
+        {"status": "done"},
+        {"status": "skipped"},
+    ]
+    assert ce.count_send_backs(runs) == {
+        "runs": 3,
+        "keys": {"a": {"runs": 1, "times": 2}, "b": {"runs": 1, "times": 1}},
+    }
+
+
+def test_every_send_back_key_is_one_a_check_names() -> None:
+    from cutpoint.assistant import proposing  # noqa: PLC0415
+
+    source = Path(proposing.__file__).read_text("utf-8")
+    fired = set(re.findall(r'_fires\("(\w+)"', source))
+    # a repair's key is told once code's repair applies (Proposing._repaired), not by _fires
+    repaired = {k for k in proposing.REPAIRS if re.search(rf'return\s*\(?\s*"{k}"', source)}
+    assert repaired == set(proposing.REPAIRS)
+    assert fired | repaired == set(proposing.SEND_BACKS)
+
+
+def test_main_refuses_an_unknown_without_key(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        ce.main(["--local", "--work", str(work), "--without", "nope"])
+    assert "unknown nope" in capsys.readouterr().err
+
+
+def test_the_report_says_how_often_each_send_back_fired(capsys: pytest.CaptureFixture[str]) -> None:
+    runs = [{"status": "done", "send_backs": [{"key": "fit_to", "ops": []}]}, {"status": "done"}]
+    summary = {
+        "groups": {},
+        "overall": {"passed": 0, "runs": 0, "rate": None},
+        "flaky": [],
+        "xfail": 0,
+        "xpass": [],
+        "skipped": [],
+        "median_wall_s": None,
+        "slowest": {"case": "", "wall_s": 0.0},
+        "requests": 0,
+        "send_backs": ce.count_send_backs(runs),
+    }
+    ce.print_report("t", {"summary": summary, "cases": {}})
+    assert "send-backs, runs of 2: fit_to 1 (50.0%)" in capsys.readouterr().out
+
+
+def test_a_send_back_from_another_turns_thread_is_not_recorded(work: Path) -> None:
+    """A timed-out turn's thread may still be in propose_edit when the next case runs: only the
+    send-backs of the turn being played (its thread is ``assistant-<id>``) are kept."""
+    stray = _vertical()
+    runner = ce.Runner(FakeProvider([stray] * 3), ce.Budget(), work)
+    import threading  # noqa: PLC0415
+
+    real = runner.note_send_back
+    done: list[str] = []
+
+    def late(key: str, ops: list[Any]) -> None:
+        if not done:  # the old turn reports once, during the new one
+            done.append(key)
+            old = threading.Thread(
+                target=lambda: real("longer", [{"op": "sort"}]), name="assistant-old"
+            )
+            old.start()
+            old.join()
+        real(key, ops)
+
+    runner.note_send_back = late  # type: ignore[method-assign]
+    data = ce.run_all(runner, [_length_case()])
+    run = data["cases"]["in-length-at-least"]["runs"][0]
+    assert "longer" not in _keys(run)
+    assert "fit_to" in _keys(run)

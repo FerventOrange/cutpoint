@@ -14,6 +14,7 @@ from typing import Any
 
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import pacing
+from cutpoint.dialogue_mark import is_nominated_dialogue, is_widened
 from cutpoint.events import scoring
 from cutpoint.projectfiles import TRANSCRIPT
 from cutpoint.segments import span_id
@@ -43,10 +44,9 @@ def bit_description(c: dict[str, Any], dialogue: dict[str, list[dict[str, Any]]]
     talk stretch nominated or widened, or that has a ``dialogue_title``): the ``description`` of
     the most confident dialogue event inside it (``dialogue``: :func:`dialogue_events`), else the
     ``dialogue_description`` highlights.json keeps; "" for any other moment."""
-    nominated = ((c.get("signals") or {}).get("events") or {}).get("nominated") or []
     if not (
-        any(str(n).startswith("dialogue-") for n in nominated)
-        or c.get("widened_from")
+        is_nominated_dialogue(c)
+        or is_widened(c)
         or c.get("dialogue_title")
         or c.get("dialogue_description")
     ):

@@ -544,7 +544,8 @@ def endpoint(provider: Provider) -> str:
 # under an older, narrower wording (an unprefixed ``<name>@<host>``) no longer counts. Vision sends
 # more than the assistant (frames, transcript excerpts, file names and times, on-screen text,
 # telemetry); the assistant's wording names the scores and detection signals it sends. v3 adds
-# the whole transcripts that the dialogue reader of ``analyze`` sends to a hosted chat model.
+# the whole transcripts that the dialogue reader of ``analyze`` and the chat's best_talk tool send
+# to a hosted chat model.
 ASSISTANT_CONSENT_PREFIX = "assistant-v3:"
 VISION_CONSENT_PREFIX = "vision-v2:"
 

@@ -11,6 +11,7 @@ from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from assemble_helpers import SHORT, export_clips, record_runs
@@ -345,8 +346,10 @@ def test_a_run_of_many_short_clips_stays_one_short_command(tmp_path, monkeypatch
         ({"fps": Fraction(24)}, "size or frame rate"),
         ({"color_range": "pc"}, "not tagged BT.709"),
         ({"color_space": "smpte170m"}, "not tagged BT.709"),
+        ({"rotation": 180}, "display rotation of 180"),
+        ({"rotation": 90}, "display rotation of 90"),
     ],
-    ids=["codec", "fps", "full-range", "matrix"],
+    ids=["codec", "fps", "full-range", "matrix", "rotation-180", "rotation-90"],
 )
 def test_clips_that_differ_in_their_stream_fall_back(tmp_path, over, reason):
     assert assemble._why_no_copy(_pair(tmp_path)) is None  # the same two clips are fine
@@ -368,6 +371,55 @@ def test_clips_whose_packets_differ_fall_back(tmp_path, second, reason):
     first = VideoPackets(150, (0,), (0.0,), Fraction(1, 90000), "MD5:x")
     assert assemble._why_no_copy(infos, [first, first]) is None
     assert reason in assemble._why_no_copy(infos, [first, second])
+
+
+def _upright_frames(path: Path) -> np.ndarray:
+    """The gray frames of ``path`` as a player shows them (a display matrix applied)."""
+    raw = subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-vf", "scale=320:180,format=gray",
+         "-f", "rawvideo", "-"], capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    return np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(float)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("matrix", "turned", "transition"),
+    [
+        (["-display_rotation", "180"], [1], "fade"),
+        (["-display_rotation", "180"], [0, 1, 2], "fade"),
+        (["-display_vflip"], [1], "fade"),
+        (["-display_vflip"], [1], "cut"),
+    ],
+    ids=["one-clip", "all-clips", "flipped", "flipped-cut"],
+)
+def test_clips_tagged_with_a_rotation_come_out_upright(
+    tmp_path, monkeypatch, caplog, matrix, turned, transition
+):
+    """#1902: clips with a 180 degree display matrix and the encoder settings of the join took
+    the fast path: the copied frames lost the tag (a clip came out upside down) or kept it for
+    the re-encoded fades too (they were turned twice). #1936: so did a clip flipped top to
+    bottom, whose angle is 0, also when joined with cuts."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)  # no final.srt
+    clips = export_clips(tmp_path)
+    for n in turned:
+        clip = clips / f"{n + 1:03d}_m.mp4"
+        plain = shutil.move(clip, tmp_path / f"plain{n}.mp4")
+        subprocess.run(
+            [find_tool("ffmpeg"), "-v", "error", *matrix, "-i", str(plain), "-c", "copy",
+             str(clip)], check=True,
+        )  # fmt: skip
+    caplog.set_level(logging.INFO)
+    new = assemble.assemble(clips, join=assemble.JoinOptions(transition=transition, fade_dur=0.25))
+    assert "stream-copied the rest" not in caplog.text
+    got = _upright_frames(new)
+    start, fade = 0, 8 if transition == "fade" else 0  # 0.25 s = 8 frames
+    for n, clip in enumerate(sorted(clips.glob("0*.mp4"))):
+        want = _upright_frames(clip)
+        for j in range(fade if n else 0, len(want) - (fade if n < 2 else 0), 7):
+            assert np.abs(got[start + j] - want[j]).mean() < 12, (clip.name, j)
+        start += len(want) - fade
 
 
 def _graph_infos(n: int = 2):

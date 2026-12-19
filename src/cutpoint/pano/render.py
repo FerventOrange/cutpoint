@@ -67,27 +67,31 @@ import numpy as np
 from cutpoint import cache, folders, jsonout, state
 from cutpoint.dsp import gauss_smooth
 from cutpoint.encode import (
-    A_FMT,
     BT709_TAGS,
-    CLIP_LIMIT_DB,
     CLIP_SHORT_S,
     PEAK_TAG,
     SILENCE,
+    ClipSound,
     Grade,
-    audio_fade_filter,
+    _audio_chain,
+    _clip_tracks,
+    _heard,
+    _source_audio,
     bt709_filter,
     edge_keyframes,
-    has_soxr,
-    limiter_chain,
+    video_complete,
+    warn_if_unread,
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
     HwDecoder,
+    MediaInfo,
     VideoEncoder,
     encode_with_fallback,
     gpu_chain,
     gpu_pass_for,
+    placed_window,
     probe,
     run,
 )
@@ -432,8 +436,9 @@ def render_segment(
 ) -> dict[str, Any]:
     """Render ``[start, end]`` of ``clip`` along ``path`` into ``out``; ``grade`` grades it
     after the BT.709 conversion, and ``peaks`` (:meth:`~cutpoint.encode.PeakPlan.filter`)
-    compresses and levels the audio before the fade, as in a flat export. A source without
-    audio gets silence.
+    compresses and levels the audio before the fade, as in a flat export. The audio is the mix
+    a flat export of the span has (#1931). A source without audio, or without any in the span
+    (#1955), gets silence.
 
     Unlevelled sources are levelled with :func:`clip_orientation`, or with
     :func:`upright_orientation` when the path's ``level`` is :data:`UPRIGHT` (a
@@ -476,10 +481,14 @@ def render_segment(
     t0 = time.perf_counter()
     # A failed auto GPU encode is redone with libx264; out only appears once complete.
     with folders.atomic_output(out) as part:
-        text = encode_with_fallback(lambda enc: runs.encode(enc, part), out.name)
-        got = probe(part).duration
+        text, got = _render_checked(runs, part, out.name, start, end)
     el = time.perf_counter() - t0
     read_err = _read_error(text, got, start, end, out.name, [clip.source, *src.inputs])
+    if runs.sound.silent:
+        read, info, *_ = runs.span
+        last = read_err["end"] if read_err else end
+        tracks = _clip_tracks(read, info, start, last)
+        warn_if_unread(out.name, Path(clip.source), info, start, last, tracks)
     if runs.prog is not None:
         runs.prog.done()
     return {
@@ -496,6 +505,34 @@ def render_segment(
         "cmd_file": cmd_file.name if cmd_file is not None else None,
         "read_error": read_err,
     }
+
+
+def _render_checked(
+    runs: _Runs, part: Path, name: str, start: float, end: float
+) -> tuple[str, float]:
+    """Render into ``part``: ffmpeg's messages and the length (s) :func:`_read_error` judges.
+    With silence as audio that is the video's (#1952), and a short render is made again with
+    the silence as long as its video."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
+    def render() -> str:
+        return encode_with_fallback(lambda enc: runs.encode(enc, part), name)
+
+    text = render()
+    made = probe(part)
+    if not runs.sound.silent:
+        if made.audio_streams:
+            return text, made.duration
+        runs.sound.silent = True  # ffmpeg 6.1 leaves an empty audio stream out
+        text += render()
+        made = probe(part)
+    got = made.vstart + made.vduration
+    sources = (probe(remap_source(f)) for f in runs.src.inputs)
+    if video_complete(sources, start, end, got):
+        return text, end - start
+    runs.dur = got
+    render()
+    return text, got
 
 
 def _render_orientation(
@@ -566,14 +603,8 @@ def _ffmpeg_runs(
         v360_in = f"input=dfisheye:ih_fov={G.DFISHEYE_FOV:g}:iv_fov={G.DFISHEYE_FOV:g}"
     else:
         v360_in = "input=equirect"
-    audio_idx = len(src.inputs)
-    info = probe(remap_source(clip.source))
-    audio_end = info.audio_duration
-    audio = None if audio_end is None else min(end, audio_end) - start
-    a_fmt = A_FMT + peaks + audio_fade_filter(dur, audio_fade, audio)
-    if peaks:
-        a_fmt += "," + limiter_chain(CLIP_LIMIT_DB, has_soxr())
-    silent = info.audio_streams == 0
+    read = remap_source(clip.source)
+    info = probe(read)
     # HDR / BT.2020 footage is converted to SDR Rec.709 before the 8-bit format (#289), BT.601
     # to BT.709 and untagged HD tagged bt709 (#290), as in a flat export. Insta360 X3 files are
     # tagged BT.709 (full range), so for them nothing changes.
@@ -597,12 +628,12 @@ def _ffmpeg_runs(
     # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
     decs = {gpu_pass_for(remap_source(inp)) for inp in src.inputs}
     return _Runs(
-        clip=clip,
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
         body=body,
-        af=f"[{audio_idx}:a{'' if silent else ':0'}]{a_fmt}[a]",
-        silent=silent,
+        span=(read, info, start, end, audio_fade, peaks),
+        silent_fmt=_audio_chain(dur, audio_fade, None, peaks),
+        sound=ClipSound(info.audio_streams == 0),
         peaked=bool(peaks),
         bt709=bool(color),
         dur=dur,
@@ -615,15 +646,17 @@ def _ffmpeg_runs(
 class _Runs:
     """The ffmpeg runs of one :func:`render_segment`: the command line per encoder and
     decoder, and the decoder fallback. ``hw`` is the GPU decoder still tried (None after it
-    failed once: every later run decodes on the CPU); ``name`` names the output in the
-    fallback's WARNING; ``prog`` gets each run's progress."""
+    failed once: every later run decodes on the CPU); ``span`` is the clip's sound (the first
+    arguments of :func:`~cutpoint.encode._source_audio`), ``silent_fmt`` the audio filters of
+    silence, ``sound`` says which is used; ``name`` names the output in the fallback's WARNING;
+    ``prog`` gets each run's progress."""
 
-    clip: X3Clip
     src: RenderSource
     seek: list[str]
     body: str
-    af: str
-    silent: bool
+    span: tuple[Path, MediaInfo, float, float, float, str]
+    silent_fmt: str
+    sound: ClipSound
     peaked: bool
     bt709: bool
     dur: float
@@ -653,17 +686,38 @@ class _Runs:
         args = ["ffmpeg", "-y", "-v", "error"]
         if prog is not None:
             args += ["-progress", str(prog), "-nostats"]
+        n = len(self.src.inputs)
+        sound, af = [], ""
+        if self.span[1].audio_streams:
+            sound, af = _source_audio(*self.span, input_idx=n, digits=6, video=False)
+        placed = "-copyts" in sound
+        if self.sound.silent:
+            af = f"[{n}:a]{self.silent_fmt}[a]"
+            sound = ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
         # Read moved footage through source_remap; the record keeps the original inputs.
-        for inp in self.src.inputs:
-            args += (dec.input_args() if dec else []) + self.seek + ["-i", str(remap_source(inp))]
-        if self.silent:
-            args += ["-f", "lavfi", "-t", f"{self.dur:.3f}", "-i", SILENCE]
-        else:
-            args += [*self.seek, "-i", str(remap_source(self.clip.source))]
+        paths = [remap_source(inp) for inp in self.src.inputs]
+        seeks, stack = [self.seek] * n, self.stack_for(dec)
+        graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v];{af}"]
+        if placed:
+            # The sound is placed by its file's timestamps (#1968), so each picture is too: the
+            # option holds for every input. ffmpeg 9.0.2 may never end with a lavfi input
+            # beside it, or with the picture and the sound in one graph.
+            windows = [placed_window(probe(p), self.span[2], self.dur, digits=6) for p in paths]
+            seeks = [w.seek for w in windows]
+            dl = gpu_chain(dec, None)
+            stack = self.stack_for(None)
+            for i, w in enumerate(windows):
+                stack = stack.replace(f"[{i}:V]", f"[p{i}]")
+                stack = f"[{i}:V]{dl + ',' if dl else ''}{w.video}null[p{i}];{stack}"
+            if self.sound.silent:
+                sound, af = [], f"{SILENCE}:d={self.dur:.3f},{self.silent_fmt}[a]"
+            graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v]", "-filter_complex", af]
+        for p, seek in zip(paths, seeks, strict=True):
+            args += (dec.input_args() if dec else []) + seek + ["-i", str(p)]
+        args += sound
         return [
             *args,
-            "-filter_complex",
-            f"{self.stack_for(dec)}{enc.chain(self.body)}[v];{self.af}",
+            *graphs,
             "-map",
             "[v]",
             "-map",
@@ -693,7 +747,15 @@ class _Runs:
             str(dst),
         ]
 
+    def heard(self) -> bool:
+        """Whether the clip has any sound in the span."""
+        return _heard(*self.span, digits=6, video=False)  # the audio has an input of its own
+
     def run_one(self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path) -> str:
+        # inside the decoder and encoder fallbacks: empty audio is not their failure
+        return self.sound.run(lambda _silent: self._run(enc, dec, dst), self.heard)
+
+    def _run(self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path) -> str:
         if self.prog is None:
             return run(self.args_for(enc, dec, dst), cwd=self.work)
         with self.prog.attempt() as pfile:

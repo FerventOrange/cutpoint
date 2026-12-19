@@ -26,7 +26,9 @@ from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     VideoEncoder,
     clocked_mix,
+    ends_unsure,
     grab_images,
+    mix_cut,
     probe,
     track_starts,
     ts_clock,
@@ -290,8 +292,12 @@ class Media:
         self.still_color: dict[str, str] = {}
         # keys of sources whose audio tracks start PROXY_TRACK_OFFSET_S or more apart (#1724)
         self.offset_tracks: set[str] = set()
-        # keys of sources not among them only because a track's start could not be read (#1878)
+        # keys of sources with a track whose start could not be read (#1878): they may belong in
+        # offset_tracks and, in an MPEG-TS/PS, in cut_mixes
         self.unread_starts: set[str] = set()
+        # keys of sources whose proxies and envelope made before #1917 may lack the sound of the
+        # first audio track after another one ended (mix_cut)
+        self.cut_mixes: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -345,14 +351,17 @@ class Media:
             )
             color = preview_filter(i)
             self.still_color[key] = still_filter(i)
-            # the true starts are read only when the reported ones are together (#1878)
+            # the true starts are read only when the reported ones are together (#1878) or do not
+            # tell where a track ends (#1917)
             starts, complete = i.astarts, True
-            if not _tracks_apart(starts):
+            if not _tracks_apart(starts) or ends_unsure(i):
                 starts, complete = track_starts(i)
             if _tracks_apart(starts):
                 self.offset_tracks.add(key)
-            elif not complete:
+            if not complete:
                 self.unread_starts.add(key)
+            if mix_cut(i, starts=starts if complete else None):
+                self.cut_mixes.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -367,24 +376,31 @@ class Media:
         with the colour filter of a probed source that has one (HDR, BT.2020, full-range
         BT.601), so a changed filter rebuilds its proxies while the others keep their names;
         also with a mark for a source whose audio tracks start apart, whose proxies made before
-        #1724 lost a track's delay. Never runs ffprobe."""
-        return self._tagged_key(key, key in self.offset_tracks) if key else key
+        #1724 lost a track's delay, and one for a source whose first track outlasts another,
+        whose proxies made before #1917 may lack its sound from there. Never runs ffprobe."""
+        if not key:
+            return key
+        return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
 
-    def _tagged_key(self, key: str, apart: bool) -> str:
-        """:meth:`_proxy_key` of a source whose audio tracks start ``apart`` or not."""
+    def _tagged_key(self, key: str, apart: bool, cut: bool) -> str:
+        """:meth:`_proxy_key` of a source that is one of ``offset_tracks`` (``apart``) and of
+        ``cut_mixes`` (``cut``) or not."""
         res = self.probed.get(key)
         tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
+        tag += "|tracks-end" if cut else ""
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
 
     def _kept_keys(self, key: str | None) -> set[str]:
         """The keys whose proxies a cleanup keeps for a source: its :meth:`_proxy_key` and, when
-        its tracks' starts could not be read, the one it has if they start apart (#1878)."""
+        its tracks' starts could not be read, every one it may have once they are (#1878)."""
         if not key:
             return set()
-        late = {self._tagged_key(key, True)} if key in self.unread_starts else set()
-        return {self._proxy_key(key)} | late
+        if key not in self.unread_starts:
+            return {self._proxy_key(key)}
+        both = (False, True)
+        return {self._tagged_key(key, apart, cut) for apart in both for cut in both}
 
     def _lookup(
         self, real: Path, key: str | None = None
@@ -720,11 +736,11 @@ class Media:
         probed only when such a proxy has been idle that long.
 
         A proxy no known key names may be of a source with a colour filter (HDR, BT.2020,
-        full-range BT.601) or with audio tracks that start apart, not probed yet (its proxy key
-        holds the filter or a mark): sources are then probed, in order, until every such proxy
-        is matched, so this may run ffprobe. Proxies and windows such a source's bare content
-        key names (built before it had a filter or that mark) go once a proxy or window of its
-        current key exists, on a later run."""
+        full-range BT.601) or with audio tracks that start or end apart, not probed yet (its
+        proxy key holds the filter or a mark): sources are then probed, in order, until every
+        such proxy is matched, so this may run ffprobe. Proxies and windows such a source's bare
+        content key names (built before it had a filter or that mark) go once a proxy or window
+        of its current key exists, on a later run."""
         folder = project / UI_DIR / "proxy"
         if project in self.proxies_pruned:
             return
@@ -752,7 +768,7 @@ class Media:
                 break
             key = self._lookup(real)[0]
             kept = self._kept_keys(key)
-            if key and key not in kept:  # a colour filter, or tracks that start apart (#1878)
+            if key and key not in kept:  # a colour filter, or tracks that start or end apart
                 keys.discard(key)  # its windows from an earlier tone map or mix go
             keys |= kept
             left -= kept
@@ -1049,16 +1065,22 @@ class Media:
             stale = [f for f in folder.glob("*.jpg") if f.name.split("-")[0] not in keys]
             self._drop_frames([*stale, *folder.glob("*.part")])
 
+    @staticmethod
+    def _envelope_name(content: str, cut: bool) -> str:
+        """The file name of the envelope of the source with key ``content``; ``cut``: it is one
+        of ``cut_mixes``, so an envelope of the usual name made before #1917 is not used."""
+        return f"{content}-{ENVELOPE_VERSION}{'-end' if cut else ''}.json"
+
     def envelope(self, project: Path, path: str) -> dict[str, Any] | None:
         """The audio envelope of ``path``: ``{"step": seconds per value, "peaks": [0-1, ...]}``,
         ``peaks`` empty for a source without audio. None if the source cannot be read.
         ``{"pending": True}`` while its decode runs: the first call queues it, later ones
         (the page asks again) find it cached.
 
-        Cached as ``ui/envelope/<content key>-<version>.json``; decoded one source at a time on
-        its own worker, once even when requested concurrently (see :mod:`cutpoint.envelope`), at
-        low priority and streamed, so a long source costs no memory. A cached source answers at
-        once, whatever decodes.
+        Cached as ``ui/envelope/<content key>-<version>.json`` (:meth:`_envelope_name`);
+        decoded one source at a time on its own worker, once even when requested concurrently
+        (see :mod:`cutpoint.envelope`), at low priority and streamed, so a long source costs no
+        memory. A cached source answers at once, whatever decodes.
 
         Raises:
             FFmpegError: If the decode of an earlier call failed or ran longer than
@@ -1070,7 +1092,8 @@ class Media:
             return None
         if res[2] == 0:
             return {"step": audio_envelope.BASE_S, "peaks": []}
-        out = _own(project, f"{UI_DIR}/envelope/{content}-{ENVELOPE_VERSION}.json")
+        name = self._envelope_name(content, content in self.cut_mixes)
+        out = _own(project, f"{UI_DIR}/envelope/{name}")
         hit = cache.load_json(out)
         if isinstance(hit, dict) and isinstance(hit.get("peaks"), list):
             return hit
@@ -1160,8 +1183,10 @@ class Media:
         if not folder.is_dir() or not _inside(project, f"{UI_DIR}/envelope"):
             return
         keep = {
-            f"{key}-{ENVELOPE_VERSION}.json"
-            for key in {self.key(remap_source(path)) for path in paths} - {None}
+            self._envelope_name(key, cut)
+            for path in paths
+            if (key := self.key(remap_source(path)))
+            for cut in (False, True)  # not probed yet, so which one it uses is not known
         }
         for f in folder.glob("*.json"):
             if f.name not in keep:

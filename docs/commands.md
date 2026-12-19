@@ -95,7 +95,7 @@ So do these combinations:
 | `resume_sources_changed` | `resume` | Sources of the recorded run are missing now (one found through `source_remap` is not); `files` names them |
 | `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
-| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files the old manifest does not list stayed in the folder (the message names clips renamed during review); `assemble` includes them |
+| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) stayed in the folder (the message names clips renamed during review); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
@@ -127,23 +127,27 @@ So do these combinations:
 | `discovery_timed_out` | `analyze`, `events` (so `edit`) | The vision model timed out during a game's HUD discovery (the message names the game and the HUD map or feed labels): its kill feed and other HUD regions may be missing, so the run may read no kills. The preset is marked and discovered again on the next run where the vision model answers, up to 3 times per preset and model (then delete the preset to try again) |
 | `preset_relabelled` | `analyze`, `events` (so `edit`) | A discovered HUD preset labelled by an older version was labelled again by the vision model and replaced (once); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-label<n>`: regions edited by hand are only in that old file |
 | `preset_rediscovered` | `analyze`, `events` (so `edit`) | A discovered HUD preset of footage that is not 16:9, made before discovery measured it on the picture inside the black bars, was discovered again and replaced (once; one the vision model labelled only when the model answered); `player_tags`, phrases and feed keys were kept. `files` names the new preset and the old file, kept next to it as `<game>.json.before-geometry<n>`: regions edited by hand are only in that old file |
-| `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files the old manifest does not list were not replaced, so those clips got no new subtitles; `files` names them |
+| `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) were not replaced, so those clips got no new subtitles; `files` names them |
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
+| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
 | `read_stopped_early` | `analyze` (so `edit`) | A source's read stopped before its end (a truncated or damaged file); the footage after that point was left out, or analysed again from where the read resumed with `--recover`. The run still ends `done`. `files` names the source, the message the time where the read stopped |
 | `transcript_fallback` | `analyze` (so `edit`) | Without `--model`, Whisper ran (or an earlier run's transcript made so is reused) with `small` on the CPU instead of `medium` on the GPU, which was short of memory or failed; `files` names the sources. Speech-based moments can be weaker. A later run without `--model` transcribes them again with `medium` once it fits on the GPU (close the programs using it); after a CUDA failure the `small` transcript is kept (`--model medium` transcribes it again) |
 | `action_cam_no_telemetry` | `analyze` (so `edit`, `360 analyze`) | An action-cam style (`action-cam`, or a style of yours over it) on footage without GoPro or Insta360 X3 telemetry. When no source has any, the run used the `action` style instead (not in `360 analyze`): `highlights.json` has `style` `action`, `settings.style_requested` the style given and `settings.style_fallback` (`from`, `reason`); `files` lists every source; give `--style action` (or `auto`) to choose it. When no telemetry could be read from any source (a read error, not a file without telemetry), the `action` style is used for that run too, with a message naming the unreadable files, `settings.style_fallback.reason` `telemetry not read`, and nothing cached, so a later run reads the telemetry again. When some sources have telemetry, or some source's telemetry could not be read, the style stays and `files` names the sources scored from sound, speech and visual features only (no speed, airtime or masking), their scores taken over those features so their moments rank with the others |
-| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
+| `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS or MPEG-PS recording's timestamps jump back (or far ahead) at a join, so the file usually says it is shorter (or longer) than it plays; `files` names it. It is read through a stream copy (video and audio, no re-encode) remuxed into its cache folder (`timeline.mkv`), so all of it is analysed and clipped. `highlights.json` records `timeline` on the source (`remuxed`, `probed_s`, `read_s`, `discontinuities`); `source` stays the original path. The copy takes about as much space as the recording and stays until the cache is cleared |
 | `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy (less free space in the cache folder than 1.05 times its size, or ffmpeg failed; the WARNING says which); `files` names it. It is read as it is, so the footage after its first join may be left out. For too little space, free space and run again; report an ffmpeg failure. `clips` and `events` stop instead for a source the analysis read through a copy |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` (the default) could not tell the footage category apart (the message gives the evidence), so the run used its best guess's style when that is gameplay (`gaming`), else the General style (`action`), for `analyze` and `edit` alike (the message names the style used; `funny` for `funny-moments` either way); `files` lists the sources that were not clear. Give `--style` to choose one |
 | `unknown_profile` | `style create`, `style validate` | The style's `profile` or an `applies_to` profile is not in the [activity profile library](#profile); it is stored as written |
+| `invalid_profile` | `profile list` | A file in the profiles folder is not a usable activity profile; the message names it and gives the problems; `files` names the file. Run `profile validate NAME` |
+| `profile_entry_ignored` | `profile create`, `profile validate` | An entry of the profile was dropped (the message says which and why); the rest is saved or checked; `files` names the profile file |
 | `feature_not_computed` | `style create`, `style validate` | A weight names a feature the style's base never measures (for example a telemetry feature over a generic base), so it has no effect |
 | `invalid_style` | `style list` | A file in the styles folder is not a usable style; the message gives the reason. Run `style validate NAME` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources making up more than 10% of the footage look like another category than the project's; the whole project still gets one style. `files` names them: analyze them apart, or give `--style` |
+| `ffmpeg_not_tested` | Any command that runs ffmpeg | ffmpeg or ffprobe is not the build Cutpoint is tested with; it is used all the same. The message names the version, the path and the fix. See [ffmpeg and GPU](troubleshooting/ffmpeg-gpu.md#the-warning-not-the-build-cutpoint-is-tested-with) |
 | `torch_no_cuda`, `sdk_needs_nvidia` | `capabilities`, `360 stitch` (the second only) | The warnings of the report, see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities) |
 | `exclusions_ignored` | `mix` | Exclusions whose source is relative to the current folder of a drive were ignored |
 | `content_qa_failed` | `mix` | The content checks of the mix failed |
@@ -185,10 +189,10 @@ So do these combinations:
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
-| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `torch`, `insta360_sdk` and `missing_models`) |
+| `capabilities` | The report's own keys (as printed by `capabilities` without `--json`, including `edition`, `ffmpeg`, `torch`, `insta360_sdk` and `missing_models`) |
 | `mix` | `segments`, `report`, `sheet`, `moments` (each `id`, `source`, `start`, `end`, `duration`, `category`), `count`, `total_seconds`, `target_seconds`, `categories` (per category `n` and `seconds`), `content_qa_pass` |
 | `stage` | `stage_dir`. Staging: `files`, `copied`, `skipped`, `bytes`, `read_s`, `mb_per_s`. `--list`: `files` (each `source`, `staged`, `bytes`, `read_s`). `--clear`: `removed` |
-| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
+| `setup` | `components`: one key per component (all by default, or those given to `--only`): `files` (each `path`, `bytes`, `status` of `downloaded`, `found` or `missing`; empty for `ffmpeg` where there is no tested build); for `pip`, `installed` and `missing`; for `whisper`, `model` (its name), `path` (its folder in the Hugging Face cache) and `status` (`downloaded`, `found`, or `missing` with `model` and `path` `null` when the step did not finish) |
 | `360 scan` | `pano`, `timings`, `clips` (each `id` (the clip number, or `YYYYMMDD_HHMMSS_NNN` when recordings share it), `mode`, `duration`, `frames`, `insv`, `insv_bytes`, `lrv`), `count`, `total_seconds` |
 | `360 analyze` | `timings` (`pano_timings.json`: this run's `views`, `analyze_s`, `events_s`, `paths_s`, `scan_s` with `--scan` and `total_s`; with `--views-only` the earlier file's keys stay, with this run's `views` and `views_only_s`; `analyze_total_s` was removed, older files may still have it; see [360 video](workflows/360.md#commands); `null` in the envelope of a run that failed after `highlights.json` changed, as the earlier run's file was removed, or kept with a `stale_timings_kept` warning), `views` (`cached`, `computed`); with `--scan`, also those of `360 scan`; unless `--views-only`, also the outputs of `analyze` (`highlights`, `transcript`, `candidates`, `visual_candidates`, `suggested_top`, `style`); unless `--views-only` or `--no-events`, also `events`; unless `--views-only`, also `candidate_paths` (`dir`, `candidates`, `computed`, `cached`, `skipped`, `failed`, `seconds`, `flags`: candidates per flag code; see [360 video](workflows/360.md#camera-paths-of-the-candidates)) |
 | `360 status` | `sdk` (`exe`, `origin`, `found`, `runs`, `timed_out`, `version`); with a project, `clips` (each `id`, `mode`, `duration`, `views`, `render`, `render_file`) |
@@ -204,7 +208,7 @@ So do these combinations:
 
 ### events outputs
 
-`events` and `events_txt` (the `events.json` and `events.txt` paths), `layers` (the layers in `events.json`), `count` (events), `windows` (model windows), `highlights` (its path once re-ranked, `null` with `--no-rescore` or when the action-cam re-rank was skipped), `highlights_backup` (`highlights.pre-events.json`, when this run created it); when written, `crashes` (the `crashes.json` path, from the `crash` layer), `sheets` (contact sheet paths, `--sheets`) and `discovery` (per game `proposal`, `overlay`, `preset`, `installed` and `suggested`, the number of extra notice and score regions listed under `suggested_regions` in `proposal.json` for a game that kept its preset, else 0). An action-cam re-rank re-runs `analyze`, so its outputs (`transcript`, `candidates`, `visual_candidates`, `suggested_top`, `style`) are added. A missing `events` extra (torch and the other layer modules) is `missing_extra`; missing model files are `not_found` and name the `cutpoint setup` command. The VLM layer needs no model files: when its vision model does not answer, a WARNING says so and cached window descriptions are used
+`events` and `events_txt` (the `events.json` and `events.txt` paths), `layers` (the layers of this run in `events.json`), `count` (events), `windows` (model windows), `highlights` (its path once re-ranked, `null` with `--no-rescore` or when the action-cam re-rank was skipped), `highlights_backup` (`highlights.pre-events.json`, when this run created it); when written, `crashes` (the `crashes.json` path, from the `crash` layer), `sheets` (contact sheet paths, `--sheets`) and `discovery` (per game `proposal`, `overlay`, `preset`, `installed` and `suggested`, the number of extra notice and score regions listed under `suggested_regions` in `proposal.json` for a game that kept its preset, else 0). An action-cam re-rank re-runs `analyze`, so its outputs (`transcript`, `candidates`, `visual_candidates`, `suggested_top`, `style`) are added. A missing `events` extra (torch and the other layer modules) is `missing_extra`; missing model files are `not_found` and name the `cutpoint setup` command. The VLM layer needs no model files: when its vision model does not answer, a WARNING says so and cached window descriptions are used
 
 `360 qa --json-only` skips the contact sheets; it is a different option from `--json`.
 
@@ -389,16 +393,22 @@ Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`
 hidden temporary and resume folders, and in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project; the project folder is removed only once it is empty. A
+is or holds a source video of any project. A final or a clips folder with a video that another
+project finds in its source folder stays too, and so do all finals and clips while another
+project's files are damaged and do not tell its sources: the dialog names that project and says
+why. Repair or remove the folder of each, or close the program that holds a locked file, then
+delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
+source. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start
-screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `kept`, `kept_count`)
-and `DELETE /api/projects/<id>` with `{"permanent": true}` for the second case; a trash that cannot
-take the files answers 409 with `"code": "no_trash"`.
+screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `deleted`, `kept`,
+`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>` with
+`{"permanent": true}` for the second case; a trash that cannot take the files answers 409 with
+`"code": "no_trash"`.
 
 Before a project is analyzed, the Moments column offers "Analyze footage" and "Show folder", which
 opens the folder with the project's videos in the system file manager (hidden where that is not
@@ -813,7 +823,37 @@ the summary says how far it got. Without search results it adds the best-scoring
 text while the sequence is still short of the length you asked for, Cutpoint builds this fill
 from the current sequence itself and shows it next to the text, labelled "the assistant didn't
 propose an edit" (not for a question). A proposal that
-removes half or more of the clips when you did not ask to remove any is sent back and never used.
+removes half or more of the clips when you did not ask to remove any, or to keep only some of them
+("keep only the kills", in any language), is sent back and never used.
+
+Slips Cutpoint repairs: a few slips in the assistant's ops that would make the proposal fail are
+repaired in code instead of going back to the model, and the summary says what the assistant asked
+and what Cutpoint changed. An `add` or `add_range` whose `at` is a fraction is read as that time
+of the edited video, as the sequence the assistant sees gives each clip's `at` in edit seconds: the
+clip goes in where a clip starts at that time, or at the end of the edit, and the line says
+"there"; a time inside a clip puts it after that clip ("after m2, the clip playing then"); past the
+end it goes last. Several such adds go in time order, and adds into the same gap keep the order
+the assistant gave them. An `add` at a position below 0 adds the clip last; a `remove` of a clip that is
+not in the sequence is left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
+it is" (the proposal without that move) as a suggestion under it, or is left out without a
+position or at the position it has. Anything else, such as a position in words, an `add` of a
+clip already there with times of its own, a `shorten` from each clip of more than the whole edit,
+or a proposal with nothing left after the repair, is sent back as before.
+
+Proposals Cutpoint builds: when the reading of your message says in full what to change and the
+assistant's proposal misses it, Cutpoint builds the edit from the reading and shows it first; the
+assistant's own proposal stays on the card as the suggestion "As the assistant proposed", so
+nothing goes back to the model. This covers a range kept ("keep only 2:00 to 3:00": a
+`keep_range` of it), a part cut ("cut 2:00 to 3:00", "trim the first 5 minutes": a `cut_range` of
+the range or a `shorten` off that end, in place of a `fit_to` of the whole edit, a `shorten` that
+changes clips outside the part, or a `cut_range` elsewhere; the assistant's other ops are kept), a
+length the `fit_to` missed by more than 15% (or outside the window asked), and a `shorten` given
+in the minutes you said ("cut 2 minutes" as `"seconds": 2`). A range kept wins over a length of
+the same numbers ("keep only 2 to 3 minutes" read as both is the range). Time taken off besides
+or inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is not one op, so the
+assistant's proposal is shown as it is. An export setting the message did not ask to change is
+left out of the proposal, and the summary says which ("Left out vertical 9:16: you didn't ask to
+change it.").
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the
@@ -834,7 +874,7 @@ wording ("don't break up the action", "no dialogue") and a fade or transition be
 count. These are `move`, `add` and `remove` ops marked
 `auto` (one `order` op when a sequence needs more moves than the 100-op cap allows); the preview marks the rows "Auto-spread" and the summary says how many clips of each kind
 were spread. Without such wording the order is the assistant's. `move` and `add` positions
-written as `3.0` or `"3"` count as 3.
+written as `3.0` or `"3"` count as 3, and a position of 0 is the first.
 
 Reading your message: the length, edit, advice, removal, mix and dialogue rules above read
 English wording. Before it answers, the chat also asks its model what your message asks for, in
@@ -952,7 +992,7 @@ another machine counts too), or whose URL is on this machine on the port of the 
 and host (with its port when that is not the default), to send the project's analysis results (moment labels, scores and detection signals, vision
 descriptions, transcript snippets, file names (not full paths) and times) and your messages, never video
 frames unless you allow them for a project (below), and never audio. The answer is kept in
-`config.json` (`assistant.consent`, as `assistant-v3:<provider>@<host>`); it also covers the whole transcripts `analyze` sends to a hosted chat model for its [dialogue reader](#dialogue-reader). It never covers the
+`config.json` (`assistant.consent`, as `assistant-v3:<provider>@<host>`); it also covers the whole transcripts `analyze` sends to a hosted chat model for its [dialogue reader](#dialogue-reader), and those the chat sends when you ask it to choose by what is said (`best_talk`, below). It never covers the
 Vision role, which asks separately. Until then nothing is sent. A hosted reply is not streamed,
 so Cancel takes effect when it arrives.
 
@@ -1042,6 +1082,46 @@ not certainty: a match is likely or possible, never sure. It needs the full edit
 says "not available in Cutpoint lite" with the install command), the CLIP weights (`cutpoint
 setup --only visual`) and a cached visual layer (`analyze` writes it for the `action-cam`,
 `action` and `sport` styles); without one it says so and the model falls back on `find_moments`.
+
+`best_talk` makes an edit from what people say. Ask for a theme in your own words, in any language
+("make a highlight from the more controversial clips"), or for no theme ("the best conversations"):
+the themes are then found in the talk itself. The model reads the whole transcript in parts, names
+whole conversations from setup to payoff, weighs them against each other and proposes the ones that
+fit best, in the order of the footage. Nothing changes until you apply the proposal. It is offered
+when the footage has enough talk (at least 5 minutes with 90 words or more), in any style, and needs
+the transcript `analyze` made.
+
+- The chat's reading of your message (above) decides whether you ask for such an edit, in any
+  language. To keep some of the clips you have, to add one particular thing that was said, or to
+  change only the length, the other tools are used. Without a reading (with [`assistant.read_intent`](configuration.md#assistant) off, or when it
+  failed) the model chooses the tool by itself, and a small local model then often searches the
+  moments instead.
+- Length: the length you ask for, else up to the project's target; when what fits best is less than a
+  third of the target, the next one that fits well is added too, up to twice the target in all.
+  Conversations are kept whole, so the edit can be up to 25% longer, or up to twice as long when one conversation alone is; "at most"
+  is passed only by one kept whole. A conversation over twice that length (the one you ask for, else
+  the project's target; when you add to a length you ask for, the time still left) is left out. When all that fit are, the model looks for a shorter whole one
+  inside. The reply gives the real length and says when it is not what you asked for, and what was
+  left out as too long.
+- The proposal replaces the clips in the sequence, unless you ask to add to them; conversations
+  the sequence already has more than half of are then left out. When a clip there plays part of an
+  added one, the reply says how much plays twice; a conversation with a clip in it that was cut at
+  exact times is left out.
+- When your message asks for something else too (an export setting, the colors, clip names, a clip
+  to take out), the model adds that to the same proposal; the conversations stay as they were
+  chosen. The reply lists what was changed and names what is not done yet.
+- When no conversation fits your theme, the reply says so, and the model goes on with the other
+  tools, as you may have meant something to be seen. A proposal of only the rest of your message
+  (an export setting, say) is then kept to that: no clips are added to reach a length. What you
+  asked for and did not get is named.
+- Adverts are left out unless you ask for them.
+- The card shows the theme and, per conversation, its title, length and why it was picked. While it
+  reads, the chat shows how far it is ("Reading the talk: 2 of 6 parts"); Cancel stops it, and the
+  parts already read are kept for the next time.
+- A part the model gave no usable answer for is named in the reply. When the conversations could not
+  be weighed against each other, nothing is proposed. When the model cannot be asked (a refused key,
+  a limit, no answer in time) before any part is read, or while they are weighed, the chat stops and
+  shows the provider's message.
 
 `find_words` finds where a word or a short phrase is said, to the word. It reads the word times
 that analysis cached with the transcript; nothing is transcribed again. It matches the words in
@@ -1156,7 +1236,11 @@ model asked to watch without it, `tool` events named `view_moment` (`id`, `frame
 `found`, `new`, `weak`, `unconfirmed`, `possible` (the unconfirmed windows: `id`, `source`,
 `start`, `end`, `label`, `confidence`), or `error`: why it could not search, with `reason`, a short
 sentence for the page, when there is one) and `find_words` (`query`, `found`: the places
-it is said, `hits`: the places given to the model, each `source`, `start` and `end`); a `proposal` event can carry `color`
+it is said, `hits`: the places given to the model, each `source`, `start` and `end`) and `best_talk`
+(`theme` or null, `found`: the conversations named, `compared`: whether they were weighed against
+each other). A running turn has `progress` while `best_talk` reads (`tool`, `step`: `read`, `themes`,
+`compare`, `edges` or `inside`, `done`, `total`, `found`), else null. A `proposal` event can carry `talk` (`theme`,
+`themes`, and `picks`: `id`, `title`, `reason` and `seconds` of each conversation), `color`
 (`mode`, `strength` or null), `output` (the fields of its `set_output` op; with `smart_tail` or
 `speech_aware` that change the timing also `timing_after`, the settings it was planned with, and
 `length_before`, the sequence's length before as exported) and `moments` (the `look_for` moments
@@ -1207,7 +1291,10 @@ faster-whisper's transcription device.
 It also reports torch (installed, CUDA or CPU-only build, whether it reaches the GPU; with the
 reinstall command when it is CPU-only on a machine with a usable NVIDIA driver) and the Insta360
 Media SDK (found or not, and a warning when no NVIDIA GPU is found). `360 stitch` logs that
-warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `gpu_vendors_present`
+warning before it runs. The JSON keys are `edition` (`"full"` or `"lite"`), `ffmpeg` (`null` without ffmpeg; `status`: `tested`, `other` or
+`none_for_this_system`; `source`: `env`, `cutpoint` (its own folder), `path` or `folder`; `path`,
+`version`, `ffprobe_path`, `ffprobe_version`; `expected`, the tested version; `command`, what
+installs it, or `null`), `gpu_vendors_present`
 (`nvidia`, `amd`, `intel`, `apple`: hardware found; Intel and Apple are reported only: neither is
 used for transcription or torch models, and an Intel GPU may encode through VAAPI on Linux), `torch` (with `backend`: `cuda`, `rocm`, `xpu`, `mps` or `none`, and `backend_version`)
 `insta360_sdk` and `missing_models`; see
@@ -1215,8 +1302,9 @@ used for transcription or torch models, and an Intel GPU may encode through VAAP
 Encoder checks actually encode a short clip; an encoder listed by ffmpeg is not necessarily
 usable. Without ffmpeg or ffprobe it reports nothing and exits 1 with `ffmpeg_missing` (see
 [ffmpeg or ffprobe not found](troubleshooting/ffmpeg-gpu.md#ffmpeg-or-ffprobe-not-found)).
-`missing_models` lists the model files this install can use and does not have, so an agent or
-the UI can offer them: one object per `cutpoint setup` component (`whisper`; in a full install
+`missing_models` lists the files this install can use and does not have, so an agent or
+the UI can offer them: one object per `cutpoint setup` component (`ffmpeg` while another ffmpeg is used that
+`CUTPOINT_FFMPEG` did not choose; `whisper`; in a full install
 also `panns`, `visual` and `voice`) and for the Ollama vision model, with `component`, `name`,
 `path` (the first missing file; for Ollama its `host:port`), `size_bytes` (download size, about
 for most; `null` when not known), `command` (what fetches it: `cutpoint setup --only ...` or
@@ -1351,8 +1439,10 @@ and `end` then) and counts as a neighbour again once `events` widens or trims it
 re-rank puts it in the default edit of the ranking without vision (the mark is then removed). The step
 asks the model about every moment of the band, however fast the model is and however many
 ratings are cached, so the same ranking rates the same moments (#1708); `--vision-top` caps how
-many. A new rating is sampled by the model, so two runs on an empty cache can still differ
-slightly; cached ratings repeat exactly. A slow model takes longer but rates them all; there is
+many. Ollama ratings are asked with a fixed seed and a fixed context size, so the same frames and prompt rate the same
+again with the same model, Ollama and hardware (#1771); a different setup (another Ollama or GPU) can still
+rate a moment slightly differently, and a hosted Vision model is sent no seed, so its new ratings may vary
+between runs. Cached ratings repeat exactly. A slow model takes longer but rates them all; there is
 no limit on the step's total time. Only a stuck model is stopped: once a single call took over
 120 s, the later moments without a cached rating are left unrated (cached ratings are still
 taken), with a WARNING (a `vision_unavailable` warning with `--json`) that names how many were
@@ -1634,11 +1724,11 @@ failure time. `--recover` then probes past the bad region and continues from the
 readable point.
 
 A recording joined from several in an MPEG-TS or MPEG-PS file (`.ts`, `.m2ts`, `.mpg`) can have
-timestamps that jump back to zero, or far ahead, at each join, so ffprobe reports a length that
-is not what plays. `analyze` checks such files once (one stream-copy read, cached), and one
-whose timestamps jump is read through a stream copy remuxed into its cache folder, with an INFO
-line and the `timeline_remuxed` warning (see [JSON output](#json-output)); `clips`, `events`
-and `detect` read the same copy.
+timestamps that jump back to zero, or far ahead, at each join, so ffprobe usually reports a length
+that is not what plays. `analyze` checks such files once (one read of the file without decoding,
+cached), and one whose timestamps jump by 1 s or more (ahead: over 10 s) is read through a stream
+copy remuxed into its cache folder, with an INFO line and the `timeline_remuxed` warning (see [JSON
+output](#json-output)); `clips`, `events` and `detect` read the same copy.
 
 #### Typical cost
 
@@ -1788,9 +1878,9 @@ The footage `events` reads is the one `highlights.json` names (`settings.inputs`
 | `visual` | CLIP frame embeddings, person detection, beauty and group scores |
 | `crash` | Runs `cutpoint crashes` (action-cam projects) |
 | `overlay` | Off by default (it runs only with `--layers overlay`; `analyze`, `edit` and `rerank --analyze` never run it; `resume` runs it only when the interrupted command was `events --layers overlay`): on-screen overlays of footage that is not gameplay: the vision model points at a scoreboard (`sport`, `action`), speed or altitude gauges (`action`, `sport`, `action-cam`) or lower-thirds (`commentary` only), and OCR confirms and reads them (when the OCR of the whole frame misses the text, such as score digits in boxes of their own, it reads a crop of the marked box). Confirmed changes add at most 3 points to a moment through the existing scoring: a scoreboard change 3, a gauge peak 2, a lower-third 1. In `action-cam` projects gauges are recorded but add no points. It only boosts: the vision model never scores on its own. Scoreboards count increases only (a drop is a reset; steps of 1 to 6, or a larger jump that holds such as tennis 0, 15, 30, 40; up to 3 digits; a one-box score such as `2-1` is read as two numbers; clocks inside a scoreboard and a trailing minute mark such as `65'` are ignored; sides stacked in rows are read per row); gauges accept thousands separators, and a gauge drawn with other numbers (a heading, scale marks) is read on its tallest changing number; a lower-third is a line of words that comes on screen, also beside a title or headline that stays: at most 50 characters, its centre below 60% of the frame height, at least 2% of that height tall, at most 2 lines of words in the marked box at once, and no full card of text (3 or more lines of words on the rest of the frame); a line that only takes turns with another (a rotating headline) is no lower-third. Results are cached; `stats.overlays.ocr_calls` in `events.json` counts this run's OCR calls (`samples`, `crops`, `reads`, `frames`: the whole frames checked for a card), without reads reused because the picture did not change. A hosted Vision model is used only under the Vision consent and gets no file paths. For gameplay styles it reads nothing; in Cutpoint lite, with `--no-vision`, without a vision model, or when the layer is not asked for it reads no new frames, and overlay events an earlier run found with vision are kept (cached per source) and still count in `analyze`, `events`, `rerank` and `resume`. A failure gives a WARNING and a `step_failed` warning, and the run goes on with the overlay events found earlier. A summary is recorded as `settings.overlays` in `highlights.json` (`v`, `kinds`, `model`, `calls`, `events`, `confirmed`, `not_read` with each source left out while the layer itself ran: `why`, and `kept`, its earlier events that still count; and `skipped` with the reason when it read nothing: not run, earlier events kept, vision off, no vision client, no vision consent, no vision model answers, no answer, too few answers, no sample frames or failed; `events` counts the kept events too) |
-| `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. If the model does not answer, the layer keeps its cached descriptions; without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
+| `vlm` | The shared vision model describes candidate windows from frames, the transcript and the other layers' hints (no audio is sent): Ollama with `qwen3.5:9b` (`CUTPOINT_VISION_MODEL` changes it), or the hosted (API or subscription) Vision model of the Models tab in `cutpoint ui` ([`vision_assistant`](configuration.md#vision_assistant)) once you allowed vision requests there. Ollama requests carry the fixed seed of the vision ratings, so a run on an empty cache repeats (a hosted model is sent none, #1866); a description cached without it is asked again once. If the model does not answer, the layer keeps its cached descriptions (those too); without the Vision consent for the provider it uses none of them and warns (`vision_consent_needed`) |
 
-Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash vlm`. `overlay` is off by default: `analyze`, `edit` and `rerank --analyze` never run it, and `--layers overlay` is how to ask for it; `resume` runs it only when the interrupted command was `events --layers overlay`. Overlay events found earlier are kept without it and still count. After a run with only `--layers overlay`, `rerank` to another style may ask for `--analyze`; the overlay events are kept.
+Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash vlm`. `overlay` is off by default: `analyze`, `edit` and `rerank --analyze` never run it, and `--layers overlay` is how to ask for it; `resume` runs it only when the interrupted command was `events --layers overlay`. Overlay events found earlier are kept without it and still count. `events.json` keeps `settings.layers` as the layers of the last run and adds `settings.layers_ran`, the sources each layer finished for, with its result kept (nothing found counts, a failure does not; a source file replaced since does not count): for `audio` and `ocr` those whose events this run read or found (cached ones of a layer left out too; a source without audio or without a HUD preset keeps its entry from an earlier run), for `voice`, `visual` and `crash` those of this run and earlier runs (`crash` while `crashes.json` is there). `rerank` asks for `--analyze` only for a layer the style needs that is not there for every source of the project, so a run with only `--layers overlay` does not make it ask for the layers that ran before; a run with `--only` holds the events of those sources only, so it does. An `events.json` from before this field counts its `layers` only when its `sources` hold every source of the project.
 
 | Option | Meaning |
 |---|---|
@@ -1850,19 +1940,22 @@ character (a redirected cp1252 console on Windows) shows it as an escape such as
 With `--force`, the new clips are exported
 into a hidden `.<folder>.cutpoint-tmp` next to the folder and swapped in only when every clip
 succeeded; a failed or cancelled run leaves the old clips as they were. `--force` replaces only
-what an earlier run made: the clips listed in the old `manifest.json`, leftover `.part.mp4`
-files, the names this run writes and `manifest.json`. A file the run reads as a source is never
+what Cutpoint wrote: a file whose size and modification time are still those the old
+`manifest.json` recorded (manifest `stamp`), and that manifest. A file the run reads as a source is never
 replaced; if a new clip name is one, the run stops with an error before exporting. Every other
-file stays, including `.mp4` files the old manifest does not list (renamed or added by hand); a
-WARNING names them, since `assemble` includes every `.mp4` in the folder; move them out before
-re-running `clips --force` if they are not part of the edit. If such a file has the name of a
-new clip, the run stops with an error naming it before exporting; move or rename it. Without a
-readable old manifest, every existing `.mp4` counts as such a file. A clip renamed during
+file is yours and stays, including `.mp4` files the old manifest does not list (renamed or added
+by hand) and listed clips changed since the export (trimmed or replaced); a
+WARNING (`kept_clips`) names them, since `assemble` includes every `.mp4` in the folder; move them out before
+re-running `clips --force` if they are not part of the edit. If a new clip needs the name of
+such a file, the run stops with an error naming it before exporting; move or rename it. A `.srt`
+of yours under a new clip's subtitle name stays, and that clip gets no subtitles. A clip renamed during
 review is recognised by its size (manifest `size`) when its exported name is gone and no
-other unlisted clip or missing entry has that size; the WARNING then names it as a clip cutpoint exported,
-with its exported name, and it still stays. A `manifest.json` that cutpoint may not have
-written (unreadable, another `generator`, or no `clips` list of entries with a `file`) is
-never replaced: the run stops with an error before exporting; move or rename it. Because the staging folder sits next to the output
+other unlisted clip or missing entry has that size; the WARNING then names it as a clip Cutpoint exported,
+with its exported name, and it still stays. When the old `manifest.json` is not as Cutpoint
+recorded it (the folder was copied, synced or made by an older version, or the manifest was
+changed), nothing in the folder is provably Cutpoint's: the run stops before exporting and
+changes nothing; rename the folder, or use `--out` with a new one. Without a `manifest.json`,
+the new clips are added and every other file stays. Because the staging folder sits next to the output
 folder, `clips --force` refuses before any export a non-empty output folder that is a drive
 root, a mount point or a bind mount; use `--out` with a folder on that drive. An empty drive
 root or mount point is exported into directly, each clip under a temporary name until it is
@@ -1878,10 +1971,20 @@ finished clips only; the clips folder itself is left as it was, so `assemble` ne
 or partial clip. The next `clips` or `extend` run into that folder (the same command again, or
 `cutpoint resume <project>`) takes over every finished clip whose name, source, in and out
 points, format, crop, grade, audio fade and peak compression are unchanged, encodes only the
-others and removes the folder; a run with other clips removes it and encodes them all. 360
-clips and clips with a `read_error` record (trimmed, or complete with ffmpeg read-error messages) are always encoded again. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
+others and removes the folder; a run with other clips removes it and encodes them all. A 360
+clip is taken over when its camera path, source files and 360 settings are unchanged too. A clip
+with a `read_error` record (trimmed, or complete with ffmpeg read-error messages) is encoded
+again, unless every clip was finished and only a file of yours in the way stopped the run. Such
+a file (one that took the name of a new clip, its `.srt` or `manifest.json` while the run
+exported) is never replaced: it stops every later run that needs its name until you move or
+rename it, and the next run then takes over the finished clips. The same holds when you swapped
+one of Cutpoint's clips or `.srt` files for a file of your own during an export that was then
+stopped or killed, even before its first clip was finished. If you edit Cutpoint's
+`manifest.json` during an export, the run stops too, and so does every later one: nothing in the
+folder is provably Cutpoint's then; rename the folder, or use `--out` with a new one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
-the folder by hand to start over; it only holds clips Cutpoint exported.
+the folder by hand to start over; it only holds clips Cutpoint exported and the names of such
+files of yours, so move those first.
 
 ### Folder lock
 
@@ -2048,7 +2151,14 @@ Notes:
   them (a sequence whose every segment sets `"smart_tail": false` or a `tail`, or
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
-  still work; their clips are matched by name only.
+  still work for `assemble` and for `extend --out` into a new folder, where their clips are
+  matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
+  into its folder before exporting: rename the folder, or use `--out` with a new one.
+  Each clip entry also has `stamp` (`size` and `mtime_ns`, the clip's modification time set to an
+  even second when written) and one with an `.srt` has `srt_stamp`, the same for it.
+  The manifest records its own as `stamp` at the top.
+  `clips --force`, `extend` and `edit` go by them: a file is Cutpoint's only while its size and
+  time are as recorded (see [Replacing clips](#replacing-clips---force)).
 - **Subtitles.** Each clip gets `001_<label>.srt` next to it, from the source's cached
   transcript (the one `analyze` made; no transcription runs), timed to the clip's padded start.
   A source without a cached transcript gets no `.srt` (one INFO line); a transcript without
@@ -2058,6 +2168,11 @@ Notes:
   retried once; a clip still short is re-encoded to end cleanly, with a `read_error` record in
   the manifest (`failure_time` set). A clip of full length is kept even when ffmpeg printed read
   errors; the `read_error` record then has `failure_time` null and only the messages.
+- A clip of a recording without audio, or without any sound in the clip's range, gets a silent
+  audio track as long as the clip; the check for silent truncation then looks at its video.
+  When the recording has sound there that could not be read, a `sound_unreadable` warning names
+  the clip. A clip without sound in a `.ts` or `.mpg` recording with several audio tracks still
+  stops the export on ffmpeg 7 and later.
 
 ## extend
 
@@ -2094,7 +2209,9 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
   measured again for the new range; an unreadable `color` entry, or one from a newer Cutpoint,
   stops the run before exporting.
 - `--reuse DIR` copies a clip from an earlier output instead of re-encoding when source, in/out
-  points, crop, grade (`lut` or `color` parameters), format and fade are identical.
+  points, crop, grade (`lut` or `color` parameters), format and fade are identical. A clip
+  is not copied when its `manifest.json` entry records an older `audio_mix` (the version of the
+  sound's mix, raised when a fix changes the sound of exported clips) or none: it is exported again.
 - The clips are exported into a hidden staging folder next to the output folder and moved in
   only when all of them were exported, also into a new or empty `--out` folder: a failed or
   cancelled run makes no new folder and keeps its finished clips for the next run (see
@@ -2104,15 +2221,14 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
   the clips are swapped in only when all of them were re-exported: a failed or cancelled run,
   or a clip locked by another program, leaves the original clips as they were. The same holds for
   `--out DIR --force` into a non-empty `DIR`: `DIR` is unchanged unless every clip was exported.
-  As with `clips --force`, only the clips and `.srt` files `DIR`'s `manifest.json` lists, and
-  leftover `.part.mp4` files, are replaced, and listed ones this run does not re-export (deleted
+  As with `clips --force`, only the clips and `.srt` files `DIR`'s `manifest.json` lists, with
+  the size and time it recorded, are replaced, and listed ones this run does not re-export (deleted
   from the input folder during review) are removed with their `.srt`. Other files in `DIR` stay; a WARNING names `.mp4`
-  clips left there, because `assemble` will include them. An `.mp4` in `DIR` that `DIR`'s
-  `manifest.json` does not list and that has the name of a clip to re-export stops the run
-  before any export, as with `clips --force`. `--out DIR --force` is refused
+  clips left there, because `assemble` will include them. Such a file that has the name of a
+  clip to re-export stops the run before any export, as with `clips --force`. `--out DIR --force` is refused
   before any export when a non-empty `DIR` is a drive root, a mount point or a bind mount, and
   so is in-place `extend` of such a clips folder; use `--out` with a folder on that drive.
-  As with `clips --force`, a `manifest.json` in `DIR` that cutpoint may not have written stops
+  As with `clips --force`, a `manifest.json` in `DIR` that is not as Cutpoint recorded it stops
   the run before any export.
 - The project is the one `manifest.json` records (`project`), else the clips folder's parent:
   its `highlights.json` and, for 360 clips, its clip list are read there. When the recorded
@@ -2127,7 +2243,7 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
 - **Subtitles.** Each re-exported clip gets its `.srt` for the new range, as `clips` writes it,
   and the manifest records it (`srt`). An `.srt` the target folder's manifest lists for a
   re-exported clip is replaced (removed if the source has no cached transcript); one it does
-  not list (made or renamed by hand) is never overwritten, and that clip gets no new `.srt`
+  not list (made or renamed by hand) or that changed since export is never overwritten, and that clip gets no new `.srt`
   (one WARNING). The `.srt` it lists for a clip no longer in the folder (deleted during review)
   is removed, as with `clips --force`.
 
@@ -2167,8 +2283,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   keyframes. Clips exported before that, AMF exports or clips added by hand use the keyframes
   they have, so more of them is re-encoded. The whole video is re-encoded as before, with one
   INFO line giving the reason, when the clips differ in codec, size, frame rate, colour tags
-  or encoder settings, are not constant frame rate, or would need more than 60% re-encoded
-  anyway.
+  or encoder settings, carry a rotation or mirror tag, are not constant frame rate, or would
+  need more than 60% re-encoded anyway.
   `CUTPOINT_FADE_COPY=0` always re-encodes the whole video.
 - `--audio-transition cut|crossfade` sets the audio join separately. Default: it follows
   `--transition` (`cut` gives `cut`, `fade` gives `crossfade`). `--transition cut
@@ -2334,7 +2450,7 @@ toward -14 LUFS.
 `manifest.json` and tags the file (container comment
 `cutpoint:compress_peaks`). `assemble` does not compress those clips again, also after they
 are renamed. `extend` applies the same preset to the re-exported clips, measured again on their new spans
-(360 clips too, on their first audio track); a manifest without it re-exports them uncompressed.
+(360 clips too); a manifest without it re-exports them uncompressed.
 
 ## stage
 
@@ -2412,7 +2528,7 @@ list`), not `auto`. It prints the new top `--top` moments (default 10) with thei
   Analyze again and One-Click Edit use the re-ranked style, and its header shows "Detected
   earlier".
 - Vision takes cached ratings only (the rating is per style, so moments of another style are
-  often unrated) and asks no model. With a style that does not weigh scene cuts, the cuts
+  often unrated; ratings cached before #1771 (rating version 1) count as none until the next analysis) and asks no model. With a style that does not weigh scene cuts, the cuts
   around new moment edges are decoded from the footage when no earlier run cached them.
 
 It stops with `needs_analyze` (exit 1) when a feature the style needs is missing: an
@@ -2475,7 +2591,10 @@ sequence row by its `id` from `sequence show`. The ops:
   `at_most`: never over the length; `at_least`: never under it, up to 0.5 s or 3% over.
   It keeps the best-scoring clips that fit: when the cut is more than about 25% of the edit, or shortening alone cannot reach the length, it removes
   clips (the line says `removed N clips, keeping the best that fit`), then shortens the rest evenly by
-  free room, as `shorten` from `evenly`; dialogue stretches and events stay whole. When the edit is
+  free room, as `shorten` from `evenly`. A cut never falls inside a word, a dialogue stretch or an event; a clip
+  that stays keeps every dialogue stretch it plays whole, but may lose an event whole (a clip with five kills can
+  end before the fourth). A dialogue stretch that runs across the edge of two touching clips is one piece: neither
+  clip is cut into its part, and the two are removed or kept together. When the edit is
   shorter, it lengthens clip ends within their room; it never adds moments. A clip `tighten` made
   is removed whole or kept whole, never piece by piece. Exact clips that are not tightened pieces
   and clips with sticky edges are never removed, and sticky edges are kept. It is an error
@@ -2487,7 +2606,15 @@ sequence row by its `id` from `sequence show`. The ops:
   a shorten never lengthens.
   Each edge it moves on a plain clip is sticky, so the export does not finish the utterance it
   cut into and continuous talk loses the seconds asked; an edge that would fall in a dialogue
-  stretch or event moves to the span's edge, so that clip gives less.
+  stretch or event moves to the span's edge, so that clip gives less. As `fit_to`, a clip that
+  stays keeps every dialogue stretch it plays whole, an event may be cut out whole, and a stretch
+  across the edge of two touching clips is one piece: neither clip is cut into it, and from
+  `start` or `end` the two are removed together or not at all. From `start` or `end`, the clips
+  are taken in order: a clip that fits in what is left goes, the next gives all it can at its
+  first edge, and the one after gives the rest, until the amount is reached or no clip is left
+  (the line says what the rest would cut into). A clip that can give nothing passes the rest
+  on; no clip is passed over while one before it could still give. `evenly` takes free room first, then shares the rest by clip length; a clip
+  that cannot give its share passes it on.
 - `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
   clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
   `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so
@@ -2498,7 +2625,7 @@ sequence row by its `id` from `sequence show`. The ops:
   transcript stay as they are; no pause to cut is an error.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
-  the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1.
+  the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1; an `at` or `to` of 0 is the first.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
   and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` and a plain `trim` move. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
@@ -2788,12 +2915,16 @@ fails with `ERROR Nothing selected in <project>: ...`, exit code 1, and writes n
 ## setup
 
 ```text
-cutpoint setup [--only pip whisper panns visual voice] [--whisper-model NAME] [--json]
+cutpoint setup [--only ffmpeg pip whisper panns visual voice] [--whisper-model NAME] [--json]
 ```
 
-Downloads the Whisper model and the models for `events` (about 2.5 GB, 3.5 GB with an NVIDIA
-GPU): Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
-VAD. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
+Downloads the ffmpeg build Cutpoint is tested with, the Whisper model and the models for `events`
+(about 2.5 GB, 3.5 GB with an NVIDIA GPU): ffmpeg, Whisper, PANNs, CLIP ViT-L/14, the Faster R-CNN detector, the aesthetic head and Silero
+VAD. `ffmpeg` (100 to 150 MB; Windows and Linux) goes to `tools/ffmpeg` in the data folder and is used
+before one on `PATH`; an install that works is left as it is, and an older build Cutpoint
+installed there is removed (folders it did not make are left alone), so do not run it while another
+cutpoint run works with that build. A failed `ffmpeg` step does not stop the other steps: `setup`
+runs them, then exits 1 with the ffmpeg error; `cutpoint setup --only ffmpeg` retries only it. `whisper` fetches the model `analyze` uses without `--model` (`medium` with CUDA, about
 1.5 GB; `small` without, about 0.5 GB) into the Hugging Face cache; `--whisper-model NAME` fetches
 another faster-whisper name (such as `large-v3`) or Hugging Face repo id instead (with
 `whisper` in `--only`; without it, exit 2). It needs no
@@ -2877,7 +3008,7 @@ pass that fails or is interrupted, or another `cache` run holding the lock is a 
 cutpoint guide
 ```
 
-Prints the guide for AI agents driving Cutpoint ([AGENTS.md](../AGENTS.md)) to stdout. Use it
+Prints the guide for AI agents driving Cutpoint ([guide.md](../src/cutpoint/guide.md)) to stdout. Use it
 when Cutpoint is installed from PyPI and there is no repository to read.
 
 ## skill

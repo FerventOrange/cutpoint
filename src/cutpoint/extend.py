@@ -40,10 +40,12 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from cutpoint import boundaries, cache, folders, jsonout, projectfiles, runstate, srt, tsrepair
+from cutpoint.clipresume import VERSION as _RESUME_VERSION
 from cutpoint.clipresume import ClipResume, clip_key
 from cutpoint.color import COLOR_VERSION, AutoGrade
 from cutpoint.config import path_key, remap_source, source_path
@@ -76,7 +78,7 @@ from cutpoint.planning import (
 )
 from cutpoint.projectfiles import MANIFEST
 from cutpoint.sources import project_language
-from cutpoint.utils import clip_files, seconds_keys
+from cutpoint.utils import clip_files, natural_key, seconds_keys
 
 if TYPE_CHECKING:
     from cutpoint.pano.render import PanoExporter
@@ -263,6 +265,15 @@ def _crop_box(entry: dict[str, Any]) -> Crop | None:
     return box if isinstance(box, Crop) else None
 
 
+# The version of the audio mix every manifest.json clip entry records (``audio_mix``): `extend
+# --reuse` encodes a clip made with another one, or none (a manifest from before), again, not
+# copied. It is the version of cutpoint.clipresume, which is raised for the same reason: raise
+# `clipresume.VERSION` (not this name) in any change that alters the sound of clips already
+# exported (which tracks are mixed, how they are placed or leveled), so clips copied from before
+# the change and clips finished by an interrupted run are both made again.
+AUDIO_MIX_VERSION = _RESUME_VERSION
+
+
 def _reusable(
     old: dict[str, Any] | None, new: dict[str, Any], same_format: bool, audio_fade: float
 ) -> bool:
@@ -283,6 +294,7 @@ def _reusable(
         and old.get("crop") == new.get("crop")
         and grade_from_entry(old) == grade_from_entry(new)
         and float(old.get("audio_fade", -1)) == float(audio_fade)
+        and old.get("audio_mix") == AUDIO_MIX_VERSION
     )
 
 
@@ -323,9 +335,9 @@ def extend_clips(
         out_dir: Output folder (default :func:`default_out_dir`, or
             ``<clips_dir>_speech`` without padding).
         force: Allow writing into a non-empty folder, including ``clips_dir``. Like
-            ``clips --force``, only the clips and ``.srt`` files its manifest.json lists, and
-            leftover ``.part.mp4`` files of an interrupted run, are replaced; listed ones this
-            run does not write are removed.
+            ``clips --force``, only the clips and ``.srt`` files its manifest.json lists, as
+            it recorded them (size and time), are replaced; listed ones this run does not write
+            are removed.
         speech: Speech-aware boundary settings (default: on, 8 s / 5 s caps);
             entries with ``"speech_aware": false`` are left alone, and an
             entry's ``speech_max_extend`` / ``speech_max_lead`` replace the
@@ -354,8 +366,9 @@ def extend_clips(
     Raises:
         FileNotFoundError: If ``clips_dir`` or its manifest is missing.
         FileExistsError: If ``out_dir`` is non-empty (or is ``clips_dir``)
-            and ``force`` is False, or a clip to re-export has the name of an ``.mp4``
-            that ``out_dir``'s manifest.json does not list (before any export).
+            and ``force`` is False, or ``out_dir``'s manifest.json is not as Cutpoint recorded
+            it, or a clip to re-export has the name of a file there that is not as recorded
+            (before any export; see :func:`~cutpoint.planning.replace_plan`).
         ValueError: If nothing could be re-exported.
         FolderBusyError: If another run is using ``clips_dir`` or ``out_dir``.
     """
@@ -387,7 +400,10 @@ def extend_clips(
             split_padding(job.plans)  # as clips: padded neighbours of one source share the gap
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
             peaks = _peak_plan(manifest, job.plans, parallel)
-            replaced = _replace_set(job, out_dir, pano, pano_source)
+            words = srt.words_lookup(language)  # one, shared by the plan and the subtitles
+            replaced = _replace_set(job, out_dir, pano, pano_source, words)
+            if work != out_dir:
+                folders.record_plan(work, replaced.stamps, replaced.absent)
             entries, reused = _render(
                 job,
                 work,
@@ -395,6 +411,7 @@ def extend_clips(
                 grades=grades,
                 replaced=replaced,
                 language=language,
+                words=words,
                 speech_recs=speech_recs,
                 pano=pano,
                 pano_source=pano_source,
@@ -405,6 +422,7 @@ def extend_clips(
             )
             if not entries:
                 raise ValueError(f"No clips with manifest entries in {clips_dir}")
+            folders.check_direct(work / MANIFEST)
             _write_extend_manifest(
                 work,
                 manifest,
@@ -522,7 +540,7 @@ def _claim(
         held.enter_context(folders.swap_lock(out_dir))
         # a hard-killed earlier replace, before the folder is looked at
         folders.recover_swap(out_dir)
-    non_empty = out_dir.exists() and any(out_dir.iterdir())
+    non_empty = out_dir.exists() and folders.has_files(out_dir)
     if (in_place or non_empty) and not force:
         raise FileExistsError(
             f"{out_dir} {'is the input folder' if in_place else 'is not empty'}; "
@@ -540,7 +558,8 @@ def _plan_extend(
 ) -> _ExtendJob:
     """Plan the re-export of the clips in ``clips_dir`` (padded, ``clip_overrides`` applied;
     the speech pass comes later); a file without a manifest entry is skipped, with a WARNING
-    unless ``in_place``."""
+    unless ``in_place``. ``in_place``, a listed clip whose name a file of the user's took
+    (:func:`~cutpoint.folders.refused_names`) is planned though it is not in the folder."""
     fmt_d, entries = manifest_parts(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
     )
@@ -548,6 +567,14 @@ def _plan_extend(
     fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), int(fmt_d["fps"]))
     vertical = bool(fmt_d.get("vertical"))
     files = clip_files(clips_dir)
+    if in_place:
+        # a file of the user's took a clip's name and stopped the last run: that clip is still
+        # one of the folder's (while their file is there, replace_plan stops this run too)
+        there = {f.name for f in files}
+        there.update(folders.added_names(clips_dir))  # the clip itself was deleted before
+        lost = [n for n in folders.refused_names(clips_dir) if n in by_file and n not in there]
+        files += [clips_dir / n for n in lost if n.lower().endswith(".mp4")]
+        files.sort(key=natural_key)
     infos: dict[str, MediaInfo] = {}
     plans: list[ExtendPlan] = []
     skipped: dict[str, str] = {}  # file name: why it has no plan
@@ -711,15 +738,19 @@ def _peak_plan(
 
 
 def _replace_set(
-    job: _ExtendJob, out_dir: Path, pano: PanoExporter | None, pano_source: str | None
+    job: _ExtendJob,
+    out_dir: Path,
+    pano: PanoExporter | None,
+    pano_source: str | None,
+    words: Callable[[str], list[dict[str, Any]] | None],
 ) -> ReplacePlan:
     """What the re-export replaces in ``out_dir`` (:func:`replace_plan`).
 
     Like clips --force: replace only the clips and .srt files out_dir's manifest.json lists
-    (and leftover .part.mp4 files), never a file this run reads. Listed ones this run does not
-    write (a clip not re-exported, the .srt of a clip deleted during review) are removed, as
-    the new manifest.json no longer lists them; unlisted ones are never replaced. A clip
-    renamed in case only (skipped as having no entry) stays.
+    whose size and time are as it recorded them, never a file this run reads. Listed ones this
+    run does not write (a clip not re-exported, the .srt of a clip deleted during review) are
+    removed, as the new manifest.json no longer lists them; any other file is the user's and
+    stays.
     """
     # Only clips with a manifest entry are written; none may be a file this run reads.
     reads = []
@@ -730,7 +761,11 @@ def _replace_set(
         reads.append((e["source"], plan.src, pano_files))
     names = [p.name for p in job.plans]
     sources = folders.source_keys(reads)
-    return replace_plan(out_dir, names, sources, clip_sources=job.all_sources)
+    # a clip whose source has no cached transcript gets no .srt (srt.ClipSubtitles.write), so
+    # a folder named like one is no reason to stop the run
+    no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
+    # stops what the swap would refuse, before any encoding
+    return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
 
 
 def _render(
@@ -741,6 +776,7 @@ def _render(
     grades: dict[str, Grade | None],
     replaced: ReplacePlan,
     language: str | None,
+    words: Callable[[str], list[dict[str, Any]] | None],
     speech_recs: dict[str, dict[str, Any]],
     pano: PanoExporter | None,
     pano_source: str | None,
@@ -756,9 +792,9 @@ def _render(
         ``(manifest entries, clips copied from the reuse folder)``.
     """
     peaks = peaks or {}
-    subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir)
+    subs = srt.ClipSubtitles(replaced.protected_srts, language, out_dir, words)
     # A staged run takes over the finished clips of an interrupted one with the same plan
-    # and keeps its own when interrupted (cutpoint.clipresume); 360 clips are redone.
+    # and keeps its own when interrupted (cutpoint.clipresume).
     resume = None
     if work != out_dir:
         resume = ClipResume(
@@ -778,8 +814,8 @@ def _render(
                     grades[p.name],
                 )
                 for p in job.plans
-                if not (pano is not None and p.entry.get("pano"))
             },
+            {p.name for p in job.plans if p.entry.get("pano")},
         )
     # --json: finished clips of a stopped run this one did not encode again
     jsonout.output("taken_over", len(resume.taken) if resume is not None else 0)
@@ -820,6 +856,7 @@ def _render(
             end = plan.end
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
+            folders.protect_direct((work / plan.name).with_suffix(".srt"), subs.protected)
             sub = subs.write(work / plan.name, plan.entry["source"], plan.start, end)
             entries.append(
                 _clip_entry(
@@ -879,10 +916,11 @@ def _export_one(
         logger.info("  %s: unchanged, copied from %s", name, reuse.dir.name)
         return None, pano_rec, True
     if resume is not None and name in resume.taken:
-        return None, pano_rec, False
+        return resume.taken[name], pano_rec, False
     if pano is not None and pano_rec:
         old = Path(pano_rec["path_file"]) if pano_rec.get("path_file") else None
-        read_err, pano_rec = pano.export(
+        render = pano.export if resume is None else partial(resume.export_pano, pano)
+        read_err, pano_rec = render(
             e["source"],
             start,
             end,
@@ -951,6 +989,7 @@ def _clip_entry(
         "extend": rec,
         **({"speech": speech_recs[name]} if name in speech_recs else {}),
         "audio_fade": exact_fade(e, audio_fade),
+        "audio_mix": AUDIO_MIX_VERSION,
         **(
             {"compress_peaks": peak[2], "compress_peaks_makeup_db": peak[1] or 0.0}
             if peak[0]
@@ -978,11 +1017,11 @@ def _write_extend_manifest(
     clip_overrides: dict[str, dict[str, Any]] | None,
 ) -> None:
     """Write ``work/manifest.json``: ``clips_dir``'s ``manifest`` with the run's settings and
-    the new ``entries``."""
+    the new ``entries``, with stamps (:func:`~cutpoint.folders.save_manifest`)."""
     # Off when every clip has "speech_aware": false (the pass left them all alone).
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
-    cache.save_json(
-        work / MANIFEST,
+    folders.save_manifest(
+        work,
         manifest
         | {
             "generator": MANIFEST_GENERATOR,

@@ -1,5 +1,5 @@
 """What this machine can use: GPU vendors present, working video encoders, transcription,
-torch, the Insta360 Media SDK and the model files it is missing.
+torch, the Insta360 Media SDK, its ffmpeg and the files it is missing.
 
 ``cutpoint capabilities`` prints it. Three facts are kept apart on purpose: a vendor's
 GPU being *present*, an encoder being *usable* (ffmpeg really encoded a short clip with
@@ -17,8 +17,9 @@ from typing import Any
 
 import requests
 
+from cutpoint import ffmpeg_build, paths
 from cutpoint.config import get_config
-from cutpoint.errors import EncoderUnavailableError, FFmpegError
+from cutpoint.errors import EncoderUnavailableError, FFmpegError, FFmpegNotFoundError
 from cutpoint.ffmpeg_utils import (
     VIDEO_CODECS,
     _windows_display_adapters,
@@ -240,6 +241,26 @@ def _model_entry(
     }
 
 
+def _ffmpeg_missing() -> dict[str, Any] | None:
+    """The tested ffmpeg build, when this run has no ffmpeg or uses another one (not one chosen
+    with ``CUTPOINT_FFMPEG`` / ``CUTPOINT_FFPROBE``, nor where there is no tested build)."""
+    build = ffmpeg_build.build_for_here()
+    if build is None or paths.env("FFMPEG") or paths.env("FFPROBE"):
+        return None
+    try:
+        if ffmpeg_build.status()["status"] == "tested":
+            return None
+    except FFmpegNotFoundError:
+        pass
+    return _model_entry(
+        "ffmpeg",
+        f"ffmpeg {build.version} (the build Cutpoint is tested with)",
+        ffmpeg_build.programs()[0],
+        build.size,
+        ffmpeg_build.SETUP_COMMAND,
+    )
+
+
 def _whisper_missing() -> dict[str, Any] | None:
     """The whisper model ``analyze`` picks here, when it is not in the Hugging Face cache."""
     from cutpoint import transcribe  # noqa: PLC0415 - imports faster-whisper
@@ -322,9 +343,10 @@ def _ollama_model() -> dict[str, Any] | None:
 
 
 def missing_models(edition: str) -> list[dict[str, Any]]:
-    """The model files this install can use and does not have, for ``missing_models``.
+    """The files this install can use and does not have, for ``missing_models``.
 
-    One object per ``cutpoint setup`` component (``whisper``, and in a full install ``panns``,
+    One object per ``cutpoint setup`` component (``ffmpeg`` when another ffmpeg or none is in
+    use, ``whisper``, and in a full install ``panns``,
     ``visual``, ``voice``) and for the Ollama vision model: ``component``, ``name``, ``path``
     (the first missing file; for Ollama its ``host:port``), ``size_bytes`` (download size,
     approximate unless setup checks it; None when not known), ``command`` (what fetches it) and
@@ -332,7 +354,7 @@ def missing_models(edition: str) -> list[dict[str, Any]]:
     model). OCR has no entry: its models ship in the ``events`` extra. Nothing is loaded or
     downloaded; the only network request is the short Ollama one.
     """
-    out = [e for e in [_whisper_missing()] if e]
+    out = [e for e in [_ffmpeg_missing(), _whisper_missing()] if e]
     if edition == "full":
         out += _torch_models_missing()
     if (ollama := _ollama_model()) is not None:
@@ -370,6 +392,7 @@ def report() -> dict[str, Any]:
     return {
         "edition": extras.edition(),
         "platform": sys.platform,
+        "ffmpeg": _ffmpeg_status(),
         "gpu_vendors_present": vendors,
         "video_encoders": encoders,
         "active_video_encoder": active,
@@ -378,6 +401,26 @@ def report() -> dict[str, Any]:
         "insta360_sdk": _insta360_sdk(vendors["nvidia"] or nvidia_driver),
         "missing_models": missing_models(extras.edition()),
     }
+
+
+def _ffmpeg_status() -> dict[str, Any] | None:
+    """:func:`cutpoint.ffmpeg_build.status`; None without ffmpeg (the CLI says so before)."""
+    try:
+        return ffmpeg_build.status()
+    except FFmpegNotFoundError:
+        return None
+
+
+def _ffmpeg_lines(info: dict[str, Any]) -> list[str]:
+    text = ffmpeg_build.describe(info)
+    if info["status"] == "tested":
+        return [f"{text}: the tested build"]
+    if info["status"] == "none_for_this_system":
+        return [f"{text}: not tested, there is no tested build for this system"]
+    return [
+        f"{text}: not the build Cutpoint is tested with ({info['expected']})",
+        f"  {ffmpeg_build.how_to_fix(info)}",
+    ]
 
 
 def format_report(data: dict[str, Any]) -> str:
@@ -390,6 +433,7 @@ def format_report(data: dict[str, Any]) -> str:
         f"AMD {'yes' if v['amd'] else 'no'}, Intel {'yes' if v.get('intel') else 'no'}, "
         f"Apple {'yes' if v.get('apple') else 'no'} "
         "(hardware only; says nothing about usable runtimes)",
+        *(_ffmpeg_lines(data["ffmpeg"]) if data.get("ffmpeg") else []),
         "Video encoders (a short clip was really encoded with each):",
     ]
     for kind, e in data["video_encoders"].items():
@@ -434,7 +478,8 @@ def format_report(data: dict[str, Any]) -> str:
     lines.append(f"Insta360 Media SDK: {state}; NVIDIA GPU (needed): {gpu}")
     if sdk["warning"]:
         lines.append(f"  WARNING: {sdk['warning']}")
-    missing = data.get("missing_models") or []
+    # ffmpeg has its own line above
+    missing = [m for m in data.get("missing_models") or [] if m.get("component") != "ffmpeg"]
     if not missing:
         lines.append("Models: none missing")
     for m in missing:
