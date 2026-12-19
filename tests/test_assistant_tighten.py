@@ -487,7 +487,7 @@ def test_a_clip_another_clip_overlaps_is_left_as_it_was(
     cut. Named alone, "c1" is an error saying why (EdgePlanner, R9). Its piece before "d" is
     1.15 s: the smallest piece is lowered so that it would be cut."""
     planner, src = _real_planner(video, home, monkeypatch)
-    monkeypatch.setattr(ops, "MIN_PIECE_S", 0.5)
+    monkeypatch.setattr(ops.tighten, "MIN_PIECE_S", 0.5)
     other = str(shutil.copy(video, video.with_name("other.mp4")))
     seq = [
         {"id": "c1", "source": src, "start": 0.5, "end": 8.5, "label": "talk"},
