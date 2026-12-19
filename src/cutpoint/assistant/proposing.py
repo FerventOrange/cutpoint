@@ -12,8 +12,8 @@ import logging
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, NamedTuple
 
 from cutpoint import default_fit, pool_record
 from cutpoint.assistant import context, intent, pacing
@@ -1473,85 +1473,35 @@ class Proposing(TurnHost):
         self, summary: str, main: dict[str, Any], gap: str | None = None
     ) -> tuple[str, str] | None:
         """``(for the model, for the page)``: why a valid proposal goes back to the model, or
-        None to accept it. It goes back once a turn when it is outside the length asked
-        (:meth:`_window`) without a ``fit_to`` op, told to use one (#1370; it counts toward
-        :data:`MAX_LENGTH_BACKS`); then also for a summary that says a change the ops do not
-        make (once a turn: a summary alone sends nothing back, it gets the ops' changes next to it
-        instead); and once a turn for a proposal that makes the edit longer when the user asked
-        for a shorter one with no length, unless it adds clips and the message asks to add
-        (:attr:`intent.Intent.adds`, #1852, #1855); and, once a turn with no reading of the
-        export settings (:attr:`_read_settings`), for a set_output op the message did not ask
-        for (#1385). A proposal that misses a part, a length or
-        an amount the reading names in full is not sent back: code builds its own in its place
-        (:meth:`_built_from_reading`). The page's line for a proposal over the length is a plain
-        one."""
-        notes: list[str] = []
-        page: list[str] = []
-        have = main["length"]
-        by_length = False
-        target = None if self._as_is(main) else self.intent.target_seconds
-        once = target and not _fits(main["ops"]) and "fit_to" not in self._sent_back
-        if (
-            once
-            and self._length_backs < MAX_LENGTH_BACKS
-            and (self._short(have) or self._over(have))
-            and self._fires("fit_to", main)
-        ):
-            self._length_backs += 1
-            self._sent_back.add("fit_to")
-            by_length = True
-            notes.append(self._fit_note(have))
-            page.append(self._over_line(have) if self._over(have) else self._short_line(have))
-        # a shorter edit asked with no length, and a proposal that makes it longer (removing clips
-        # lets their neighbours run on, or it adds clips): asked once, the second goes through; an
-        # add this message asks for may lengthen it (#1852, #1855; read by the model, so the note
-        # leaves room for one it missed)
-        adds = any(
-            isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"]
-        )
-        shorter = self.intent.shorter and not target and "longer" not in self._sent_back
-        shorter = shorter and not (adds and self.intent.adds)
-        if (
-            shorter
-            and have > (was := self._now_seconds()) + LONGER_SLACK_S
-            and self._fires("longer", main)
-        ):
-            self._sent_back.add("longer")
-            why = (
-                "Leave out the adds the user did not ask for, and shorten "
-                '(e.g. {"op": "shorten", "seconds": 10}), keep '
-                if adds
-                else "Removing clips lets their neighbours run on: also shorten "
-                '(e.g. {"op": "shorten", "seconds": 10}) or pick other clips, keep '
-            )
-            notes.append(
-                f"This proposal makes the edit {have:.0f} s, longer than the {was:.0f} s it is "
-                f"now; the user asked for shorter. {why}your other ops, and propose again."
-            )
-            page.append(LONGER_PAGE)
-        if by_length and gap and "summary" not in self._sent_back and self._fires("summary", main):
-            self._sent_back.add("summary")
-            notes.append(gap)
-            page.append(gap)
-        # a set_output op on a turn that did not ask to change the export, with no reading of the
-        # settings (_asked_output leaves them alone then): asked once, the second proposal goes
-        # through
-        unasked = (
-            bool(main.get("output"))
-            and not self.intent.output
-            and self._read_settings is None
-            and "export" not in self._sent_back
-            and self._fires("export", main)
-        )
-        if unasked:
-            self._sent_back.add("export")
-            notes.append(OUTPUT_NOT_ASKED)
-            page.append(OUTPUT_NOT_ASKED)
-        # a candidate to offer later, with the ops' changes next to a summary that says more;
-        # never one with the export change nobody asked for
-        if by_length and not unasked:
+        None to accept it: the notes of the :data:`CHECKS` that send it back, in their order.
+        Each check is asked at most once a turn (one that sent a proposal back is not asked
+        again), one that counts toward :data:`MAX_LENGTH_BACKS` only under it, and one that
+        ``needs`` another only when that one sent this proposal back too. A proposal sent back
+        for its length is kept to offer later (:meth:`_closest`), unless another check's note
+        rules that out (:attr:`Check.offered`). A proposal that misses a part, a length or an
+        amount the reading names in full is not sent back: code builds its own in its place
+        (:meth:`_built_from_reading`)."""
+        proposal = Proposal(main, gap)
+        fired: list[tuple[Check, SendBack]] = []
+        for check in CHECKS:
+            if check.key in self._sent_back:  # once a turn
+                continue
+            if check.length and self._length_backs >= MAX_LENGTH_BACKS:
+                continue
+            if check.needs is not None and all(c.key != check.needs for c, _ in fired):
+                continue
+            back = check.test(self, proposal)
+            if back is None:
+                continue
+            if check.length:
+                self._length_backs += 1
+            self._sent_back.add(check.key)
+            fired.append((check, back))
+        if any(c.keeps for c, _ in fired) and all(c.offered for c, _ in fired):
             self._candidates.append((summary, main, bool(gap)))
-        return (" ".join(notes), " ".join(page)) if notes else None
+        if not fired:
+            return None
+        return " ".join(b.note for _, b in fired), " ".join(b.page for _, b in fired)
 
     def _outside_edge(self, main: dict[str, Any]) -> bool:
         """Whether the proposal ``main`` has a ``shorten`` op and removes or shortens a clip
@@ -1833,6 +1783,122 @@ class Proposing(TurnHost):
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),
         }
+
+
+class SendBack(NamedTuple):
+    """Why a check sends a proposal back to the model: its note for the model and its line for
+    the page."""
+
+    note: str
+    page: str
+
+
+class Proposal(NamedTuple):
+    """What a send-back check judges: the proposal ``main`` (:meth:`Proposing._checked`) and
+    what its summary says that its ops do not do (:func:`summary_gap` and the length's), or
+    None."""
+
+    main: dict[str, Any]
+    gap: str | None
+
+
+@dataclass(frozen=True)
+class Check:
+    """A send-back check of :meth:`Proposing._send_back`. ``test(turn, proposal)`` is the
+    send-back when the check's own conditions hold and its ``key`` (:data:`SEND_BACKS`) is on,
+    else None; it asks :meth:`Proposing._fires` last, so the eval hook is told only of a check
+    that fires. The loop asks a check once a turn at most; what it needs of the others is
+    data here, not code in them. ``length``: it counts toward :data:`MAX_LENGTH_BACKS` and is
+    asked only under it. ``needs``: asked only when the check of that key sent this proposal
+    back too. ``keeps``: a proposal it sends back is kept to offer later
+    (:meth:`Proposing._closest`); ``offered`` False: never one sent back with this check's note
+    too."""
+
+    key: str
+    test: Callable[[Proposing, Proposal], SendBack | None]
+    length: bool = False
+    needs: str | None = None
+    keeps: bool = False
+    offered: bool = True
+
+
+def _target(turn: Proposing, main: dict[str, Any]) -> float | None:
+    """The length asked that the proposal ``main`` is judged by: none for the rest of a message
+    whose talk ``best_talk`` found nothing for (:meth:`Proposing._as_is`)."""
+    return None if turn._as_is(main) else turn.intent.target_seconds
+
+
+def _length_check(turn: Proposing, proposal: Proposal) -> SendBack | None:
+    """A proposal outside the length asked (:meth:`Proposing._window`) without a ``fit_to``
+    op: told to use one (#1370). The page's line is a plain one."""
+    main = proposal.main
+    have = main["length"]
+    if not (_target(turn, main) and not _fits(main["ops"])):
+        return None
+    if not (turn._short(have) or turn._over(have)) or not turn._fires("fit_to", main):
+        return None
+    page = turn._over_line(have) if turn._over(have) else turn._short_line(have)
+    return SendBack(turn._fit_note(have), page)
+
+
+def _longer_check(turn: Proposing, proposal: Proposal) -> SendBack | None:
+    """A shorter edit asked with no length, and a proposal that makes it longer (removing clips
+    lets their neighbours run on, or it adds clips); an add this message asks for may lengthen
+    it (:attr:`intent.Intent.adds`, #1852, #1855; read by the model, so the note leaves room for
+    one it missed)."""
+    main = proposal.main
+    have = main["length"]
+    adds = any(isinstance(op, dict) and op.get("op") in ("add", "add_range") for op in main["ops"])
+    if not turn.intent.shorter or _target(turn, main) or (adds and turn.intent.adds):
+        return None
+    if not (have > (was := turn._now_seconds()) + LONGER_SLACK_S and turn._fires("longer", main)):
+        return None
+    why = (
+        "Leave out the adds the user did not ask for, and shorten "
+        '(e.g. {"op": "shorten", "seconds": 10}), keep '
+        if adds
+        else "Removing clips lets their neighbours run on: also shorten "
+        '(e.g. {"op": "shorten", "seconds": 10}) or pick other clips, keep '
+    )
+    note = (
+        f"This proposal makes the edit {have:.0f} s, longer than the {was:.0f} s it is "
+        f"now; the user asked for shorter. {why}your other ops, and propose again."
+    )
+    return SendBack(note, LONGER_PAGE)
+
+
+def _summary_check(turn: Proposing, proposal: Proposal) -> SendBack | None:
+    """A summary that says a change the ops do not make, with the length's note only: a summary
+    alone sends nothing back, it gets the ops' changes next to it instead."""
+    gap = proposal.gap
+    if gap and turn._fires("summary", proposal.main):
+        return SendBack(gap, gap)
+    return None
+
+
+def _export_check(turn: Proposing, proposal: Proposal) -> SendBack | None:
+    """A set_output op on a turn that did not ask to change the export, with no reading of the
+    settings (:attr:`Proposing._read_settings`; :meth:`Proposing._asked_output` leaves them
+    alone then; #1385)."""
+    main = proposal.main
+    if (
+        main.get("output")
+        and not turn.intent.output
+        and turn._read_settings is None
+        and turn._fires("export", main)
+    ):
+        return SendBack(OUTPUT_NOT_ASKED, OUTPUT_NOT_ASKED)
+    return None
+
+
+# The send-back checks of Proposing._send_back, in the order of their notes. Asked again, a
+# proposal goes through: each sends back once a turn.
+CHECKS = (
+    Check("fit_to", _length_check, length=True, keeps=True),
+    Check("longer", _longer_check),
+    Check("summary", _summary_check, needs="fit_to"),
+    Check("export", _export_check, offered=False),  # never offered: the change nobody asked for
+)
 
 
 def _sets_output(op: Any) -> bool:
