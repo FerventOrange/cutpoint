@@ -49,9 +49,16 @@ def bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bin_
 
 
-def manifest(folder: Path, clips: list[str]) -> None:
+def manifest(folder: Path, clips: list[str], *, stamped: bool = True) -> None:
+    """``folder``'s manifest.json listing ``clips`` and their ``.srt``, with the stamps
+    :func:`folders.save_manifest` records (written last, as a run does); without ``stamped`` as
+    an older version wrote it."""
     entries = [{"file": c, "srt": Path(c).with_suffix(".srt").name} for c in clips]
-    write(folder / "manifest.json", json.dumps({"generator": "cutpoint", "clips": entries}))
+    data = {"generator": "cutpoint", "clips": entries}
+    if stamped:
+        folders.save_manifest(folder, data)
+    else:
+        write(folder / "manifest.json", json.dumps(data))
 
 
 def make(name: str = "trip") -> Path:
@@ -221,6 +228,107 @@ def test_a_foreign_manifest_keeps_its_folder(ui_client: TestClient) -> None:
     write(p / "mine" / "a.mp4")
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
     assert (p / "mine" / "a.mp4").is_file() and (p / "mine" / "manifest.json").is_file()
+
+
+def test_an_untouched_clips_folder_goes_whole() -> None:
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "clips" in plan.items and not any(k.startswith("clips") for k in plan.kept)
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_a_clip_changed_since_cutpoint_wrote_it_stays_with_the_reason(
+    ui_client: TestClient, change: str
+) -> None:
+    p = make()
+    clip = p / "clips" / "001_a.mp4"
+    if change == "size":
+        st = clip.stat()
+        write(clip, "trimmed")
+        os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns))  # only the size tells
+    else:
+        os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"clips/001_a.mp4 ({projectdelete.CHANGED})"]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in (p / "clips").iterdir()) == ["001_a.mp4"]
+
+
+@pytest.mark.parametrize("hand_made", [False, True])
+def test_a_clip_changed_after_the_plan_stays(hand_made: bool) -> None:
+    """With a file of the user's in the folder its clips go one by one, else the folder as one
+    path: either way a clip changed between the plan and the removal stays."""
+    p = make()
+    if hand_made:
+        write(p / "clips" / "hand-made.mp4")
+    plan = projectdelete.make_plan(p)
+    clip = p / "clips" / "001_a.mp4"
+    os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+    projectdelete.remove_items(plan, permanent=False)
+    left = ["001_a.mp4", "hand-made.mp4"] if hand_made else ["001_a.mp4"]
+    assert sorted(f.name for f in (p / "clips").iterdir()) == left
+
+
+def test_a_file_added_to_a_clips_folder_after_the_plan_stays() -> None:
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "clips" in plan.items  # it was to go whole
+    write(p / "clips" / "added.mp4", "mine")
+    projectdelete.remove_items(plan, permanent=True)
+    assert [f.name for f in (p / "clips").iterdir()] == ["added.mp4"]
+
+
+def test_an_srt_goes_only_as_recorded() -> None:
+    """The ``.srt`` of a listed clip that the manifest has no stamp for is the user's."""
+    p = make()
+    write(p / "clips" / "002_b.srt", "mine")  # after the manifest: not recorded
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == ["clips/002_b.srt"]
+    assert {p / "clips" / "001_a.srt", p / "clips" / "manifest.json"} <= set(plan.items)
+
+
+def test_a_manifest_without_stamps_keeps_the_whole_folder(ui_client: TestClient) -> None:
+    p = make()
+    manifest(p / "clips", ["001_a.mp4", "002_b.mp4"], stamped=False)
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"clips/ ({projectdelete.UNSTAMPED})"]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in (p / "clips").iterdir()) == [
+        "001_a.mp4", "001_a.srt", "002_b.mp4", "manifest.json",
+    ]  # fmt: skip
+
+
+def test_a_manifest_changed_by_hand_keeps_the_whole_folder() -> None:
+    p = make()
+    path = p / "clips" / "manifest.json"
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert projectdelete.make_plan(p).kept == [f"clips/ ({projectdelete.UNSTAMPED})"]
+
+
+def test_a_clip_listed_decomposed_by_hfs_goes() -> None:
+    """HFS+ lists an accented name decomposed (NFD) that the manifest recorded composed (NFC),
+    so the exact-name check kept the clip after the project was deleted (#1914)."""
+    p = ui.projects_dir() / "trip"
+    nfc = unicodedata.normalize("NFC", "001_café.mp4")
+    write(p / "clips" / nfc, "c" * 10)
+    manifest(p / "clips", [nfc])
+    # as HFS+ shows it: a rename keeps the size and time recorded
+    (p / "clips" / nfc).rename(p / "clips" / unicodedata.normalize("NFD", nfc))
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == [] and plan.items == [p / "clips"]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS and HFS+ keep one of the two forms")
+def test_the_other_unicode_form_of_a_recorded_clip_next_to_it_stays() -> None:
+    p = ui.projects_dir() / "trip"
+    nfc = unicodedata.normalize("NFC", "001_café.mp4")
+    write(p / "clips" / nfc, "c" * 10)
+    manifest(p / "clips", [nfc])
+    nfd = p / "clips" / unicodedata.normalize("NFD", nfc)
+    shutil.copy2(p / "clips" / nfc, nfd)  # same size and time, a file of the user's
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == [f"clips/{nfd.name}"]
+    assert p / "clips" / nfc in plan.items
 
 
 def test_a_manifest_cannot_name_a_file_outside_its_folder(
@@ -1145,6 +1253,7 @@ def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
         ("\\\\LOCALHOST\\H$", "H:\\"),
         ("\\\\localhost\\share\\b.mp4", "\\\\localhost\\share\\b.mp4"),
         ("//localhost/H$/trip/final.mp4", "H:\\trip\\final.mp4"),  # Windows takes both slashes
+        ("\\\\localhost\\H$x\\a", "\\\\localhost\\H$x\\a"),  # a share, not drive H
     ],
 )
 def test_the_extended_length_prefix_is_taken_off(

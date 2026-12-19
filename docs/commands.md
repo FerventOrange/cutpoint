@@ -391,7 +391,11 @@ Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`, the finals with their
 `.srt` and timelines), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders, and in each clips folder the clips its `manifest.json` lists
-with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
+with their `.srt` and the manifest, each only while its size and modification time are the ones
+Cutpoint recorded when it wrote it. A clip or `.srt` you changed since (trimmed, re-encoded,
+saved again) stays, listed as "changed since Cutpoint wrote it". A clips folder whose
+`manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
+whole, with that reason. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
 is or holds a source video of any project. A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
