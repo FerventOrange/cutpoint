@@ -3,12 +3,15 @@ HUD preset ran HUD region discovery, which read the show's logo as announcements
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from cutpoint.events import pipeline
+from cutpoint.events import regions as hud
 from cutpoint.events.killfeed import OcrParams
 from ocr_helpers import StopAtVlm, stub_ocr_layer
 
@@ -30,15 +33,20 @@ def test_no_hud_discovery_for_commentary_footage_unless_asked(
 
 
 def _discovery_sources(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sources: list[SimpleNamespace], hl: dict
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sources: list[SimpleNamespace],
+    hl: dict,
+    **kw: Any,
 ) -> list[list[object]]:
-    """Run the OCR layer over ``sources`` and return the sources each discovery got."""
+    """Run the OCR layer over ``sources`` (``kw``: more ``run_events`` arguments) and return
+    the sources each discovery got."""
     stub_ocr_layer(monkeypatch, sources, hl)
     got: list[list[object]] = []
     monkeypatch.setattr(pipeline, "_discover", lambda *a, **k: got.append(list(a[1])) or {})
     monkeypatch.setattr(pipeline, "detect_ocr_events", lambda *a, **k: ([], {}))
     with pytest.raises(StopAtVlm):
-        pipeline.run_events(tmp_path / "proj", layers=("ocr",), ocr=OcrParams())
+        pipeline.run_events(tmp_path / "proj", layers=("ocr",), ocr=OcrParams(), **kw)
     return got
 
 
@@ -93,3 +101,87 @@ def test_reranked_to_gaming_discovers_talk_detected_source(
     }
     got = _discovery_sources(monkeypatch, tmp_path, [game], hl)
     assert got == [[game]]
+
+
+COMMENTARY = {"style": "commentary", "style_base": "commentary"}
+
+
+def test_discover_regions_discovers_commentary_footage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--discover-regions`` asks for discovery: it runs on a ``commentary`` project too."""
+    show = _src(tmp_path, "show.mp4")
+    assert _discovery_sources(monkeypatch, tmp_path, [show], COMMENTARY, discover=True) == [[show]]
+
+
+def test_commentary_footage_with_a_preset_named_like_its_folder_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Talky gameplay in a ``commentary`` project: no discovery, but the preset found by its
+    folder's name still reads its HUD (#1909 review F7)."""
+    src = _src(tmp_path, "zonewar/talk.mp4")
+    stub_ocr_layer(monkeypatch, [src], COMMENTARY)
+    preset = SimpleNamespace(feed={})
+    monkeypatch.setattr(pipeline, "load_preset", lambda g, *a: preset if g == "zonewar" else None)
+    discovered: list[object] = []
+    read: list[object] = []
+    monkeypatch.setattr(pipeline, "_discover", lambda *a, **k: discovered.append(a) or {})
+    monkeypatch.setattr(
+        pipeline, "detect_ocr_events", lambda s, *a, **k: read.append(s) or ([], {})
+    )
+
+    with pytest.raises(StopAtVlm):
+        pipeline.run_events(tmp_path / "proj", layers=("ocr",), ocr=OcrParams())
+
+    assert read == [src]
+    assert not discovered
+
+
+@pytest.mark.parametrize(("how", "found"), [("game", True), ("fit", False)])
+def test_a_key_an_earlier_game_option_recorded_keeps_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, found: bool
+) -> None:
+    """``--game zonewar`` once on a ``commentary`` project: the next plain run still reaches
+    discovery, which reads with the recorded key (#1909 review F8). A key the fit check
+    recorded (``fit``) does not make footage gameplay."""
+    show = _src(tmp_path, "show.mp4")
+    monkeypatch.setattr(
+        hud,
+        "footage_key",
+        lambda p: hud.FootageKey("zonewar", how) if p == str(show.path) else None,
+    )
+    stub_ocr_layer(monkeypatch, [show], COMMENTARY)
+    preset = SimpleNamespace(feed={})
+    monkeypatch.setattr(pipeline, "load_preset", lambda g, *a: preset if g == "zonewar" else None)
+    got: list[list[object]] = []
+    monkeypatch.setattr(pipeline, "_discover", lambda *a, **k: got.append(list(a[1])) or {})
+    monkeypatch.setattr(pipeline, "detect_ocr_events", lambda *a, **k: ([], {}))
+    with pytest.raises(StopAtVlm):
+        pipeline.run_events(tmp_path / "proj", layers=("ocr",), ocr=OcrParams())
+    assert got == ([[show]] if found else [])
+
+
+def test_old_custom_gaming_style_without_style_base_discovers(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project of 0.5.0 or older records no ``style_base``: a custom style based on
+    ``gaming`` is found in the style library (#1909 review F9)."""
+    (home / "styles").mkdir(parents=True, exist_ok=True)
+    (home / "styles" / "mine.json").write_text(
+        json.dumps(
+            {"schema": 1, "name": "mine", "base": "gaming", "source": "hand", "weights": {}}
+        ),
+        encoding="utf-8",
+    )
+    game = _src(tmp_path, "game.mp4")
+    assert _discovery_sources(monkeypatch, tmp_path, [game], {"style": "mine"}) == [[game]]
+
+
+def test_unsure_gameplay_source_in_a_commentary_project_discovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Detected as gameplay, but not sure: it is gameplay whatever the project's style
+    (#1909 review F10)."""
+    game = _src(tmp_path, "game.mp4")
+    hl = {**COMMENTARY, "detection": {"sources": [_entry(tmp_path, "game.mp4", "gameplay", True)]}}
+    assert _discovery_sources(monkeypatch, tmp_path, [game], hl) == [[game]]

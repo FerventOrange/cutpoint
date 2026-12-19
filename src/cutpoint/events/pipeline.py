@@ -347,21 +347,6 @@ def run_events(
         # footage, whose on-screen text (a logo, a lower third) is no game HUD (#1909)
         named_game = bool(ocr.game and ocr.game != "auto")
         hud_list = run.sources if (discover or named_game) else _hud_sources(run)
-        if "ocr" in layers and not (discover or named_game):
-            hud_paths = {str(s.path) for s in hud_list}
-            for s in run.sources:
-                path = str(s.path)
-                if path in hud_paths or hud.preset_for_path(path, None, run.project):
-                    continue
-                if hud.decided_entry(path, run.project) is not None:
-                    continue
-                run.ocr_skip.add(path)
-            if run.ocr_skip:
-                logger.info(
-                    "HUD OCR skipped for %d source(s) that are not gameplay and have no preset "
-                    "(--discover-regions or --game reads them)",
-                    len(run.ocr_skip),
-                )
         if "ocr" in layers and discover is not False and hud_list:
             base = _ocr_discovery(
                 run,
@@ -447,9 +432,6 @@ class _Run:
     # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
     # of its own for a misplaced feed (:func:`_feed_moved`)
     feed_moved: list[dict[str, str]] = field(default_factory=list)
-    # paths the OCR layer skips: nothing was asked, the source is outside HUD discovery and has
-    # no preset of its own, so no HUD is read from it (#1909)
-    ocr_skip: set[str] = field(default_factory=set)
     # the audio and ocr layers: the source paths whose events were read or found, cached ones
     # of a layer left out included (:func:`_layers_ran`)
     read: dict[str, set[str]] = field(default_factory=dict)
@@ -842,7 +824,6 @@ def _ocr_layer(
     failed: list[tuple[Any, Exception]] = []  # sources whose read failed, skipped
     with VramMonitor() as vm:
         ocr_sources = sources if "ocr" in layers or cached_ocr else []  # action-cam: no HUD
-        ocr_sources = [s for s in ocr_sources if str(s.path) not in run.ocr_skip]
         shown = [base]  # the step's pct never goes back
 
         def on_source(done: float, n: int = len(ocr_sources)) -> None:
@@ -1250,8 +1231,9 @@ def _gameplay_sources(run: _Run) -> dict[str, bool]:
 
 
 def _hud_sources(run: _Run) -> list[Any]:
-    """The sources HUD discovery runs on unasked (#1909): those detected as gameplay; in a game
-    style (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure, and, in a
+    """The sources HUD discovery runs on unasked (#1909): those detected as gameplay (sure or
+    not) and those an earlier ``--game`` gave a key whose preset still loads; in a game style
+    (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure, and, in a
     project the user re-ranked, those detected as something else."""
     from cutpoint.analyze import GAME_STYLES  # noqa: PLC0415 - analyze imports the events extra
 
@@ -1262,15 +1244,20 @@ def _hud_sources(run: _Run) -> list[Any]:
         for e in listed or []
         if isinstance(e, dict) and isinstance(e.get("path"), str)
     }
-    game_style = selfcheck.base_style(run.hl) in GAME_STYLES
+    # analysis_names: a custom style of an older file (no style_base) finds its base (#1909)
+    game_style = not set(GAME_STYLES).isdisjoint(analysis_names(run.hl))
     reranked = isinstance((run.hl.get("settings") or {}).get("reranked"), dict)
     out = []
     for s in run.sources:
         e = decided.get(str(Path(s.path)))
-        if e is None or e.get("ambiguous"):  # not detected, or not sure
-            want = game_style
-        elif e.get("category") == GAMEPLAY:
+        rec = hud.footage_key(str(s.path))  # an earlier --game recorded this footage's key
+        named = (
+            rec is not None and rec.how == "game" and load_preset(rec.key, run.project) is not None
+        )
+        if named or (e is not None and e.get("category") == GAMEPLAY):  # unsure included
             want = True
+        elif e is None or e.get("ambiguous"):  # not detected, or not sure
+            want = game_style
         else:  # detected as something else: the user's re-rank to a game style decides
             want = game_style and reranked
         if want:
