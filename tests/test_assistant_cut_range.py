@@ -1093,7 +1093,7 @@ def test_the_advised_start_at_a_clip_edge_stays_exact_and_cuts_only_what_was_ask
     got = [(r["start"], r["end"], r.get("exact")) for r in out.after]
     assert got == pytest.approx([(2.1, 5.5, True), (6.1, 6.3, True), (7.2, 9.5, True)])
     with monkeypatch.context() as m:
-        m.setattr(ops, "_pin_new", pin_new_refusing)
+        m.setattr(ops.walls, "_pin_new", pin_new_refusing)
         refused = ops.apply_ops(rows, [first], [], d, planner=planner).error
     assert refused is not None and ops.CUT_FIX_START.format(at=3.4) in refused
     advised = {"op": "cut_range", "edit_from": 3.4, "edit_to": 4.5}
