@@ -438,6 +438,12 @@ def _own(stamp: tuple[int, int, int] | None, recorded: Any) -> bool:
     )
 
 
+def is_own(path: Path, recorded: Any) -> bool:
+    """Whether the file ``path`` is as ``recorded`` (one of :func:`recorded_stamps`) says:
+    Cutpoint's. A link or a folder never is."""
+    return _own(entry_stamp(path), recorded)
+
+
 def _record(stamp: tuple[int, int, int]) -> dict[str, int]:
     return {"size": stamp[1], "mtime_ns": stamp[2]}
 

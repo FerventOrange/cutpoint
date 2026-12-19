@@ -3,8 +3,11 @@
 Only what Cutpoint wrote goes: the result files and folders of a project folder (:data:`OWN_FILES`,
 :data:`OWN_DIRS`, the finals and their subtitles and timelines, the hidden temporary, backup,
 resume and lock names of a run) and, in each clips folder whose ``manifest.json`` Cutpoint wrote,
-the clips it lists, their ``.srt`` and the manifest; in each ``<clips>_qa`` folder the QA report
-and sheets. Everything else stays: staged footage copies, clips added by hand, HUD presets
+the manifest and the clips and ``.srt`` it lists, each only while its size and modification
+time are those the manifest recorded when Cutpoint wrote it; in each ``<clips>_qa`` folder the
+QA report and sheets. A clip or ``.srt`` changed since stays, listed with the reason, and so
+does a whole clips folder whose manifest has no such record (an older version's) or was
+changed. Everything else stays: staged footage copies, clips added by hand, HUD presets
 (``hud_presets``, which a user may have calibrated), unknown files and folders, and anything that
 is, or holds, a source video of a project (:class:`Sources`). A symlink or junction is never
 followed; it stays (and with it the folder that holds it). The project folder itself goes only
@@ -176,11 +179,6 @@ def _measure(path: Path) -> tuple[int, int]:
     return files, size
 
 
-def _plain(name: object) -> str | None:
-    """``name`` when it is a bare file name (no folder part), else None."""
-    return name if isinstance(name, str) and name and Path(name).name == name else None
-
-
 def _only(folder: Path, names: set[str], pattern: re.Pattern[str] | None = None):
     """:func:`_walk` for a folder of which only the files in ``names`` (or matching ``pattern``)
     go; the folder goes as one path when nothing else is in it."""
@@ -200,29 +198,51 @@ def _only(folder: Path, names: set[str], pattern: re.Pattern[str] | None = None)
     return ([folder] if not kept else items), kept
 
 
-def _clips_folder(folder: Path) -> tuple[list[Path], list[Path]]:
-    """:func:`_walk` for a folder that may hold clips: only the files its ``manifest.json``
-    lists (and their ``.srt``) and the manifest go, and only when Cutpoint wrote the manifest. A
-    ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
+CHANGED = "changed since Cutpoint wrote it"
+UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+
+
+def _clips_folder(folder: Path) -> tuple[list[Path], list[tuple[Path, str | None]]]:
+    """:func:`_walk` for a folder that may hold clips, each kept path with its reason (or
+    None). When Cutpoint wrote its ``manifest.json``, the manifest and the clips and ``.srt``
+    it lists go, each only while its size and mtime are those the manifest recorded
+    (:func:`~cutpoint.folders.recorded_stamps`); one that is not stays (:data:`CHANGED`). A
+    manifest without them (an older version's, or changed) keeps the whole folder
+    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
     manifest = folder / MANIFEST
     if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
-        return _only(folder, set(), QA_FILE)
+        items, left = _only(folder, set(), QA_FILE)
+        return items, [(k, None) for k in left]
     if (
         not manifest.is_file()
         or _is_link(manifest)
         or planning.foreign_manifest(folder) is not None
     ):
-        return [], [folder]
-    data = cache.load_json(manifest)
-    listed = data.get("clips") if isinstance(data, dict) else None
-    names = {MANIFEST}
-    for entry in listed if isinstance(listed, list) else []:
-        if not isinstance(entry, dict) or (file := _plain(entry.get("file"))) is None:
-            continue
-        names |= {file, Path(file).with_suffix(".srt").name}
-        if (srt := _plain(entry.get("srt"))) is not None:
-            names.add(srt)
-    return _only(folder, names)
+        return [], [(folder, None)]
+    if not (stamps := folders.recorded_stamps(folder)):
+        return [], [(folder, UNSTAMPED)]
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return [], [(folder, None)]
+    keys = {config.path_key(c.name, folder) for c in children}
+    # HFS+ lists a name decomposed that the manifest recorded composed (#1914); the other form
+    # counts only while the recorded one is not there too (then it is a file of its own)
+    composed = {_nfc(k): k for k in stamps}
+    items: list[Path] = []
+    kept: list[tuple[Path, str | None]] = []
+    for child in children:
+        key: str | None = config.path_key(child.name, folder)
+        if key not in stamps:
+            key = composed.get(_nfc(key))
+            key = None if key in keys else key
+        if key is None:
+            kept.append((child, None))
+        elif folders.is_own(child, stamps[key]):
+            items.append(child)
+        else:
+            kept.append((child, CHANGED))
+    return ([folder] if not kept else items), kept
 
 
 def _nfc(path: str) -> str:
@@ -456,11 +476,12 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
             if entry.name in KEPT_DIRS:
                 kept.append((entry, KEPT_DIRS[entry.name]))
                 continue
-            items, left = (
-                _walk(entry)
-                if entry.name in OWN_DIRS or HIDDEN_OWN.fullmatch(entry.name)
-                else _clips_folder(entry)
-            )
+            if entry.name in OWN_DIRS or HIDDEN_OWN.fullmatch(entry.name):
+                items, left = _walk(entry)
+            else:
+                items, why_left = _clips_folder(entry)
+                kept += why_left
+                left = []
         elif (
             entry.name in OWN_FILES
             or FINAL_FILE.fullmatch(entry.name)
