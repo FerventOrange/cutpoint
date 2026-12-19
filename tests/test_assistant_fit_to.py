@@ -322,7 +322,7 @@ def test_a_fit_far_under_gives_way_to_a_nearer_one_over_the_length(monkeypatch) 
         line
     )
     assert "a dialogue stretch" in line
-    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 0.0)  # under at any length: the far one
+    monkeypatch.setattr(ops.length, "FIT_UNDER_SHARE", 0.0)  # under at any length: the far one
     under = fit_far(rows, 60.0, cands, planner)
     assert length(under.after, planner) == pytest.approx(49.15, abs=0.05)
 
@@ -338,7 +338,7 @@ def test_a_fit_under_within_a_tenth_is_kept_though_one_over_is_nearer(monkeypatc
     assert got == pytest.approx(60.21, abs=0.05) and got >= ops.FIT_UNDER_SHARE * 63.0
     line = out.adjustments[0]
     assert line.startswith("Fit the edit to 60.2 s, of the 63 s asked (2.8 s short: "), line
-    monkeypatch.setattr(ops, "FIT_UNDER_SHARE", 2.0)  # never in reach: the nearer of the two
+    monkeypatch.setattr(ops.length, "FIT_UNDER_SHARE", 2.0)  # never in reach: the nearer of the two
     nearest = fit_far(rows, 63.0, cands, planner)
     assert length(nearest.after, planner) == pytest.approx(63.2, abs=0.05)
 
@@ -356,7 +356,7 @@ def test_a_fit_kept_from_before_a_removal_budget_takes_none_of_its_pins(monkeypa
             pins.dropped.append("c2")
         return rows, pins
 
-    monkeypatch.setattr(ops, "_guard_walls", walls)
+    monkeypatch.setattr(ops.length, "_guard_walls", walls)
     rows, cands, planner = talk_world((12.0, 26.0, 19.0, 23.0), 6)
     out = fit_far(rows, 90.0, cands, planner)
     assert out.error is None, out.error

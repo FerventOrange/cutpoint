@@ -1739,7 +1739,7 @@ def pinning_fails(monkeypatch: pytest.MonkeyPatch) -> None:
             return after, got
         return rows, got
 
-    monkeypatch.setattr(ops, "_pin_new", refuse)
+    monkeypatch.setattr(ops.walls, "_pin_new", refuse)
 
 
 @needs_ffmpeg

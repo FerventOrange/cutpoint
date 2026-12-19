@@ -3,8 +3,9 @@
 An exact row is not separated from its neighbours as the export separates plain ones, so an op
 that makes or moves one pins the plain clips that would play footage twice
 (:func:`_pin_neighbours`), and :func:`_guard_walls` stops an op that would play more of an exact
-row a plain clip runs into. Moved out of ``ops`` unchanged; every name here that callers use is
-importable from :mod:`cutpoint.assistant.ops` too.
+row a plain clip runs into. :func:`_settle_pins` then pins each plain clip that runs on over
+footage the edit did not have (:func:`_pin_new`). Moved out of ``ops`` unchanged; every name here
+that callers use is importable from :mod:`cutpoint.assistant.ops` too.
 """
 
 from __future__ import annotations
@@ -475,3 +476,63 @@ def _guard_walls(
         if not moved:
             break
     return rows, pins
+
+
+def _pin_new(
+    before: list[dict[str, Any]],
+    planned: Mapping[str, tuple[float, float]] | None,
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    pins: _Pins,
+) -> tuple[list[dict[str, Any]], _Pins]:
+    """``after`` with each plain row that plays footage no row of ``before`` played (at
+    ``planned``; :func:`_plays_new`: its tail or lead runs on to a row an exact op made
+    exact) pinned at its planned edges before the op, until none is left (#1702). ``pins``
+    gets the rows pinned, or ``refused`` when such a row played nothing before."""
+    if planner is None or planned is None:
+        return after, pins
+    rows = list(after)
+    for _ in range(len(rows) + 1):  # each round pins a row, or stops
+        plan = planner.plan(rows)
+        new = [k for k, r in enumerate(rows) if _plays_new(before, planned, [r], plan)]
+        if not new:
+            return rows, pins
+        for k in new:
+            r = rows[k]
+            s, e = planned.get(r["id"], (0.0, 0.0))
+            if e - s <= EPS:  # it played nothing before: no edges to keep
+                pins.refused = True
+                return after, pins
+            rows[k] = {**r, "start": s, "end": e, "exact": True}
+            pins.pinned.append(r["id"])
+    pins.refused = True
+    return after, pins
+
+
+def _settle_pins(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    planner: Planner | None,
+    planned: Mapping[str, tuple[float, float]] | None,
+    parents: Mapping[str, str] | None = None,
+    cut: Sequence[tuple[str, float, float]] = (),
+) -> tuple[list[dict[str, Any]], _Pins] | None:
+    """``after`` (an exact op's rows once :func:`_pin_neighbours` ran; ``before`` the rows it
+    was given, planned at ``planned``) with each plain row that runs on over footage the edit
+    did not have pinned (:func:`_pin_new`), then each neighbour such a pin frees
+    (:func:`_pin_neighbours` with ``parents`` and ``cut``: pinned exact, the row no longer
+    holds a clip the export separated from it, #1694), until none is left (#1705). ``(rows,
+    pins)`` with the rows pinned and dropped, or None when a row cannot be pinned so."""
+    rows, pins = after, _Pins()
+    for _ in range(len(after) + 1):  # each round pins a row, or stops
+        new, more = _pin_new(before, planned, rows, planner, _Pins())
+        if more.refused:
+            return None
+        if not more.pinned:
+            return rows, pins
+        rows, freed = _pin_neighbours(before, new, planner, planned, parents, cut)
+        if freed.refused:
+            return None
+        pins.pinned += more.pinned + freed.pinned
+        pins.dropped += freed.dropped
+    return None
