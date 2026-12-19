@@ -640,10 +640,18 @@ def on_fixed_drive(absolute: str) -> bool:
 
 def plain_path(path: str) -> str:
     """``path`` without the ``\\\\?\\`` Windows takes before a drive path (``\\\\?\\D:\\a``) or a share
-    (``\\\\?\\UNC\\server\\share``), which names the same file; any other path is unchanged."""
+    (``\\\\?\\UNC\\server\\share``), which names the same file, and as a drive path a loopback
+    share of one (``\\\\localhost\\D$\\a`` is ``D:\\a``); any other path is unchanged but for its
+    separators (Windows takes ``/`` for ``\\``)."""
+    if sys.platform == "win32" and not path.startswith("\\\\?\\"):
+        path = path.replace("/", "\\")  # a ``\\\\?\\`` path takes no ``/``
     if path[:8].upper() == "\\\\?\\UNC\\":
-        return "\\\\" + path[8:]
-    return path[4:] if re.match(r"\\\\\?\\[A-Za-z]:", path) else path
+        path = "\\\\" + path[8:]
+    elif re.match(r"\\\\\?\\[A-Za-z]:", path):
+        return path[4:]
+    if m := re.match(r"\\\\localhost\\([A-Za-z])\$(?:\\|$)", path, re.IGNORECASE):
+        return f"{m.group(1)}:\\{path[m.end() :]}"
+    return path
 
 
 def source_key(path: str) -> str:
