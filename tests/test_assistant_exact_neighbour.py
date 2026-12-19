@@ -556,7 +556,7 @@ def test_tighten_never_deepens_an_overlap_the_layout_had(
 ) -> None:
     """t plans into the exact rows already; its piece after the pause keeps that depth (#1413).
     That piece can be 1.15 s: the smallest piece is lowered so that it is cut."""
-    monkeypatch.setattr(ops, "MIN_PIECE_S", 0.5)
+    monkeypatch.setattr(ops.tighten, "MIN_PIECE_S", 0.5)
     before = [row(r, video, a, b, **({"exact": True} if x else {})) for r, a, b, x in rows]
     out = apply(before, {"op": "tighten", "mode": "every_pause"}, planner, video)
     assert out.error is None and out.adjustments[0].startswith("Tightened 1 clip")
