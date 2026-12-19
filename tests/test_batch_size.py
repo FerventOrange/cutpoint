@@ -249,11 +249,7 @@ def layers_run(home, tmp_path, monkeypatch):
     ]
     by_path = {str(s.path): s for s in srcs}
     project.mkdir(parents=True)
-    # a game style: its footage gets HUD OCR (non-gameplay footage without a preset is skipped, #1909)
-    cache.save_json(
-        project / "highlights.json",
-        {"style": "gaming", "sources": [{"path": p} for p in by_path]},
-    )
+    cache.save_json(project / "highlights.json", {"sources": [{"path": p} for p in by_path]})
     st = SimpleNamespace(project=project, models={}, done={}, handoff=[], stop=None)
 
     def model(layer: str) -> Any:

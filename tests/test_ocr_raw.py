@@ -163,7 +163,7 @@ def test_lazy_engine_is_made_only_for_a_live_read(tmp_path: Path, monkeypatch, c
 
 def test_pipeline_loads_no_ocr_model_for_a_replay(tmp_path: Path, monkeypatch) -> None:
     srcs = [SimpleNamespace(path=tmp_path / f"{n}.mp4", name=f"{n}.mp4") for n in "ab"]
-    stub_run_events(monkeypatch, srcs, {"style": "gaming"})  # a game style: its footage is read
+    stub_run_events(monkeypatch, srcs)
     monkeypatch.setattr(pipeline, "load_preset", lambda *a: None)
     made: list[object] = []
     monkeypatch.setattr(pipeline, "OcrEngine", lambda: made.append(object()) or made[-1])
