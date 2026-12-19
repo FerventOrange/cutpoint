@@ -168,7 +168,8 @@ class _Storage:
 
     def _place(self, path: str) -> str | None:
         """The network mount, or on Windows the server or drive, that holds ``path``; None for
-        local storage."""
+        local storage, which on Windows takes in this machine's shares (``\\\\localhost``): the
+        projects folder and a source there are compared, in any spelling of either (#1982)."""
         absolute = os.path.abspath(projectdelete.plain_path(path))  # noqa: PTH100
         if sys.platform != "win32":
             inside = [m for m in self.mounts if (absolute + "/").startswith(m.rstrip("/") + "/")]
@@ -176,7 +177,10 @@ class _Storage:
         if projectdelete.on_fixed_drive(absolute):
             return None
         drive = os.path.splitdrive(unc_path(absolute))[0].lower().replace("/", "\\")
-        return drive.rsplit("\\", 1)[0] if drive.startswith("\\\\") else drive
+        if not drive.startswith("\\\\"):
+            return drive
+        host = drive.rsplit("\\", 1)[0]
+        return None if host == "\\\\localhost" else host
 
     def remote(self, path: str) -> bool:
         return self._place(path) is not None

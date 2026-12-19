@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
-from cutpoint import cache, folders, projectdelete, projectfiles, runstate, ui, winvol
+from cutpoint import cache, config, folders, projectdelete, projectfiles, runstate, ui, winvol
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
@@ -1142,10 +1142,21 @@ def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
         ("\\\\?\\UNC\\localhost\\h$\\trip\\final.mp4", "h:\\trip\\final.mp4"),
         ("\\\\LOCALHOST\\H$", "H:\\"),
         ("\\\\localhost\\share\\b.mp4", "\\\\localhost\\share\\b.mp4"),
+        ("//localhost/H$/trip/final.mp4", "H:\\trip\\final.mp4"),  # Windows takes both slashes
     ],
 )
-def test_the_extended_length_prefix_is_taken_off(typed: str, plain: str) -> None:
+def test_the_extended_length_prefix_is_taken_off(
+    monkeypatch: pytest.MonkeyPatch, typed: str, plain: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
     assert projectdelete.plain_path(typed) == plain
+
+
+def test_a_forward_slash_is_no_separator_to_turn_outside_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert projectdelete.plain_path("//localhost/H$/a") == "//localhost/H$/a"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
@@ -1184,6 +1195,67 @@ def test_a_typed_prefix_does_not_change_the_place(
         m.setattr(ui_projects, "unc_path", lambda p: p)
         m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2] == "D:")
         assert storage._place(typed) == place
+
+
+LOCALHOST_SOURCES = [
+    "\\\\localhost\\H$\\cp\\projects\\trip\\final.mp4",
+    "//localhost/H$/cp/projects/trip/final.mp4",
+    "\\\\?\\UNC\\LocalHost\\h$\\cp\\projects\\trip\\final.mp4",
+    "\\\\localhost\\share\\trip\\final.mp4",
+    "//LOCALHOST/share/trip/final.mp4",
+]
+
+
+@pytest.mark.parametrize("projects", ["\\\\localhost\\H$\\cp\\projects", "H:\\cp\\projects"])
+@pytest.mark.parametrize("source", LOCALHOST_SOURCES)
+def test_a_localhost_source_is_compared_with_the_projects(
+    monkeypatch: pytest.MonkeyPatch, projects: str, source: str
+) -> None:
+    """A source on this machine's shares, in any spelling, is asked for its file identity, so the
+    same file in the project stays; it was skipped as another machine's (#1982)."""
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(ui_projects, "os", SimpleNamespace(path=ntpath))
+        m.setattr(ui_projects, "unc_path", lambda p: p)
+        m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2].upper() == "H:")
+        storage = ui_projects._Storage(Path(projects))
+        assert not storage.elsewhere(source)
+        assert storage.elsewhere("\\\\nas\\share\\trip\\final.mp4")
+        assert storage.elsewhere("//nas/H$/cp/projects/trip/final.mp4")
+
+
+def _localhost_share(path: Path) -> str | None:
+    """``path`` through this machine's admin share of its drive, if Windows serves one."""
+    drive, rest = os.path.splitdrive(str(path))
+    unc = f"\\\\localhost\\{drive[0]}$" + rest if len(drive) == 2 else None
+    return unc if unc and Path(unc).is_dir() else None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows admin shares")
+@pytest.mark.parametrize(
+    ("spell", "kept"),
+    [
+        (lambda unc: unc, True),
+        (lambda unc: unc.replace("\\", "/"), True),
+        (lambda unc: "\\\\?\\UNC\\" + unc[2:], True),
+        (lambda unc: unc.replace("\\\\localhost\\", "\\\\nas.invalid\\", 1), False),
+        (lambda unc: unc[: -len("final.mp4")] + "other.mp4", False),
+    ],
+    ids=["backslashes", "forward-slashes", "extended-length", "another-host", "another-file"],
+)
+def test_a_source_on_a_localhost_share_stays_with_the_projects_on_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spell, kept: bool
+) -> None:
+    """The projects folder and a source both on ``\\\\localhost``: the same file stays (#1982)."""
+    if not (projects := _localhost_share(tmp_path)):
+        pytest.skip("no admin share of the drive of tmp_path")
+    monkeypatch.setenv("CUTPOINT_PROJECTS_DIR", projects + "\\projects")
+    config.get_config.cache_clear()
+    p = make()
+    reads("other", sources=(spell(str(p / "final.mp4")),))
+    plan = plan_of(p)
+    assert (f"final.mp4 {USED}" in plan.kept) is kept
+    assert ((p / "final.mp4") in gone(plan)) is not kept
 
 
 @pytest.mark.parametrize(
