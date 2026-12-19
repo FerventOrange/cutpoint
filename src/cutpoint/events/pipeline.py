@@ -235,7 +235,7 @@ def run_events(
         discover: Run HUD region discovery: True = always (the proposal is
             written; an existing preset keeps its regions and only gets the fresh
             ``discovery.fit_ref``), None = only for games
-            without a preset, False = never.
+            without a preset (gameplay, or a named game), False = never.
         discover_bursts: Frame bursts sampled by discovery (x4 frames).
         preset_scope: Where a newly discovered preset is installed:
             "user" (``<CUTPOINT_HOME>/presets``, reused by every project) or
@@ -343,12 +343,17 @@ def run_events(
     t0 = time.perf_counter()
     with run.stage("ocr") if "ocr" in layers else contextlib.nullcontext():
         base = 0.0  # progress the per-source OCR starts at (after discovery)
-        if "ocr" in layers and discover is not False:
+        # HUD discovery runs for gameplay (or a named game, or discover=True); not for other
+        # footage, whose on-screen text (a logo, a lower third) is no game HUD (#1909)
+        named_game = bool(ocr.game and ocr.game != "auto")
+        hud_list = run.sources if (discover or named_game) else _hud_sources(run)
+        if "ocr" in layers and discover is not False and hud_list:
             base = _ocr_discovery(
                 run,
                 ocr,
                 rater,
                 t0,
+                sources=hud_list,
                 discover=discover,
                 bursts=discover_bursts,
                 scope=preset_scope,
@@ -728,6 +733,7 @@ def _ocr_discovery(
     rater: VisionRater | None,
     t0: float,
     *,
+    sources: list[Any] | None = None,
     discover: bool | None,
     bursts: int,
     scope: str,
@@ -735,8 +741,10 @@ def _ocr_discovery(
     context: str | None,
     prefetch: OcrPrefetch | None,
 ) -> float:
-    """HUD region discovery for the OCR layer (:func:`_discover`); returns the progress the
-    per-source OCR starts at."""
+    """HUD region discovery for the OCR layer (:func:`_discover`) on ``sources`` (all of the
+    run's when None); returns the progress the per-source OCR starts at."""
+    if sources is None:
+        sources = run.sources
     from cutpoint.events.feed_labels import VisionCalls, make_labeler  # noqa: PLC0415
     from cutpoint.events.hud_map import make_mapper  # noqa: PLC0415
 
@@ -766,7 +774,7 @@ def _ocr_discovery(
     try:
         run.stats["discovery"] = _discover(
             run.project,
-            run.sources,
+            sources,
             ocr,
             discover,
             bursts,
@@ -1220,6 +1228,41 @@ def _gameplay_sources(run: _Run) -> dict[str, bool]:
     }
     fallback = selfcheck.base_style(run.hl) == "gaming"
     return {str(s.path): seen.get(str(Path(s.path)), fallback) for s in run.sources}
+
+
+def _hud_sources(run: _Run) -> list[Any]:
+    """The sources HUD discovery runs on unasked (#1909): those detected as gameplay (sure or
+    not) and those an earlier ``--game`` gave a key whose preset still loads; in a game style
+    (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure, and, in a
+    project the user re-ranked, those detected as something else."""
+    from cutpoint.analyze import GAME_STYLES  # noqa: PLC0415 - analyze imports the events extra
+
+    det = run.hl.get("detection")
+    listed = det.get("sources") if isinstance(det, dict) else None
+    decided = {
+        str(Path(e["path"])): e
+        for e in listed or []
+        if isinstance(e, dict) and isinstance(e.get("path"), str)
+    }
+    # analysis_names: a custom style of an older file (no style_base) finds its base (#1909)
+    game_style = not set(GAME_STYLES).isdisjoint(analysis_names(run.hl))
+    reranked = isinstance((run.hl.get("settings") or {}).get("reranked"), dict)
+    out = []
+    for s in run.sources:
+        e = decided.get(str(Path(s.path)))
+        rec = hud.footage_key(str(s.path))  # an earlier --game recorded this footage's key
+        named = (
+            rec is not None and rec.how == "game" and load_preset(rec.key, run.project) is not None
+        )
+        if named or (e is not None and e.get("category") == GAMEPLAY):  # unsure included
+            want = True
+        elif e is None or e.get("ambiguous"):  # not detected, or not sure
+            want = game_style
+        else:  # detected as something else: the user's re-rank to a game style decides
+            want = game_style and reranked
+        if want:
+            out.append(s)
+    return out
 
 
 def _vlm_windows(run: _Run, vlm: VlmParams, ocr_game: str) -> tuple[list[Any], dict[str, Any]]:

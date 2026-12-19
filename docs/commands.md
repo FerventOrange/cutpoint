@@ -1889,7 +1889,7 @@ Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash 
 | `--only GLOB` | Only sources whose file name matches |
 | `--avoid "GLOB@START-END"` | Never decode this range (repeatable). Recorded read errors are always avoided |
 | `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name without `/`, `\`, `:` or NUL, not empty, `.` or `..`; otherwise `bad_args`) and your in-game name(s) |
-| `--discover-regions` / `--no-discover` | Force or disable HUD region discovery |
+| `--discover-regions` / `--no-discover` | Force or disable HUD region discovery (by default only for gameplay, or a named game, without a preset; footage that is not gameplay gets none unless forced or `--game` is given; a preset it has is still used) |
 | `--preset-scope {user,project}` | Where a discovered preset is saved |
 | `--max-windows N`, `--window S`, `--pre S`, `--post S`, `--window-at "GLOB@START-END"` | Model window count and geometry: `--max-windows` 1 or more (default 60; for action-cam one per seed plus riding coverage, 60-150), `--window` more than 0, `--pre` and `--post` 0 or more, a `--window-at` (and `--avoid`) end after its start; a bad value is `bad_args` |
 | `--sheets` | Debugging aid: write contact sheets to `<project>\visual_check`, to check the visual layer by eye. Changes no result |
