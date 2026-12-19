@@ -254,6 +254,30 @@ def test_a_clip_changed_since_cutpoint_wrote_it_stays_with_the_reason(
     assert sorted(f.name for f in (p / "clips").iterdir()) == ["001_a.mp4"]
 
 
+@pytest.mark.parametrize("hand_made", [False, True])
+def test_a_clip_changed_after_the_plan_stays(hand_made: bool) -> None:
+    """With a file of the user's in the folder its clips go one by one, else the folder as one
+    path: either way a clip changed between the plan and the removal stays."""
+    p = make()
+    if hand_made:
+        write(p / "clips" / "hand-made.mp4")
+    plan = projectdelete.make_plan(p)
+    clip = p / "clips" / "001_a.mp4"
+    os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+    projectdelete.remove_items(plan, permanent=False)
+    left = ["001_a.mp4", "hand-made.mp4"] if hand_made else ["001_a.mp4"]
+    assert sorted(f.name for f in (p / "clips").iterdir()) == left
+
+
+def test_a_file_added_to_a_clips_folder_after_the_plan_stays() -> None:
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "clips" in plan.items  # it was to go whole
+    write(p / "clips" / "added.mp4", "mine")
+    projectdelete.remove_items(plan, permanent=True)
+    assert [f.name for f in (p / "clips").iterdir()] == ["added.mp4"]
+
+
 def test_an_srt_goes_only_as_recorded() -> None:
     """The ``.srt`` of a listed clip that the manifest has no stamp for is the user's."""
     p = make()
