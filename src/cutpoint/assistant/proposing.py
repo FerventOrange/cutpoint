@@ -1,7 +1,8 @@
 """Proposals of a chat turn: the ops checked with :func:`cutpoint.assistant.ops.apply_ops`,
 sent back for their length or summary, built by code from the reading where the model's miss it
-(:meth:`Proposing._built_from_reading`), topped up (:mod:`cutpoint.assistant.topup`) and paced
-(:mod:`cutpoint.assistant.pacing`) by code, by :class:`Proposing`, the proposal part of
+(:meth:`Proposing._built_from_reading`, in :mod:`cutpoint.assistant.offers` with the other
+proposals and suggestions code builds itself), topped up (:mod:`cutpoint.assistant.topup`) and
+paced (:mod:`cutpoint.assistant.pacing`) by code, by :class:`Proposing`, the proposal part of
 :class:`cutpoint.assistant.session.Turn`.
 """
 
@@ -9,17 +10,36 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from cutpoint import default_fit, pool_record
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import FIT_SLACK_S, WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
-from cutpoint.assistant.host import TurnHost
+from cutpoint.assistant.offers import (
+    AS_PROPOSED,
+    FIT_OFF,
+    LEAVE,
+    LEFT_OUT,
+    LEFT_OUT_NAMES,
+    MAX_SUMMARY,
+    PROPOSED,
+    REPAIRED,
+    Offers,
+    _fits,
+    _left_out_line,
+    _listed,
+    _num,
+    _range_edges,
+)
+
+# offers' names the tests read from here (proposing.KEPT_LINE)
+from cutpoint.assistant.offers import CUT_BY as CUT_BY
+from cutpoint.assistant.offers import CUT_LINE as CUT_LINE
+from cutpoint.assistant.offers import KEPT_LINE as KEPT_LINE
+from cutpoint.assistant.offers import SHORTEN_LINE as SHORTEN_LINE
 from cutpoint.assistant.ops import (
     EDGE_S,
     TIMING_FIELDS,
@@ -35,7 +55,6 @@ from cutpoint.assistant.window import TOLERANCE, length_window
 
 logger = logging.getLogger(__name__)
 
-MAX_SUMMARY = 500
 MAX_EDGE_LINES = 2  # range-op lines a summary shows; the rest is "and N more changes"
 MIN_MODEL_TEXT = 60  # characters of the model's own text the edge note leaves room for
 MAX_SUGGESTIONS = 4
@@ -50,36 +69,19 @@ OUTPUT_NOT_ASKED = (
 )  # with no reading of the settings, a set_output op is sent back once (#1385), as before #2007
 MAX_LENGTH_BACKS = 3  # ... up to this many times a turn, then the closest one is offered
 KEEPS_TIMES = ("set_output", "color", "rename")  # ops that leave every clip and its times alone
-CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
 FIT_LINE = "Fit the edit to "  # how a fit_to op's line starts (ops._fit_to), dropped after a fill
-FIT_OFF = 0.15  # a fit_to this far off the length asked is the model's miss: code fits it
 CUT_OFF_S = 2.0  # each edge of a cut_range may be this far off the range asked ...
 CUT_OFF = 0.1  # ... or this share of its length: the model may pick a sentence's end
 CUT_OVER = 1.5  # a cut_range taking over this many times (and CUT_OFF_S) the time asked misses it
-SAME_S = 0.5  # a length read this close to a kept range's edge or length is made of its numbers
 # What code builds from the reading in the place of a proposal that misses it
-# (Proposing._built_from_reading): its key for the eval hook below, and the proposal's line
+# (Proposing._built_from_reading): its key for the eval hook below (the proposal's line is in
+# offers.py)
 BUILT = ("built_keep", "built_cut", "built_shorten", "built_fit", "built_minutes")
-KEPT_LINE = "Kept only the part you named."
-CUT_LINE = "Cut the part you named."
-SHORTEN_LINE = "Took the time off the part you named."
-AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
-LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
-PROPOSED = "proposed"  # ... and the model's proposal with them, offered as AS_PROPOSED
 # set_output's fields a local model adds unasked (#1821), the only ones code leaves out of a
 # message that names other export settings; never vertical or captions, which a message names in
 # more ways than its words read. On a message that asks no export setting, every field its reading
 # does not name goes (Proposing._asked_output).
 DROPPABLE = frozenset({"loudnorm", "smart_tail", "speech_aware", "transition"})
-# The user's names of set_output's fields, as the Export panel names them (web/chat.js OUTPUT_NAMES)
-LEFT_OUT_NAMES = {
-    "vertical": "vertical 9:16",
-    "captions": "burned-in captions",
-    "loudnorm": "loudness normalization",
-    "smart_tail": "Smart tails",
-    "speech_aware": "Speech-aware cuts",
-    "transition": "the transition",
-}
 
 # a shorter edit asked with no length whose proposal plans this much longer than the edit is now
 # is sent back once (#1815): past the 0.1 s the lengths are rounded to and the planner's small
@@ -97,8 +99,6 @@ LONGER_PAGE = "The proposal made the edit longer; asked again."
 REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
-REPAIRED = "repaired"  # a proposal's lines on the slips code repaired
-LEAVE = "leave"  # ... and (label, ops) of the "leave it" choice: no move made of an add
 
 # Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
 # the send-back checks, which of them are off, and who is told when one fires with the ops sent
@@ -111,7 +111,7 @@ SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
 
 
-class Proposing(TurnHost):
+class Proposing(Offers):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
 
@@ -492,185 +492,6 @@ class Proposing(TurnHost):
             return f"{target:{spec}} to {high:{spec}} s"
         return f"{target:{spec}} s"
 
-    def _fit_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
-        """A "Fit to T s" suggestion for a proposal ``main`` still outside the length asked after
-        the send-back that named ``fit_to`` (#1370): ``main``'s ops but its trims and removes,
-        then ``fit_to`` the length asked (when those do not apply, ``fit_to`` with ``main``'s
-        set_output op alone); None for any other proposal, or when the fit does not apply or
-        comes no closer to the length asked than ``main``."""
-        target = self.intent.target_seconds
-        if not target or "fit_to" not in self._sent_back or _fits(main["ops"]):
-            return None
-        if not intent.fits(self.intent):  # a change too small for fit_to to make (#1787)
-            return None
-        if not (self._short(main["length"]) or self._over(main["length"])):
-            return None
-        # a window: its nearer end (short or over, so outside it)
-        fit = {"op": "fit_to", "seconds": self.intent.fit_seconds(main["length"]) or target}
-        ops = [op for op in main["ops"] if isinstance(op, dict)]
-        # main's adds, moves and settings, its hand trims and removes left to fit_to
-        kept = [op for op in ops if op.get("op") not in ("trim", "remove")]
-        checked = self._checked_real([*kept, fit])[0]
-        if checked is None:  # the bare fit, with main's settings
-            checked = self._checked_real(
-                [fit, *(op for op in ops if op.get("op") == "set_output")]
-            )[0]
-        if checked is None or self._rank(checked) >= self._rank(main):  # only a closer one
-            return None
-        line = " ".join(checked.pop("adjustments", []))
-        for key in ("notes", "ignored"):
-            checked.pop(key, None)
-        return self._numbered("s", f"Fit to {target:g} s. {line}".strip(), checked)
-
-    def _cut_suggestion(self, main: dict[str, Any]) -> dict[str, Any] | None:
-        """A suggestion to cut exactly the seconds the user asked to take off
-        (:attr:`intent.Intent.cut_seconds`) with a ``shorten`` op, for a proposal ``main`` that
-        trims or removes more than one clip for it instead of letting code pick the edges; None
-        for any other proposal, or when the shorten does not apply or its planned amount is not
-        within :func:`amounts.tolerance` of the seconds asked. Its line follows the label. It keeps
-        ``main``'s rename ops and set_output op; one that sets Smart tails or Speech-aware cuts gets none (the
-        seconds asked are then of either timing)."""
-        cut = self.intent.cut_seconds
-        ops = [op for op in main["ops"] if isinstance(op, dict)]
-        kinds = {op.get("op") for op in ops}
-        if cut is None or not kinds & {"trim", "remove"} or kinds & set(CUT_BY):
-            return None
-        output = [op for op in ops if op.get("op") == "set_output"]
-        if any(k in op for op in output for k in TIMING_FIELDS):
-            return None
-        # first, as shorten may drop a clip; only of clips in the sequence: the adds are not kept
-        present = {s["id"] for s in self.project.segments}
-        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
-        rows = {op.get("id") for op in ops if op.get("op") in ("trim", "remove")}
-        if len(rows) <= 1:  # one clip trimmed or removed: the user's cut may be that clip's
-            return None
-        shorten: dict[str, Any] = {"op": "shorten", "seconds": cut}
-        if self.intent.cut_from is not None:  # "the first 30 s": off the start (#1787)
-            shorten["from"] = self.intent.cut_from
-        checked = self._checked_real([*names, shorten, *output])[0]
-        if checked is None:
-            return None
-        p = self.project
-        have = length(p.segments, p.edges.plan(p.segments) if p.edges is not None else None)
-        if abs(have - checked["length"] - cut) > tolerance(cut) + 0.05:  # length is in tenths
-            return None
-        line = " ".join(checked.pop("adjustments", []))
-        for key in ("notes", "ignored"):
-            checked.pop(key, None)
-        return self._numbered("s", f"Cut exactly {cut:g} s. {line}".strip(), checked)
-
-    def _keep_built(self, ops: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """The proposal code builds for the range the message keeps
-        (:attr:`intent.Intent.keep_range`, #1788) from a proposal's ``ops`` (none when the model
-        proposed nothing): a ``keep_range`` op at those edit times, after the rename ops of clips
-        in the sequence, then the color ops and the remove and move ops of clips the keep leaves
-        (dropped together when they do not apply after it), then the set_output op when the
-        message asks for an export setting. None when nothing is kept or it does not apply."""
-        kept = self.intent.keep_range
-        if kept is None:
-            return None
-        present = {s["id"] for s in self.project.segments}
-        names = [op for op in ops if op.get("op") == "rename" and op.get("id") in present]
-        output = [op for op in ops if op.get("op") == "set_output"] if self.intent.output else []
-        keep = {"op": "keep_range", "edit_from": kept[0], "edit_to": kept[1]}
-        bare = self._checked_real([*names, keep, *output])[0]
-        if bare is None:
-            return None
-        alive = {r["id"] for r in bare["after"] or []}
-        carried = [
-            op
-            for op in ops
-            if op.get("op") == "color"
-            or (op.get("op") in ("remove", "move") and op.get("id") in alive)
-        ]
-        full = self._checked_real([*names, keep, *carried, *output])[0] if carried else None
-        return full or bare
-
-    def _keep_wins(self) -> None:
-        """A range kept and a length read of the same numbers are one ask (#1842): "keep only 2
-        to 3 minutes" may be read as the range 120-180 and also as a window of 120 to 180 s. The
-        range wins and the turn drops the length (its target, window, change and factor), so no
-        fit, length send-back or fill fights the keep. A length that is not the range's own edges
-        or its length (within :data:`SAME_S`) stays. Called before the prompt is built
-        (``Turn._loop``), so the model is given no length target or fit rule the proposal drops,
-        and where proposing starts."""
-        read = self.intent
-        kept, target, high = read.keep_range, read.target_seconds, read.max_seconds
-        if kept is None or not target:
-            return
-        own = (kept[0], kept[1], kept[1] - kept[0])
-
-        def same(x: float) -> bool:
-            return any(abs(x - n) <= SAME_S for n in own)
-
-        if same(target) and (high is None or same(high)):
-            logger.info("assistant: the length read is the range kept; the range wins (#1842)")
-            self.intent = replace(
-                read,
-                target_seconds=None,
-                max_seconds=None,
-                length_bound=intent.ABOUT,
-                length_change=None,
-                change_factor=None,
-            )
-
-    def _built_from_reading(self, main: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-        """``(line, proposal)``: the proposal code builds from the reading in the place of the
-        model's ``main`` when ``main`` misses what the reading asks in full, and the line that
-        starts its summary; None when ``main`` does it, the reading is not complete, or code's
-        ops do not apply (``main`` goes on). One rule, by what the reading names, first match:
-
-        - a range kept (:attr:`intent.Intent.keep_range`, #1788): code's ``keep_range``
-          (:meth:`_keep_built`) when ``main`` has no keep_range at those times (its edges within
-          :data:`WORD_EDGE_S`, as :meth:`_at_words` may move one onto a word) or its length is
-          not within :func:`amounts.tolerance` of code's. A length of the same numbers is gone
-          by then (:meth:`_keep_wins`);
-        - a part cut, with no length of the whole edit (:meth:`_part_asked`): a ``cut_range`` of
-          the range, a ``shorten`` off the edge, or both, in the place of ``main``'s fit_to,
-          shorten and cut_range ops (:func:`_cuts_part`) when ``main`` fits the whole edit's
-          length, shortens clips outside the part (:meth:`_outside_edge`,
-          :meth:`_outside_range`), its cuts miss it (:meth:`_missed_cut`) or its shorten gives
-          the minutes said (:meth:`_minutes`); its other ops after them (when those do not
-          apply, its set_output op alone);
-        - a length (:attr:`intent.Intent.target_seconds`, one fit_to can make): each fit_to of
-          ``main`` more than :data:`FIT_OFF` off it (a window: outside it) fits to it (a window:
-          its nearer end) instead;
-        - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
-          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read.
-
-        The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
-        read = self.intent
-        ops = [op for op in main["ops"] if isinstance(op, dict)]
-        built: dict[str, Any] | None = None
-        key = line = ""
-        if read.keep_range is not None:
-            key, line = "built_keep", KEPT_LINE
-            if not self._keeps(main, ops):
-                built = self._keep_built(ops)
-        elif (part := self._part_asked()) is not None:
-            key, line = (
-                ("built_cut", CUT_LINE) if read.cut_range else ("built_shorten", SHORTEN_LINE)
-            )
-            if (
-                _fits(ops)
-                or self._outside_edge(main)
-                or self._outside_range(main)
-                or self._missed_cut(main)
-                or self._minutes(ops) is not None
-            ):
-                others = [op for op in ops if not _cuts_part(op)]
-                output = [op for op in ops if op.get("op") == "set_output"]
-                built = self._checked_real([*part, *others])[0]
-                built = built or self._checked_real([*part, *output])[0]
-        if built is None and (fitted := self._fitted(main, ops)) is not None:
-            (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
-        if built is None and (fixed := self._minutes(ops)) is not None:
-            (key, line), built = fixed[0], self._checked_real(fixed[1])[0]
-        if built is None or built["ops"] == main["ops"] or not self._built_fires(key, main):
-            return None
-        logger.info("assistant: the proposal missed the reading; code's proposal first (%s)", key)
-        return line, built
-
     def _built_fires(self, key: str, main: dict[str, Any]) -> bool:
         """:meth:`_fires` for the :data:`BUILT` ``key``: each key named once, as the eval reads
         the keys a check fires from this module's source."""
@@ -682,135 +503,6 @@ class Proposing(TurnHost):
             "built_minutes": lambda: self._fires("built_minutes", main),
         }
         return fires[key]()
-
-    def _keeps(self, main: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
-        """Whether the proposal ``main`` (its dict ``ops``) keeps the range the message keeps,
-        as :meth:`_built_from_reading` judges it; true when there is none or code's keep_range
-        does not apply."""
-        kept = self.intent.keep_range
-        checked = self._keep_built(ops)
-        if kept is None or checked is None:
-            return True
-        at = any(
-            op.get("op") == "keep_range"
-            and (edges := _range_edges(op)) is not None
-            and all(
-                abs(x - want) <= WORD_EDGE_S + 1e-6 for x, want in zip(edges, kept, strict=True)
-            )
-            for op in ops
-        )
-        span = kept[1] - kept[0]
-        return at and abs(main["length"] - checked["length"]) <= tolerance(span) + 0.05
-
-    def _part_asked(self) -> list[dict[str, Any]] | None:
-        """The ops the reading asks for a part of the edit, in full, with no length of the whole
-        edit and no range kept: ``cut_range`` of the range it cuts
-        (:attr:`intent.Intent.cut_range`, its end at most the edit's) when the time taken off is
-        none or that range's own; that and a ``shorten`` of ``cut_seconds`` off the edge
-        ``cut_from`` when it names one (only the cut when the range is that much at that edge:
-        "the first 30 s, 0:00 to 0:30"); the shorten alone for time off an edge with no range.
-        None for anything else: time taken off besides or inside a range, with no edge, is not
-        one op ("cut 10 s out of 2:00-3:00")."""
-        read = self.intent
-        seconds, side = read.cut_seconds, read.cut_from
-        if read.target_seconds or read.keep_range is not None:
-            return None
-        shorten = {"op": "shorten", "seconds": seconds, "from": side}
-        if read.cut_range is None:
-            return [shorten] if side is not None and seconds else None
-        total = self._now_seconds()
-        low, high = read.cut_range[0], min(read.cut_range[1], total)
-        if low >= high:
-            return None
-        cut = {"op": "cut_range", "edit_from": low, "edit_to": high}
-        own = seconds is None or abs(seconds - (high - low)) <= tolerance(high - low)
-        near = tolerance(high - low)
-        at_edge = low <= near if side == intent.START else high >= total - near
-        if own and (side is None or at_edge):
-            return [cut]
-        return [cut, shorten] if side is not None else None
-
-    def _fitted(
-        self, main: dict[str, Any], ops: list[dict[str, Any]]
-    ) -> tuple[tuple[str, str], list[dict[str, Any]]] | None:
-        """``((key, line), ops)`` of :meth:`_built_from_reading` for a length: ``ops`` with each
-        fit_to more than :data:`FIT_OFF` off the length asked (a window: outside it) fitting to
-        it (a window: the end on its side); None when there is none, no length, or one fit_to
-        cannot make (:func:`intent.fits`)."""
-        target = None if self._as_is(main) else self.intent.target_seconds
-        if not target or not intent.fits(self.intent):
-            return None
-        low, high = self._window() if self.intent.length_bound == intent.BETWEEN else (None, None)
-
-        def right(x: float | None) -> float | None:
-            """The seconds a fit_to of ``x`` should have, None when it has them."""
-            if x is None:
-                return None
-            if low is not None and high is not None:  # a window: its ends, as asked
-                return None if low <= x <= high else (target if x < low else high)
-            return target if abs(x - target) > FIT_OFF * target else None  # type: ignore[operator]
-
-        given = [_num(op.get("seconds")) for op in _fits(ops)]
-        off = [(x, r) for x in given if (r := right(x)) is not None]
-        if not off:
-            return None
-        out = []
-        for op in ops:
-            fix = right(_num(op.get("seconds"))) if op.get("op") == "fit_to" else None
-            out.append(op if fix is None else {"op": "fit_to", "seconds": fix})
-        was, now = off[0]
-        line = (
-            f"Fit the edit to {now:g} s for the {self._asked('g')} you asked for "
-            f"(the assistant's fit was {was:g} s)."
-        )
-        return ("built_fit", line), out
-
-    def _minutes(
-        self, ops: list[dict[str, Any]]
-    ) -> tuple[tuple[str, str], list[dict[str, Any]]] | None:
-        """``((key, line), ops)`` of :meth:`_built_from_reading` for time taken off: ``ops`` with
-        each shorten whose ``seconds`` x 60 is the :attr:`intent.Intent.cut_seconds` read ("cut 2
-        minutes", ``"seconds": 2``) given those seconds; None when there is none."""
-        cut = self.intent.cut_seconds
-        if not cut:
-            return None
-        out = []
-        given = None
-        for op in ops:
-            seconds = _num(op.get("seconds")) if op.get("op") == "shorten" else None
-            if seconds is not None and abs(seconds * 60 - cut) <= 1e-6:
-                given = seconds
-                op = {**op, "seconds": cut}
-            out.append(op)
-        if given is None:
-            return None
-        line = f"Shortened by {cut:g} s as you asked (the assistant gave the minutes, {given:g})."
-        return ("built_minutes", line), out
-
-    def _show_built(
-        self, line: str, built: dict[str, Any], main: dict[str, Any], answer: str
-    ) -> tuple[str, bool]:
-        """Show code's proposal ``built`` (:meth:`_built_from_reading`) with ``line``, the slips
-        repaired in the model's ``main`` and the settings left out of it, and its own edge note;
-        with no fill or pacing of code's ops. ``main``, the model's proposal, stays under it as
-        the first suggestion, :data:`AS_PROPOSED` (with the set_output fields left out of it,
-        :data:`PROPOSED`). ``answer``: the answer to a question asked
-        with the edit, a reply line above it."""
-        lines = [line, *main.pop(REPAIRED, []), _left_out_line(main.pop(LEFT_OUT, []))]
-        summary = " ".join(x for x in lines if x)
-        note = self._edge_note(built, MAX_SUMMARY - len(summary) - 1)
-        self._noted(built)
-        summary = f"{summary} {note}".strip()
-        main.pop(LEAVE, None)
-        self._noted(main)
-        full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
-        second = self._numbered("s", AS_PROPOSED, full or main)
-        self._unanswered = self._left_out_pending = None
-        if answer and self.intent.asks:  # the answer to a question asked with the edit
-            self._emit({"kind": "reply", "text": answer})
-        event = {"kind": "proposal", **self._numbered("p", summary, built)}
-        self._emit({**event, "suggestions": [second]})
-        return "", True
 
     def _at_words(self, ops: Any, moments: list[dict[str, Any]]) -> Any:
         """``ops`` with each add or trim edge (in seconds or as a delta) within
@@ -1229,75 +921,6 @@ class Proposing(TurnHost):
             return next(iter(look.cues))
         return str(cand.get("label") or "")
 
-    def _offer_own(self) -> bool:
-        """The turn ends with no proposal of the model's while the sequence is short of the
-        length asked for: offer one that code builds from the current sequence (the fill), for
-        the user to review. False when the message asks no edit, nothing is short or there is
-        nothing to fill it with. An advice question (:func:`intent.asks_advice`) gets none."""
-        p = self.project
-        if not self.intent.target_seconds or self.intent.advice:
-            return False
-        planned = p.edges.plan(p.segments) if p.edges is not None else None
-        have = length(p.segments, planned)
-        if not self._short(have):
-            return False
-        base = {"ops": [], "after": [dict(s) for s in p.segments], "diff": [], "length": have}
-        why = " (the assistant didn't propose an edit)"
-        summary, main = self._filled("", base, why)
-        if "auto" not in main:
-            return False
-        summary, main = self._paced(summary, main)
-        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
-
-    def _offer_clear(self) -> bool:
-        """The turn ends with no proposal of the model's to a message that asks to start over
-        or clear the sequence (:attr:`intent.Intent.clear`, or ``clear_model``: the user's Apply
-        confirms a clear only the model read, #1787): offer one that code builds, every
-        clip removed, with a suggestion to rebuild from the best moments (:meth:`_rebuilt`).
-        False for an advice question, an empty sequence or ops that do not apply (#1368)."""
-        p = self.project
-        if (
-            not (self.intent.clear or self.intent.clear_model)
-            or self.intent.advice
-            or not p.segments
-        ):
-            return False
-        ids = list(dict.fromkeys(s["id"] for s in p.segments))
-        main = self._checked_real([{"op": "remove", "id": i} for i in ids], clears=True)[0]
-        if main is None:
-            logger.info("assistant: the code's clear does not apply")
-            return False
-        self._noted(main)
-        what = "the clip" if len(ids) == 1 else f"all {len(ids)} clips"
-        summary = f"Remove {what} to start over (the assistant didn't propose an edit)."
-        rebuilt = self._rebuilt(ids)
-        event = {"kind": "proposal", **self._numbered("p", summary, main)}
-        return self._emit({**event, "suggestions": [rebuilt] if rebuilt is not None else []})
-
-    def _rebuilt(self, ids: list[str]) -> dict[str, Any] | None:
-        """The suggestion of :meth:`_offer_clear`: the rows ``ids`` removed and the best moments
-        that fit the length asked, else ``project.target_total``
-        (:func:`default_fit.fit_target`, as ``clips`` picks them), added in the order of the
-        footage. None without a length, for a message that asks for dialogue (the best
-        moments are not what it asks for) or when the ops do not apply."""
-        if self.intent.dialogue:
-            return None
-        target = self.intent.target_seconds or self.project.target_total
-        moments = [c for c in self.project.candidates if not pool_record.is_pool(c)]
-        if not target or not moments:
-            return None
-        picks = default_fit.fit_target(moments, target)
-        picks.sort(key=lambda c: (str(c["source"]), c["start"]))
-        adds = [{"op": "add", "id": c["id"]} for c in picks]
-        removes = [{"op": "remove", "id": i} for i in ids]
-        checked = self._checked_real([*removes, *adds], clears=True)[0]
-        if checked is None:
-            return None
-        self._noted(checked)
-        goal = f"~{int(target) // 60}:{int(target) % 60:02d}"
-        return self._numbered("s", f"Rebuild from the best moments ({goal})", checked)
-
     def _bounded(self, mapped: Any) -> Any:
         """``mapped`` with the turn's bound (:attr:`intent.Intent.length_bound`) on each
         ``fit_to`` op for the length asked (within :data:`FIT_OFF` of it) that has none, so the
@@ -1691,87 +1314,6 @@ class Proposing(TurnHost):
         best = min(self._candidates, key=lambda c: self._rank(c[1]), default=None)
         return best if best is not None and not self._rank(best[1])[0] else None
 
-    def _offer_end(self) -> bool:
-        """At the end of a turn with no proposal, offer the first of: what ``best_talk`` picked
-        (``ToolCalls._offer_picked``), the proposal sent back for
-        its answer (:meth:`_offer_unanswered`), the export-only one sent back
-        (:meth:`_offer_left_out`), the closest one sent back for its length
-        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
-        asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
-        fill (:meth:`_offer_own`). False for none."""
-        self._keep_wins()
-        return (
-            self._offer_picked()
-            or self._offer_unanswered()
-            or self._offer_left_out()
-            or self._offer_fallback()
-            or self._offer_keep()
-            # best_talk found nothing to put there: no clear, no fill of other moments
-            or (not self._read_talk and (self._offer_clear() or self._offer_own()))
-        )
-
-    def _offer_keep(self) -> bool:
-        """The turn ends with no proposal of the model's to a message that keeps a range of the
-        edit (:attr:`intent.Intent.keep_range`): offer the keep_range code builds
-        (:meth:`_keep_built`; #1788). As the clear and the fill, without the model's text, which
-        may contradict it. False for an advice question or when it does not apply."""
-        if self.intent.advice:
-            return False
-        main = self._keep_built([])
-        if main is None:
-            return False
-        note = self._edge_note(main, MAX_SUMMARY)
-        self._noted(main)
-        summary = f"Kept only the part you named (the assistant didn't propose an edit). {note}"
-        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        return self._emit({**event, "suggestions": []})
-
-    def _offer_unanswered(self) -> bool:
-        """Show the proposal that was sent back only for its answer, when the turn would end
-        without one: finished by code, with no reply line, and the model's own proposal with the
-        settings left out of it as the suggestion :data:`AS_PROPOSED`. False when there is
-        none."""
-        if self._unanswered is None:
-            return False
-        summary, main, full = self._unanswered
-        self._unanswered = None
-        return self._offer_as_end(summary, main, full)
-
-    def _offer_left_out(self) -> bool:
-        """Show the proposal of only set_output fields left out that was sent back (the
-        ``export_only`` send-back of :meth:`_checked`), when the turn would end without one:
-        no change, with the model's own proposal as :data:`AS_PROPOSED`, as
-        :meth:`_show_left_out` but with no reply line. False when there is none."""
-        if self._left_out_pending is None:
-            return False
-        main, self._left_out_pending = self._left_out_pending, None
-        summary = _left_out_line(main.pop(LEFT_OUT, []))
-        second = self._numbered("s", AS_PROPOSED, main.pop(PROPOSED))
-        event = {"kind": "proposal", **self._numbered("p", summary, main)}
-        return self._emit({**event, "suggestions": [second]})
-
-    def _offer_as_end(
-        self, summary: str, main: dict[str, Any], full: dict[str, Any] | None
-    ) -> bool:
-        """Show ``main``, finished, at the end of a turn, with ``full`` (the model's proposal
-        with the settings left out of it, :data:`PROPOSED`) as :data:`AS_PROPOSED` when there
-        is one."""
-        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
-        suggestions = [self._numbered("s", AS_PROPOSED, full)] if full is not None else []
-        return self._emit({**event, "suggestions": suggestions})
-
-    def _offer_fallback(self) -> bool:
-        """Show the closest proposal that was sent back, when the turn would end without one, as
-        :meth:`_offer_as_end` (the model's own proposal as :data:`AS_PROPOSED`). False when there
-        is none."""
-        found = self._closest()
-        if found is None:
-            return False
-        full = found[1].pop(PROPOSED, None)  # the model's, with the settings left out of it
-        summary, main = self._finished(*found)
-        self._candidates = []
-        return self._offer_as_end(summary, main, full)
-
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
         edges = self.project.edges
@@ -1912,23 +1454,6 @@ def _left_out_note(fields: list[str]) -> str:
     return f"set_output's {', '.join(fields)} left out: the user did not ask to change {it}"
 
 
-def _listed(fields: list[str]) -> str:
-    """The set_output ``fields`` by their user's names (:data:`LEFT_OUT_NAMES`): "loudness
-    normalization and Smart tails"."""
-    names = [LEFT_OUT_NAMES[k] for k in dict.fromkeys(fields)]
-    return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
-
-
-def _left_out_line(fields: list[str]) -> str:
-    """The user's line on the export settings ``fields`` code left out of a proposal (#1821):
-    "Left out loudness normalization and Smart tails: you didn't ask to change them."; empty
-    for none."""
-    if not fields:
-        return ""
-    it = "them" if len(set(fields)) > 1 else "it"
-    return f"Left out {_listed(fields)}: you didn't ask to change {it}."
-
-
 def _orders_as_adds(ops: Any, has_rows: bool) -> Any:
     """On an empty sequence (not ``has_rows``), the first ``order`` with a non-empty ``ids``
     list that no earlier ``add`` or ``add_range`` comes before becomes one ``add`` per id, in
@@ -2027,19 +1552,6 @@ def _removed(main: dict[str, Any]) -> set[str]:
     }
 
 
-def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:
-    """``(edit_from, edit_to)`` of a range ``op``, read with the aliases
-    ``Proposing._range_at_words`` takes (``from``/``start``, ``to``/``end``); None when one is
-    missing."""
-    found: list[float] = []
-    for key, aliases in (("edit_from", ("from", "start")), ("edit_to", ("to", "end"))):
-        x = next((_num(op.get(k)) for k in (key, *aliases) if op.get(k) is not None), None)
-        if x is None:
-            return None
-        found.append(x)
-    return found[0], found[1]
-
-
 def _cut_times(
     cuts: list[tuple[float, float]], total: float
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
@@ -2104,28 +1616,6 @@ def _part_shortens(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for op in ops
         if op.get("op") == "shorten" and op.get("from") != "each" and "to" not in op
     ]
-
-
-def _cuts_part(op: dict[str, Any]) -> bool:
-    """Whether ``op`` is one a part of the edit the reading names takes the place of
-    (``Proposing._built_from_reading``): a fit_to, a cut_range or a shorten (the reading's time
-    off is the part's; a second shorten would cut on past it)."""
-    return op.get("op") in ("fit_to", "cut_range", "shorten")
-
-
-def _fits(ops: Any) -> list[dict[str, Any]]:
-    """The ``fit_to`` ops of ``ops``."""
-    return (
-        [op for op in ops if isinstance(op, dict) and op.get("op") == "fit_to"]
-        if isinstance(ops, list)
-        else []
-    )
-
-
-def _num(v: Any) -> float | None:
-    """``v`` as a finite number of seconds, else None."""
-    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-    return float(v) if ok else None
 
 
 def _answer_line(answer: Any, placeholder_ok: bool = False) -> str:
