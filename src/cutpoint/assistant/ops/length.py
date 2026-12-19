@@ -3,9 +3,9 @@
 with the cuts both make in the rows (:func:`_cut_at`) and the lines they give.
 
 Moved out of ``ops`` unchanged; every name here that callers use is importable from
-:mod:`cutpoint.assistant.ops` too. :data:`MAX_GROW_S`, :data:`REPLAYS`, :func:`_merge`,
-:func:`_amount`, :func:`_snapped`, :func:`_score` and :class:`_Given` are shared with the rest of
-``ops``, which imports them from here.
+:mod:`cutpoint.assistant.ops` too. :data:`MAX_GROW_S`, :func:`_snapped`, :func:`_score` and
+:class:`_Given` are shared with the rest of ``ops``, which imports them from here;
+:data:`REPLAYS`, :func:`_merge` and :func:`_amount` are in ``ranges.py``, which uses them too.
 """
 
 from __future__ import annotations
@@ -17,7 +17,16 @@ from typing import TYPE_CHECKING, Any
 
 from cutpoint.assistant import amounts, cutmenu
 from cutpoint.assistant.ops.claims import LENGTH_EPS
-from cutpoint.assistant.ops.ranges import KEPT_WHOLE, OpsError, _holds, _number, _snap_why
+from cutpoint.assistant.ops.ranges import (
+    KEPT_WHOLE,
+    REPLAYS,
+    OpsError,
+    _amount,
+    _holds,
+    _merge,
+    _number,
+    _snap_why,
+)
 from cutpoint.assistant.ops.walls import _guard_walls, _pin_neighbours, _Pins, _settle_pins
 from cutpoint.assistant.window import TOLERANCE as ABOUT_TOLERANCE
 from cutpoint.clips import MIN_EXPORT_S, too_short
@@ -31,25 +40,6 @@ SHORTEN_FROM = ("start", "end", "each", "evenly")  # where a shorten op takes it
 MAX_GROW_S = 10.0  # a trim moves an edge outward by at most this much per proposal
 FIT_REMOVE_SHARE = 0.25  # fit_to removes clips first when it cuts more than this share of the edit
 FIT_UNDER_SHARE = 0.9  # a fit outside the window ends under the length if this much of it is left
-
-
-# an exact edge that runs into a clip next to it; a row exact before the op cannot leave it out
-REPLAYS_EXACT = (
-    "the exact clip would play footage a clip next to it already plays; move its edge out of "
-    "that clip"
-)
-REPLAYS = f"{REPLAYS_EXACT}, or leave exact out"
-
-
-def _merge(pins: _Pins, more: _Pins) -> _Pins:
-    """A new :class:`_Pins`: ``pins`` with what :func:`_guard_walls` did after them (``more``);
-    neither is changed, as fits tried side by side share their pins."""
-    return _Pins(
-        [*pins.pinned, *more.pinned],
-        [*pins.dropped, *more.dropped],
-        pins.refused or more.refused,
-        [*pins.clash, *more.clash],
-    )
 
 
 def _shorten(
@@ -1166,12 +1156,6 @@ def _positions(positions: Sequence[int]) -> str:
         return f"clip {positions[0]}"
     shown = [str(p) for p in positions]
     return f"clips {', '.join(shown[:-1])} and {shown[-1]}"
-
-
-def _amount(t: float) -> str:
-    """Seconds an op cut or kept, for the user: in tenths, without a ``.0``."""
-    shown = f"{t:.1f}"
-    return shown[:-2] if shown.endswith(".0") else shown
 
 
 def _snapped(row: dict[str, Any], snap: Snap, durations: Mapping[str, float | None]) -> float:
