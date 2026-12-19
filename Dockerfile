@@ -3,7 +3,7 @@ FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7
 
 # ubuntu 24.04, pinned by multi-arch index digest so a rebuild at the same commit starts from the same base.
 # Dependabot (docker ecosystem) proposes updates.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 ENV DEBIAN_FRONTEND=noninteractive
 # libgl1, libglib2.0-0t64, libxcb1: needed by the opencv-python wheel (cv2 import); fontconfig and
 # fonts-dejavu-core: burned-in captions (libass).
