@@ -1325,6 +1325,111 @@ def test_second_thread_cannot_take_a_lock_being_created(monkeypatch, tmp_path, p
     assert folders.path_key(str(folders.lock_path(dst))) not in folders._HELD_LOCKS
 
 
+def test_second_thread_cannot_take_a_lock_while_it_is_being_removed(monkeypatch, tmp_path):
+    """A second thread cannot treat a held lock as stale while its owner removes it."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    inside, release = threading.Event(), threading.Event()
+    real_unlink = Path.unlink
+
+    def paused_unlink(path, *args, **kwargs):
+        if path == lock and threading.current_thread().name == "holder":
+            inside.set()
+            assert release.wait(10)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", paused_unlink)
+
+    def hold():
+        with folders.swap_lock(dst):
+            pass
+
+    holder = threading.Thread(target=hold, name="holder")
+    holder.start()
+    try:
+        assert inside.wait(10)
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked by the other thread")
+        assert lock.exists()
+    finally:
+        release.set()
+        holder.join(10)
+    assert not holder.is_alive()
+    assert not lock.exists()
+
+
+def test_a_finished_run_leaves_the_marker_of_the_run_that_took_its_lock(monkeypatch, tmp_path):
+    """The lock is taken again right after its file is removed: the new holder's marker stays."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    key = folders.path_key(str(lock))
+    unlinked, release = threading.Event(), threading.Event()
+    second_in, second_done = threading.Event(), threading.Event()
+    real_unlink = Path.unlink
+
+    def unlink_then_pause(path, *args, **kwargs):
+        result = real_unlink(path, *args, **kwargs)
+        if path == lock and threading.current_thread().name == "holder":
+            unlinked.set()
+            assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(Path, "unlink", unlink_then_pause)
+
+    def hold():
+        with folders.swap_lock(dst):
+            pass
+
+    def take_over():
+        with folders.swap_lock(dst):
+            second_in.set()
+            assert second_done.wait(10)
+
+    holder = threading.Thread(target=hold, name="holder")
+    second = threading.Thread(target=take_over, name="second")
+    holder.start()
+    try:
+        assert unlinked.wait(10)
+        second.start()
+        assert second_in.wait(10)
+        release.set()
+        holder.join(10)
+        assert not holder.is_alive()
+        assert key in folders._HELD_LOCKS
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked by the second thread")
+    finally:
+        release.set()
+        second_done.set()
+        holder.join(10)
+        second.join(10)
+    assert not lock.exists()
+    assert key not in folders._HELD_LOCKS
+
+
+def test_lock_is_not_held_when_its_removal_is_interrupted(monkeypatch, tmp_path):
+    """A Ctrl+C during removal drops the held marker, so a leftover lock is not held forever."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    key = folders.path_key(str(lock))
+    real_unlink = Path.unlink
+
+    def interrupted_unlink(path, *args, **kwargs):
+        if path == lock:
+            raise KeyboardInterrupt
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", interrupted_unlink)
+    with pytest.raises(KeyboardInterrupt), folders.swap_lock(dst):
+        pass
+    assert key not in folders._HELD_LOCKS
+
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    with folders.swap_lock(dst):
+        pass
+    assert not lock.exists()
+
+
 @pytest.mark.parametrize("failing", ["write", "close"])
 def test_lock_is_not_held_when_its_record_cannot_be_written(monkeypatch, tmp_path, failing):
     dst = tmp_path / "out"
