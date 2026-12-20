@@ -391,7 +391,11 @@ Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`, the finals with their
 `.srt` and timelines), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders, and in each clips folder the clips its `manifest.json` lists
-with their `.srt` and the manifest. Everything else stays: staged footage copies, clips you added
+with their `.srt` and the manifest, each only while its size and modification time are the ones
+Cutpoint recorded when it wrote it. A clip or `.srt` you changed since (trimmed, re-encoded,
+saved again) stays, listed as "changed since Cutpoint wrote it". A clips folder whose
+`manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
+whole, with that reason. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
 is or holds a source video of any project. A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
@@ -1889,7 +1893,7 @@ Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash 
 | `--only GLOB` | Only sources whose file name matches |
 | `--avoid "GLOB@START-END"` | Never decode this range (repeatable). Recorded read errors are always avoided |
 | `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name without `/`, `\`, `:` or NUL, not empty, `.` or `..`; otherwise `bad_args`) and your in-game name(s) |
-| `--discover-regions` / `--no-discover` | Force or disable HUD region discovery |
+| `--discover-regions` / `--no-discover` | Force or disable HUD region discovery (by default only for gameplay, or a named game, without a preset; footage that is not gameplay gets none unless forced or `--game` is given; a preset it has is still used) |
 | `--preset-scope {user,project}` | Where a discovered preset is saved |
 | `--max-windows N`, `--window S`, `--pre S`, `--post S`, `--window-at "GLOB@START-END"` | Model window count and geometry: `--max-windows` 1 or more (default 60; for action-cam one per seed plus riding coverage, 60-150), `--window` more than 0, `--pre` and `--post` 0 or more, a `--window-at` (and `--avoid`) end after its start; a bad value is `bad_args` |
 | `--sheets` | Debugging aid: write contact sheets to `<project>\visual_check`, to check the visual layer by eye. Changes no result |

@@ -3,8 +3,11 @@
 Only what Cutpoint wrote goes: the result files and folders of a project folder (:data:`OWN_FILES`,
 :data:`OWN_DIRS`, the finals and their subtitles and timelines, the hidden temporary, backup,
 resume and lock names of a run) and, in each clips folder whose ``manifest.json`` Cutpoint wrote,
-the clips it lists, their ``.srt`` and the manifest; in each ``<clips>_qa`` folder the QA report
-and sheets. Everything else stays: staged footage copies, clips added by hand, HUD presets
+the manifest and the clips and ``.srt`` it lists, each only while its size and modification
+time are those the manifest recorded when Cutpoint wrote it; in each ``<clips>_qa`` folder the
+QA report and sheets. A clip or ``.srt`` changed since stays, listed with the reason, and so
+does a whole clips folder whose manifest has no such record (an older version's) or was
+changed. Everything else stays: staged footage copies, clips added by hand, HUD presets
 (``hud_presets``, which a user may have calibrated), unknown files and folders, and anything that
 is, or holds, a source video of a project (:class:`Sources`). A symlink or junction is never
 followed; it stays (and with it the folder that holds it). The project folder itself goes only
@@ -126,6 +129,9 @@ class Plan:
     deleted: list[str] = field(default_factory=list)  # names of the finals and timelines that go
     # the damaged projects that keep videos here (:attr:`Sources.unknown`)
     damaged: list[str] = field(default_factory=list)
+    # the clips, ``.srt`` and manifests that go as Cutpoint wrote them, each with its
+    # :func:`~cutpoint.folders.entry_stamp` then: one changed since stays (:func:`remove_items`)
+    own: dict[Path, tuple[int, int, int]] = field(default_factory=dict)
 
     @property
     def size(self) -> int:
@@ -176,14 +182,9 @@ def _measure(path: Path) -> tuple[int, int]:
     return files, size
 
 
-def _plain(name: object) -> str | None:
-    """``name`` when it is a bare file name (no folder part), else None."""
-    return name if isinstance(name, str) and name and Path(name).name == name else None
-
-
-def _only(folder: Path, names: set[str], pattern: re.Pattern[str] | None = None):
-    """:func:`_walk` for a folder of which only the files in ``names`` (or matching ``pattern``)
-    go; the folder goes as one path when nothing else is in it."""
+def _only(folder: Path, pattern: re.Pattern[str]):
+    """:func:`_walk` for a folder of which only the files matching ``pattern`` go; the folder
+    goes as one path when nothing else is in it."""
     try:
         children = sorted(folder.iterdir())
     except OSError:
@@ -191,7 +192,7 @@ def _only(folder: Path, names: set[str], pattern: re.Pattern[str] | None = None)
     items: list[Path] = []
     kept: list[Path] = []
     for child in children:
-        if child.name in names or (pattern is not None and pattern.fullmatch(child.name)):
+        if pattern.fullmatch(child.name):
             i, k = _walk(child)
             items += i
             kept += k
@@ -200,29 +201,56 @@ def _only(folder: Path, names: set[str], pattern: re.Pattern[str] | None = None)
     return ([folder] if not kept else items), kept
 
 
-def _clips_folder(folder: Path) -> tuple[list[Path], list[Path]]:
-    """:func:`_walk` for a folder that may hold clips: only the files its ``manifest.json``
-    lists (and their ``.srt``) and the manifest go, and only when Cutpoint wrote the manifest. A
-    ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
+CHANGED = "changed since Cutpoint wrote it"
+UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+
+
+def _clips_folder(
+    folder: Path,
+) -> tuple[list[Path], list[tuple[Path, str | None]], dict[Path, tuple[int, int, int]]]:
+    """:func:`_walk` for a folder that may hold clips, each kept path with its reason (or
+    None), and the stamp of each file of Cutpoint's that goes (:attr:`Plan.own`). When Cutpoint
+    wrote its ``manifest.json``, the manifest and the clips and ``.srt`` it lists go, each only
+    while its size and mtime are those the manifest recorded
+    (:func:`~cutpoint.folders.recorded_stamps`); one that is not stays (:data:`CHANGED`). A
+    manifest without them (an older version's, or changed) keeps the whole folder
+    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
     manifest = folder / MANIFEST
     if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
-        return _only(folder, set(), QA_FILE)
+        items, left = _only(folder, QA_FILE)
+        return items, [(k, None) for k in left], {}
     if (
         not manifest.is_file()
         or _is_link(manifest)
         or planning.foreign_manifest(folder) is not None
     ):
-        return [], [folder]
-    data = cache.load_json(manifest)
-    listed = data.get("clips") if isinstance(data, dict) else None
-    names = {MANIFEST}
-    for entry in listed if isinstance(listed, list) else []:
-        if not isinstance(entry, dict) or (file := _plain(entry.get("file"))) is None:
-            continue
-        names |= {file, Path(file).with_suffix(".srt").name}
-        if (srt := _plain(entry.get("srt"))) is not None:
-            names.add(srt)
-    return _only(folder, names)
+        return [], [(folder, None)], {}
+    if not (stamps := folders.recorded_stamps(folder)):
+        return [], [(folder, UNSTAMPED)], {}
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return [], [(folder, None)], {}
+    keys = {config.path_key(c.name, folder) for c in children}
+    # HFS+ lists a name decomposed that the manifest recorded composed (#1914); the other form
+    # counts only while the recorded one is not there too (then it is a file of its own)
+    composed = {_nfc(k): k for k in stamps}
+    items: list[Path] = []
+    kept: list[tuple[Path, str | None]] = []
+    own: dict[Path, tuple[int, int, int]] = {}
+    for child in children:
+        key: str | None = config.path_key(child.name, folder)
+        if key not in stamps:
+            key = composed.get(_nfc(key))
+            key = None if key in keys else key
+        if key is None:
+            kept.append((child, None))
+        elif (stamp := folders.entry_stamp(child)) and folders._own(stamp, stamps[key]):
+            items.append(child)
+            own[child] = stamp
+        else:
+            kept.append((child, CHANGED))
+    return ([folder] if not kept else items), kept, own
 
 
 def _nfc(path: str) -> str:
@@ -456,11 +484,13 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
             if entry.name in KEPT_DIRS:
                 kept.append((entry, KEPT_DIRS[entry.name]))
                 continue
-            items, left = (
-                _walk(entry)
-                if entry.name in OWN_DIRS or HIDDEN_OWN.fullmatch(entry.name)
-                else _clips_folder(entry)
-            )
+            if entry.name in OWN_DIRS or HIDDEN_OWN.fullmatch(entry.name):
+                items, left = _walk(entry)
+            else:
+                items, why_left, own = _clips_folder(entry)
+                plan.own |= own
+                kept += why_left
+                left = []
         elif (
             entry.name in OWN_FILES
             or FINAL_FILE.fullmatch(entry.name)
@@ -640,10 +670,18 @@ def on_fixed_drive(absolute: str) -> bool:
 
 def plain_path(path: str) -> str:
     """``path`` without the ``\\\\?\\`` Windows takes before a drive path (``\\\\?\\D:\\a``) or a share
-    (``\\\\?\\UNC\\server\\share``), which names the same file; any other path is unchanged."""
+    (``\\\\?\\UNC\\server\\share``), which names the same file, and as a drive path a loopback
+    share of one (``\\\\localhost\\D$\\a`` is ``D:\\a``); any other path is unchanged but for its
+    separators (Windows takes ``/`` for ``\\``)."""
+    if sys.platform == "win32" and not path.startswith("\\\\?\\"):
+        path = path.replace("/", "\\")  # a ``\\\\?\\`` path takes no ``/``
     if path[:8].upper() == "\\\\?\\UNC\\":
-        return "\\\\" + path[8:]
-    return path[4:] if re.match(r"\\\\\?\\[A-Za-z]:", path) else path
+        path = "\\\\" + path[8:]
+    elif re.match(r"\\\\\?\\[A-Za-z]:", path):
+        return path[4:]
+    if m := re.match(r"\\\\localhost\\([A-Za-z])\$(?:\\|$)", path, re.IGNORECASE):
+        return f"{m.group(1)}:\\{path[m.end() :]}"
+    return path
 
 
 def source_key(path: str) -> str:
@@ -662,11 +700,39 @@ def trash_blocker(items: list[tuple[Path, int]]) -> str | None:
     return windows_blocker(items) if sys.platform == "win32" else None
 
 
+def _unchanged(plan: Plan) -> list[tuple[Path, int]]:
+    """``plan``'s items (path, bytes) still there, less the files of :attr:`Plan.own` changed
+    since the plan. A clips folder that was to go as one path goes so only while it holds just
+    those files, unchanged; else only its unchanged ones go and the rest stays."""
+    items: list[tuple[Path, int]] = []
+    for path, size in zip(plan.items, plan.sizes, strict=True):
+        if path in plan.own:
+            if folders.entry_stamp(path) == plan.own[path]:
+                items.append((path, size))
+            continue
+        files = {f: s for f, s in plan.own.items() if f.parent == path}
+        if not files:
+            if os.path.lexists(path):
+                items.append((path, size))
+            continue
+        if _is_link(path) or not path.is_dir():
+            continue
+        same = [(f, s[1]) for f, s in files.items() if folders.entry_stamp(f) == s]
+        try:
+            whole = len(same) == len(files) and set(path.iterdir()) == set(files)
+        except OSError:
+            whole = False
+        items += [(path, size)] if whole else same
+    return items
+
+
 def remove_items(plan: Plan, *, permanent: bool) -> None:
     """Remove ``plan``'s paths to the Recycle Bin / Trash, or for good with ``permanent``.
 
     The trash is one ``send2trash`` call for all of them, guarded first by
-    :func:`trash_blocker`, which sums the sizes per volume.
+    :func:`trash_blocker`, which sums the sizes per volume. A clip, ``.srt`` or manifest
+    changed since the plan stays, as does a file added to a clips folder since
+    (:func:`_unchanged`).
 
     Raises:
         NoTrash: The trash cannot be trusted with them (:func:`trash_blocker`) or refused them
@@ -674,7 +740,7 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
             checked before any is moved, so nothing is lost.
         OSError: A path could not be deleted (a file in use, say); other items may be gone.
     """
-    items = [(p, s) for p, s in zip(plan.items, plan.sizes, strict=True) if os.path.lexists(p)]
+    items = _unchanged(plan)
     if permanent:
         for item, _ in items:
             if item.is_dir() and not _is_link(item):

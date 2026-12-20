@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
-from cutpoint import cache, folders, projectdelete, projectfiles, runstate, ui, winvol
+from cutpoint import cache, config, folders, projectdelete, projectfiles, runstate, ui, winvol
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
@@ -49,9 +49,16 @@ def bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bin_
 
 
-def manifest(folder: Path, clips: list[str]) -> None:
+def manifest(folder: Path, clips: list[str], *, stamped: bool = True) -> None:
+    """``folder``'s manifest.json listing ``clips`` and their ``.srt``, with the stamps
+    :func:`folders.save_manifest` records (written last, as a run does); without ``stamped`` as
+    an older version wrote it."""
     entries = [{"file": c, "srt": Path(c).with_suffix(".srt").name} for c in clips]
-    write(folder / "manifest.json", json.dumps({"generator": "cutpoint", "clips": entries}))
+    data = {"generator": "cutpoint", "clips": entries}
+    if stamped:
+        folders.save_manifest(folder, data)
+    else:
+        write(folder / "manifest.json", json.dumps(data))
 
 
 def make(name: str = "trip") -> Path:
@@ -221,6 +228,107 @@ def test_a_foreign_manifest_keeps_its_folder(ui_client: TestClient) -> None:
     write(p / "mine" / "a.mp4")
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
     assert (p / "mine" / "a.mp4").is_file() and (p / "mine" / "manifest.json").is_file()
+
+
+def test_an_untouched_clips_folder_goes_whole() -> None:
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "clips" in plan.items and not any(k.startswith("clips") for k in plan.kept)
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_a_clip_changed_since_cutpoint_wrote_it_stays_with_the_reason(
+    ui_client: TestClient, change: str
+) -> None:
+    p = make()
+    clip = p / "clips" / "001_a.mp4"
+    if change == "size":
+        st = clip.stat()
+        write(clip, "trimmed")
+        os.utime(clip, ns=(st.st_atime_ns, st.st_mtime_ns))  # only the size tells
+    else:
+        os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"clips/001_a.mp4 ({projectdelete.CHANGED})"]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in (p / "clips").iterdir()) == ["001_a.mp4"]
+
+
+@pytest.mark.parametrize("hand_made", [False, True])
+def test_a_clip_changed_after_the_plan_stays(hand_made: bool) -> None:
+    """With a file of the user's in the folder its clips go one by one, else the folder as one
+    path: either way a clip changed between the plan and the removal stays."""
+    p = make()
+    if hand_made:
+        write(p / "clips" / "hand-made.mp4")
+    plan = projectdelete.make_plan(p)
+    clip = p / "clips" / "001_a.mp4"
+    os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+    projectdelete.remove_items(plan, permanent=False)
+    left = ["001_a.mp4", "hand-made.mp4"] if hand_made else ["001_a.mp4"]
+    assert sorted(f.name for f in (p / "clips").iterdir()) == left
+
+
+def test_a_file_added_to_a_clips_folder_after_the_plan_stays() -> None:
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "clips" in plan.items  # it was to go whole
+    write(p / "clips" / "added.mp4", "mine")
+    projectdelete.remove_items(plan, permanent=True)
+    assert [f.name for f in (p / "clips").iterdir()] == ["added.mp4"]
+
+
+def test_an_srt_goes_only_as_recorded() -> None:
+    """The ``.srt`` of a listed clip that the manifest has no stamp for is the user's."""
+    p = make()
+    write(p / "clips" / "002_b.srt", "mine")  # after the manifest: not recorded
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == ["clips/002_b.srt"]
+    assert {p / "clips" / "001_a.srt", p / "clips" / "manifest.json"} <= set(plan.items)
+
+
+def test_a_manifest_without_stamps_keeps_the_whole_folder(ui_client: TestClient) -> None:
+    p = make()
+    manifest(p / "clips", ["001_a.mp4", "002_b.mp4"], stamped=False)
+    plan = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert plan["kept"] == [f"clips/ ({projectdelete.UNSTAMPED})"]
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert sorted(f.name for f in (p / "clips").iterdir()) == [
+        "001_a.mp4", "001_a.srt", "002_b.mp4", "manifest.json",
+    ]  # fmt: skip
+
+
+def test_a_manifest_changed_by_hand_keeps_the_whole_folder() -> None:
+    p = make()
+    path = p / "clips" / "manifest.json"
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert projectdelete.make_plan(p).kept == [f"clips/ ({projectdelete.UNSTAMPED})"]
+
+
+def test_a_clip_listed_decomposed_by_hfs_goes() -> None:
+    """HFS+ lists an accented name decomposed (NFD) that the manifest recorded composed (NFC),
+    so the exact-name check kept the clip after the project was deleted (#1914)."""
+    p = ui.projects_dir() / "trip"
+    nfc = unicodedata.normalize("NFC", "001_café.mp4")
+    write(p / "clips" / nfc, "c" * 10)
+    manifest(p / "clips", [nfc])
+    # as HFS+ shows it: a rename keeps the size and time recorded
+    (p / "clips" / nfc).rename(p / "clips" / unicodedata.normalize("NFD", nfc))
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == [] and plan.items == [p / "clips"]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS and HFS+ keep one of the two forms")
+def test_the_other_unicode_form_of_a_recorded_clip_next_to_it_stays() -> None:
+    p = ui.projects_dir() / "trip"
+    nfc = unicodedata.normalize("NFC", "001_café.mp4")
+    write(p / "clips" / nfc, "c" * 10)
+    manifest(p / "clips", [nfc])
+    nfd = p / "clips" / unicodedata.normalize("NFD", nfc)
+    shutil.copy2(p / "clips" / nfc, nfd)  # same size and time, a file of the user's
+    plan = projectdelete.make_plan(p)
+    assert plan.kept == [f"clips/{nfd.name}"]
+    assert p / "clips" / nfc in plan.items
 
 
 def test_a_manifest_cannot_name_a_file_outside_its_folder(
@@ -1139,10 +1247,27 @@ def test_the_old_side_of_a_remap_on_the_storage_of_the_projects_is_resolved(
         ("\\\\nas\\share\\b.mp4", "\\\\nas\\share\\b.mp4"),
         ("D:\\a", "D:\\a"),
         ("\\\\?\\Volume{1}\\a", "\\\\?\\Volume{1}\\a"),
+        # a loopback share of a drive names the same file as the drive path (#1982)
+        ("\\\\localhost\\H$\\trip\\final.mp4", "H:\\trip\\final.mp4"),
+        ("\\\\?\\UNC\\localhost\\h$\\trip\\final.mp4", "h:\\trip\\final.mp4"),
+        ("\\\\LOCALHOST\\H$", "H:\\"),
+        ("\\\\localhost\\share\\b.mp4", "\\\\localhost\\share\\b.mp4"),
+        ("//localhost/H$/trip/final.mp4", "H:\\trip\\final.mp4"),  # Windows takes both slashes
+        ("\\\\localhost\\H$x\\a", "\\\\localhost\\H$x\\a"),  # a share, not drive H
     ],
 )
-def test_the_extended_length_prefix_is_taken_off(typed: str, plain: str) -> None:
+def test_the_extended_length_prefix_is_taken_off(
+    monkeypatch: pytest.MonkeyPatch, typed: str, plain: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
     assert projectdelete.plain_path(typed) == plain
+
+
+def test_a_forward_slash_is_no_separator_to_turn_outside_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert projectdelete.plain_path("//localhost/H$/a") == "//localhost/H$/a"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
@@ -1181,6 +1306,67 @@ def test_a_typed_prefix_does_not_change_the_place(
         m.setattr(ui_projects, "unc_path", lambda p: p)
         m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2] == "D:")
         assert storage._place(typed) == place
+
+
+LOCALHOST_SOURCES = [
+    "\\\\localhost\\H$\\cp\\projects\\trip\\final.mp4",
+    "//localhost/H$/cp/projects/trip/final.mp4",
+    "\\\\?\\UNC\\LocalHost\\h$\\cp\\projects\\trip\\final.mp4",
+    "\\\\localhost\\share\\trip\\final.mp4",
+    "//LOCALHOST/share/trip/final.mp4",
+]
+
+
+@pytest.mark.parametrize("projects", ["\\\\localhost\\H$\\cp\\projects", "H:\\cp\\projects"])
+@pytest.mark.parametrize("source", LOCALHOST_SOURCES)
+def test_a_localhost_source_is_compared_with_the_projects(
+    monkeypatch: pytest.MonkeyPatch, projects: str, source: str
+) -> None:
+    """A source on this machine's shares, in any spelling, is asked for its file identity, so the
+    same file in the project stays; it was skipped as another machine's (#1982)."""
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(ui_projects, "os", SimpleNamespace(path=ntpath))
+        m.setattr(ui_projects, "unc_path", lambda p: p)
+        m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2].upper() == "H:")
+        storage = ui_projects._Storage(Path(projects))
+        assert not storage.elsewhere(source)
+        assert storage.elsewhere("\\\\nas\\share\\trip\\final.mp4")
+        assert storage.elsewhere("//nas/H$/cp/projects/trip/final.mp4")
+
+
+def _localhost_share(path: Path) -> str | None:
+    """``path`` through this machine's admin share of its drive, if Windows serves one."""
+    drive, rest = os.path.splitdrive(str(path))
+    unc = f"\\\\localhost\\{drive[0]}$" + rest if len(drive) == 2 else None
+    return unc if unc and Path(unc).is_dir() else None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows admin shares")
+@pytest.mark.parametrize(
+    ("spell", "kept"),
+    [
+        (lambda unc: unc, True),
+        (lambda unc: unc.replace("\\", "/"), True),
+        (lambda unc: "\\\\?\\UNC\\" + unc[2:], True),
+        (lambda unc: unc.replace("\\\\localhost\\", "\\\\nas.invalid\\", 1), False),
+        (lambda unc: unc[: -len("final.mp4")] + "other.mp4", False),
+    ],
+    ids=["backslashes", "forward-slashes", "extended-length", "another-host", "another-file"],
+)
+def test_a_source_on_a_localhost_share_stays_with_the_projects_on_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spell, kept: bool
+) -> None:
+    """The projects folder and a source both on ``\\\\localhost``: the same file stays (#1982)."""
+    if not (projects := _localhost_share(tmp_path)):
+        pytest.skip("no admin share of the drive of tmp_path")
+    monkeypatch.setenv("CUTPOINT_PROJECTS_DIR", projects + "\\projects")
+    config.get_config.cache_clear()
+    p = make()
+    reads("other", sources=(spell(str(p / "final.mp4")),))
+    plan = plan_of(p)
+    assert (f"final.mp4 {USED}" in plan.kept) is kept
+    assert ((p / "final.mp4") in gone(plan)) is not kept
 
 
 @pytest.mark.parametrize(

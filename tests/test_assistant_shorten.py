@@ -384,7 +384,7 @@ def test_a_clip_whose_every_cut_is_refused_passes_the_rest_to_the_next(
             return None
         return real(rows, cuts, *a, **kw)
 
-    monkeypatch.setattr(ops, "_cut_at", refuse_a)
+    monkeypatch.setattr(ops.length, "_cut_at", refuse_a)
     rows = [
         {"id": "A", "source": A, "start": 20.0, "end": 30.0, "label": "A"},
         {"id": "B", "source": A, "start": 40.0, "end": 60.0, "label": "B"},
