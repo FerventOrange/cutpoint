@@ -1277,7 +1277,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
 # a hard kill is stale once its process is gone, and the next run on the same host takes it.
 
 _LOCK_UNWRITTEN_S = 30.0  # an empty lock older than this was never written (a hard kill)
-_HELD_LOCKS: set[str] = set()  # path_key of the locks this process holds
+_HELD_LOCKS: dict[str, str] = {}  # path_key -> token of the locks this process holds
 
 
 def lock_path(dst: Path) -> Path | None:
@@ -1465,14 +1465,15 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 return
             # Added before the write, so a thread that reads the written record (our pid)
             # before swap_lock returns finds the lock held, not left over.
-            _HELD_LOCKS.add(key)
+            _HELD_LOCKS[key] = token
             try:
                 try:
                     os.write(fd, data)
                 finally:
                     os.close(fd)
             except BaseException:
-                _HELD_LOCKS.discard(key)
+                if _HELD_LOCKS.get(key) == token:
+                    del _HELD_LOCKS[key]
                 raise
             break
         else:
@@ -1492,4 +1493,6 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                     except OSError as err:  # a stale lock: the next run takes it over
                         logger.warning("Could not remove %s (%s)", lock, err)
             finally:
-                _HELD_LOCKS.discard(key)
+                # Only our own marker: another thread may have taken the lock meanwhile.
+                if _HELD_LOCKS.get(key) == token:
+                    del _HELD_LOCKS[key]
