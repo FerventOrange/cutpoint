@@ -1357,6 +1357,30 @@ def test_second_thread_cannot_take_a_lock_while_it_is_being_removed(monkeypatch,
     assert not holder.is_alive()
     assert not lock.exists()
 
+
+def test_lock_is_not_held_when_its_removal_is_interrupted(monkeypatch, tmp_path):
+    """A Ctrl+C during removal drops the held marker, so a leftover lock is not held forever."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    key = folders.path_key(str(lock))
+    real_unlink = Path.unlink
+
+    def interrupted_unlink(path, *args, **kwargs):
+        if path == lock:
+            raise KeyboardInterrupt
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", interrupted_unlink)
+    with pytest.raises(KeyboardInterrupt), folders.swap_lock(dst):
+        pass
+    assert key not in folders._HELD_LOCKS
+
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    with folders.swap_lock(dst):
+        pass
+    assert not lock.exists()
+
+
 @pytest.mark.parametrize("failing", ["write", "close"])
 def test_lock_is_not_held_when_its_record_cannot_be_written(monkeypatch, tmp_path, failing):
     dst = tmp_path / "out"
