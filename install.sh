@@ -17,10 +17,10 @@
 CUTPOINT_VERSION_DEFAULT="0.7.0"
 
 # uv is installed from this pinned installer when missing (keep in step with the Dockerfile pin).
-UV_VERSION="0.13.15"
+UV_VERSION="0.14.0"
 # SHA256 of that version's installer script (https://astral.sh/uv/$UV_VERSION/install.sh), checked
 # before it runs. Bump it with UV_VERSION; `python scripts/check_uv_pin.py --urls` prints the new one.
-UV_INSTALLER_SHA256="5a0906a450d34d1fe2a5436538ca85129d0bd906a358aad064e0a4936ea4c277"
+UV_INSTALLER_SHA256="1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3"
 # Oldest uv that has `uv tool install --torch-backend`.
 UV_MIN_MAJOR=0
 UV_MIN_MINOR=13
