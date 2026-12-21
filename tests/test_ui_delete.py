@@ -278,6 +278,20 @@ def test_a_file_added_to_a_clips_folder_after_the_plan_stays() -> None:
     assert [f.name for f in (p / "clips").iterdir()] == ["added.mp4"]
 
 
+def test_a_file_added_to_a_qa_folder_after_the_plan_stays() -> None:
+    """Issue #2018: a ``<clips>_qa`` folder that held only its report and sheets went as one
+    path, so a file added between the plan and the removal went with it; the folder is now
+    re-listed and only the QA files go when anything else is in it."""
+    p = make()
+    write(p / "clips_qa" / "qa.json", "{}")
+    write(p / "clips_qa" / "flagged_01.jpg")
+    plan = projectdelete.make_plan(p)
+    assert p / "clips_qa" in plan.items  # it was to go whole
+    write(p / "clips_qa" / "added.txt", "mine")
+    projectdelete.remove_items(plan, permanent=True)
+    assert [f.name for f in (p / "clips_qa").iterdir()] == ["added.txt"]
+
+
 def test_an_srt_goes_only_as_recorded() -> None:
     """The ``.srt`` of a listed clip that the manifest has no stamp for is the user's."""
     p = make()
