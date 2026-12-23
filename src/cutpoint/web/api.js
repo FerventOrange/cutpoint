@@ -9,10 +9,11 @@ const TOKEN_DETAIL = 'missing or wrong session token';
 const EXPIRED = 'The Cutpoint server restarted or this link expired. Open the new link printed in the terminal.';
 
 class ApiError extends Error {
-  constructor(status, message, code = null) {
+  constructor(status, message, code = null, body = null) {
     super(message);
     this.status = status;
     this.code = code; // the server's machine-readable `code` of the error, when it sends one
+    this.body = body; // the reply's JSON object, for its other fields (a delete's `partly_deleted`)
   }
 }
 
@@ -42,17 +43,25 @@ export function whenExpired(fn) {
   onExpired = fn;
 }
 
-/** The readable message of an error response and its `code` (null when the server sent none). */
+let onPartlyDeleted = () => {};
+
+/** Call ``fn(path, error)`` whenever the server refuses a request because its project is partly deleted (code ``partly_deleted``, #2067). */
+export function whenPartlyDeleted(fn) {
+  onPartlyDeleted = fn;
+}
+
+/** The readable message of an error response, its `code` (null when the server sent none) and its JSON object (else null). */
 async function failure(r) {
   try {
     const j = await r.json();
     const d = j.detail ?? j.error ?? j;
     const code = typeof j.code === 'string' ? j.code : null;
-    if (typeof d === 'string') return { message: d, code };
-    if (Array.isArray(d)) return { message: d.map((e) => e.msg ?? JSON.stringify(e)).join('; '), code };
-    return { message: JSON.stringify(d), code };
+    const body = j && typeof j === 'object' && !Array.isArray(j) ? j : null;
+    if (typeof d === 'string') return { message: d, code, body };
+    if (Array.isArray(d)) return { message: d.map((e) => e.msg ?? JSON.stringify(e)).join('; '), code, body };
+    return { message: JSON.stringify(d), code, body };
   } catch {
-    return { message: `${r.status} ${r.statusText}`.trim(), code: null };
+    return { message: `${r.status} ${r.statusText}`.trim(), code: null, body: null };
   }
 }
 
@@ -81,8 +90,10 @@ export async function api(path, { method = 'GET', body } = {}) {
     throw expired;
   }
   if (!r.ok) {
-    const { message, code } = await failure(r);
-    throw new ApiError(r.status, message, code);
+    const { message, code, body: reply } = await failure(r);
+    const err = new ApiError(r.status, message, code, reply);
+    if (code === 'partly_deleted') onPartlyDeleted(path, err);
+    throw err;
   }
   return r.status === 204 ? null : r.json();
 }
