@@ -630,7 +630,8 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
         "kept": len(plans[-1].kept),
     }
     assert target.is_file() and plans[-1].partly_deleted  # #2067: ui/meta.json is the marker
-    assert failing in plans[-1].kept and "ui/meta.json" not in plans[-1].kept
+    assert f"{failing} ({projectdelete.IN_USE})" in plans[-1].kept
+    assert not any(k.startswith("ui/meta.json") for k in plans[-1].kept)
     marker = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
     assert marker["partly_deleted"]["kept"] == plans[-1].kept
     assert ui_client.get("/api/projects/trip").status_code == 200  # still listed

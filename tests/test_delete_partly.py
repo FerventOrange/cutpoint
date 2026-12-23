@@ -6,13 +6,24 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import write
 from cutpoint import projectdelete, written
-from cutpoint.projectdelete import CHANGED, HELD_RECORD, NOT_RECORDED, UNREADABLE_RECORD
+from cutpoint.projectdelete import (
+    CHANGED,
+    HELD_RECORD,
+    IN_USE,
+    NOT_RECORDED,
+    NOT_REMOVED,
+    STOPPED,
+    STOPPED_IN_USE,
+    UNREADABLE_RECORD,
+)
 from cutpoint.projectfiles import WRITTEN
 from cutpoint.ui.files import _is_project
 
@@ -186,7 +197,12 @@ def test_a_removal_that_fails_leaves_the_project_marked(
     assert not plan.will_be_partly_deleted
     with pytest.raises(OSError, match="I/O"):
         projectdelete.remove_items(plan, permanent=permanent)
-    assert "zz-final.mp4" in plan.kept and WRITTEN in plan.kept  # the record, for the next try
+    # the record, for the next try: it lists the final that stays (to the trash on Windows
+    # final.mp4 stays too, not reached: one call for both)
+    assert (
+        f"zz-final.mp4 ({NOT_REMOVED})" in plan.kept and f"{WRITTEN} ({HELD_RECORD})" in plan.kept
+    )
+    assert all(k.endswith(")") for k in plan.kept)  # each with its reason
     assert plan.partly_deleted and marker(p)["partly_deleted"]["kept"] == plan.kept
     assert not (p / "highlights.json").exists() and names(p / "ui") == ["meta.json"]
     assert _is_project(p)
@@ -253,9 +269,9 @@ def test_a_marker_that_cannot_be_written_changes_nothing_else(
     assert set(plan.kept) == {
         f"final.mp4 ({USED})",
         f"{WRITTEN} ({HELD_RECORD})",
-        "highlights.json",
-        "ui/meta.json",
-        "ui/proxy/a.mp4",
+        f"highlights.json ({STOPPED})",
+        f"ui/meta.json ({STOPPED})",
+        f"ui/proxy/a.mp4 ({STOPPED})",
     }
 
 
@@ -473,7 +489,7 @@ def test_a_highlights_json_in_use_is_in_the_marker_with_its_stamp(
     assert projectdelete.highlights_stamp(p) == stamp
     mark = marker(p)["partly_deleted"]
     assert mark["highlights"] == stamp and mark["kept"] == plan.kept
-    assert "highlights.json" in plan.kept and plan.partly_deleted
+    assert f"highlights.json ({IN_USE})" in plan.kept and plan.partly_deleted
     monkeypatch.setattr(Path, "unlink", real_unlink)  # closed, and the other project is gone
     monkeypatch.setattr(projectdelete.send2trash, "send2trash", real_trash)
     plan = delete(p, permanent=permanent)
@@ -523,3 +539,188 @@ def test_a_marker_replaced_meanwhile_is_not_written_over(
         projectdelete.remove_items(plan, permanent=True)
     assert marker(p) == {"name": "New"}
     assert plan.marker_error == "ui/meta.json is no longer the marker this delete wrote"
+    assert plan.marker_reason_short == plan.marker_error
+
+
+def checked(tmp_path: Path) -> Path:
+    """The project of the Windows hand check 2 (#2067): finals and their subtitles with their
+    record, the analysis, ``ui/``."""
+    p = project(tmp_path)
+    recorded(p / "final.mp4")
+    recorded(p / "final.srt")
+    write(p / "progress.json", "{}")
+    write(p / "transcript.txt", "words")
+    return p
+
+
+@MODES
+@pytest.mark.parametrize("error", [PermissionError, OSError], ids=["in-use", "other-error"])
+@pytest.mark.parametrize("failing", ["final.mp4", "progress.json"])
+def test_what_a_failed_removal_left_is_listed_with_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool, error: type, failing: str
+) -> None:
+    """Windows hand check of #2068 (D1): with ``final.mp4`` in use the delete stopped there, and
+    ``final.srt``, ``progress.json``, ``transcript.txt`` and the record stayed listed without a
+    reason, so a person could not tell why they stayed. Each now says why: the file that
+    failed, the files the delete did not reach, and the record while a file it lists stays
+    (else it was not reached either)."""
+    p = checked(tmp_path)
+    target = p / failing
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+
+    def fail() -> OSError:
+        return error(13 if error is PermissionError else 5, "refused", str(target))
+
+    def unlink(self: Path, *a, **k) -> None:
+        if self == target:
+            raise fail()
+        real_unlink(self, *a, **k)
+
+    def trash(paths: list[str]) -> None:
+        if str(target) in paths:
+            raise fail()
+        real_trash(paths)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    monkeypatch.setattr(projectdelete.cache.time, "sleep", lambda s: None)
+    plan = projectdelete.make_plan(p)
+    with pytest.raises(error):
+        projectdelete.remove_items(plan, permanent=permanent)
+    own = IN_USE if error is PermissionError else NOT_REMOVED
+    stopped = STOPPED_IN_USE if error is PermissionError else STOPPED
+    # to the trash on Windows the top-level files go in one call: the finals did not go first
+    one_call = sys.platform == "win32" and not permanent
+    if failing == "final.mp4" or one_call:
+        lines = [
+            f"final.mp4 ({own if failing == 'final.mp4' else stopped})",
+            f"final.srt ({stopped})",
+            f"progress.json ({own if failing == 'progress.json' else stopped})",
+            f"transcript.txt ({stopped})",
+            f"{WRITTEN} ({HELD_RECORD})",  # it lists the finals that stay
+        ]
+    else:  # the finals went before: the record lists nothing that stays
+        lines = [f"progress.json ({own})", f"transcript.txt ({stopped})", f"{WRITTEN} ({stopped})"]
+    assert plan.kept == lines and plan.partly_deleted
+    assert marker(p)["partly_deleted"]["kept"] == lines  # exactly the reply's lines
+    assert not (p / "highlights.json").exists() and names(p / "ui") == ["meta.json"]
+    monkeypatch.setattr(Path, "unlink", real_unlink)  # closed: the next delete removes all
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", real_trash)
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == [] and not p.exists()
+
+
+def test_a_windows_trash_call_that_moves_none_names_no_file_it_cannot_tell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the top-level files go in one trash call, which moves none of them when one is
+    held and names them all: which one is in use is not known, so none is said to be."""
+    p = checked(tmp_path)
+    real_trash = projectdelete.send2trash.send2trash
+    held = str(p / "final.mp4")
+
+    def trash(paths: list[str]) -> None:
+        if held in paths:
+            raise PermissionError(None, "The process cannot access the file", paths, 32)
+        real_trash(paths)
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    plan = projectdelete.make_plan(p)
+    monkeypatch.setattr(projectdelete, "sys", SimpleNamespace(platform="win32"))
+    with pytest.raises(PermissionError):
+        projectdelete.remove_items(plan, permanent=False)
+    assert plan.kept == [
+        f"final.mp4 ({STOPPED_IN_USE})",
+        f"final.srt ({STOPPED_IN_USE})",
+        f"progress.json ({STOPPED_IN_USE})",
+        f"transcript.txt ({STOPPED_IN_USE})",
+        f"{WRITTEN} ({HELD_RECORD})",
+    ]
+    assert marker(p)["partly_deleted"]["kept"] == plan.kept
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", real_trash)
+    assert delete(p, permanent=False).kept == [] and not p.exists()
+
+
+def _edit_meta(p: Path, mp: pytest.MonkeyPatch) -> None:
+    write(p / "ui" / "meta.json", '{"name": "Renamed"}')
+
+
+def _meta_a_folder(p: Path, mp: pytest.MonkeyPatch) -> None:
+    (p / "ui" / "meta.json").unlink()
+    (p / "ui" / "meta.json").mkdir()
+
+
+def _staging_there(p: Path, mp: pytest.MonkeyPatch) -> None:
+    write(p / projectdelete.STAGING / "mine.txt", "mine")
+
+
+def _save_fails(err: OSError):
+    def setup(p: Path, mp: pytest.MonkeyPatch) -> None:
+        def save(*a, **k) -> None:
+            raise err
+
+        mp.setattr(projectdelete.cache, "save_json", save)
+
+    return setup
+
+
+def _made_again(p: Path, mp: pytest.MonkeyPatch) -> None:
+    def move_in(staging: Path, ui: Path) -> None:
+        write(ui / "meta.json", '{"name": "New"}')  # another program made it meanwhile
+        raise FileExistsError(f"{ui / 'meta.json'} is there already")
+
+    mp.setattr(projectdelete, "_move_in", move_in)
+
+
+IN_USE_ERROR = PermissionError(
+    "Cannot replace /x/trip/ui/meta.json (Access is denied): it is open in another program."
+    " Close it and re-run."
+)
+
+
+@pytest.mark.parametrize(
+    ("permanent", "setup", "short"),
+    [
+        (False, _edit_meta, "ui/meta.json changed since the delete was planned"),
+        (True, _edit_meta, "ui/meta.json changed since the delete was planned"),
+        (True, _meta_a_folder, "ui/meta.json is not a plain file"),
+        (False, _staging_there, f"a folder named {projectdelete.STAGING} is in the way"),
+        (True, _save_fails(IN_USE_ERROR), "ui/meta.json is in use or read-only"),
+        (
+            False,
+            _save_fails(IN_USE_ERROR),
+            f"{projectdelete.STAGING}/meta.json is in use or read-only",
+        ),
+        (True, _save_fails(OSError(28, "No space left on device")), "the disk is full"),
+        (False, _save_fails(OSError(28, "No space left on device")), "the disk is full"),
+        (True, _save_fails(OSError(30, "Read-only file system")), "the disk is read-only"),
+        (True, _save_fails(OSError(5, "Input/output error")), projectdelete.MARKER_FAILED),
+        (False, _made_again, "ui/meta.json is there already"),
+    ],
+    ids=[
+        "changed-trash",
+        "changed-permanent",
+        "not-a-plain-file",
+        "staging-in-the-way",
+        "in-use-permanent",
+        "in-use-trash",
+        "disk-full-permanent",
+        "disk-full-trash",
+        "read-only-disk",
+        "other-error",
+        "made-again",
+    ],
+)
+def test_a_marker_that_could_not_be_written_has_a_short_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool, setup, short: str
+) -> None:
+    """Windows hand check of #2068 (D2): the page showed the reason the marker could not be
+    written as the full low-level message, with an absolute path and the command line's
+    "re-run" advice. ``marker_reason_short`` says it in one clause, by the kind of failure."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    plan = projectdelete.make_plan(p, used(final))
+    setup(p, monkeypatch)
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert plan.marker_error and not plan.partly_deleted  # the full message, for the log
+    assert plan.marker_reason_short == short
