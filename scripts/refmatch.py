@@ -11,10 +11,12 @@ Usage::
 ``match`` writes ``<project>/refmatch.json`` and side-by-side check frames in
 ``<project>/refmatch_check``, then (by default on ``--style action-cam`` projects) fits and saves
 ``<CUTPOINT_HOME>/styles/<name>.json``. ``fit`` fits one preset on several projects that
-already have ``refmatch.json`` (run ``match --no-fit`` on each first), with held-out
-cross-validation, and writes ``<first project>/fit_report.json``; ``--ablate`` refits on
-feature subsets, ``--no-save`` only reports. Projects are named as on the ``cutpoint`` command
-line (bare name = projects folder). The project must have been analysed with ``--style action-cam``.
+already have ``refmatch.json`` (run ``match --no-fit`` on each first), cross-validated by
+ride (``--ride PROJECT=RIDE`` puts projects of the same ride, e.g. two cameras, in one fold; a
+project is otherwise its own ride, and projects sharing a source file are one), and writes
+``<first project>/fit_report.json``; ``--ablate`` refits on feature subsets, ``--no-save``
+only reports. Projects are named as on the ``cutpoint`` command line (bare name = projects
+folder). The project must have been analysed with ``--style action-cam``.
 
 How it works:
 
@@ -38,8 +40,8 @@ How it works:
 5. **Fitting** (action-cam projects): ``fit_weights`` fits non-negative logistic
    regression weights for the action-cam features on 1 s bins of unmasked footage,
    reports per-feature rank correlation / AUC, evaluates precision and recall
-   at the edit's duration before and after (in-sample and grouped by source
-   with cross-validation), and saves a learned preset to
+   at the edit's duration before and after (in-sample, and cross-validated with whole rides
+   held out: one ride gives no cross-validated figure), and saves a learned preset to
    ``<CUTPOINT_HOME>/styles/<name>.json`` (usable as ``--style <name>``).
    :func:`run_fit` (``fit``) fits one preset on several projects at once and adds
    cross-project numbers and ablations.
@@ -604,6 +606,24 @@ def spearman(x: np.ndarray, y: np.ndarray) -> float | None:
     return float(np.corrcoef(_rankdata(x), _rankdata(y.astype(float)))[0, 1])
 
 
+# The built-in preset's weights were tuned on the owner's own reference edits, so every
+# "default" figure is in-sample, cross-validated folds included.
+BASELINE_LABEL = "in-sample (tuned on these references)"
+
+
+def fold_budget(
+    result: dict[str, Any], feats: list[dict[str, Any]], only_sources: set[str] | None
+) -> float:
+    """Seconds of clips to select from ``only_sources``: the reference edit's duration times
+    their share of the project's footage seconds (``feats`` = every saved source of the
+    project). The labels being predicted play no part."""
+    if only_sources is None:
+        return float(result["reference_duration"])
+    secs = [(path_key(d["source"]) in only_sources, float(d["duration"])) for d in feats]
+    all_s = sum(s for _, s in secs) or 1.0
+    return float(result["reference_duration"]) * sum(s for t, s in secs if t) / all_s
+
+
 def evaluate(
     project: Path,
     result: dict[str, Any],
@@ -617,15 +637,17 @@ def evaluate(
 
     Clips are picked per source exactly as ``analyze`` would (action-cam geometry and
     masks), ranked by score and taken until their total reaches ``budget``
-    (default: the reference duration, scaled to the share of positives in
-    ``only_sources``). ``moments`` counts matched reference shots whose
-    source span overlaps a selected clip. ``feats`` replaces the saved
-    feature grids (e.g. with a held-out taste score).
+    (default: :func:`fold_budget` over ``feats``, which never reads the labels).
+    ``moments`` counts matched reference shots whose source span overlaps a selected clip.
+    ``feats`` replaces the saved feature grids (e.g. with a held-out taste score).
     """
     from cutpoint import actioncam  # noqa: PLC0415
 
     picks = []
-    for d in feats if feats is not None else actioncam.load_project_features(project):
+    all_feats = feats if feats is not None else actioncam.load_project_features(project)
+    if budget is None:
+        budget = fold_budget(result, all_feats, only_sources)
+    for d in all_feats:
         if only_sources is not None and path_key(d["source"]) not in only_sources:
             continue
         evs = d["events"]
@@ -649,9 +671,6 @@ def evaluate(
         if only_sources is None or path_key(sp["source"]) in only_sources
     ]
     pos_total = sum(b - a for _, a, b in pos)
-    if budget is None:
-        all_pos = sum(sp["end"] - sp["start"] for sp in result["positives"]) or 1.0
-        budget = result["reference_duration"] * pos_total / all_pos
     chosen, total = [], 0.0
     for p in picks:
         if total >= budget:
@@ -739,7 +758,13 @@ def _evaluate_keys(
         srcs = {path_key(fmap[k]["source"]) for k in ks}
         evs.append(
             evaluate(
-                ds.project, ds.result, weights, srcs, friends_strong=th, feats=[fmap[k] for k in ks]
+                ds.project,
+                ds.result,
+                weights,
+                srcs,
+                budget=fold_budget(ds.result, ds.feats, srcs),
+                friends_strong=th,
+                feats=[fmap[k] for k in ks],
             )
         )
     return {**pool(evs), "per_project": evs}
@@ -781,6 +806,66 @@ def mask_modes(thresholds: tuple[float, ...]) -> tuple[bool, ...]:
     return tuple(dict.fromkeys(t > 0 for t in thresholds))
 
 
+class RideConflictError(ValueError):
+    """Two projects named as different rides share a source file."""
+
+
+def _ride_groups(
+    datasets: list[FitData], rides: list[str | None] | None
+) -> tuple[list[int], dict[int, str]]:
+    """The ride of each dataset (an index) and the ride names.
+
+    Projects with the same ``rides`` name are one ride; so are projects sharing a source file
+    (two reference edits of one ride: the same path, compared as :func:`path_key`), which
+    would otherwise put identical bins in training and test. A copy of the footage under
+    another path is not detected: map it with ``rides``.
+
+    Raises:
+        RideConflictError: If two differently named rides share a source file.
+    """
+    parent = list(range(len(datasets)))
+    named: dict[int, str] = {}  # root -> ride name
+    first: dict[str, int] = {}
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(a: int, b: int) -> None:
+        ra, rb = sorted((root(a), root(b)))
+        if ra != rb:
+            parent[rb] = ra
+            if rb in named:
+                named.setdefault(ra, named.pop(rb))
+
+    for di in range(len(datasets)):
+        r = rides[di] if rides else None
+        if r:
+            named[di] = r
+            join(first.setdefault(r, di), di)
+    owner: dict[str, int] = {}  # source key -> first dataset holding it
+    for di, ds in enumerate(datasets):
+        for k in dict.fromkeys(path_key(d["source"]) for d in ds.feats):
+            other = owner.setdefault(k, di)
+            if root(other) == root(di):
+                continue
+            ra, rb = named.get(root(other)), named.get(root(di))
+            if ra and rb:
+                raise RideConflictError(
+                    f"{datasets[other].name} (ride {ra}) and {datasets[di].name} (ride {rb}) "
+                    f"share footage {k}: they cannot be different rides"
+                )
+            logger.info("%s and %s share footage (%s): one ride", datasets[other].name, ds.name, k)
+            join(other, di)
+    gid: dict[int, int] = {}
+    ride_of = [gid.setdefault(root(di), len(gid)) for di in range(len(datasets))]
+    # a named member names the ride, else its first project
+    ride_names = {g: named.get(r, datasets[r].name) for r, g in gid.items()}
+    return ride_of, ride_names
+
+
 def fit_weights(
     project: Path | list[FitData],
     result: dict[str, Any] | None = None,
@@ -791,6 +876,7 @@ def fit_weights(
     features: list[str] | None = None,
     save: bool = True,
     cross: bool = True,
+    rides: list[str | None] | None = None,
 ) -> dict[str, Any]:
     """Fit action-cam weights to one or more reference edits and save a learned preset.
 
@@ -798,10 +884,12 @@ def fit_weights(
     mask, the ``stopped`` feature weight decides; see :func:`mask_modes`) the
     weights are fitted on the bins that mode leaves eligible, and the pair
     with the best in-sample precision + recall at the edits' durations is
-    kept. Cross-validation (whole clips held out, across all projects) then
-    re-chooses the mode and re-fits the weights on each training fold alone. With two or more
-    projects, each project is also predicted by a model trained on one other project (every
-    ordered pair; cross-project).
+    kept. Cross-validation (whole rides held out: every file of a project, and every project
+    of the same ride, share a fold) then re-chooses the mode and re-fits the weights on each
+    training fold alone; with one ride there is nothing to hold out and no cross-validated
+    figure is given. With two or more projects, each project is also predicted by a model
+    trained on one other project of another ride (every ordered pair; cross-project). The
+    "default" baseline is the built-in preset, tuned on these references: in-sample.
 
     Args:
         project: A project folder (with ``result``), or loaded :class:`FitData`.
@@ -814,9 +902,15 @@ def fit_weights(
         features: Feature subset (default: every feature of ``base``).
         save: Write the preset (False for ablations).
         cross: Run the cross-project evaluation.
+        rides: Ride id per dataset (same order); None, or a None entry, makes that project
+            its own ride. Projects with the same id (e.g. two cameras) are held out together,
+            and so are projects sharing a source file (see :func:`_ride_groups`).
 
     Returns:
         The fit report (also written into the preset JSON).
+
+    Raises:
+        RideConflictError: If two differently named rides share a source file.
     """
     from cutpoint.styles import get_style  # noqa: PLC0415
 
@@ -827,12 +921,12 @@ def fit_weights(
     th_default = base_style.mask_friends
     modes = mask_modes(thresholds)
     fmap: dict[Key, dict[str, Any]] = {}
-    groups: dict[Key, int] = {}
-    gid: dict[tuple[int, str], int] = {}
+    groups: dict[Key, int] = {}  # key -> ride
+    ride_of, ride_names = _ride_groups(datasets, rides)
     for di, ds in enumerate(datasets):
         for fi, d in enumerate(ds.feats):
             fmap[(di, fi)] = d
-            groups[(di, fi)] = gid.setdefault((di, path_key(d["source"])), len(gid))
+            groups[(di, fi)] = ride_of[di]
     all_keys = list(fmap)
     ctx = _Ctx(datasets, fmap, groups, keys_w)
 
@@ -858,13 +952,14 @@ def fit_weights(
             "mean_neg": _r(float(Xe[~ye, j].mean()) if (~ye).any() else None),
         }
 
-    # Grouped cross-validation (hold out whole clips); the mask is chosen per training fold.
+    # Grouped cross-validation (hold out whole rides); the mask is chosen per training fold.
     uniq = sorted(set(groups.values()))
     perm = np.random.default_rng(0).permutation(uniq)
     fold_of = {g: i % folds for i, g in enumerate(perm)}
     cv_eval: dict[str, list[dict[str, Any]]] = {"default": [], "learned": []}
     cv_scores, cv_y = [], []
-    for f in range(folds):
+    # one ride: every fold would test on a ride it trained on, so no fold is run
+    for f in range(folds if len(uniq) > 1 else 0):
         test = [k for k in all_keys if fold_of[groups[k]] == f]
         train = [k for k in all_keys if fold_of[groups[k]] != f]
         if not test or not train:
@@ -881,15 +976,20 @@ def fit_weights(
         e = dt["elig"]
         cv_scores.append(dt["X"][e] @ np.array([tr["weights"][k] for k in keys_w]))
         cv_y.append(dt["y"][e])
+    cv_info = _cv_info(len(uniq), folds, len(cv_scores), [ride_names[g] for g in uniq])
+    if cv_info["warning"]:
+        logger.warning("Cross-validation: %s", cv_info["warning"])
 
     cross_rep = []
     if cross and len(datasets) > 1:
         for a in range(len(datasets)):
+            if all(ride_of[b] == ride_of[a] for b in range(len(datasets)) if b != a):
+                continue  # every other project is the same ride: nothing held out to test
             tr_keys = [k for k in all_keys if k[0] == a]
             tr = _train(ctx, tr_keys, modes, th_default)
             for b in range(len(datasets)):
-                if b == a:
-                    continue
+                if ride_of[b] == ride_of[a]:
+                    continue  # the same ride (b == a, or another camera / part): in-sample
                 te = [k for k in all_keys if k[0] == b]
                 cross_rep.append(
                     {
@@ -899,6 +999,7 @@ def fit_weights(
                         "weights": tr["weights"],
                         "learned": _evaluate_keys(ctx, te, fmap, tr["weights"], tr["mask_friends"]),
                         "default": _evaluate_keys(ctx, te, fmap, default, th_default),
+                        "default_label": BASELINE_LABEL,
                     }
                 )
 
@@ -942,15 +1043,22 @@ def fit_weights(
             "learned_cv": _r(auc(np.concatenate(cv_scores), np.concatenate(cv_y)))
             if cv_scores
             else None,
+            "default_label": BASELINE_LABEL,
         },
         "at_edit_duration": {
             "default": _evaluate_keys(ctx, all_keys, fmap, default, th_default),
             "learned_in_sample": final["eval"],
+            "default_label": BASELINE_LABEL,
         },
+        # None when nothing could be held out (one ride), so no zero reads as a score
         "cv_at_edit_duration": {
             "default": pool(cv_eval["default"]),
             "learned": pool(cv_eval["learned"]),
-        },
+            "default_label": BASELINE_LABEL,
+        }
+        if cv_scores
+        else None,
+        "cv": cv_info,
         "cross_project": [dict(c) for c in cross_rep],
         "intercept": round(float(final["intercept"]), 3),
     }
@@ -980,6 +1088,30 @@ def fit_weights(
     return report
 
 
+def _cv_info(n_rides: int, folds: int, folds_used: int, ride_names: list[str]) -> dict[str, Any]:
+    """How the cross-validation was split, with a warning when it cannot support a claim."""
+    warning = None
+    if n_rides < 2:
+        warning = (
+            f"only {n_rides} ride: cannot cross-validate (nothing can be held out), so no "
+            "cross-validated score is given; map projects of different rides or add one"
+        )
+    elif not folds_used:
+        warning = "no training fold had positives: no cross-validated score is given"
+    elif n_rides < folds:
+        warning = (
+            f"fewer rides ({n_rides}) than folds ({folds}): {folds_used} folds of one ride "
+            "each; the cross-validated score rests on very few rides"
+        )
+    return {
+        "rides": n_rides,
+        "ride_names": ride_names,
+        "folds_requested": folds,
+        "folds_used": folds_used,
+        "warning": warning,
+    }
+
+
 ABLATION_SETS = {
     "old features (before)": "old",
     "old + beauty": ["beauty"],
@@ -997,6 +1129,7 @@ def ablate(
     base: str = "action-cam",
     sets: dict[str, Any] | None = None,
     thresholds: tuple[float, ...] = (0, 7),
+    rides: list[str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Refit (without saving) on feature subsets; held-out P/R per subset.
 
@@ -1025,8 +1158,9 @@ def ablate(
             save=False,
             thresholds=thresholds,
             cross=len(datasets) > 1,
+            rides=rides,
         )
-        cv = rep["cv_at_edit_duration"]["learned"]
+        cv = (rep["cv_at_edit_duration"] or {}).get("learned")
         row = {
             "set": label,
             "features": feats,
@@ -1034,7 +1168,7 @@ def ablate(
             "in_sample": {
                 k: rep["at_edit_duration"]["learned_in_sample"][k] for k in ("precision", "recall")
             },
-            "cv": {k: cv[k] for k in ("precision", "recall", "moment_recall")},
+            "cv": {k: cv[k] for k in ("precision", "recall", "moment_recall")} if cv else None,
             "auc_cv": rep["auc"]["learned_cv"],
             "cross": [
                 {
@@ -1048,11 +1182,11 @@ def ablate(
             "seconds": round(time.perf_counter() - t0, 1),
         }
         logger.info(
-            "ablation %-26s CV P %.3f R %.3f AUC %s | %s (%.0fs)",
+            "ablation %-26s %s | %s (%.0fs)",
             label,
-            cv["precision"],
-            cv["recall"],
-            rep["auc"]["learned_cv"],
+            f"CV P {cv['precision']:.3f} R {cv['recall']:.3f} AUC {rep['auc']['learned_cv']}"
+            if cv
+            else "no CV score",
             "; ".join(
                 f"{c['train']}->{c['test']} P {c['precision']:.3f} R {c['recall']:.3f}"
                 for c in row["cross"]
@@ -1117,13 +1251,16 @@ def run_fit(
     base: str = "action-cam",
     do_ablate: bool = False,
     save: bool = True,
+    rides: dict[Path, str] | None = None,
 ) -> dict[str, Any]:
     """``fit``: fit one preset on several projects' ``refmatch.json`` at once.
 
-    Reports in-sample, cross-validated (clips held out across all projects) and
-    cross-project numbers (train on one project, test on another, every ordered pair),
-    optionally with feature ablations, and writes ``<first project>/fit_report.json``.
+    Reports in-sample, cross-validated (whole rides held out; ``rides`` maps a project to its
+    ride, an unmapped project is its own ride) and cross-project numbers (train on one
+    project, test on another of a different ride, every ordered pair), optionally with
+    feature ablations, and writes ``<first project>/fit_report.json``.
     """
+    ride_list = [(rides or {}).get(p) for p in projects]
     datasets = [load_fit_data(p) for p in projects]
     for ds in datasets:
         logger.info(
@@ -1135,8 +1272,8 @@ def run_fit(
         )
     out: dict[str, Any] = {"projects": [str(p) for p in projects]}
     if do_ablate:
-        out["ablation"] = ablate(datasets, base=base)
-    rep = fit_weights(datasets, base=base, name=name, save=save)
+        out["ablation"] = ablate(datasets, base=base, rides=ride_list)
+    rep = fit_weights(datasets, base=base, name=name, save=save, rides=ride_list)
     out["fit"] = rep
     from cutpoint.styles import get_style  # noqa: PLC0415
 
@@ -1192,8 +1329,9 @@ def _log_fit(rep: dict[str, Any], default: dict[str, float]) -> None:
     a = rep["at_edit_duration"]
     cv = rep["cv_at_edit_duration"]
     logger.info(
-        "At the edit's duration: default P %.2f R %.2f moments %d/%d | learned "
+        "At the edit's duration: default, %s: P %.2f R %.2f moments %d/%d | learned "
         "(in-sample) P %.2f R %.2f moments %d/%d",
+        BASELINE_LABEL,
         a["default"]["precision"],
         a["default"]["recall"],
         a["default"]["moments_hit"],
@@ -1203,22 +1341,36 @@ def _log_fit(rep: dict[str, Any], default: dict[str, float]) -> None:
         a["learned_in_sample"]["moments_hit"],
         a["learned_in_sample"]["moments"],
     )
-    logger.info(
-        "Cross-validated (held-out clips): default P %.2f R %.2f | learned P %.2f "
-        "R %.2f; AUC default %s learned-cv %s",
-        cv["default"]["precision"],
-        cv["default"]["recall"],
-        cv["learned"]["precision"],
-        cv["learned"]["recall"],
-        rep["auc"]["default"],
-        rep["auc"]["learned_cv"],
-    )
+    info = rep.get("cv") or {}
+    if info:
+        logger.info(
+            "Cross-validation: %d rides (%s), %d of %d folds used",
+            info["rides"],
+            ", ".join(info["ride_names"]),
+            info["folds_used"],
+            info["folds_requested"],
+        )
+    if cv:
+        logger.info(
+            "Cross-validated (held-out rides): learned P %.2f R %.2f, AUC %s | default, %s: "
+            "P %.2f R %.2f",
+            cv["learned"]["precision"],
+            cv["learned"]["recall"],
+            rep["auc"]["learned_cv"],
+            BASELINE_LABEL,
+            cv["default"]["precision"],
+            cv["default"]["recall"],
+        )
+    else:
+        logger.warning("No cross-validated score: %s", info.get("warning") or "nothing held out")
+    logger.info("AUC default, %s: %s", BASELINE_LABEL, rep["auc"]["default"])
     for c in rep.get("cross_project", []):
         logger.info(
-            "Cross-project %s -> %s: default P %.2f R %.2f | learned P %.2f R %.2f "
+            "Cross-project %s -> %s: default (%s) P %.2f R %.2f | learned P %.2f R %.2f "
             "(mask_friends %s)",
             c["train"],
             c["test"],
+            BASELINE_LABEL,
             c["default"]["precision"],
             c["default"]["recall"],
             c["learned"]["precision"],
@@ -1280,6 +1432,14 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--base", default="action-cam", help="built-in preset whose features are fitted")
     f.add_argument("--ablate", action="store_true", help="also refit on feature subsets")
     f.add_argument("--no-save", action="store_true", help="report only; write no preset")
+    f.add_argument(
+        "--ride",
+        action="append",
+        default=[],
+        metavar="PROJECT=RIDE",
+        help="PROJECT belongs to ride RIDE (repeatable): projects of one ride (two cameras, one "
+        "ride over several projects) are held out together; a project not named is its own ride",
+    )
     a = ap.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
@@ -1301,13 +1461,28 @@ def main(argv: list[str] | None = None) -> int:
             check=a.check,
         )
     else:
-        run_fit(
-            [resolve_project_path(x) for x in a.projects],
-            name=a.name,
-            base=a.base,
-            do_ablate=a.ablate,
-            save=not a.no_save,
-        )
+        projects = [resolve_project_path(x) for x in a.projects]
+        rides: dict[Path, str] = {}
+        for spec in a.ride:
+            proj, _, ride = spec.rpartition("=")
+            if not proj or not ride:
+                f.error(f"--ride {spec!r}: expected PROJECT=RIDE")
+            path = resolve_project_path(proj)
+            if path not in projects:
+                f.error(f"--ride {spec!r}: {proj} is not one of the projects to fit")
+            if rides.setdefault(path, ride) != ride:
+                f.error(f"--ride {spec!r}: {proj} is already ride {rides[path]!r}")
+        try:
+            run_fit(
+                projects,
+                name=a.name,
+                base=a.base,
+                do_ablate=a.ablate,
+                save=not a.no_save,
+                rides=rides,
+            )
+        except RideConflictError as err:
+            f.error(str(err))
     return 0
 
 
