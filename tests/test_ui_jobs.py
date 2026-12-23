@@ -348,11 +348,12 @@ def test_export_keeps_saved_order_and_each_assembly_is_kept(
     first_dir = project["clips"]["dir"]
     assert project["outputs"] == []
 
-    taken = ui.project_dir(pid) / f"final{first_dir[5:]}.ass"  # a caption file already there
+    # A caption file of an earlier version (or the user's): kept, and no output name of assemble's
+    taken = ui.project_dir(pid) / f"final{first_dir[5:]}.ass"
     taken.write_text("keep me", encoding="utf-8")
     first = run({"action": "assemble"})["outputs"]
     assert taken.read_text(encoding="utf-8") == "keep me"
-    assert first[0]["name"] != f"{taken.stem}.mp4"
+    assert first[0]["name"] == f"{taken.stem}.mp4"
     second = run({"action": "assemble", "transition": "cut"})["outputs"]
     assert first[0]["name"].endswith(".mp4") and first[0]["name"] != second[0]["name"]
     new = [o["name"] for o in second if o["name"] not in {x["name"] for x in first}]

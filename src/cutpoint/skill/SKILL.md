@@ -28,7 +28,7 @@ it: it is the full reference.
 
 Style (`--style` on `cutpoint edit` and `cutpoint analyze`): `--style auto` is the default, so
 give none and it picks from the footage. `cutpoint detect <video> --json` shows its pick (`outputs.styles`); a
-`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision` skips it; a `vision_check_missing` warning means no answer came: tell the user); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user asks for one:
+`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision-detect` or `"vision_detect": false` in config.json skips it; `--no-vision` skips only the rating: do not pass `--no-vision-detect` unless the user asks for no frames; a `vision_check_missing` warning means no answer came: tell the user); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user asks for one:
 `funny`, `gaming`, `action`, `sport`, `commentary` (long talk) or
 `action-cam` (action-cam footage with GoPro or Insta360 X3 telemetry). Without any telemetry
 `action-cam` runs as `action` (also when no telemetry could be read from any source) with an `action_cam_no_telemetry` warning: tell the user.
@@ -53,7 +53,8 @@ removes the clips after the join when the user wants only the final video.
 by default; the Vision role in the `cutpoint ui` Models tab can route it to a hosted
 provider). It is off by default: slower and uses several GB of GPU memory, so pass it only when the
 user asks for it. If the user's `config.json` has `"vision": true`, it is on by default and
-`--no-vision` skips it.
+`--no-vision` skips it. `--no-vision-detect` sends no new frames for the footage check, the
+HUD map and the feed labels; pass it only when the user wants no frames sent.
 
 Choosing the moments yourself:
 
@@ -91,7 +92,7 @@ Another style on an analysed project ("more talk", "the funny bits"): `cutpoint 
 <project> --style NAME --dry-run` shows the new ranking in seconds from the analysis's caches;
 without `--dry-run` it saves it (the file before is kept as `highlights.before-rerank.json`;
 unchanged moments keep their ids). `error.code` `needs_analyze` means a feature the style needs
-is missing: tell the user, and with their OK run the command the ERROR line names
+is missing: tell the user, and with their OK (an OK they already gave to analyze again covers it) run the command the ERROR line names
 (`rerank ... --analyze`, which analyzes again: minutes to hours). `events` and
 `rerank --analyze` keep the re-ranked style; running `analyze` or `edit` again without
 `--style` detects the footage again: pass `--style NAME` to keep it.
@@ -103,7 +104,8 @@ is missing: tell the user, and with their OK run the command the ERROR line name
   names (`cutpoint style features` lists them). Use a style with `--style NAME`.
 - Ask the user before `cutpoint setup` (about 2.5 GB of downloads, 3.5 GB with an NVIDIA GPU),
   `cutpoint stage` (copies footage to local disk), and before `cutpoint clips --force` or
-  `cutpoint edit --force` over a non-empty folder.
+  `cutpoint edit --force` over a non-empty folder; `cutpoint clips <project> --out <new folder>` exports
+  without replacing anything.
 - Ask the user before `cutpoint cache --prune` or `cutpoint cache --max-size` (rebuilding the
   caches costs minutes to hours of analysis); with `--dry-run` they need no OK.
   Never add cache_max_size to the user's config.json yourself: the automatic pass it turns on is
@@ -126,7 +128,7 @@ is missing: tell the user, and with their OK run the command the ERROR line name
 - Cutpoint ships only the `base` and `generic` activity profiles. Others are discovered or made by
   the user or you: `cutpoint profile list|show|create|validate|delete` (`create NAME --from FILE`).
   `--activity NAME` takes a name from `profile list`.
-- After an interrupted or failed `analyze`, `edit`, `events`, `crashes`, `profile`,
+- After an interrupted, failed or `partial` `analyze`, `edit`, `events`, `crashes`, `profile`,
   `360 analyze` or `clips`, `cutpoint resume <project>` replays the recorded command (`--dry-run` shows it).
   On `low_memory` (too little free memory for a model), ask the user to close other programs,
   then run the command the ERROR line names (`cutpoint resume <project>`, or the same command

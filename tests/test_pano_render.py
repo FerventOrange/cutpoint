@@ -236,6 +236,22 @@ class TestCommandLines:
         tilt = self._display_tilt(orient, idx, 0.7, 0.0)
         assert tilt.max() <= 0.3 * render.MAX_FOLLOW_DEG + 0.01
 
+    def test_an_exact_flip_over_the_span_gives_a_rotation(self):
+        """An exact 180-degree flip over the span made the mean up zero and the rotation NaN:
+        half the frames level, half turned 180 deg about the camera z axis."""
+        n = 120
+        q = np.r_[
+            np.tile([1.0, 0.0, 0.0, 0.0], (n // 2, 1)), np.tile([0.0, 0.0, 0.0, 1.0], (n // 2, 1))
+        ]
+        up = np.einsum("kji,j->ki", G.quat_matrix(q), [0.0, -1.0, 0.0])  # world up, camera axes
+        o = G.Orientation(
+            t=np.arange(n) / FPS, up=up, heading=np.zeros(n), heading_smooth=np.zeros(n),
+            meta={"fps": FPS}, q=q,
+        )  # fmt: skip
+        r_vw = render.stabilised_r_vw(o, np.arange(n), 0.7, 0.5)
+        assert np.isfinite(r_vw).all()
+        assert np.allclose(np.einsum("kji,kjl->kil", r_vw, r_vw), np.eye(3), atol=1e-9)
+
     def test_steady_lean_under_the_cap_is_unchanged(self):
         """Leans under max_follow_deg from the clip's mean attitude follow as before:
         a constant 25 deg mount tilt plus a slow +-20 deg sway."""

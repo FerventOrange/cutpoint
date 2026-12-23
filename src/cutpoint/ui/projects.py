@@ -472,8 +472,8 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
                     broken = broken or f"{runstate.FILE} {why}"
         folder = plain_text(d.name)
         who = plain_text(str(meta.get("name") or d.name))
+        shown = who if who == folder else f"{who} (folder {folder})"
         if broken and d != deleting:
-            shown = who if who == folder else f"{who} (folder {folder})"
             found.unknown.append(f"project {shown}: its {broken}")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}
@@ -503,10 +503,16 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             rule = None
             if filters and not own:
                 rule = projectdelete.SourceFolder(who, filters[1], tuple(filters[0]), exts)
-            with contextlib.suppress(OSError, ValueError):
+            try:
                 if rule and rule.exclude:
                     rule = dataclasses.replace(rule, root=projectdelete.source_key(path))
                 add(path, who, rule)
+            except OSError:  # what this source protects is not known: as a damaged project
+                if not broken and d != deleting:
+                    broken = "sources cannot be checked"
+                    found.unknown.append(f"project {shown}: its {broken}")
+            except ValueError:
+                pass
     return found
 
 
@@ -1218,10 +1224,11 @@ def _skip_after(argv: list[str]) -> list[str]:
     return [s for s in progress.SKIPPABLE if s in steps]
 
 
-def unrecorded_options(argv: list[str]) -> tuple[list[str], bool]:
+def unrecorded_options(argv: list[str], detect_all: bool = False) -> tuple[list[str], bool]:
     """The options of an ``analyze`` or ``edit`` command line its analysis does not record: the
-    ``--skip`` steps, and whether ``--no-vision`` turned a ``--vision-detect-all`` off."""
-    return _skip_after(argv), "--no-vision" in argv and "--vision-detect-all" in argv
+    ``--skip`` steps, and ``detect_all``: whether the UI left a ``--vision-detect-all`` out for
+    its ``--no-vision-detect`` (:func:`~cutpoint.ui.analysis.detect_all_left_out`)."""
+    return _skip_after(argv), detect_all
 
 
 def analyzed(p: Path, options: tuple[list[str], bool]) -> None:

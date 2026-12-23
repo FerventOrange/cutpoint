@@ -948,7 +948,8 @@ class FootageVision:
 
     ``ollama_url`` and ``ollama_model`` are the run's ``--ollama-url`` and ``--ollama-model``
     (they pick the Ollama over a hosted Vision role, as for the rating). ``explicit``: the
-    user asked for vision (``--vision``, ``"vision": true``). ``context``: the user's
+    user asked for vision (``--vision-detect`` or ``--vision``, ``"vision_detect": true`` or
+    ``"vision": true``: :func:`footage_choice`). ``context``: the user's
     ``--context`` words about the footage (#1068), a hint in the question (the frames decide);
     the answers are cached apart per text (:meth:`key`). ``every_source``
     (``--vision-detect-all``, #1069): ask about every source with frames and without
@@ -1100,10 +1101,11 @@ def footage_vision(
     context: str | None = None,
     every_source: bool = False,
 ) -> Iterator[FootageVision | None]:
-    """A :class:`FootageVision` for one detection, closed at the end. ``vision``: True = asked
-    for (a missing consent is a WARNING), None = the default (asked quietly), False = off (None
-    is yielded, whatever ``every_source``). ``ollama_url``, ``ollama_model``, ``context``,
-    ``every_source``: see :class:`FootageVision`."""
+    """A :class:`FootageVision` for one detection, closed at the end. ``vision``
+    (:func:`footage_choice`): True = asked for (a missing consent is a WARNING), None = the
+    default (asked quietly), False = off (``--no-vision-detect``: None is yielded, whatever
+    ``every_source``). ``ollama_url``, ``ollama_model``, ``context``, ``every_source``: see
+    :class:`FootageVision`."""
     footage = (
         None
         if vision is False
@@ -1114,6 +1116,16 @@ def footage_vision(
     finally:
         if footage is not None:
             footage.close()
+
+
+def footage_choice(rating: bool | None, detect: bool | None) -> bool | None:
+    """The footage question's ``vision`` for :func:`footage_vision` from the run's two vision
+    switches: ``detect`` (``--vision-detect`` / ``--no-vision-detect``, ``"vision_detect"``)
+    False is off; else True (a missing consent is a WARNING) when ``detect`` or ``rating``
+    (``--vision``, ``"vision"``) is True, None (asked quietly) otherwise."""
+    if detect is False:
+        return False
+    return True if detect or rating else None
 
 
 def needs_vision(p: SourceProbe, every_source: bool = False) -> bool:

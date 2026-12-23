@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boot, makeProject, reply } from './harness.mjs';
 
-const REFINE = { crash_step: true, context: null, vision: null, unavailable: null };
+const REFINE = { crash_step: true, context: null, vision: null, vision_detect: true, unavailable: null };
 
 async function open(t, over = {}, routes = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -137,35 +137,34 @@ test('the vision box starts as Settings says each time, and what it shows is wha
   assert.equal($('#anVision').checked, true);
 });
 
-for (const [vision, unticked] of [
-  [true, /^No vision model is used .*Show every video.* is off in this run too; your choice for it is kept\. Only crash detection can still ask/],
-  [false, /^No vision model is used /],
-  [null, /^No moment is rated .* can still ask one to recognize unsure footage/],
+// The vision box is the rating only; "Recognize footage with vision model" (vision_detect) decides the detect-all box
+const RATED_ONLY = /^No moment is rated .* can still ask one to recognize unsure footage/;
+for (const [vision, vision_detect, unticked] of [
+  [true, true, RATED_ONLY],
+  [false, true, RATED_ONLY],
+  [null, false, /^No moment is rated by a vision model, and "Recognize footage with vision model" is off .*Show every video.* is off in this run too; your choice for it is kept\. Only crash detection can still ask/],
 ]) {
-  test(`vision ${vision} in config.json: the note says what the run does, and the detect-all box follows it`, async (t) => {
+  test(`vision ${vision}, vision_detect ${vision_detect} in config.json: the note says what the run does, and the detect-all box follows the detection`, async (t) => {
     const opts = { vision_detect_all: true, skip: [] };
-    const { page, $, dialog, press, jobs } = await open(t, { style: 'auto', analyze_options: opts, refine: { ...REFINE, vision } });
+    const { page, $, dialog, press, jobs } = await open(t, { style: 'auto', analyze_options: opts, refine: { ...REFINE, vision, vision_detect } });
     const set = (on) => { $('#anVision').checked = on; $('#anVision').dispatchEvent(new page.window.Event('change')); };
     const all = $('#anVisionDetectAll');
     dialog();
     assert.ok($('#anVision').getAttribute('aria-describedby').split(' ').includes('anVisionRun'));
     set(true);
     assert.match($('#anVisionRun').textContent, /^A vision model rates frames/);
-    assert.equal(all.disabled, false);
+    assert.equal(all.disabled, !vision_detect);
     set(false);
     assert.match($('#anVisionRun').textContent, unticked);
-    assert.equal(all.disabled, vision !== null);
+    assert.equal(all.disabled, !vision_detect);
     assert.equal(all.checked, true);
     await press('#againOk');
     assert.equal(jobs[0].vision, false);
     assert.equal(jobs[0].vision_detect_all, true, 'sent while disabled too: the server keeps the choice');
     dialog();
     assert.equal(all.checked, true, 'the next dialog starts with it');
-    assert.equal(all.disabled, vision === false);
-    // changed, then disabled by the vision box: the change is sent
-    set(true);
+    assert.equal(all.disabled, !vision_detect);
     all.checked = false;
-    set(false);
     await press('#againOk');
     assert.equal(jobs[1].vision_detect_all, false);
   });

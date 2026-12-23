@@ -12,6 +12,7 @@ folder. A staging folder with finished clips is kept as :func:`resume_path` for 
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -19,10 +20,11 @@ import shutil
 import socket
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -187,14 +189,13 @@ def atomic_output(out: Path) -> Iterator[Path]:
 # A staging folder holding ``resume.json`` (finished clips, :mod:`cutpoint.clipresume`) is not
 # removed on failure, Ctrl+C or after a hard kill: it is renamed to ``.<name>.cutpoint-resume``
 # (:func:`resume_path`), whose matching clips the next run takes over. recover_swap leaves it.
-# When swap_in refused to replace files of the user's, resume.json also has ``complete`` (every
-# clip was finished) and ``refused``: their names, passed on from run to run until a swap works,
-# so ``extend`` in place still plans a listed clip whose name such a file took (refused_names).
-# For a run stopped or killed before its swap, resume.json holds ``planned`` from the start
-# (record_plan): what changed since is added to ``refused`` when the folder is kept, also without
-# a finished clip (``added``: those that had no file at the start). swap_in replaces ``planned``
-# by ``swapping`` before it moves anything, so cutpoint's own new clips are never taken for the
-# user's.
+# A staging folder without a finished clip it lists, or holding only resume.json (killed right
+# after its swap: every new file is in), is removed. When swap_in refused to replace files of
+# the user's, resume.json also has ``complete`` (every clip was finished). A file of the user's
+# is told from Cutpoint's by its stamp alone, so resume.json records no names of theirs;
+# ``extend`` in place plans a listed clip that is missing again if the resume folder lists it
+# (resumed_names). The ``planned``, ``refused``, ``added`` and ``swapping`` of older versions
+# are never read.
 
 _SWAP_JOURNAL = ".cutpoint-swap.json"
 _JOURNAL_VERSION = 2  # stamps; an older one has names only (_restore_unstamped)
@@ -268,52 +269,11 @@ def _bare_names(names: Any) -> set[str]:
     return {n for n in names if isinstance(n, str) and n and n == Path(n).name}
 
 
-def record_plan(
-    work: Path, stamps: Mapping[str, tuple[int, int, int] | None], absent: Iterable[str]
-) -> None:
-    """Write to the staging folder ``work``, before the first clip, what the run found in the
-    folder it replaces: the ``stamps`` (:func:`entry_stamp`) of the files it may replace and the
-    names ``absent``. If the run is stopped, what changed since is the user's
-    (:func:`refused_names`)."""
-    save_json(work / RESUME_FILE, {"planned": {**stamps, **dict.fromkeys(absent)}})
-
-
-def _add_changed(rec: dict[str, Any], dst: Path) -> None:
-    """Turn the ``planned`` of the record ``rec`` (:func:`record_plan`) into ``refused`` names:
-    what is in ``dst`` and not as planned. Not a manifest.json that was there, as in
-    :func:`swap_in`. ``added``: those that had no file when the run began."""
-    planned = rec.pop("planned", None)
-    before = _bare_names(rec.get("refused"))
-    changed: set[str] = set()
-    added: set[str] = set()
-    for n in _bare_names(planned) if isinstance(planned, dict) else ():
-        stamp = planned[n]
-        if stamp is None:
-            if _changed(dst / n, None):
-                added.add(n)
-        elif (
-            isinstance(stamp, list)
-            and len(stamp) == 3
-            and all(isinstance(v, int) for v in stamp)
-            and _fold(n) != MANIFEST
-            and _changed(dst / n, (stamp[0], stamp[1], stamp[2]))
-        ):
-            changed.add(n)
-    _add_refused(rec, before | changed | added, _bare_names(rec.get("added")) | (added - before))
-
-
-def _add_refused(rec: dict[str, Any], refused: set[str], added: set[str]) -> None:
-    for key, names in (("refused", refused), ("added", added)):
-        if names:
-            rec[key] = sorted(names)
-
-
 def _keep_for_resume(tmp: Path, dst: Path) -> bool:
-    """Rename the staging folder ``tmp`` of ``dst`` to :func:`resume_path` if its
-    :data:`RESUME_FILE` lists finished clips or files of the user's (:func:`_add_changed`);
-    False if there is nothing to keep. An older resume folder is removed only once ``tmp`` was
-    renamed next to it, so a failure never loses finished clips. A run stopped before it took
-    the older clips over leaves them there and only adds its names.
+    """Rename the staging folder ``tmp`` of ``dst`` to :func:`resume_path` if it holds a
+    finished clip its :data:`RESUME_FILE` lists; False if there is nothing to keep. An older
+    resume folder is removed only once ``tmp`` was renamed next to it, so a failure never loses
+    finished clips. A run stopped before it took the older clips over leaves them there.
 
     Raises:
         PermissionError: If ``tmp`` cannot be renamed (a file in it is still open) or the older
@@ -326,24 +286,16 @@ def _keep_for_resume(tmp: Path, dst: Path) -> bool:
     keep = resume_path(dst)
     # a swap not done, not all put back: recover_swap needs tmp as it is
     if not _pending(dst):
-        if rec.pop("swapping", None) and [p.name for p in tmp.iterdir()] == [RESUME_FILE]:
-            return False  # killed right after the swap: every new file is in
-        _add_changed(rec, dst)
+        # killed right after the swap (every new file is in), or before this run took any
+        # older clip over: never fill it from the older resume folder
+        if [p.name for p in tmp.iterdir()] == [RESUME_FILE]:
+            return False
         clips = _bare_names(rec.get("clips"))
         for n in clips:  # a hard kill while this run took the older clips over
             if not (tmp / n).is_file() and (keep / n).is_file():
                 cache.retry_locked(partial((keep / n).replace, tmp / n), keep / n, "move")
-        refused = _bare_names(rec.get("refused"))
         if not any((tmp / n).is_file() for n in clips):
-            if not refused:
-                return False
-            if older := _read_record(keep):
-                before = _bare_names(older.get("refused"))
-                added = _bare_names(rec.get("added")) - before
-                _add_refused(older, before | refused, _bare_names(older.get("added")) | added)
-                save_json(keep / RESUME_FILE, older)
-                return False
-        save_json(tmp / RESUME_FILE, rec)
+            return False
     new = keep.with_name(f"{keep.name}-new")
     try:
         if new.exists():  # a hard kill between the two renames below
@@ -440,6 +392,9 @@ def _own(stamp: tuple[int, int, int] | None, recorded: Any) -> bool:
 
 def _record(stamp: tuple[int, int, int]) -> dict[str, int]:
     return {"size": stamp[1], "mtime_ns": stamp[2]}
+
+
+owns = _own  # public name, for cutpoint.written and its readers
 
 
 def recorded_stamps(folder: Path) -> dict[str, Any]:
@@ -758,8 +713,8 @@ def recover_swap(dst: Path) -> None:
     (:func:`_finish`). A backup without a journal is removed only when empty. A file of the
     user's is never deleted or replaced, and keeps the backup. A stale staging folder (only
     this tool's output) is removed, or
-    renamed to :func:`resume_path` when it lists finished clips or the user replaced a file
-    of ``dst`` (a hard kill during an export); an existing resume folder is left alone.
+    renamed to :func:`resume_path` when it holds finished clips it lists (a hard kill during
+    an export); an existing resume folder is left alone.
 
     Raises:
         UserError: If the journal is unreadable or malformed (the backup is left as is), or
@@ -811,21 +766,18 @@ def recover_swap(dst: Path) -> None:
         _remove_leftover(tmp, f"left over from an interrupted export into {dst}")
 
 
-def refused_names(dst: Path) -> list[str]:
-    """The names of the user's files that stopped a swap into ``dst`` (:func:`swap_in`), or
-    were put there while a run exported that was then stopped or killed, since the last swap
-    that worked, still there or not, sorted."""
+def resumed_names(dst: Path) -> list[str]:
+    """The clips an interrupted export into ``dst`` finished: the ``clips`` of the
+    :data:`RESUME_FILE` in :func:`resume_path`, sorted (none if it is no valid record).
+
+    Raises:
+        OSError: If it cannot be read (locked): the clips it lists must not be taken for
+            deleted ones.
+    """
     if not dst.resolve().name:  # a drive root: nothing is ever staged next to it
         return []
-    rec = load_json(resume_path(dst) / RESUME_FILE)
-    return sorted(_bare_names(rec.get("refused"))) if isinstance(rec, dict) else []
-
-
-def added_names(dst: Path) -> list[str]:
-    """Those of :func:`refused_names` that had no file when their run began: no clip of the
-    folder is missing once they are moved."""
-    rec = None if not dst.resolve().name else load_json(resume_path(dst) / RESUME_FILE)
-    return sorted(_bare_names(rec.get("added"))) if isinstance(rec, dict) else []
+    rec = _read_record(resume_path(dst))
+    return sorted(_bare_names(rec.get("clips"))) if rec else []
 
 
 def _remove_leftover(path: Path, why: str) -> None:
@@ -867,8 +819,7 @@ def has_files(folder: Path) -> bool:
 @contextmanager
 def staged_dir(dst: Path, *, direct_if_empty: bool = False, resume: bool = False) -> Iterator[Path]:
     """Yield a fresh :func:`staging_path` of ``dst`` to export into, removed on failure
-    (with ``resume``, renamed to :func:`resume_path` instead when it lists finished clips or
-    the user replaced a file of ``dst`` meanwhile, :func:`record_plan`).
+    (with ``resume``, renamed to :func:`resume_path` instead when it holds finished clips).
 
     The caller moves the result in with :func:`swap_in`, unless ``dst`` itself was yielded:
     with ``direct_if_empty``, an existing empty ``dst`` that cannot be staged (a drive root,
@@ -1049,25 +1000,13 @@ def save_manifest(folder: Path, data: dict[str, Any]) -> None:
         logger.debug("%s: the disk did not keep its recorded size and time", path)
 
 
-def _changed(path: Path, stamp: tuple[int, int, int] | None) -> bool:
-    """Whether ``path`` is there but not as ``stamp`` (:func:`entry_stamp`) says."""
-    now = entry_stamp(path)
-    if now is None or stamp is None:
-        return now is not None
-    # 2 s: some file systems (FAT) round an mtime once it leaves the cache
-    return now[:2] != stamp[:2] or abs(now[2] - stamp[2]) > 2_000_000_000
-
-
-def _refuse(new: Path, names: Iterable[str]) -> None:
-    """Record ``names`` as ``refused`` (and the export as ``complete``) in the
-    :data:`RESUME_FILE` of the staging folder ``new``, if it has one; never a manifest.json:
-    the next run is planned from it as it is by then."""
+def _mark_complete(new: Path) -> None:
+    """Record the export as ``complete`` (every clip was finished) in the :data:`RESUME_FILE`
+    of the staging folder ``new``, if it has one."""
     rec = load_json(new / RESUME_FILE)
-    refused = {n for n in names if _fold(n) != MANIFEST}
     if isinstance(rec, dict):
-        rec |= {"complete": True, "refused": sorted(refused | _bare_names(rec.get("refused")))}
         with suppress(OSError):  # must not replace the real error
-            save_json(new / RESUME_FILE, rec)
+            save_json(new / RESUME_FILE, rec | {"complete": True})
 
 
 def _not_ours_error(dst: Path, taken: list[str]) -> FileExistsError:
@@ -1156,7 +1095,8 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     Raises:
         FileExistsError: If a new file would replace one that is not Cutpoint's, or one is put
             at a new name meanwhile; nothing was moved (or all was put back), and a
-            :data:`RESUME_FILE` in ``new`` records them as ``refused`` (:func:`_refuse`).
+            :data:`RESUME_FILE` in ``new`` records the export as ``complete``
+            (:func:`_mark_complete`).
         PermissionError: Naming the file, if one stays locked (see
             :func:`cutpoint.cache.retry_locked`).
     """
@@ -1171,8 +1111,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
     ours, theirs = _split(dst, recorded, [] if created else [*old, *names])
     new_keys = {path_key(n, dst) for n in names}
     if taken := sorted(n for k, n in theirs.items() if k in new_keys):
-        # a manifest not as recorded: no clip is provably either's, so none is refused
-        _refuse(new, [] if any(_fold(n) == MANIFEST for n in taken) else taken)
+        _mark_complete(new)
         raise _not_ours_error(dst, taken)
     kept = sorted(theirs.values())
     olds = sorted((n for n, _ in ours.values()), key=lambda n: (_fold(n) != MANIFEST, n))
@@ -1183,9 +1122,6 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
         "old": [{"name": n, "stamp": recorded[path_key(n, dst)]} for n in olds],
         "new": [{"name": n, "stamp": _record(now)} for n in names if (now := entry_stamp(new / n))],
     }
-    if (rec := _read_record(new)) is not None:  # from here on, changes in dst are this run's
-        rec.pop("planned", None)
-        save_json(new / RESUME_FILE, rec | {"swapping": True})
     bak = backup_path(dst)
     bak.mkdir()
     refused: list[str] = []
@@ -1241,7 +1177,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
             except OSError as err:  # its record still held: recover_swap removes it next run
                 logger.debug("Could not remove %s yet (%s); the next run does", bak, err)
         if refused:
-            _refuse(new, refused)
+            _mark_complete(new)
         if held is not None:  # put back: say so
             raise PermissionError(
                 f"Cannot finish replacing the files of {dst}: Cutpoint's own record "
@@ -1250,7 +1186,7 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
             ) from held
         raise
     # The new set is complete: the originals still as recorded are no longer needed.
-    record = new / RESUME_FILE  # at once: its refused names are cutpoint's own clips now
+    record = new / RESUME_FILE  # at once: every clip it lists is in dst now
     with suppress(OSError):  # still open (a virus scanner): recover_swap removes it later
         cache.retry_locked(partial(record.unlink, missing_ok=True), record, "delete")
     try:
@@ -1278,6 +1214,21 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
 
 _LOCK_UNWRITTEN_S = 30.0  # an empty lock older than this was never written (a hard kill)
 _HELD_LOCKS: dict[str, str] = {}  # path_key -> token of the locks this process holds
+_HELD_GUARD = threading.Lock()  # one compare-and-drop at a time (_hold, _drop_held)
+
+
+def _hold(key: str, token: str) -> None:
+    """Mark the lock (or take-over file) ``key`` as held by this process, the run ``token``."""
+    with _HELD_GUARD:
+        _HELD_LOCKS[key] = token
+
+
+def _drop_held(key: str, token: str) -> None:
+    """Forget that this process holds ``key``, if the run ``token`` still does: another thread
+    may hold it now (a get-then-del without the guard dropped that thread's marker)."""
+    with _HELD_GUARD:
+        if _HELD_LOCKS.get(key) == token:
+            del _HELD_LOCKS[key]
 
 
 def lock_path(dst: Path) -> Path | None:
@@ -1295,11 +1246,29 @@ def _read_lock(lock: Path) -> tuple[bytes, dict[str, Any] | None] | None:
         return None
     except OSError:  # being written or removed right now (Windows): treat as unreadable
         return b"", None
+    return raw, _parse_lock(raw)
+
+
+def _parse_lock(raw: bytes) -> dict[str, Any] | None:
+    """The record in the lock content ``raw``, or None if it is empty or garbled."""
     try:
         rec = json.loads(raw.decode("utf-8"))
     except ValueError:
-        return raw, None
-    return raw, rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None
+        return None
+    return rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None
+
+
+def _lock_record(token: str, pid: int | None = None) -> bytes:
+    """What this process writes into a lock file (and a take-over file) it creates. ``pid``
+    0: a take-over file given up, of no process (stale at once, :func:`procs.pid_alive`)."""
+    return json.dumps(
+        {
+            "pid": os.getpid() if pid is None else pid,
+            "host": socket.gethostname(),
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "token": token,
+        }
+    ).encode("utf-8")
 
 
 def _lock_stale(lock: Path, rec: dict[str, Any] | None) -> bool:
@@ -1352,26 +1321,133 @@ def _busy_error(dst: Path, lock: Path, rec: dict[str, Any] | None) -> FolderBusy
     )
 
 
-def _take_stale(lock: Path, raw: bytes) -> None:
-    """Remove the stale lock ``lock`` whose content was ``raw``.
-
-    It is first renamed to a name of this process, so of two runs that both found it stale,
-    only one removes it; a lock that another run created meanwhile is put back.
-    """
-    moved = lock.with_name(f"{lock.name}.{os.getpid()}.stale")
+def _content(path: Path) -> bytes | None:
+    """The bytes of ``path``, or None if it is gone or cannot be read now (open elsewhere)."""
     try:
-        lock.replace(moved)
-    except OSError:  # another run took it first, or has it open (Windows): try again
-        return
-    try:
-        if moved.read_bytes() == raw:
-            moved.unlink()
-            logger.info("Removed %s, left by a cutpoint run that is no longer running", lock)
-            return
+        return path.read_bytes()
     except OSError:
-        pass
-    with suppress(OSError):  # a fresh lock of another run: give it back
-        moved.rename(lock)
+        return None
+
+
+def _still(lock: Path, raw: bytes) -> bool | None:
+    """Whether ``lock`` still holds ``raw``: False once it is gone or another run's lock,
+    None if it cannot be read now (open elsewhere, Windows: taken for held)."""
+    try:
+        return lock.read_bytes() == raw
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def _claim_stale(claim: Path, content: bytes) -> bool:
+    """Whether the take-over file ``claim`` that holds ``content`` is no run's going on. One
+    given up (pid 0) is, whatever computer wrote it: all never-written locks share one name."""
+    rec = _parse_lock(content)
+    return (rec is not None and rec["pid"] == 0) or _lock_stale(claim, rec)
+
+
+def _remove_claim(claim: Path) -> None:
+    """Remove the take-over file ``claim`` (best effort: one left is stepped over)."""
+    with suppress(OSError):  # still open elsewhere (Windows)
+        cache.retry_locked(partial(claim.unlink, missing_ok=True), claim, "delete")
+
+
+def _give_up_claim(claim: Path, token: str) -> None:
+    """Mark the take-over file ``claim`` as given up (a record of no process) without removing
+    it: its number stays taken, so no run that stepped over it shares the take-over with one
+    that would create it again (best effort: one left as it is is ours until this process
+    ends, :func:`_lock_stale`)."""
+    with suppress(OSError):
+
+        def rewrite() -> None:
+            with claim.open("r+b") as f:
+                f.write(_lock_record(token, pid=0))
+                f.truncate()
+
+        cache.retry_locked(rewrite, claim, "write")
+
+
+def _take_stale(lock: Path, raw: bytes, rec: dict[str, Any] | None) -> None:
+    """Remove the stale lock ``lock`` whose content was ``raw`` (record ``rec``), if it still is.
+
+    The lock file is never moved (#1928: one moved away and put back could replace a lock
+    another run created meanwhile). Only the run that holds a take-over file
+    ``<lock>.<hash of raw>.<n>.takeover`` removes the lock. It creates the file (O_EXCL) and
+    writes its record into it as into a lock, so a take-over file is judged as a lock is
+    (:func:`_lock_stale`): only a stale one (a run that is gone, one given up, or an empty one
+    older than :data:`_LOCK_UNWRITTEN_S`) is stepped over, to the next number. Right before
+    removing the lock it checks again that its take-over file is still its own and not stepped
+    over, and that the lock is still ``raw``. While the lock may still be ``raw``, no number is
+    freed again (a run that stops marks its file given up); once it is not, the files go. Any
+    error (on Windows a file open elsewhere) leaves the lock alone; :func:`swap_lock` tries
+    again or reports it busy.
+    """
+    if _still(lock, raw) is not True:  # unreadable now (open elsewhere, Windows): held
+        return
+    stem = f"{lock.name}.{hashlib.sha256(raw).hexdigest()[:12]}"
+    token = uuid.uuid4().hex
+    mine = _lock_record(token)
+    passed: list[Path] = []  # stale take-over files this call stepped over
+    gone = False
+    n = 0
+    while True:  # each number is taken once while raw is the lock
+        claim = lock.with_name(f"{stem}.{n}.takeover")
+        try:
+            fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            pass
+        except OSError:  # delete pending or access denied (Windows): taken
+            return
+        try:
+            other = claim.read_bytes()
+        except FileNotFoundError:  # removed meanwhile (raw is no more): try this number again
+            continue
+        except OSError:  # open elsewhere (Windows): being written by another take-over
+            return
+        if not _claim_stale(claim, other):
+            return  # a run still going takes it over (another thread of this one included)
+        passed.append(claim)
+        n += 1
+    try:  # straight after os.open: the descriptor is closed whatever happens
+        try:
+            _hold(path_key(str(claim)), token)  # before the write, as swap_lock: ours wait
+            os.write(fd, mine)
+        finally:
+            os.close(fd)
+        if (still := _still(lock, raw)) is not True:
+            gone = still is False
+            return
+        if not _lock_stale(lock, rec):
+            return
+        # Last checks, right before the removal: a pause since (a debugger, a sleep, a clock
+        # step) may have let another run step over this take-over and take the lock
+        if _content(claim) != mine or lock.with_name(f"{stem}.{n + 1}.takeover").exists():
+            return
+        if (still := _still(lock, raw)) is not True:
+            gone = still is False
+            return
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:  # open elsewhere (Windows): left alone
+            return
+        gone = True
+        logger.info("Removed %s, left by a cutpoint run that is no longer running", lock)
+    finally:
+        try:
+            if gone:  # raw is no more: its take-over files are of no use
+                for path in passed:
+                    if (seen := _content(path)) is not None and _claim_stale(path, seen):
+                        _remove_claim(path)
+                if _content(claim) == mine:
+                    _remove_claim(claim)
+            elif _content(claim) == mine:
+                _give_up_claim(claim, token)
+        finally:  # Ctrl+C included: a file left with our record is then stale to this process
+            _drop_held(path_key(str(claim)), token)
 
 
 def _dir_writable(folder: Path) -> bool:
@@ -1439,14 +1515,7 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
     with output_dir(lock.parent):
         token = uuid.uuid4().hex
         key = path_key(str(lock))
-        data = json.dumps(
-            {
-                "pid": os.getpid(),
-                "host": socket.gethostname(),
-                "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "token": token,
-            }
-        ).encode("utf-8")
+        data = _lock_record(token)
         for _ in range(3):
             try:
                 fd = _open_lock(lock)
@@ -1457,7 +1526,7 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 raw, rec = found
                 if not _lock_stale(lock, rec):
                     raise _busy_error(subject or dst, lock, rec) from None
-                _take_stale(lock, raw)
+                _take_stale(lock, raw, rec)
                 continue
             if fd is None:
                 logger.info("Not locking %s: %s is read-only", dst, lock.parent)
@@ -1465,15 +1534,14 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 return
             # Added before the write, so a thread that reads the written record (our pid)
             # before swap_lock returns finds the lock held, not left over.
-            _HELD_LOCKS[key] = token
+            _hold(key, token)
             try:
                 try:
                     os.write(fd, data)
                 finally:
                     os.close(fd)
             except BaseException:
-                if _HELD_LOCKS.get(key) == token:
-                    del _HELD_LOCKS[key]
+                _drop_held(key, token)
                 raise
             break
         else:
@@ -1494,5 +1562,4 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                         logger.warning("Could not remove %s (%s)", lock, err)
             finally:
                 # Only our own marker: another thread may have taken the lock meanwhile.
-                if _HELD_LOCKS.get(key) == token:
-                    del _HELD_LOCKS[key]
+                _drop_held(key, token)

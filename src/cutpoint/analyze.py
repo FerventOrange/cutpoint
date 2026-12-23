@@ -24,12 +24,9 @@ import os
 import sys
 import threading
 import time
-from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import cached_property
-from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -97,14 +94,17 @@ from cutpoint.projectfiles import (
     TELEMETRY,
     TRANSCRIPT,
 )
+from cutpoint.snap import _SnapIndex, snap
 from cutpoint.sources import READ_ERRORS_FILE, load_read_errors, source_segments
 from cutpoint.styles import (
     ACTION_CAM,
     ACTION_STYLES,
     AUTO,
+    FUNNY,
     PROFANITY,
     AutoRequest,
     Style,
+    auto_fallback_category,
     style_hash,
 )
 from cutpoint.telemetry import has_telemetry
@@ -867,184 +867,6 @@ def _merge(cands: list[Candidate], style: Style) -> list[Candidate]:
             continue
         _settle(merged, c, style.min_len * 0.5, scan)  # overlap but too long to merge: trim
     return sorted(merged, key=lambda c: c.start)
-
-
-def sentence_bounds(segments: list[Segment], gap: float = 0.7) -> tuple[list[float], list[float]]:
-    """Sentence start/end times: segment edges at terminal punctuation or pauses."""
-    starts: list[float] = []
-    ends: list[float] = []
-    segments = [s for s in segments if s.get("text")]  # not a marker holder
-    for i, seg in enumerate(segments):
-        prev = segments[i - 1] if i else None
-        nxt = segments[i + 1] if i + 1 < len(segments) else None
-        words = seg.get("words") or [{"start": seg["start"], "end": seg["end"]}]
-        if prev is None or prev["text"].rstrip()[-1:] in ".?!" or seg["start"] - prev["end"] >= gap:
-            starts.append(words[0]["start"])
-        if nxt is None or seg["text"].rstrip()[-1:] in ".?!" or nxt["start"] - seg["end"] >= gap:
-            ends.append(words[-1]["end"])
-    return starts, ends
-
-
-def _longest_pause(words: list[dict[str, Any]], lo: float, hi: float) -> tuple[float, float] | None:
-    """(end of word before, start of word after) for the longest gap inside [lo, hi]."""
-    gaps = [
-        (b["start"] - a["end"], a["end"], b["start"])
-        for a, b in pairwise(words)
-        if lo <= a["end"] <= hi and b["start"] - a["end"] >= 0.25
-    ]
-    if not gaps:
-        return None
-    _, end_of_prev, start_of_next = max(gaps)
-    return end_of_prev, start_of_next
-
-
-class _SnapIndex:
-    """The words, sentence edges and speech stretches of one part's ``segments``, built once
-    for every candidate :func:`snap` snaps there (A685). Every lookup returns what the scan
-    over the segments gave, to the float."""
-
-    def __init__(self, segments: list[Segment]) -> None:
-        self.segments = segments
-        self.words = flat_words(segments)
-        raw_starts = [w["start"] for w in self.words]
-        raw_ends = [w["end"] for w in self.words]
-        self.starts = sorted(raw_starts)
-        self.ends = sorted(raw_ends)
-        self.starts_sorted = raw_starts == self.starts
-        self.ends_sorted = raw_ends == self.ends
-
-    @cached_property
-    def sentences(self) -> tuple[list[float], list[float]]:
-        starts, ends = sentence_bounds(self.segments)
-        return sorted(starts), sorted(ends)
-
-    @cached_property
-    def _speech(self) -> tuple[list[float], list[float]]:
-        spans = sorted(
-            (s["start"] - 0.3, s["end"] + 0.3)
-            for s in self.segments
-            if s.get("text") and s["start"] - 0.3 <= s["end"] + 0.3
-        )
-        los: list[float] = []
-        his: list[float] = []
-        for lo, hi in spans:
-            if his and lo <= his[-1]:
-                his[-1] = max(his[-1], hi)
-            else:
-                los.append(lo)
-                his.append(hi)
-        return los, his
-
-    def in_speech(self, t: float) -> bool:
-        los, his = self._speech
-        i = bisect_right(los, t) - 1
-        return i >= 0 and t <= his[i]
-
-    def gap_before(self, t: float) -> float:
-        i = bisect_right(self.ends, t)
-        return t - self.ends[i - 1] if i else 1.0
-
-    def gap_after(self, t: float) -> float:
-        i = bisect_left(self.starts, t)
-        return self.starts[i] - t if i < len(self.starts) else 1.0
-
-    def longest_pause(self, lo: float, hi: float) -> tuple[float, float] | None:
-        if not self.ends_sorted:
-            return _longest_pause(self.words, lo, hi)
-        first = bisect_left(self.ends, lo)
-        last = min(bisect_right(self.ends, hi), len(self.words) - 1)
-        return _longest_pause(self.words[first : last + 1], lo, hi)
-
-
-def _snap_sentences(
-    c: Candidate, segments: list[Segment], duration: float, index: _SnapIndex | None = None
-) -> None:
-    """Move boundaries that fall inside speech to sentence ends, else the longest pause.
-
-    Padding never exceeds half the silence next to the boundary, so it cannot
-    reach into a neighbouring word. ``index`` is the :class:`_SnapIndex` of ``segments``
-    when the caller snaps many candidates.
-    """
-    ix = index or _SnapIndex(segments)
-    starts, ends = ix.sentences
-    if ix.in_speech(c.start):
-        i = bisect_right(starts, c.start)  # starts[:i] are <= c.start, starts[i:] are after
-        t = None
-        if i and starts[i - 1] >= c.start - 12:
-            t = starts[i - 1]
-        elif i < len(starts) and starts[i] <= c.start + 6:
-            t = starts[i]
-        if t is None:
-            pause = ix.longest_pause(c.start - 12, c.start + 6)
-            t = pause[1] if pause else c.start
-        c.start = max(0.0, t - min(0.2, ix.gap_before(t) / 2))
-    if ix.in_speech(c.end):
-        i = bisect_left(ends, c.end)  # ends[:i] are before c.end, ends[i:] are >= c.end
-        t = None
-        if i < len(ends) and ends[i] <= c.end + 15:
-            t = ends[i]
-        elif i and ends[i - 1] >= c.end - 6 and ends[i - 1] > c.start:
-            t = ends[i - 1]
-        if t is None:
-            pause = ix.longest_pause(c.end - 6, c.end + 15)
-            t = pause[0] if pause else c.end
-        c.end = min(duration, t + min(0.4, ix.gap_after(t) / 2))
-
-
-def snap(
-    c: Candidate,
-    cuts: list[float],
-    segments: list[Segment],
-    duration: float,
-    style: Style,
-    index: _SnapIndex | None = None,
-) -> None:
-    """Snap to nearby scene cuts, then sentence edges (long-form), then word edges.
-
-    ``index`` is the :class:`_SnapIndex` of ``segments``: pass one when snapping many
-    candidates of the same part. A dialogue stretch (``c.whole``) only snaps outward: its start
-    never moves past its first word (``peak_t``); its end only grows, and only into the silence after it."""
-    ix = index or _SnapIndex(segments)
-    for attr in ("start", "end"):
-        t = getattr(c, attr)
-        near = [x for x in cuts if abs(x - t) <= scene_mod.SNAP_REACH_S]
-        if c.whole:  # a dialogue stretch only grows: its start stays within the lead-in
-            near = [
-                x
-                for x in near
-                if (x <= c.peak_t if attr == "start" else t <= x <= t + ix.gap_after(t))
-            ]
-        if near:
-            setattr(c, attr, min(near, key=lambda x: abs(x - t)))
-    if style.snap_sentences and not c.whole:  # a dialogue stretch ends where the reader said
-        _snap_sentences(c, segments, duration, ix)
-    words = ix.words
-    if ix.starts_sorted and ix.ends_sorted:
-        # Words are chronological: the first word the edge is inside of is the one to move
-        # past (the loops below end after one word unless words overlap).
-        nxt = 0
-        while True:
-            i = max(nxt, bisect_right(ix.ends, c.start))
-            if i >= bisect_left(ix.starts, c.start):
-                break
-            w = words[i]
-            c.start = max(0.0, w["start"] - min(0.05, ix.gap_before(w["start"]) / 2))
-            nxt = i + 1
-        bound = len(words)
-        while True:
-            j = min(bisect_left(ix.starts, c.end), bound) - 1
-            if j < bisect_right(ix.ends, c.end):
-                break
-            c.end = min(duration, words[j]["end"] + min(0.15, ix.gap_after(words[j]["end"]) / 2))
-            bound = j
-    else:
-        for w in words:  # words are chronological, so each fix can only move outward
-            if w["start"] < c.start < w["end"]:
-                c.start = max(0.0, w["start"] - min(0.05, ix.gap_before(w["start"]) / 2))
-        for w in reversed(words):
-            if w["start"] < c.end < w["end"]:
-                c.end = min(duration, w["end"] + min(0.15, ix.gap_after(w["end"]) / 2))
-    c.start, c.end = round(max(0.0, c.start), 3), round(min(duration, c.end), 3)
 
 
 def _resolve_overlaps(cands: list[Candidate], style: Style) -> list[Candidate]:
@@ -2209,6 +2031,18 @@ def layer_category(style: Style) -> str:
     return category.TALK
 
 
+def _auto_layer_category(cat: str, fallback: str | None, emphasis: str | None) -> str | None:
+    """The category whose layers a ``--style auto`` analysis plans (None: the style's own,
+    :func:`layer_category`), from its detection: the category ``cat`` when it is sure. When it
+    is not (``fallback``, :func:`cutpoint.category.choose_style`), a hype fallback style is the
+    style of :func:`~cutpoint.styles.auto_fallback_category`, so its own layers are that
+    category's; the ``funny`` style is the same for every category, so that category plans
+    them (never gameplay's for a guess that is not gameplay)."""
+    if not fallback:
+        return cat
+    return auto_fallback_category(cat) if emphasis == FUNNY else None
+
+
 def _light_index(cat: str, visual_index: bool) -> bool:
     """Whether a run without a CUDA GPU writes the light frame index for the AI Chat (#989),
     for footage of category ``cat``: only where a GPU run writes the full index, action-cam,
@@ -2596,7 +2430,7 @@ def _run_layers(
     dialogue: Callable[[dict[str, list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     det_skip: bool = False,
     context: str | None = None,
-    vision: bool | None = None,
+    vision_detect: bool | None = None,
 ) -> bool:
     """Run the planned event layers on the analysis ``hl`` (not written yet) and write
     events.json, as ``cutpoint events`` would (held back with the other
@@ -2608,8 +2442,8 @@ def _run_layers(
     (:func:`~cutpoint.events.pipeline.run_events`); ``dialogue``: the dialogue reader it runs as
     the ``dialogue`` step before it writes events.json (:func:`_dialogue_reader`); ``det_skip``:
     ``--ocr-det-skip`` (``OcrParams.det_skip``); ``context``: ``--context``, for the crash
-    layer's activity profile; ``vision``: ``--vision`` / ``--no-vision`` (False: no HUD map,
-    top-up or overlays, :func:`~cutpoint.events.pipeline.vision_off`)."""
+    layer's activity profile; ``vision_detect``: ``--vision-detect`` / ``--no-vision-detect``
+    (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`)."""
     from cutpoint.crash import no_visual_reason  # noqa: PLC0415
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.common import pending_highlights  # noqa: PLC0415
@@ -2642,7 +2476,7 @@ def _run_layers(
                 batch_size=batch_size,
                 dialogue=dialogue,
                 context=context,
-                vision=vision,
+                vision_detect=vision_detect,
             )
     except Exception as err:
         if steps.current == "ranking" or isinstance(err, LowMemoryError):
@@ -2781,6 +2615,7 @@ def analyze(
     out_dir: Path,
     *,
     vision: bool | None = None,
+    vision_detect: bool | None = None,
     model: str | None = None,
     language: str | None = None,
     use_scenes: bool = True,
@@ -2835,10 +2670,15 @@ def analyze(
             used, ``settings.style_requested`` ``auto`` and the ``detection`` block.
         out_dir: Project directory.
         vision: True = rate the default edit and the moments below its cut (a warning if it is not
-            available); False or None = no rating (opt-in, never automatic). For
-            ``--style auto`` it also steers the footage question to the vision model about
-            unsure sources and camera-tagged sources without telemetry: None asks quietly, True asks and warns of a missing consent,
-            False does not ask.
+            available); False or None = no rating (opt-in, never automatic). True also makes a
+            missing consent of the footage question a warning (:func:`~cutpoint.category.footage_choice`).
+        vision_detect: ``--vision-detect`` / ``--no-vision-detect`` (``"vision_detect"`` in
+            config.json): False = no new frames to a vision model for the footage question of
+            ``--style auto``, the gameplay HUD map, its top-up and feed labels
+            (:func:`~cutpoint.events.pipeline.vision_detect_off`), recorded as
+            ``settings.vision_detect_off``; None = on (the footage question asks quietly about
+            unsure sources and camera-tagged sources without telemetry); True = on, and a
+            missing consent is a warning.
         model: faster-whisper model name (default: medium on CUDA, small on CPU).
         language: Force transcription language (e.g. "en"); None = autodetect.
         use_scenes: Run scene detection.
@@ -2914,7 +2754,7 @@ def analyze(
             (:func:`~cutpoint.reanalyze.reanalyze`), not words the user gave now: the crash step
             keeps the project's activity.json then, as ``crashes`` without ``--context`` does.
         vision_detect_all: ``--vision-detect-all`` (#1069; the caller has turned it off for
-            ``--no-vision``): ``--style auto`` shows every source to the vision model; it only
+            ``--no-vision-detect``): ``--style auto`` shows every source to the vision model; it only
             settles sources (:func:`cutpoint.category.decide`), recorded as
             ``settings.vision_detect_all`` (only when on) for a re-analysis and ``cutpoint
             ui``. With ``footage``, its own ``every_source`` decides.
@@ -2929,6 +2769,7 @@ def analyze(
     with progress.run(ANALYZE_STEPS, use=layers) as steps:
         opts = AnalyzeOptions(
             vision=vision,
+            vision_detect=vision_detect,
             model=model,
             language=language,
             use_scenes=use_scenes,
@@ -2967,10 +2808,11 @@ class AnalyzeOptions:
     :func:`~cutpoint.utils.footage_context`, ``vision_detect_all`` ``footage``'s own
     ``every_source`` when it is given, and ``ids``, ``last_candidate_id`` and ``rerank_backup``
     from the project when :func:`analyze` got no ``ids``. :func:`_analyze` replaces
-    ``vision_detect_all`` (off with ``--no-vision``) and ``use_scenes`` (and the style's own)
+    ``vision_detect_all`` (off with ``--no-vision-detect``) and ``use_scenes`` (and the style's own)
     before the steps read them."""
 
     vision: bool | None
+    vision_detect: bool | None
     model: str | None
     language: str | None
     use_scenes: bool
@@ -3039,8 +2881,8 @@ def _analyze(
     # --style auto: probed before transcription, which needs the style's action-cam context, scene
     # setting and OCR prefetch; talk is told from general once the speech coverage is known.
     auto = style if isinstance(style, AutoRequest) else None
-    if auto is not None and opts.vision is False and opts.footage is None:
-        # --no-vision wins: nothing is shown to the model
+    if auto is not None and opts.vision_detect is False and opts.footage is None:
+        # --no-vision-detect wins: nothing is shown to the model
         opts = replace(opts, vision_detect_all=False)
     start = _start_style(auto, style, sources, opts)
     style = start.style
@@ -3144,7 +2986,7 @@ def _start_style(
     if auto is not None:
         probes, det = category.detect(
             sources,
-            opts.vision,
+            category.footage_choice(opts.vision, opts.vision_detect),
             opts.ollama_url,
             opts.ollama_model,
             shared=opts.footage,
@@ -3155,14 +2997,15 @@ def _start_style(
         if det.pending:
             logger.info("Footage looks %s so far (%s)", category.label(det.category), det.reason)
         style = auto.style(name)
-        cat = det.category if fallback is None else None
+        cat = _auto_layer_category(det.category, fallback, auto.emphasis)
         pending = det.pending  # the style's text signals wait for talk
-    elif (
-        opts.detection is not None and opts.reranked is None and not opts.detection.get("fallback")
-    ):
+    elif opts.detection is not None and opts.reranked is None:
         # a re-run: as decided
         stored = opts.detection.get("category")
-        cat = stored if stored in category.CATEGORIES else None
+        if stored in category.CATEGORIES:
+            cat = _auto_layer_category(
+                stored, opts.detection.get("fallback"), opts.detection.get("emphasis")
+            )
     # action-cam without any telemetry: the action style, decided before the OCR prefetch, the
     # scene setting and the layer plan, which all follow the style
     style_fallback: dict[str, str] | None = None
@@ -3363,12 +3206,12 @@ def _final_style(
         det = category.decide(
             start.probes,
             category.source_speech(sources, [(r.source, r.duration, r.segments) for r in results]),
-            every_source=opts.vision_detect_all and opts.vision is not False,
+            every_source=opts.vision_detect_all and opts.vision_detect is not False,
         )
         if start.pending:  # talk or general: this style's transcript signals and candidates
             # (otherwise the speech only adds the commentary hint: the style stays)
             name, fallback = category.choose_style(det, auto.emphasis)
-            cat = det.category if fallback is None else None
+            cat = _auto_layer_category(det.category, fallback, auto.emphasis)
             style = auto.style(name)
             for r in results:
                 if r.signals is not None:
@@ -3430,9 +3273,10 @@ def _highlights_record(
             "whisper_device": tr.device,
             "scenes": opts.use_scenes,
             "vision_requested": bool(opts.vision),
-            # --no-vision / "vision": false: no frames to a vision model (HUD map, overlays);
-            # `events`, `rerank --analyze` and `resume` follow it
-            **({"vision_off": True} if opts.vision is False else {}),
+            # --no-vision-detect / "vision_detect": false: no new frames to a vision model for
+            # the detection (HUD map, feed labels, overlays); `events`, `rerank --analyze` and
+            # `resume` follow it (an older file's `vision_off: true` means the same)
+            **({"vision_detect_off": True} if opts.vision_detect is False else {}),
             "vision_used": False,
             "vision": None,
             "vision_top": opts.vision_top,
@@ -3573,7 +3417,7 @@ def _run_event_steps(
             # a recorded context does not replace the project's activity.json (the
             # VLM layer still reads it from settings.context)
             context=None if opts.context_recorded else opts.context,
-            vision=opts.vision,
+            vision_detect=opts.vision_detect,
         )
         timings["events_s"] = round(time.perf_counter() - t0, 2)
         free_models()

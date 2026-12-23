@@ -11,10 +11,10 @@ folder and encodes only the rest; the resume folder is then removed, so a run wi
 (:func:`pano_key`) needs its camera path, so it is compared when the clip's turn comes
 (:meth:`ClipResume.export_pano`). Clips with a read_error record (trimmed, or complete with
 ffmpeg read-error messages) are taken over only after a complete export whose swap was refused
-(``complete``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. The names
-of the files that were in the way (``refused``) are passed on until a swap works; ``planned``
-(:func:`cutpoint.folders.record_plan`) finds those of a run that is stopped before its swap.
-Nothing in the resume folder is ever visible in the clips folder itself.
+(``complete``, :func:`cutpoint.folders.swap_in`); an interrupted run tries them again. In place,
+``extend`` plans a listed clip that is missing from the folder again if ``clips`` names it
+(:func:`cutpoint.folders.resumed_names`). Nothing in the resume folder is ever visible in the
+clips folder itself.
 """
 
 from __future__ import annotations
@@ -147,8 +147,6 @@ class ClipResume:
             "command": command,
             "clips": {},
         }
-        if planned := (folders._read_record(work) or {}).get("planned"):
-            self.data["planned"] = planned
         self.taken: dict[str, dict[str, Any] | None] = {}  # clips taken over: read error
         self._held: dict[str, dict[str, Any]] = {}  # 360 clips whose key is not compared yet
         self._take_over(dst, work)
@@ -161,10 +159,6 @@ class ClipResume:
         done = rec.get("clips") if isinstance(rec, dict) and rec.get("version") == VERSION else {}
         # a complete export: its read errors are not tried again
         complete = isinstance(rec, dict) and rec.get("complete") is True
-        if refused := folders.refused_names(dst):  # this run may be stopped too
-            self.data["refused"] = refused
-        if added := folders.added_names(dst):
-            self.data["added"] = added
         found: dict[str, dict[str, Any]] = {}
         for name, key in self.keys.items():
             c = done.get(name) if isinstance(done, dict) else None
@@ -184,7 +178,7 @@ class ClipResume:
             except OSError as err:
                 logger.debug("Not taking over %s: %s", f, err)
         self.data["clips"].update(found)
-        if found or refused:
+        if found:
             # before the moves: recover_swap finishes them after a hard kill
             cache.save_json(self.path, self.data)
         for name, c in found.items():
@@ -210,7 +204,7 @@ class ClipResume:
             )
         elif done and not self._held:
             logger.info("Removing %s: its clips are not part of this run", folder)
-        with suppress(OSError):  # first: its refused names must not outlive this run's swap
+        with suppress(OSError):  # first: left, it would bring back a clip deleted later
             (folder / folders.RESUME_FILE).unlink(missing_ok=True)
         try:
             folders._remove_leftover(

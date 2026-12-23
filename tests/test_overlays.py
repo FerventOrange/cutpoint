@@ -1189,7 +1189,7 @@ def layer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         layer1={str(tmp_path / "a.mp4"): []},
         stats={},
         timings={},
-        vision_off=False,
+        vision_detect_off=False,
     )
     state.path = str(tmp_path / "a.mp4")
     return state
@@ -1340,7 +1340,10 @@ def test_no_vision_asks_the_model_nothing_for_the_overlays(world, caplog) -> Non
     assert world.rater.asked == [] and world.grabs == 0 and world.decodes == 0
     assert out == {} and stats["skipped"] == "vision off"
     lines = [m for m in caplog.messages if m.startswith("Vision is off")]
-    assert lines == ['Vision is off (--no-vision or "vision": false): overlays not read']
+    assert lines == [
+        'Vision is off for detection (--no-vision-detect or "vision_detect": false): '
+        "overlays not read"
+    ]
 
 
 def test_no_vision_keeps_the_overlay_events_of_an_earlier_run(world) -> None:
@@ -1352,17 +1355,20 @@ def test_no_vision_keeps_the_overlay_events_of_an_earlier_run(world) -> None:
 
 
 @pytest.mark.parametrize(
-    ("vision", "settings", "off"),
+    ("vision_detect", "settings", "off"),
     [
         (False, {}, True),
-        (True, {"vision_off": True}, False),  # given on the command line: it wins
-        (None, {"vision_off": True}, True),  # recorded by the analysis: events follow it
+        (True, {"vision_detect_off": True}, False),  # given on the command line: it wins
+        (None, {"vision_detect_off": True}, True),  # recorded by the analysis: events follow it
+        (None, {"vision_off": True}, True),  # an older analysis's --no-vision: the same
         (None, {}, False),
-        (None, {"vision_off": "yes"}, False),
+        (None, {"vision_detect_off": "yes"}, False),
     ],
 )
-def test_vision_off_follows_the_option_else_the_analysis(vision, settings, off) -> None:
-    assert pipeline.vision_off(vision, {"settings": settings}) is off
+def test_vision_detect_off_follows_the_option_else_the_analysis(
+    vision_detect, settings, off
+) -> None:
+    assert pipeline.vision_detect_off(vision_detect, {"settings": settings}) is off
 
 
 @pytest.mark.parametrize("off", [True, False])
@@ -1386,7 +1392,12 @@ def test_no_vision_gives_the_hud_discovery_no_vision_map(
     monkeypatch.setattr(hud_map, "make_mapper", lambda *a, **k: made.append(a) or "mapper")
     monkeypatch.setattr(feed_labels, "make_labeler", lambda *a, **k: labelers.append(a) or "lab")
     run = SimpleNamespace(
-        project=tmp_path, sources=[], hl={"settings": {}}, stats={}, timings={}, vision_off=off
+        project=tmp_path,
+        sources=[],
+        hl={"settings": {}},
+        stats={},
+        timings={},
+        vision_detect_off=off,
     )
     with caplog.at_level(logging.INFO):
         pipeline._ocr_discovery(

@@ -18,7 +18,7 @@ import pytest
 
 import test_case_blind_folder
 from conftest import stamp_manifest, write
-from cutpoint import clips, config, extend, folders, movefile, planning, sources
+from cutpoint import clips, config, extend, folders, jsonout, movefile, planning, sources
 from export_helpers import install_fake_export
 from test_case_blind_folder import (
     RUNS,
@@ -403,6 +403,18 @@ def _interrupt(_bound) -> None:
     raise KeyboardInterrupt
 
 
+def _in_place_json(project: Path, seconds: float = 1.0) -> dict:
+    """:func:`_in_place` as ``--json`` runs it: its envelope."""
+    with jsonout.run("extend") as result:
+        _in_place(project, seconds)
+    return result.envelope()
+
+
+def _missing(envelope: dict) -> list[list[str]]:
+    """The ``files`` of each ``missing_clips`` warning of ``envelope``."""
+    return [w["files"] for w in envelope["warnings"] if w["code"] == "missing_clips"]
+
+
 @pytest.mark.parametrize("run", BOTH)
 @pytest.mark.parametrize("name", TWO[:4])
 def test_once_the_file_is_moved_no_clip_is_lost_or_encoded_again(project, encoded, two, run, name):
@@ -428,8 +440,14 @@ def test_once_the_file_is_moved_no_clip_is_lost_or_encoded_again(project, encode
     _no_leftovers(project)
 
 
-@pytest.mark.parametrize("seconds", [1.0, 2.0])
-def test_a_second_stop_does_not_forget_the_missing_clip(project, encoded, two, seconds):
+@pytest.mark.parametrize("seconds", [1.0, 2.0], ids=["same-plan", "another-plan"])
+def test_after_a_second_stop_a_missing_clip_comes_back_while_a_run_holds_it(
+    project, encoded, two, seconds
+):
+    """001_a.mp4, finished by a run whose swap a file of the user's refused, is missing once
+    that file is moved. The second run, stopped, takes it over with the same plan, so it comes
+    back; with another plan it removes that copy and is stopped before it finishes it again, so
+    no run holds it: it is left out with the ``missing_clips`` warning."""
     _once(encoded, lambda: _put(two / "001_a.mp4"))
     with pytest.raises(FileExistsError):
         _in_place(project)
@@ -443,10 +461,12 @@ def test_a_second_stop_does_not_forget_the_missing_clip(project, encoded, two, s
         _in_place(project, seconds)
     (two / "002_b.mp4").rename(project / "moved too")
     encoded.names.clear()
-    _in_place(project, seconds)
+    doc = _in_place_json(project, seconds)
     assert encoded.names == []
-    assert _names(two) == TWO
-    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    back = seconds == 1.0
+    assert _missing(doc) == ([] if back else [[str(two / "001_a.mp4")]])
+    assert _entries(two) == (["001_a.mp4", "002_b.mp4"] if back else ["002_b.mp4"])
+    assert _names(two) == (TWO if back else ["002_b.mp4", "002_b.srt", "manifest.json"])
 
 
 def test_a_clip_deleted_in_review_stays_deleted_in_place(project, encoded, two):
@@ -457,6 +477,134 @@ def test_a_clip_deleted_in_review_stays_deleted_in_place(project, encoded, two):
     (two / "001_a.mp4").unlink()
     _in_place(project)
     assert _entries(two) == ["001_a.mp4"]
+
+
+def test_a_clip_swapped_before_a_hard_kill_comes_back_once_the_file_is_moved(project, encoded, two):
+    """#1956: extend in place dropped such a clip from the folder and its manifest.json
+    without a warning, and deleted its finished copy, once the user's file was moved away."""
+    _stopped(encoded, lambda: _in_place(project), "killed", 1, lambda: _put(two / "001_a.mp4"))
+    (two / "001_a.mp4").rename(project / "moved")
+    encoded.names.clear()
+    doc = _in_place_json(project)
+    assert encoded.names == ["002_b.mp4"]  # 001_a.mp4 was finished: taken over
+    assert doc["outputs"]["taken_over"] == 1 and _missing(doc) == []
+    assert _names(two) == TWO
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
+    _no_leftovers(project)
+
+
+def test_a_missing_clip_no_run_finished_is_left_out_with_a_warning(project, encoded, two):
+    """Replaced during a run killed before it finished that clip, then moved away (L-a): it
+    looks like a clip deleted on purpose, so it is named, not made again."""
+    _stopped(encoded, lambda: _in_place(project), "killed", 1, lambda: _put(two / "002_b.mp4"))
+    (two / "002_b.mp4").rename(project / "moved")
+    encoded.names.clear()
+    doc = _in_place_json(project)
+    assert encoded.names == []  # 001_a.mp4 taken over, 002_b.mp4 not planned
+    assert _missing(doc) == [[str(two / "002_b.mp4")]]
+    assert _entries(two) == ["001_a.mp4"]
+    assert "002_b.mp4" not in _names(two)
+    assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
+
+
+def test_a_run_that_stops_after_planning_warns_of_no_missing_clip(project, encoded, two):
+    """The clip is still listed: nothing was left out."""
+    (two / "002_b.mp4").unlink()
+    encoded.on_call = _interrupt
+    with pytest.raises(KeyboardInterrupt), jsonout.run("extend") as result:
+        _in_place(project)
+    assert _missing(result.envelope()) == []
+    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("windows", "winerror", "says"),
+    [
+        (True, None, "open in another program .*, or you have no permission to it"),  # open()
+        (True, 32, r"open in another program .*\. Close it and re-run"),
+        (False, None, r"\[Errno 13\] Permission denied: .*resume\.json"),  # EACCES: as raised
+    ],
+    ids=["windows-open", "windows-32", "posix"],
+)
+def test_a_locked_resume_record_stops_extend_in_place_before_any_change(
+    project, encoded, two, monkeypatch, windows, winerror, says
+):
+    """Windows: a held record is not taken for an empty one, which would leave the finished
+    clip it lists out of the manifest and delete it; the message says what to do."""
+    monkeypatch.setattr(folders.cache.time, "sleep", lambda _s: None)
+    _stopped(encoded, lambda: _in_place(project), "ctrl+c", 1, lambda: _put(two / "001_a.mp4"))
+    (two / "001_a.mp4").rename(project / "moved")
+    keep = folders.resume_path(two)
+    record = keep / folders.RESUME_FILE
+    before = (_files(keep), (two / "manifest.json").read_bytes())
+    real = Path.read_bytes
+
+    def locked(self):
+        if self == record:
+            err = PermissionError(13, "Permission denied", str(self))
+            if winerror is not None:
+                err.winerror = winerror
+            raise err
+        return real(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", locked)
+        m.setattr(folders.cache, "_ON_WINDOWS", windows)
+        with pytest.raises(PermissionError, match=says):
+            _in_place(project)
+    assert (_files(keep), (two / "manifest.json").read_bytes()) == before
+    assert not folders.staging_path(two).exists()
+
+
+def test_a_drive_root_has_no_resumed_names():
+    assert folders.resumed_names(Path(Path.cwd().anchor)) == []
+
+
+def test_a_finished_clip_renamed_in_review_is_not_missing(project, encoded, two):
+    """Its entry matches the renamed file: no warning, and no copy at the old name."""
+    _stopped(encoded, lambda: _in_place(project), "ctrl+c", 1)
+    (two / "001_a.mp4").rename(two / "my best.mp4")
+    doc = _in_place_json(project)
+    assert _missing(doc) == []
+    assert "001_a.mp4" not in _names(two)
+    assert (two / "my best.mp4").read_bytes() == b"new"
+
+
+def test_a_clip_renamed_in_case_only_is_not_missing(project, blind, encoded, monkeypatch, two):
+    """Where the folder finds a name in any case, the file system is asked, not the listing:
+    the clip is there, so it is not planned again under the old spelling."""
+    blind(two)
+    monkeypatch.setattr(config, "folds_case", lambda _folder: True)
+    _stopped(encoded, lambda: _in_place(project), "ctrl+c", 1)
+    (two / "001_a.mp4").rename(two / "001_A.mp4")
+    encoded.names.clear()
+    doc = _in_place_json(project)
+    assert _missing(doc) == []
+    assert "001_a.mp4" not in encoded.names
+    assert [n for n in _names(two) if n.endswith(".mp4")] == ["001_A.mp4", "002_b.mp4"]
+
+
+def test_a_file_in_another_case_where_no_run_finished_the_clip_is_kept(
+    project, blind, encoded, monkeypatch, two
+):
+    """No resume record lists the clip, so nothing says it is still the folder's: the user's
+    file stays with the kept_clips warning, and the clip is no longer listed."""
+    blind(two)
+    monkeypatch.setattr(config, "folds_case", lambda _folder: True)
+    mine = two / "001_A.mp4"
+
+    def swap():
+        (two / "001_a.mp4").unlink()
+        write(mine, "something of mine")
+
+    _stopped(encoded, lambda: _in_place(project), "killed", 0, swap)
+    doc = _in_place_json(project)
+    kept = [w["files"] for w in doc["warnings"] if w["code"] == "kept_clips"]
+    assert kept == [[str(two / "001_A.mp4")]]
+    assert _missing(doc) == []
+    assert mine.read_text(encoding="utf-8") == "something of mine"
+    assert _entries(two) == ["002_b.mp4"]
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["path_key-folds", "only-the-folder-does"])
@@ -591,10 +739,6 @@ def test_a_run_without_the_clip_keeps_the_refused_file(project, encoded, two, ca
     assert _entries(two) == ["001_a.mp4"]
 
 
-def test_a_drive_root_has_no_refused_names():
-    assert folders.refused_names(Path(Path.cwd().anchor)) == []
-
-
 @pytest.mark.parametrize("name", ["001_A.mp4", "001_A.srt", "Manifest.json"])
 def test_a_file_in_another_case_added_where_path_key_folds_is_kept(
     project, blind, encoded, monkeypatch, name
@@ -634,16 +778,6 @@ def test_ordinary_runs_replace_their_own_clips(project, encoded, run):
     assert sorted(files) == ["001_a.mp4", "001_a.srt", "manifest.json", "notes.txt"]
     assert files["001_a.mp4"] == b"newer"
     _no_leftovers(project)
-
-
-def test_an_mtime_the_file_system_rounds_is_no_change(tmp_path):
-    f = write(tmp_path / "001_a.mp4", "old")
-    os.utime(f, ns=(10**18 + 1, 10**18 + 1_234_567_890))
-    stamp = folders.entry_stamp(f)
-    os.utime(f, ns=(10**18, 10**18))
-    assert not folders._changed(f, stamp)
-    os.utime(f, ns=(10**18, 10**18 + 60 * 10**9))
-    assert folders._changed(f, stamp)
 
 
 # ------------------------------------------------- stopped or killed before the swap (#1938)
@@ -711,10 +845,15 @@ def test_a_file_swapped_during_a_stopped_run_stops_the_next_ones(
             BOTH[run](project)
         assert (two / name).read_text(encoding="utf-8") == "something of mine"
     (two / name).rename(project / "moved")
-    BOTH[run](project)
-    assert encoded.names == ["001_a.mp4", "002_b.mp4"]  # each clip once
-    assert _names(two) == TWO
-    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    with jsonout.run("extend") as result:
+        BOTH[run](project)
+    # in place, a clip the stopped run had not finished is left out with the warning (L-a)
+    lost = run == "in place" and (after == 0 or name == "002_b.mp4")
+    assert _missing(result.envelope()) == ([[str(two / name)]] if lost else [])
+    clips_left = [n for n in ("001_a.mp4", "002_b.mp4") if not (lost and n == name)]
+    assert encoded.names == clips_left  # each clip once
+    assert _entries(two) == clips_left
+    assert [n for n in _names(two) if n.endswith(".mp4")] == clips_left
     assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
     assert not folders.resume_path(two).exists()
     _no_leftovers(project)
@@ -760,15 +899,19 @@ def test_a_run_stopped_before_its_first_clip_keeps_the_older_finished_clips(
             _clips(project)
     with pytest.raises(FileExistsError, match=r"Cannot replace 001_a\.mp4 .*Move"):
         _clips(project)
-    assert folders.refused_names(two) == ["001_a.mp4", "002_b.mp4"]
     (two / "001_a.mp4").rename(project / "moved too")
-    _in_place(project, 0.5)  # another plan, and both clips are still the folder's
-    assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
+    # another plan: 001_a.mp4, finished by the first run, is planned again; 002_b.mp4 was
+    # replaced before that run finished it (L-a), so it is left out with the warning
+    doc = _in_place_json(project, 0.5)
+    assert _entries(two) == ["001_a.mp4"]
+    assert _missing(doc) == [[str(two / "002_b.mp4")]]
+    assert (project / "moved").read_text(encoding="utf-8") == "something of mine"
+    assert (project / "moved too").read_text(encoding="utf-8") == "something of mine"
     assert not folders.resume_path(two).exists()
 
 
 @pytest.mark.parametrize("stop", STOPS)
-def test_a_stopped_run_with_another_plan_passes_the_name_on(project, encoded, two, stop):
+def test_a_stopped_run_with_another_plan_still_stops_on_the_users_file(project, encoded, two, stop):
     mine = two / "001_a.mp4"
     _stopped(encoded, lambda: _clips(project), stop, 0, lambda: _put(mine))
     mine.rename(project / "moved")
@@ -829,7 +972,7 @@ def test_a_file_with_the_name_of_a_clip_deleted_in_review_is_kept(project, encod
         with pytest.raises(FileExistsError, match=r"Cannot replace 002_b\.mp4 .*Move"):
             _in_place(project)
     mine.rename(project / "moved")
-    _stopped(encoded, lambda: _in_place(project), stop)  # passed on
+    _stopped(encoded, lambda: _in_place(project), stop)
     _in_place(project)
     assert _entries(two) == ["001_a.mp4"]
 
@@ -855,7 +998,7 @@ def test_a_kill_at_any_step_never_refuses_cutpoints_own_files(project, encoded, 
             os.utime(f, ns=(10**18, 10**18))
         stamp_manifest(two)  # as recorded again: still Cutpoint's
         if older:
-            # a file of the user's was in the way, and was moved: its name is passed on
+            # a file of the user's stopped a run and was moved: its finished clip waits
             _stopped(encoded, lambda: BOTH[run](project), "ctrl+c", 1, lambda: _put(srt))
             srt.replace(project / "moved")
         done = [0]
@@ -891,14 +1034,37 @@ def test_a_kill_at_any_step_never_refuses_cutpoints_own_files(project, encoded, 
     assert steps > 15
 
 
+OLD_KEYS = ("planned", "refused", "added", "swapping")
+
+
 @pytest.mark.parametrize(
-    "planned", [None, 5, ["001_a.mp4"], {"001_a.mp4": "x", "../x": None, "002_b.mp4": [1, 2, "3"]}]
+    "value",
+    [
+        None,
+        5,
+        True,
+        ["mine.mp4", "001_a.mp4", "002_b.mp4", "../x", 7],
+        {"mine.mp4": [1, 2, 3], "002_b.mp4": [1, 2, "3"], "../x": None, "001_a.mp4": "x"},
+    ],
 )
-def test_an_unreadable_plan_in_the_record_does_not_stop_the_run(project, encoded, two, planned):
-    tmp = folders.staging_path(two)
-    write(tmp / folders.RESUME_FILE, json.dumps({"planned": planned}))
-    _clips(project)
-    assert _names(two) == TWO
+def test_the_keys_of_an_older_record_are_never_read(project, encoded, two, value):
+    """``planned``, ``refused``, ``added`` and ``swapping`` (gone in #1956) in the records of
+    an older version, in the resume and in the staging folder: no run stops on them, and they
+    never cause a file to be deleted or a clip to be planned."""
+    mine = write(two / "mine.mp4", "something of mine")
+    _stopped(encoded, lambda: _in_place(project), "ctrl+c", 1)
+    resume = folders.resume_path(two) / folders.RESUME_FILE
+    old = dict.fromkeys(OLD_KEYS, value)
+    write(resume, json.dumps(json.loads(resume.read_bytes()) | old))
+    write(folders.staging_path(two) / folders.RESUME_FILE, json.dumps(old | {"clips": value}))
+    (two / "002_b.mp4").unlink()  # the stopped run did not finish it: not planned again
+    encoded.names.clear()
+    doc = _in_place_json(project)
+    assert encoded.names == []  # 001_a.mp4 taken over
+    assert _entries(two) == ["001_a.mp4"]
+    assert _missing(doc) == [[str(two / "002_b.mp4")]]
+    assert mine.read_text(encoding="utf-8") == "something of mine"
+    assert not folders.resume_path(two).exists() and not folders.staging_path(two).exists()
 
 
 def test_a_locked_record_is_not_taken_for_an_empty_one(project, encoded, two, monkeypatch):

@@ -10,6 +10,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import sys
 import threading
 import unicodedata
@@ -132,7 +133,9 @@ def test_a_project_with_only_cutpoint_files_goes_whole(
     p = make()
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
     assert not p.exists()  # the folder goes once it is empty, the run lock file included
-    assert {f.name.split("-", 1)[1] for f in bin_dir.iterdir()} >= {"ui", "clips", "final.mp4"}
+    trashed = {f.name.split("-", 1)[1] for f in bin_dir.iterdir()}
+    assert trashed >= {"ui", "001_a.mp4", "manifest.json", "final.mp4"}  # clips: file by file
+    assert "clips" not in trashed
     assert ui_client.get("/api/projects").json()["projects"] == []
     assert not ui.DELETING
 
@@ -184,6 +187,93 @@ def test_a_project_made_again_under_the_same_name_keeps_nothing_of_the_deleted_o
     assert other in previews.pruned and other in planners
     assert str(other) in sources.kept and other in undo_seen and str(other) in remote
     assert len(turns.of(str(other))) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "forgotten"),
+    [
+        (OSError(5, "I/O error"), 500, True),
+        (PermissionError(13, "Access is denied", "final.mp4"), 409, True),
+        (projectdelete.NoTrash("the trash refused final.mp4"), 409, False),
+        (projectdelete.NoTrash("the trash refused final.mp4"), 409, True),
+        (None, 200, True),
+    ],
+    ids=["os-error", "file-in-use", "no-trash", "no-trash-after-a-move", "deleted"],
+)
+def test_a_delete_that_fails_half_way_forgets_the_project(
+    ui_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError | None,
+    status: int,
+    forgotten: bool,
+) -> None:
+    """A delete that failed after removing files kept this run's state of the project, so a
+    project made again under the name saw the deleted one's. A trash refused before anything
+    moved removed nothing; one refused after a move (#2023: a trash call per folder) did."""
+    p = make()
+    app = ui_client.app
+    app.state.planners[p] = object()
+    app.state.sources.kept[str(p)] = (0.0, [], [], None, [{"path": "x.mp4"}])
+    real = projectdelete.remove_items
+
+    def fail(plan: projectdelete.Plan, *, permanent: bool) -> None:
+        if error is None:
+            real(plan, permanent=permanent)
+            return
+        if forgotten:  # a file went before the error
+            (p / "final.mp4").unlink()
+            if isinstance(error, projectdelete.NoTrash):
+                error.moved = True  # as remove_items sets it
+        raise error
+
+    monkeypatch.setattr(projectdelete, "remove_items", fail)
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == status, res.text
+    assert (p not in app.state.planners) is forgotten
+    assert (str(p) not in app.state.sources.kept) is forgotten
+    assert not ui.DELETING
+
+
+@pytest.mark.parametrize("refused_at", [0, 1])
+def test_a_refused_trash_says_whether_anything_went_before(
+    monkeypatch: pytest.MonkeyPatch, refused_at: int
+) -> None:
+    """#2023 review: the trash now takes several calls, so one refused part-way follows files
+    that went: the route must then forget what it kept for the project."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    real = projectdelete.send2trash.send2trash
+    calls: list[int] = []
+
+    def trash(paths: list[str]) -> None:
+        calls.append(1)
+        if len(calls) > refused_at:
+            raise projectdelete.send2trash.TrashPermissionError(paths[0])
+        real(paths)
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    with pytest.raises(projectdelete.NoTrash) as caught:
+        projectdelete.remove_items(plan, permanent=False)
+    assert caught.value.moved is bool(refused_at)
+
+
+def test_a_trash_call_refused_after_its_first_path_went_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2023 review: off Windows send2trash moves the paths of one call one at a time, so a call
+    refused at a later path (on another device, say) has moved the first: that counts as moved."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    real = projectdelete.send2trash.send2trash
+
+    def trash(paths: list[str]) -> None:
+        real(paths[:1])
+        raise projectdelete.send2trash.TrashPermissionError(paths[1])
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    with pytest.raises(projectdelete.NoTrash):
+        projectdelete._trash([p / "final.mp4", p / "highlights.json"], plan)
+    assert plan.moved is True
 
 
 def test_a_chat_request_running_during_delete_leaves_no_planner(ui_client: TestClient) -> None:
@@ -276,6 +366,223 @@ def test_a_file_added_to_a_clips_folder_after_the_plan_stays() -> None:
     write(p / "clips" / "added.mp4", "mine")
     projectdelete.remove_items(plan, permanent=True)
     assert [f.name for f in (p / "clips").iterdir()] == ["added.mp4"]
+
+
+def test_a_file_added_to_a_qa_folder_after_the_plan_stays() -> None:
+    """Issue #2018: a ``<clips>_qa`` folder that held only its report and sheets went as one
+    path, so a file added between the plan and the removal went with it; the folder is now
+    re-listed and only the QA files go when anything else is in it."""
+    p = make()
+    write(p / "clips_qa" / "qa.json", "{}")
+    write(p / "clips_qa" / "flagged_01.jpg")
+    plan = projectdelete.make_plan(p)
+    assert p / "clips_qa" in plan.items  # it was to go whole
+    write(p / "clips_qa" / "added.txt", "mine")
+    projectdelete.remove_items(plan, permanent=True)
+    assert [f.name for f in (p / "clips_qa").iterdir()] == ["added.txt"]
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+@pytest.mark.parametrize("moment", ["earlier", "own"])
+def test_a_file_added_while_the_folders_go_stays_with_its_folder(
+    monkeypatch: pytest.MonkeyPatch, moment: str, permanent: bool
+) -> None:
+    """Issue #2023: a clips or ``<clips>_qa`` folder that held only Cutpoint's files went in one
+    step after its last listing, so a file added after it went too: while an earlier item of the
+    plan went (``clips/`` before ``clips_qa/``) or while the folder's own files went. The files
+    Cutpoint recorded now go one by one, also to the trash, then the folder with ``os.rmdir``,
+    which leaves it when anything else is in it."""
+    p = make()
+    write(p / "clips_qa" / "qa.json", "{}")
+    write(p / "clips_qa" / "flagged_01.jpg")
+    plan = projectdelete.make_plan(p)
+    assert {p / "clips", p / "clips_qa"} <= set(plan.items)  # both were to go whole
+    added = p / "clips_qa" / "added.txt"
+    trigger = "clips" if moment == "earlier" else "qa.json"
+
+    def drop(path: object) -> None:  # a user saves a file into clips_qa at that moment
+        if trigger in Path(os.fsdecode(path)).parts and not added.exists():
+            write(added, "mine")
+
+    if permanent:
+        name = "rmdir" if moment == "earlier" else "unlink"
+        real = getattr(os, name)
+
+        def call(path, *args, **kwargs):
+            drop(path)
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, call)
+    else:
+        fake = projectdelete.send2trash.send2trash
+
+        def trash(paths: list[str]) -> None:
+            for x in paths:
+                drop(x)
+            fake(paths)
+
+        monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert added.read_text(encoding="utf-8") == "mine"
+    assert [f.name for f in (p / "clips_qa").iterdir()] == ["added.txt"]
+    assert not (p / "clips").exists()
+
+
+def test_the_reply_counts_what_is_left(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #2023: the reply counted ``kept`` from the plan, so it said 0 when a clip changed
+    after the plan stayed, and with it its folder and the project folder."""
+    p = make()
+    clip = p / "clips" / "001_a.mp4"
+    real = projectdelete.make_plan
+
+    def plan_then_edit(*args, **kwargs) -> projectdelete.Plan:
+        plan = real(*args, **kwargs)
+        os.utime(clip, ns=(clip.stat().st_atime_ns, clip.stat().st_mtime_ns + 2_000_000_000))
+        return plan
+
+    monkeypatch.setattr(projectdelete, "make_plan", plan_then_edit)
+    res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"deleted": "trip", "kept": 1}
+    assert [f.relative_to(p).as_posix() for f in p.rglob("*")] == ["clips", "clips/001_a.mp4"]
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_a_file_added_to_a_folder_of_cutpoints_after_the_plan_stays(permanent: bool) -> None:
+    """Finding H2 of the Windows file-safety audit: only clips folders were checked again before
+    the removal, so a file added to ``ui/`` (or any folder Cutpoint owns by name) between the
+    plan and the removal went with it."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    assert p / "ui" in plan.items  # it was to go whole
+    write(p / "ui" / "notes.txt", "mine")
+    write(p / "ui" / "proxy" / "deep" / "mine.mp4", "mine")
+    projectdelete.remove_items(plan, permanent=permanent)
+    left = sorted(f.relative_to(p).as_posix() for f in p.rglob("*"))
+    assert left == ["ui", "ui/notes.txt", "ui/proxy", "ui/proxy/deep", "ui/proxy/deep/mine.mp4"]
+    assert sorted(plan.kept) == ["ui/notes.txt", "ui/proxy/deep/"]
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_a_folder_turned_into_a_link_after_the_plan_is_not_followed(
+    tmp_path: Path, permanent: bool
+) -> None:
+    """The files go one by one through the folders the plan recorded: one moved out and linked
+    back since (its files keep their size and time) is not entered."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    elsewhere = tmp_path / "elsewhere"
+    (p / "ui" / "proxy").rename(elsewhere)
+    link_dir(p / "ui" / "proxy", elsewhere)
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert (elsewhere / "a.mp4").read_text(encoding="utf-8") == "x" * 1000
+    assert [f.name for f in (p / "ui").iterdir()] == ["proxy"]
+    assert plan.kept == ["ui/proxy/"]
+
+
+def test_a_file_saved_over_while_its_removal_is_retried_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #2023: the stamp was checked once and a locked file then tried again for about
+    0.75 s, so a file a program saved over and let go meanwhile went although it changed."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    target = p / "final.mp4"
+    real = Path.unlink
+    held: list[Path] = []
+
+    def unlink(self: Path, *args, **kwargs) -> None:
+        if self == target and not held:
+            held.append(self)
+            write(target, "saved again")  # by the player that held it
+            raise PermissionError(13, "in use", str(self))
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    projectdelete.remove_items(plan, permanent=True)
+    assert target.read_text(encoding="utf-8") == "saved again"
+
+
+def test_a_listed_file_its_path_cannot_find_keeps_its_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #2023: a name the listing gives but Win32 cannot find under the plain path (a
+    trailing dot or space, a path over MAX_PATH) counted as gone, so ``ui/`` went whole to the
+    trash with the user's file in it."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    odd = write(p / "ui" / "notes.", "mine")
+    real = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda x: False if Path(x) == odd else real(x))
+    projectdelete.remove_items(plan, permanent=False)
+    assert odd.read_text(encoding="utf-8") == "mine"
+
+
+@pytest.mark.parametrize("winerror", [None, 145])
+def test_a_folder_that_cannot_be_removed_stays_and_is_counted(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, winerror: int | None
+) -> None:
+    """Review of #2023: a folder ``os.rmdir`` refuses (held open: PermissionError; Windows still
+    finishing a delete in it: 145) stays once its files are gone, and the delete answers 200 and
+    counts it (it answered 409 before)."""
+    p = make()
+    real = os.rmdir
+
+    def rmdir(path, *args, **kwargs) -> None:
+        if Path(os.fsdecode(path)) == p / "clips":
+            err = PermissionError(13, "in use") if winerror is None else OSError(39, "not empty")
+            if winerror:
+                err.winerror = winerror  # type: ignore[attr-defined]
+            raise err
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"deleted": "trip", "kept": 1}
+    assert (p / "clips").is_dir() and not list((p / "clips").iterdir())
+
+
+@pytest.mark.parametrize("failing", ["highlights.json", "visual_check/a.jpg"])
+def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Review of #2023: a file that stays locked stops the delete (409) with what comes after it
+    still there and counted. ``ui/`` went in name order, before ``visual_check/`` say, so when
+    a later item failed the project had left the list (its ``ui/meta.json`` was gone) and could
+    not be deleted again; it now goes last."""
+    p = make()
+    write(p / "visual_check" / "a.jpg")
+    target = p / failing
+    plans: list[projectdelete.Plan] = []
+    real_plan = projectdelete.make_plan
+
+    def plan_of_delete(*args, **kwargs) -> projectdelete.Plan:
+        plans.append(real_plan(*args, **kwargs))
+        return plans[-1]
+
+    monkeypatch.setattr(projectdelete, "make_plan", plan_of_delete)
+    real = Path.unlink
+
+    def unlink(self: Path, *args, **kwargs) -> None:
+        if self == target:
+            raise PermissionError(13, "in use", str(self))
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+    assert res.status_code == 409 and target.name in res.json()["detail"]
+    assert target.is_file() and (p / "ui" / "meta.json").is_file()
+    assert failing in plans[-1].kept and "ui/meta.json" in plans[-1].kept
+    assert ui_client.get("/api/projects/trip").status_code == 200  # still listed
+    monkeypatch.setattr(Path, "unlink", real)
+    assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
+        "deleted": "trip",
+        "kept": 0,
+    }
+    assert not p.exists()
 
 
 def test_an_srt_goes_only_as_recorded() -> None:
@@ -561,9 +868,59 @@ def test_a_volume_without_settings_uses_the_windows_default(
     assert projectdelete._default_capacity_mb(131072) == 4096 + 90112 * 5 // 100
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows UNC paths")
-def test_windows_probe_refuses_a_network_share(windows_probe: SimpleNamespace) -> None:
-    assert "network share" in projectdelete.windows_blocker([(Path("//nas/share/p/ui"), 1)])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("\\\\nas\\share\\p\\ui", "network share"),
+        ("//nas/share/p/ui", "network share"),
+        ("\\\\?\\UNC\\nas\\share\\p\\ui", "network share"),
+        ("\\\\localhost\\C$\\p\\ui", "network share"),  # the Shell recycles nothing there either
+        ("Z:\\p\\ui", "Z:\\ is not a fixed drive"),  # a mapped network drive
+    ],
+)
+def test_windows_probe_refuses_a_network_share_without_asking_it(
+    windows_probe: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, path: str, text: str
+) -> None:
+    """Issue #1904: the probe resolved the path (``realpath``) before it looked for a share, so
+    it asked the share: one that did not answer (WinError 64) gave "cannot tell", and a dead one
+    could hang. The spelled path now tells, and nothing is asked before the verdict."""
+
+    def asked(p: str) -> str:
+        raise AssertionError(f"asked the storage of {p}")
+
+    windows_probe.drive = 4  # DRIVE_REMOTE
+    fake = SimpleNamespace(abspath=ntpath.abspath, splitdrive=ntpath.splitdrive, realpath=asked)
+    monkeypatch.setattr(projectdelete, "os", SimpleNamespace(path=fake))
+    assert text in projectdelete.windows_blocker([(Path(path), 1)])
+
+
+def test_a_project_on_a_share_is_refused_before_any_of_its_items_is_asked(
+    windows_probe: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #1904: only the items found (``lexists``, which asks the share) met the check;
+    when the share did not answer none was found, nothing was refused, and Windows would have
+    deleted for good what it was given. The project folder as spelled is checked first."""
+
+    def asked(p: str) -> bool:
+        raise AssertionError(f"asked the storage of {p}")
+
+    moved: list[str] = []
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", moved.extend)
+    monkeypatch.setattr(projectdelete, "trash_blocker", REAL_TRASH_BLOCKER)
+    monkeypatch.setattr(projectdelete, "in_container", lambda: False)
+    monkeypatch.setattr(projectdelete.sys, "platform", "win32")
+    fake = SimpleNamespace(
+        abspath=ntpath.abspath,
+        splitdrive=ntpath.splitdrive,
+        realpath=asked,
+        lexists=lambda p: False,
+    )
+    monkeypatch.setattr(projectdelete, "os", SimpleNamespace(path=fake))
+    project = Path("\\\\nas\\share\\cp\\projects\\trip")
+    plan = projectdelete.Plan(items=[project / "highlights.json"], sizes=[1], project=project)
+    with pytest.raises(projectdelete.NoTrash, match="network share"):
+        projectdelete.remove_items(plan, permanent=False)
+    assert moved == []
 
 
 @pytest.mark.parametrize(
@@ -632,7 +989,7 @@ def test_macos_volume_without_a_trash_is_a_missing_trash(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     f = write(tmp_path / "x.txt")
-    plan = projectdelete.Plan(items=[f], sizes=[1])
+    plan = projectdelete.Plan(items=[f], sizes=[1], own={f: folders.entry_stamp(f)})
 
     def refuse(paths: list[str]) -> None:
         raise OSError("The item can't be moved to the trash on this volume")
@@ -1270,6 +1627,79 @@ def test_a_forward_slash_is_no_separator_to_turn_outside_windows(
     assert projectdelete.plain_path("//localhost/H$/a") == "//localhost/H$/a"
 
 
+@pytest.mark.parametrize(
+    ("typed", "plain"),
+    [
+        ("\\\\127.0.0.1\\H$\\cp\\projects\\trip\\final.mp4", "H:\\cp\\projects\\trip\\final.mp4"),
+        ("\\\\127.0.0.1\\H$", "H:\\"),
+        ("\\\\0--1.ipv6-literal.net\\H$\\cp\\projects\\trip\\final.mp4", None),  # ::1
+        ("\\\\localhost.\\H$\\cp\\projects\\trip\\final.mp4", None),
+        ("\\\\.\\UNC\\localhost\\H$\\cp\\projects\\trip\\final.mp4", None),
+        ("\\\\MYPC\\h$\\cp\\projects\\trip\\final.mp4", "h:\\cp\\projects\\trip\\final.mp4"),
+        ("//mypc.home.lan/H$/cp/projects/trip/final.mp4", None),
+        ("\\\\127.0.0.1\\share\\trip\\final.mp4", "\\\\localhost\\share\\trip\\final.mp4"),
+        ("\\\\nas\\H$\\trip\\final.mp4", "\\\\nas\\H$\\trip\\final.mp4"),
+        ("\\\\128.0.0.1\\H$\\a", "\\\\128.0.0.1\\H$\\a"),
+    ],
+)
+def test_a_share_of_this_machine_under_any_of_its_names_is_compared_with_the_projects(
+    monkeypatch: pytest.MonkeyPatch, typed: str, plain: str | None
+) -> None:
+    """Issue #2003: only ``localhost`` was known as this machine, so a source spelled through
+    ``127.0.0.1``, ``::1``, ``localhost.``, ``\\\\.\\UNC\\`` or the machine's own name was read
+    as another machine's, never compared, and the same file in the project was deleted."""
+    plain = plain or "H:\\cp\\projects\\trip\\final.mp4"
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(socket, "gethostname", lambda: "MyPC")
+        m.setenv("COMPUTERNAME", "MYPC")
+        m.setattr(ui_projects, "os", SimpleNamespace(path=ntpath))
+        m.setattr(ui_projects, "unc_path", lambda p: p)
+        m.setattr(projectdelete, "on_fixed_drive", lambda path: path[:2].upper() == "H:")
+        assert projectdelete.plain_path(typed) == plain
+        storage = ui_projects._Storage(Path("H:\\cp\\projects"))
+        assert storage.elsewhere(typed) is ("nas" in typed or "128." in typed)
+
+
+@pytest.mark.parametrize("share_first", [True, False])
+def test_a_drive_share_does_not_hide_the_identity_of_a_local_source_folder(
+    monkeypatch: pytest.MonkeyPatch, share_first: bool
+) -> None:
+    """Review of #2003: the drive-share path went in without its file identity and marked its
+    folders seen, so a local source in the same folder stopped there and the folder's identity
+    was never recorded: a project item spelled another way could go where it stayed before."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(projectdelete, "os", SimpleNamespace(path=ntpath, environ=os.environ))
+    monkeypatch.setattr(
+        projectdelete.Sources, "_key", lambda self, p: projectdelete.plain_path(p).lower()
+    )
+    monkeypatch.setattr(projectdelete.Sources, "_identity", staticmethod(lambda p: (0, p)))
+    adds = [
+        ("\\\\nas\\D$\\cp\\projects\\trip\\ui\\y.mp4", False),  # another computer's D$
+        ("D:\\cp\\projects\\trip\\ui\\x.mp4", True),  # a local source in the same folder
+    ]
+    sources = projectdelete.Sources()
+    for path, check in adds if share_first else adds[::-1]:
+        sources.add(path, "Other", check=check)
+    assert (0, "d:\\cp\\projects\\trip\\ui") in sources.ids
+
+
+def test_a_drive_share_of_an_unknown_computer_keeps_the_same_path_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #2003: this machine under a name it cannot tell without asking the network (its
+    address on the network, an alias) was read as another machine's, so the file was deleted.
+    A drive's share of any computer now also keeps the same path here, by path alone."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(projectdelete, "source_key", lambda p: projectdelete.plain_path(p).lower())
+    monkeypatch.setattr(projectdelete.Sources, "_identity", staticmethod(lambda p: None))
+    sources = projectdelete.Sources()
+    sources.add("\\\\192.168.1.5\\H$\\cp\\projects\\trip\\final.mp4", "Other", check=False)
+    sources.add("\\\\nas\\videos\\trip\\b.mp4", "Other", check=False)  # not a drive's share
+    assert sources.holds(Path("H:\\cp\\projects\\trip\\final.mp4")) == "Other"
+    assert not any(k.startswith("h:\\videos") for k in sources.paths)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
 @pytest.mark.parametrize("kind", ["file", "folder"])
 def test_a_source_typed_with_the_extended_length_prefix_is_kept(kind: str) -> None:
@@ -1349,10 +1779,21 @@ def _localhost_share(path: Path) -> str | None:
         (lambda unc: unc, True),
         (lambda unc: unc.replace("\\", "/"), True),
         (lambda unc: "\\\\?\\UNC\\" + unc[2:], True),
-        (lambda unc: unc.replace("\\\\localhost\\", "\\\\nas.invalid\\", 1), False),
+        (lambda unc: unc.replace("\\\\localhost\\", "\\\\127.0.0.1\\", 1), True),
+        (lambda unc: unc.replace("\\\\localhost\\", f"\\\\{socket.gethostname()}\\", 1), True),
+        # perhaps this machine under a name not known here: the same path stays (#2003)
+        (lambda unc: unc.replace("\\\\localhost\\", "\\\\nas.invalid\\", 1), True),
         (lambda unc: unc[: -len("final.mp4")] + "other.mp4", False),
     ],
-    ids=["backslashes", "forward-slashes", "extended-length", "another-host", "another-file"],
+    ids=[
+        "backslashes",
+        "forward-slashes",
+        "extended-length",
+        "loopback",
+        "machine-name",
+        "another-host",
+        "another-file",
+    ],
 )
 def test_a_source_on_a_localhost_share_stays_with_the_projects_on_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spell, kept: bool
@@ -1571,6 +2012,26 @@ def test_many_locked_files_share_one_wait(monkeypatch: pytest.MonkeyPatch) -> No
     assert tries[root / "other19" / "ui" / "meta.json"] == 1
     # its meta.json is unreadable already: no wait for the next file
     assert {tries[root / f"other{n:02}" / "highlights.json"] for n in range(20)} == {1}
+
+
+def test_a_source_that_cannot_be_checked_keeps_the_videos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An OSError on one source of another project dropped its protection without a word, so
+    the plan removed the finals that project reads."""
+    p = make()
+    reads("other", p, exclude=["trip-*"])
+    real = projectdelete.source_key
+    mine = os.path.normcase(os.path.abspath(p))  # noqa: PTH100
+
+    def unreadable(path: str) -> str:
+        if os.path.normcase(os.path.abspath(path)) == mine:  # noqa: PTH100
+            raise OSError(5, "I/O error")
+        return real(path)
+
+    monkeypatch.setattr(projectdelete, "source_key", unreadable)
+    plan = plan_of(p)
+    assert plan.kept == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)]
+    assert plan.damaged == ["project Other (folder other): its sources cannot be checked"]
+    assert not {p / f for f in FINALS} & gone(plan)
 
 
 def test_no_damage_is_reported_when_it_keeps_nothing() -> None:

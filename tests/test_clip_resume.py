@@ -401,7 +401,7 @@ def test_after_a_refused_swap_a_clip_with_a_read_error_is_taken_over(home, monke
 
 
 def test_a_resume_folder_that_stays_locked_does_not_stop_later_runs(home, monkeypatch):
-    """Its refused name is cutpoint's own clip by then."""
+    """Its record is removed first: the clips left in it are never taken over or planned."""
     project = _project(home)
     mine = project / "clips" / "001_a.mp4"
 
@@ -426,19 +426,6 @@ def test_a_resume_folder_that_stays_locked_does_not_stop_later_runs(home, monkey
     assert _clips(project) == 0
     assert _resume_dir(project).is_dir() and mine.is_file()
     assert _clips(project, "--force") == 0
-
-
-@pytest.mark.parametrize("refused", [None, 5, {"001_a.mp4": "x"}, [5, None]])
-def test_an_unreadable_refused_record_does_not_stop_the_run(home, monkeypatch, refused):
-    project = _project(home)
-    _Encoder(monkeypatch, stop_at="003_c.mp4")
-    assert _clips(project) == 130
-    path = _resume_dir(project) / "resume.json"
-    data = json.loads(path.read_text(encoding="utf-8")) | {"refused": refused}
-    path.write_text(json.dumps(data), encoding="utf-8")
-    second = _Encoder(monkeypatch)
-    assert _clips(project) == 0
-    assert second.encoded == ["003_c.mp4", "004_d.mp4"]
 
 
 def test_a_locked_staging_folder_keeps_its_finished_clips(home, monkeypatch):

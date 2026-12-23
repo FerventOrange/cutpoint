@@ -533,6 +533,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
     with jobs.lock:
         p = project_dir(pid)  # again: a delete that ran first may have removed it
         DELETING.add(p)  # every other route on the project answers 409 meanwhile
+    removing = False  # files may have gone: what this run keeps for the project is stale
     try:
         with jobs.lock:
             if why := delete_blocker(app, p):
@@ -540,10 +541,12 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         plan = projectdelete.make_plan(p, protected)
         try:
             with folders.swap_lock(p / runstate.LOCK_NAME, p):
+                removing = True
                 projectdelete.remove_items(plan, permanent=permanent)
         except FolderBusyError as err:
             raise bad(BUSY_TEXT, 409) from err
         except projectdelete.NoTrash as err:
+            removing = getattr(err, "moved", False)  # True: the trash refused after a move
             logger.warning("could not move %s to the trash: %s", p, err)
             return JSONResponse(
                 {
@@ -571,5 +574,6 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         lookups.forget(p)  # before the 409 ends: the media routes check it again
         with jobs.lock:
             DELETING.discard(p)
-    forget_project(app, p)
+        if removing:
+            forget_project(app, p)
     return {"deleted": pid, "kept": len(plan.kept)}

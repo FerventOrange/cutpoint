@@ -1242,21 +1242,21 @@ def test_detect_rejects_an_invalid_ollama_port(faked_probe, stub_rater):
     assert stub_rater.raters == []
 
 
-def test_no_vision_asks_nothing_and_the_default_asks(faked_probe, stub_rater):
+def test_no_vision_detect_asks_nothing_and_the_default_asks(faked_probe, stub_rater):
     src = str(faked_probe.src)
-    assert cli.main(["detect", src, "--no-vision"]) == 0
+    assert cli.main(["detect", src, "--no-vision-detect"]) == 0
     assert stub_rater.raters == []
     assert cli.main(["detect", src]) == 0
     assert len(stub_rater.raters) == 1 and stub_rater.raters[0].asks
 
 
-def test_the_config_s_vision_false_asks_nothing(faked_probe, stub_rater, home):
+def test_the_config_s_vision_detect_false_asks_nothing(faked_probe, stub_rater, home):
     from conftest import set_config  # noqa: PLC0415
 
-    set_config(home, vision=False)
+    set_config(home, vision_detect=False)
     assert cli.main(["detect", str(faked_probe.src)]) == 0
     assert stub_rater.raters == []
-    assert cli.main(["detect", str(faked_probe.src), "--vision"]) == 0
+    assert cli.main(["detect", str(faked_probe.src), "--vision-detect"]) == 0
     assert len(stub_rater.raters) == 1
 
 
@@ -1476,7 +1476,7 @@ def test_a_second_detection_with_the_same_client_keeps_the_failed_request_asked(
         (["unsure", "camera"], [], ["no_model", "no_model"], [0]),
         (["camera"], [], ["no_model"], []),
         (["game"], [], ["not_needed"], []),  # sure without the model
-        (["unsure"], ["--no-vision"], ["off"], []),  # the footage check turned off
+        (["unsure"], ["--no-vision-detect"], ["off"], []),  # the footage check turned off
         (["unread"], [], ["no_frames"], [0]),  # too few frames read: unsure, nothing to send
         # sure gameplay asked only because of --vision-detect-all
         (["game"], ["--vision-detect-all"], ["no_model"], []),
@@ -2110,7 +2110,7 @@ def test_the_every_source_question_has_the_cache_key_of_the_unsure_one(stub_rate
         assert plain.every_source is False
         assert plain.key() == key
     with category.footage_vision(False, None, None, None, True) as off:
-        assert off is None  # --no-vision wins
+        assert off is None  # --no-vision-detect wins
 
 
 def test_detect_decides_with_the_option_of_its_vision(faked_probe):

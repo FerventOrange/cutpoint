@@ -1114,6 +1114,47 @@ def unseeded(rec: dict[str, Any], params: VlmParams) -> bool:
     return seeded(params) and rec.get("seed") != RATING_SEED
 
 
+STALE_STAMP = ""  # the transcript_stamp of a description cached before a newer transcript
+
+
+def excerpt_key(
+    src: Source, start: float, end: float, params: VlmParams, lines: list[dict[str, Any]]
+) -> str | None:
+    """A hash of the transcript excerpt a request for the window ``start``-``end`` sends
+    (:func:`_media_content`), kept with its cached description as ``transcript_stamp``: a
+    description is reused only while the excerpt is the same, so a transcript made again asks
+    only the windows whose lines changed. None when ``params.transcript`` is off (no excerpt is
+    sent)."""
+    if not params.transcript:
+        return None
+    return cache.params_hash(transcript_excerpt(lines, src.path, start, end), 16)
+
+
+def _load_store(
+    src: Source, cpath: Path, params: VlmParams, lines: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The window cache ``cpath`` of ``src``. With the transcript on, a description without a
+    ``transcript_stamp`` (cached before descriptions recorded one) gets the stamp of its
+    window's excerpt now when no cached transcript of the source is newer than the file
+    (:func:`~cutpoint.crash.unstamped_ok`), else :data:`STALE_STAMP`, which no excerpt
+    matches (asked again, kept while no model can be asked); the file keeps that the next time
+    it is saved."""
+    from cutpoint.crash import file_mtime_ns, unstamped_ok  # noqa: PLC0415
+
+    store = cache.load_json(cpath) or {"windows": {}}
+    old = [k for k, r in store["windows"].items() if "transcript_stamp" not in r]
+    if not params.transcript or not old:
+        return store
+    if unstamped_ok(src.path, file_mtime_ns(cpath)):
+        for k in old:
+            rec = store["windows"][k]
+            rec["transcript_stamp"] = excerpt_key(src, rec["start"], rec["end"], params, lines)
+    else:
+        for k in old:
+            store["windows"][k]["transcript_stamp"] = STALE_STAMP
+    return store
+
+
 MAX_FAILS_IN_A_ROW = 3  # windows without a reply in a row after which the layer stops
 MAX_TIMEOUTS_IN_A_ROW = 2  # timed-out windows (a stalled server) after which it stops; #1480
 
@@ -1174,13 +1215,17 @@ def describe_windows(
         play = params.action_cam is None and (prompt is None or prompt.play)
         if win.source not in caches:
             cpath = layer_cache_path(src.cdir, "vlm", params.key(prompt))
-            caches[win.source] = (cpath, cache.load_json(cpath) or {"windows": {}})
+            caches[win.source] = (cpath, _load_store(src, cpath, params, transcript_lines))
         cpath, store = caches[win.source]
         hit = store["windows"].get(win.key)
-        old = bool(hit) and unseeded(hit, params)  # from before the seed: asked again
+        excerpt = excerpt_key(src, win.start, win.end, params, transcript_lines)
+        # asked with other transcript lines: asked again, kept while no model can be asked
+        stale = bool(hit) and excerpt is not None and hit.get("transcript_stamp") != excerpt
+        old = bool(hit) and (stale or unseeded(hit, params))  # asked again (#1871)
         stopped = "stopped" in stats
         if hit and (stopped or (not force and (not old or server is None))):
-            if not (old and server is None):  # one to be asked again is not counted as cached
+            # one to be asked again is not counted as cached
+            if not old or (not stale and server is not None):
                 stats["cached"] += 1
             results.append(_result(hit, win, play))
             continue
@@ -1252,6 +1297,7 @@ def describe_windows(
             "elapsed_s": elapsed,
             "prompt_tokens": usage.get("prompt_tokens"),
             **({"seed": RATING_SEED} if seeded(params) else {}),
+            **({"transcript_stamp": excerpt} if excerpt is not None else {}),
         }
         store["windows"][win.key] = rec
         cache.save_json(cpath, {**store, "params": params.key(prompt)})

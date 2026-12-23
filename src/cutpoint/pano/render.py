@@ -161,9 +161,10 @@ def stabilised_r_vw(
     clip's forward axis (``orient.fwd``) low-passed over ``heading_smooth_s``
     (as the director's frame) and its up
     ``level_strength`` of the way from the camera's own up axis (its mean over
-    ``idx``, as the world sees it, low-passed over ``tilt_follow_s``, and pulled
-    back along its great circle to at most ``max_follow_deg`` from vertical) to
-    the true vertical. ``R_VW`` is the camera rotation transposed times that frame.
+    ``idx``, or its up at the middle of ``idx`` when that mean is near zero, as the
+    world sees it, low-passed over ``tilt_follow_s``, and pulled back along its great
+    circle to at most ``max_follow_deg`` from vertical) to the true vertical. ``R_VW`` is
+    the camera rotation transposed times that frame.
     """
     fps = float(orient.meta["fps"])
     sigma = float(orient.meta.get("heading_smooth_s", 1.5)) * fps
@@ -177,7 +178,10 @@ def stabilised_r_vw(
     heading = np.unwrap(np.arctan2(fw[:, 0], fw[:, 2]))
     hs = gauss_smooth(heading, sigma, min_sigma=0.5)[rel]
     up_w = np.array([0.0, -1.0, 0.0])
-    nominal = np.einsum("kji,j->ki", rw[rel], up_w).mean(0)  # mean up in camera axes
+    ups = np.einsum("kji,j->ki", rw[rel], up_w)  # up in camera axes per frame
+    nominal = ups.mean(0)
+    if np.linalg.norm(nominal) < 1e-3:  # a flip over the span cancels it: the middle frame's
+        nominal = ups[len(ups) // 2]
     nominal /= np.linalg.norm(nominal)
     own = gauss_smooth(rw @ nominal, tilt_follow_s * fps, min_sigma=0.5)[rel]
     own /= np.linalg.norm(own, axis=1, keepdims=True)

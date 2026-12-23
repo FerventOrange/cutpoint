@@ -47,13 +47,34 @@ def _crash_entries(crashes: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The usable crashes of a crashes.json object: a source, a finite confidence, ``t0`` and
     ``t1``, and a planned clip (with a reaction that has a start and end, or none), of the
     file as it is now (:func:`~cutpoint.config.fingerprint_matches`: a source replaced at its
-    path since the crash step leaves its crashes unused)."""
+    path since the crash step leaves its crashes unused) and of the transcript cached now (its
+    ``transcript_stamp``, :func:`~cutpoint.crash.transcript_now`: a crash found from another
+    transcript is left unused with a WARNING until the crash step runs again). A crash without
+    a stamp (from before crashes recorded one) is used while no cached transcript of its source
+    is newer than crashes.json (its ``_file_mtime_ns``, :func:`~cutpoint.crash.unstamped_ok`)."""
+    from cutpoint.crash import transcript_now, unstamped_ok  # noqa: PLC0415
 
     def num(x: Any) -> bool:
         return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
     raw = crashes.get("crashes") if isinstance(crashes, dict) else None
-    return [
+    language = crashes.get("language") if isinstance(crashes, dict) else None
+    written = crashes.get("_file_mtime_ns") if isinstance(crashes, dict) else None
+    now: dict[str, str | None] = {}  # source -> transcript_now, read once per source
+    older: dict[str, bool] = {}  # source -> unstamped_ok, read once per source
+
+    def same_transcript(c: dict[str, Any]) -> bool:
+        src = c["source"]
+        stamp = c.get("transcript_stamp")
+        if stamp is None:
+            if src not in older:
+                older[src] = unstamped_ok(src, written if isinstance(written, int) else None)
+            return older[src]
+        if src not in now:
+            now[src] = transcript_now(src, language if isinstance(language, str) else None)
+        return stamp == now[src]
+
+    usable = [
         c
         for c in (raw if isinstance(raw, list) else [])
         if isinstance(c, dict)
@@ -68,6 +89,15 @@ def _crash_entries(crashes: dict[str, Any] | None) -> list[dict[str, Any]]:
             or (isinstance(r, dict) and num(r.get("start")) and num(r.get("end")))
         )
     ]
+    out = [c for c in usable if same_transcript(c)]
+    if len(out) < len(usable):
+        logger.warning(
+            "%d crash(es) of crashes.json were found from another transcript than the one "
+            "cached now; they make no moment until the crash step runs again "
+            "(`cutpoint crashes` or `cutpoint analyze`)",
+            len(usable) - len(out),
+        )
+    return out
 
 
 class CrashPart(Protocol):
@@ -99,7 +129,8 @@ def _crash_windows(r: CrashPart, c: dict[str, Any], style: Style, forced: bool) 
     clip (approach, impact, aftermath) and, when ``forced``, its reaction. A forced one scores
     its confidence (:func:`cutpoint.scorer.score`); any other is scored from the part's grids
     over its span, as a picked window there would be. Word edges only (no scene snapping)."""
-    from cutpoint.analyze import DT, Candidate, describe_candidates, snap  # noqa: PLC0415 - analyze imports this module
+    from cutpoint.analyze import DT, Candidate, describe_candidates  # noqa: PLC0415 - analyze imports this module
+    from cutpoint.snap import snap  # noqa: PLC0415 - imported here as it was from analyze
 
     ps, off, span = r.signals, r.offset, r.duration
     if ps is None:

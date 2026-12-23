@@ -2838,6 +2838,58 @@ def test_an_ambiguous_detection_follows_its_best_guess_and_warns(
     assert probed.cats == [None]  # the fallback style plans its own layers
 
 
+_PLAN_LAYERS = analyze.plan_layers  # the real one (the ``run`` fixture fakes it)
+_UNSURE_GENERAL = (category.GENERAL_SURE + category.GAMEPLAY_MIN) / 2
+_UNSURE_GAMEPLAY = (category.GAMEPLAY_MIN + category.GAMEPLAY_SURE) / 2
+
+
+def _footage(probed, monkeypatch, footage: str) -> None:
+    """Fake the probe so the detection finds ``footage`` (talk, unsure-general,
+    unsure-gameplay or gameplay)."""
+    if footage == "talk":  # camera footage, mostly speech (test_talk_is_decided_...)
+        monkeypatch.setattr(category, "TALK_MIN_S", 30.0)
+        probed.probe = dict(CAMERA_PROBE)
+        words = [{"start": float(t), "end": t + 0.9, "word": "so"} for t in range(50)]
+        probed.segments = [{"start": 0.0, "end": 50.0, "text": "so", "words": words}]
+    elif footage != "gameplay":
+        score = _UNSURE_GENERAL if footage == "unsure-general" else _UNSURE_GAMEPLAY
+        monkeypatch.setattr(category, "gameplay_score", lambda p: (score, ["recorder tags"]))
+
+
+def _planned_layers(probed, monkeypatch, cat: str | None) -> dict:
+    """What the real plan_layers plans for the ``funny`` style and the recorded ``cat`` on a
+    machine with the events extra, every model file and CUDA, and no telemetry."""
+    monkeypatch.setattr(analyze, "EVENTS_MODULES", ("json",))
+    monkeypatch.setattr(event_paths, "missing_files", lambda layers: [])
+    monkeypatch.setattr(analyze, "_cuda", lambda: True)
+    monkeypatch.setattr(analyze, "has_telemetry", lambda *a, **k: False)
+    return _PLAN_LAYERS(get_style("funny"), [probed.video], (), cat).layers
+
+
+@pytest.mark.parametrize(
+    ("footage", "cat", "keyframes", "crashes"),
+    [
+        ("talk", "talk", None, False),  # no HUD OCR on talk
+        ("unsure-general", "general", ("visual",), True),  # General's layers, not gameplay's
+        ("unsure-gameplay", "gameplay", ("ocr",), False),  # the best guess is gameplay
+        ("gameplay", "gameplay", ("ocr",), False),
+    ],
+)
+def test_funny_detection_plans_the_layers_of_the_footage(
+    probed, monkeypatch, footage, cat, keyframes, crashes
+):
+    """funny-moments planned gameplay layers (HUD OCR, discovery) on any footage: with the
+    emphasis ``funny`` the style is funny for every category, and the detected category (an
+    unsure one: gameplay if that is the best guess, else General) plans the layers."""
+    _footage(probed, monkeypatch, footage)
+    probed.go(analyze.AutoRequest("funny"))
+    hl = _hl(probed)
+    assert hl["style"] == "funny" and hl["detection"]["emphasis"] == "funny"
+    assert probed.cats == [cat]
+    layers = _planned_layers(probed, monkeypatch, probed.cats[0])
+    assert layers.get("keyframes") == keyframes and ("crashes" in layers) == crashes
+
+
 def test_talk_is_decided_after_transcription(probed, monkeypatch):
     """General footage long enough for talk waits for the transcript: mostly speech makes it
     commentary, and the transcript signals wait for that style."""
@@ -2895,6 +2947,21 @@ def test_reanalyze_keeps_the_detection_and_never_probes_again(probed, monkeypatc
     assert after["settings"]["style_requested"] == "auto"
 
 
+def test_reanalyze_of_an_unsure_funny_detection_plans_general_layers(probed, monkeypatch):
+    """funny-moments planned gameplay layers (HUD OCR, discovery) on any footage: a re-analysis
+    with the layers (``rerank --analyze`` to the same style) of an unsure funny detection that
+    leans to general plans General's layers from the record, not the funny style's
+    (gameplay's)."""
+    _footage(probed, monkeypatch, "unsure-general")
+    probed.go(analyze.AutoRequest("funny"))
+    det = _hl(probed)["detection"]
+    assert (det["category"], det["fallback"], det["emphasis"]) == ("general", "funny", "funny")
+    probed.cats.clear()
+    probed.old = (probed.proj / "highlights.json").read_bytes()
+    reanalyze.reanalyze(probed.proj, get_style("funny"))
+    assert _hl(probed)["style"] == "funny" and probed.cats == ["general"]
+
+
 # ------------------------------------------------------------ --vision-detect-all (#1069)
 @pytest.mark.parametrize(
     ("kw", "style", "flag"),
@@ -2933,7 +3000,7 @@ def test_vision_detect_all_reaches_the_probes_of_the_detection(probed, monkeypat
     assert asked == [False]
 
 
-def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, monkeypatch):
+def test_vision_detect_all_off_with_the_detections_vision_off_asks_as_today(probed, monkeypatch):
     asked = []
     monkeypatch.setattr(
         category,
@@ -2942,10 +3009,52 @@ def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, m
             asked.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
         ),
     )
-    probed.go(analyze.AutoRequest("hype"), vision=False, vision_detect_all=True)
+    probed.go(analyze.AutoRequest("hype"), vision_detect=False, vision_detect_all=True)
     assert asked == [None]  # no vision client at all
     assert "vision_detect_all" not in _hl(probed)["detection"]
-    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision guard
+    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision-detect guard
+
+
+@pytest.mark.parametrize(
+    ("cfg", "argv", "rated", "footage", "frames"),
+    [
+        ({}, [], False, True, True),  # the defaults: no rating, the detection's vision on
+        ({}, ["--vision"], True, True, True),
+        ({}, ["--no-vision"], False, True, True),  # the breaking change: the detection stays on
+        ({}, ["--vision", "--no-vision-detect"], True, False, False),  # the rating unaffected
+        ({"vision": False}, [], False, True, True),  # an old config.json: the rating only
+        ({"vision_detect": False}, ["--vision-detect"], False, True, True),  # the flag wins
+    ],
+)
+def test_the_rating_and_the_detections_vision_are_two_switches(
+    probed, home, capsys, monkeypatch, cfg, argv, rated, footage, frames
+):
+    """--vision / --no-vision / "vision" turn only the per-moment rating on or off;
+    --vision-detect / --no-vision-detect / "vision_detect" (default on) decide whether new
+    frames go to a vision model for the detection: the footage check of --style auto
+    (``footage``), and the HUD map, its top-up, the feed labels and the overlay reads
+    (``frames``, in this run and in the later ``events`` / ``resume`` that follow the record).
+    Breaking change: --no-vision (and "vision": false) no longer turns the detection's off."""
+    set_config(home, **cfg)
+    probed.plan = analyze.LayerPlan(layers={"keyframes": ("ocr",)}, game=True)
+    clients = []
+    monkeypatch.setattr(
+        category,
+        "probe_source",
+        lambda src, vision=None: (
+            clients.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
+        ),
+    )
+    argv = ["analyze", str(probed.video), "--style", "auto", "--out", "s", *argv]
+    code, doc = run_json(capsys, argv)
+    assert code == 0, doc["error"]
+    hl = json.loads(Path(doc["outputs"]["highlights"]).read_text(encoding="utf-8"))
+    assert (probed.rated > 0) is rated
+    assert [c is not None for c in clients] == [footage]
+    [(_, _, kw)] = probed.events_calls
+    now = not pipeline.vision_detect_off(kw["vision_detect"], hl)
+    later = not pipeline.vision_detect_off(None, hl)
+    assert (now, later) == (frames, frames)
 
 
 def test_reanalyze_keeps_vision_detect_all_and_never_probes_again(probed, monkeypatch):

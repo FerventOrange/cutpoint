@@ -41,6 +41,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `errors.py` | Shared exceptions: `FFmpegError`, `FFmpegNotFoundError`, `EncoderUnavailableError`, `FolderBusyError` |
 | `procs.py` | Child processes: isolated start, low priority, soft stop and tree kill, Windows job object so children end with Cutpoint, liveness check |
 | `folders.py` | Output folders: temporary part files, atomic outputs, staged swap of a clips folder with recovery, source safety checks, folder locks |
+| `written.py` | `.cutpoint-written.json`: the record of the finals and QA files Cutpoint wrote into a folder, each with its stamp, so a file is provably Cutpoint's only while unchanged |
 | `paths.py`, `config.py` | `CUTPOINT_HOME` and every data location; `config.json`, projects folder, source remap |
 | `projectfiles.py` | Names of the files Cutpoint writes into a project folder, and the `highlights.json` loader; stdlib only at import |
 | `projectdelete.py` | The own files and folders of a project, for Settings > Delete this project in `cutpoint ui`; nothing the user added is removed |
@@ -50,7 +51,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `memguard.py`, `winvol.py` | Memory guard: a model loads only when its memory is free; Windows drive and volume queries |
 | `movefile.py` | Moves a file to a free name, never onto another file (untested on macOS) |
 | `hub.py`, `imageio.py` | One copy of the Hugging Face Hub warnings on stderr; picture files read and written through bytes (non-ASCII paths on Windows) |
-| `analyze.py`, `sources.py`, `scenes.py`, `vision_step.py`, `crash_moments.py`, `reanalyze.py` | Signals, peak picking, merging, snapping, `highlights.json`; cached audio and transcripts per source; scene cuts (`scenes.py`); the vision step of the ranking (`vision_step.py`); crash moments outside action-cam (`crash_moments.py`); re-analysis and the candidate ids it keeps (`reanalyze.py`) |
+| `analyze.py`, `snap.py`, `sources.py`, `scenes.py`, `vision_step.py`, `crash_moments.py`, `reanalyze.py` | Signals, peak picking, merging, `highlights.json`; snapping of candidate edges to scene cuts, sentence and word edges (`snap.py`); cached audio and transcripts per source; scene cuts (`scenes.py`); the vision step of the ranking (`vision_step.py`); crash moments outside action-cam (`crash_moments.py`); re-analysis and the candidate ids it keeps (`reanalyze.py`) |
 | `features.py`, `scorer.py`, `dsp.py`, `audio_tracks.py` | Named scoring features and the weighted scorer; signal processing; audio track selection |
 | `vision_record.py` | The vision rating's record on a candidate: the blend into its score, and whether the rating (and the default edit's skip mark) still holds for its span; stdlib only, so `scorer.py` and the event layers import it without a cycle through `analyze.py` |
 | `pool_record.py` | The visual pool's mark on a candidate (`POOL`, `is_pool`); stdlib only, so `scorer.py` and the event scoring import it without a cycle through `actioncam.py` |

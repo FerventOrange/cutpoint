@@ -81,7 +81,7 @@ def test_edit_runs_the_steps_in_order_and_names_the_final(pipeline, home):
     assert cli.main(["edit", str(video), "--kind", "funny-moments"]) == 0
     project = home / "projects" / "My Clip"
     assert [c[0] for c in calls] == ["analyze", "clips", "assemble"]
-    assert calls[0][1] == ([video], "funny", project)
+    assert calls[0][1] == ([video], styles.AutoRequest("funny"), project)  # detected
     selection = calls[1][2]["selection"]
     assert (selection.top, selection.order) == (8, "chronological")  # funny-moments
     assert calls[2][1] == (project / "clips", None)
@@ -333,12 +333,12 @@ def test_edit_style_auto_probes_before_the_events_preflight(
     assert request.emphasis == emphasis
 
 
-@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision"], False)])
+@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision-detect"], False)])
 def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
     pipeline, monkeypatch, flag, shared
 ):
     """The events preflight and analyze detect with one client (a failed request is not asked
-    twice); --no-vision hands none on and asks nothing."""
+    twice); --no-vision-detect hands none on and asks nothing."""
     from cutpoint import category  # noqa: PLC0415
     from cutpoint.events import cli as events_cli  # noqa: PLC0415
     from cutpoint.events import pipeline as events_pipeline  # noqa: PLC0415
@@ -361,10 +361,11 @@ def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
 
 @pytest.mark.parametrize(
     ("flag", "every"),
-    [([], False), (["--vision-detect-all"], True), (["--vision-detect-all", "--no-vision"], None)],
+    [([], False), (["--vision-detect-all"], True), (["--no-vision-detect"], None)],
 )
 def test_edit_hands_vision_detect_all_to_the_shared_vision_client(pipeline, flag, every):
-    """The client both detections share asks about every source; none with --no-vision."""
+    """The client both detections share asks about every source; none with
+    --no-vision-detect."""
     argv = ["edit", str(pipeline.video), "--style", "auto", *flag]
     assert cli.main(argv) == 0
     footage = pipeline.calls[0][2]["footage"]
@@ -391,7 +392,7 @@ def test_analyze_hands_vision_and_ollama_options_to_the_detection(tmp_path, monk
             video,
             styles.AutoRequest("hype"),
             tmp_path / "p",
-            vision=False,
+            vision_detect=False,
             ollama_url="http://h:1",
             ollama_model="m",
         )
@@ -419,14 +420,15 @@ def test_edit_with_an_explicit_style_never_probes(pipeline, monkeypatch):
         ([], ("auto", "hype")),
         (["--kind", "montage"], ("auto", "hype")),
         (["--kind", "clips"], ("auto", "hype")),
-        (["--kind", "funny-moments"], ("funny", None)),  # funny is the kind's request
+        (["--kind", "funny-moments"], ("auto", "funny")),  # detected, funny emphasis
         (["--kind", "funny-moments", "--style", "auto"], ("auto", "funny")),
         (["--style", "gaming"], ("gaming", None)),  # an explicit style wins
     ],
     ids=["flagless", "montage", "clips", "funny-moments", "funny-auto", "explicit"],
 )
 def test_edit_without_style_detects_it(pipeline, argv, expect):
-    """#899: no --style is --style auto, but for funny-moments (funny)."""
+    """#899: no --style is --style auto; funny-moments detects too, with the emphasis
+    ``funny`` (the footage plans the layers, the style stays funny)."""
     assert cli.main(["edit", str(pipeline.video), *argv]) == 0
     style = pipeline.calls[0][1][1]
     if isinstance(style, styles.AutoRequest):

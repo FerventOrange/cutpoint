@@ -465,20 +465,22 @@ def test_reanalyze_asks_again_for_an_action_cam_style_that_fell_back(tmp_path, m
 
 
 @pytest.mark.parametrize(
-    ("settings", "vision"),
+    ("settings", "vision", "detect"),
     [
-        ({"vision_requested": True, "vision_used": False}, True),  # asked; Ollama was down
+        ({"vision_requested": True, "vision_used": False}, True, None),  # asked; Ollama was down
         # not asked: no rating (None: as no --vision given; the HUD map and overlays as usual)
-        ({"vision_requested": False, "vision_used": False}, None),
+        ({"vision_requested": False, "vision_used": False}, None, None),
         # before vision was opt-in: an automatic run is no request, so no Ollama call now
-        ({"vision_used": True}, None),
-        ({}, None),
-        # --no-vision recorded (#1069 V1): every vision call stays off
-        ({"vision_requested": False, "vision_off": True}, False),
+        ({"vision_used": True}, None, None),
+        ({}, None, None),
+        # --no-vision-detect recorded: the detection's vision stays off
+        ({"vision_requested": False, "vision_detect_off": True}, None, False),
+        # an older file's --no-vision (#1069 V1) meant both off: the rating and the detection's
+        ({"vision_requested": False, "vision_off": True}, False, False),
     ],
 )
 def test_reanalyze_uses_vision_only_when_the_earlier_run_asked_for_it(
-    tmp_path, monkeypatch, settings, vision
+    tmp_path, monkeypatch, settings, vision, detect
 ):
     proj = tmp_path / "proj"
     write(proj / "highlights.json", json.dumps({"style": "funny", "sources": [], "settings": {
@@ -487,6 +489,7 @@ def test_reanalyze_uses_vision_only_when_the_earlier_run_asked_for_it(
     monkeypatch.setattr(analyze, "analyze", lambda *a, **kw: seen.update(kw) or proj)
     reanalyze.reanalyze(proj)
     assert seen["vision"] is vision
+    assert seen["vision_detect"] is detect
 
 
 def _words(probs, texts=None):
@@ -810,16 +813,79 @@ def test_reanalyze_skips_recorded_sources_without_a_path(tmp_path, monkeypatch):
     assert [str(p).replace("\\", "/") for p in seen["inputs"]] == ["/v/a.mp4"]
 
 
-@pytest.mark.parametrize(("vision", "off"), [(False, True), (None, None), (True, None)])
-def test_analyze_records_no_vision_for_the_later_runs(home, tmp_path, monkeypatch, vision, off):
-    """#1069 V1: --no-vision is recorded as settings.vision_off (only then), so events,
-    rerank --analyze and resume keep the HUD map and overlays off."""
+@pytest.mark.parametrize(
+    ("vision", "detect", "off"),
+    [(None, False, True), (False, None, None), (None, None, None), (True, True, None)],
+)
+def test_analyze_records_no_vision_for_the_later_runs(
+    home, tmp_path, monkeypatch, vision, detect, off
+):
+    """#1069 V1: --no-vision-detect is recorded as settings.vision_detect_off (only then; not
+    with --no-vision, the rating only), so events, rerank --analyze and resume keep the HUD map
+    and overlays off."""
     write(tmp_path / "a.mp4")
     _stub_probe_and_transcriber(monkeypatch)
     proj = tmp_path / "proj"
-    analyze.analyze(tmp_path / "a.mp4", get_style("funny"), proj, vision=vision, use_scenes=False)
+    analyze.analyze(
+        tmp_path / "a.mp4",
+        get_style("funny"),
+        proj,
+        vision=vision,
+        vision_detect=detect,
+        use_scenes=False,
+    )
     st = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))["settings"]
-    assert st.get("vision_off") is off
+    assert st.get("vision_detect_off") is off
+    assert "vision_off" not in st
+
+
+def test_a_re_analysis_repeats_each_recorded_vision_choice(home, tmp_path, monkeypatch):
+    """A run records the rating (``vision_requested``) and the detection's vision
+    (``vision_detect_off``) apart, and a re-analysis repeats each. An older highlights.json
+    still loads: its ``vision_off: true`` (the old --no-vision) means both off, and its
+    ``vision_requested: true`` alone means the rating only."""
+    from cutpoint import vision_step  # noqa: PLC0415
+    from cutpoint.events import pipeline  # noqa: PLC0415
+
+    def no_model(**_):  # no Ollama request: the rating step is skipped as unusable
+        raise ValueError("no vision model in tests")
+
+    monkeypatch.setattr(vision_step, "VisionRater", no_model)
+    write(tmp_path / "a.mp4")
+    _stub_probe_and_transcriber(monkeypatch)
+    proj = tmp_path / "proj"
+    analyze.analyze(
+        tmp_path / "a.mp4", get_style("funny"), proj, vision=True, vision_detect=False,
+        use_scenes=False,
+    )  # fmt: skip
+    recorded = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))
+    st = recorded["settings"]
+    assert (st["vision_requested"], st["vision_detect_off"]) == (True, True)
+    seen: dict = {}
+    monkeypatch.setattr(analyze, "analyze", lambda *a, **kw: seen.update(kw) or proj)
+    hl_file = proj / "highlights.json"
+    for hl, rating, detect in (
+        (recorded, True, False),
+        ({"style": "funny", "sources": [], "settings": {"vision_off": True}}, False, False),
+        ({"style": "funny", "sources": [], "settings": {"vision_requested": True}}, True, None),
+    ):
+        write(hl_file, json.dumps(hl))
+        seen.clear()
+        reanalyze.reanalyze(proj)
+        assert (seen["vision"], seen["vision_detect"]) == (rating, detect), hl["settings"]
+        # events, resume and rerank --analyze read the same record
+        assert pipeline.vision_detect_off(None, hl) is (detect is False)
+    # #2041 F1: "vision_detect": false in config.json wins over the record (it only takes frames
+    # away); a true never turns a recorded off back on
+    for setting, hl, detect in (
+        (False, {"style": "funny", "sources": [], "settings": {}}, False),
+        (True, recorded, False),
+    ):
+        set_config(home, vision_detect=setting)
+        write(hl_file, json.dumps(hl))
+        seen.clear()
+        reanalyze.reanalyze(proj)
+        assert seen["vision_detect"] is detect, setting
 
 
 def test_a_read_that_stopped_early_is_a_json_warning(recovering):

@@ -152,20 +152,38 @@ see [troubleshooting](troubleshooting/models.md)).
 
 ### vision
 
-`true`, `false`, or no key (the default). With no key, `--style auto` and `cutpoint detect` ask the vision model about unsure footage and camera footage without telemetry, and the frame rating is off; `false` also turns that check off. With `true`, `analyze` and `edit` rate the default edit and the moments below its cut with the
+`true`, `false`, or no key (the default). It is the per-moment frame rating only: with no key or `false` it is off. The footage check of `--style auto` and the other vision uses follow [`vision_detect`](#vision_detect), not this key. With `true`, `analyze` and `edit` rate the default edit and the moments below its cut with the
 configured vision model
 ([getting started](getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)) unless
 `--no-vision` is given; with `false` or no key, only `--vision` turns it on for one run. The UI's
-Models tab writes `true` when you tick "Rate frames with vision model" and removes the key when you untick it
-(the footage check of `--style auto` stays on; turn it off with `"vision": false` by hand or `--no-vision`), and
+Models tab writes `true` when you tick "Rate frames with vision model" and removes the key when you untick it, and
 every analysis the UI starts ("Analyze footage" or "Analyze again") passes its value at that
 moment as `--vision` or `--no-vision` (neither when there is no key); "Look closer with vision during the analysis" in the Analyze dialog changes it for one run. Other values are rejected.
 A rating covers a moment's frames and, except for `action-cam`, the speech in it (the Vision
-consent already covers these transcript excerpts).
-`false` turns off only these vision uses: activity profile discovery (`analyze`, `edit`,
-`events`, `crashes`, `profile`) still asks a local Ollama model to describe a few frames when no
-library profile matches, and without one uses the nearest library profile, the best CLIP
-activity term or the `generic` profile.
+consent already covers these transcript excerpts). `true` also makes a missing consent of the
+footage check a `vision_consent_needed` warning.
+
+### vision_detect
+
+`true`, `false`, or no key (the default: on). The detection's vision: the footage check of
+`--style auto` and `cutpoint detect` (unsure footage and camera footage without telemetry go to
+the vision model), the gameplay HUD map and its top-up, the gameplay feed labels and the overlay
+reads of `events --layers overlay`. With `false`, as
+[`--no-vision-detect`](commands.md#analyze) on every run (also `events` and the re-analyses
+of `rerank --analyze` and `crashes --reanalyze`, whatever the project recorded), none of these
+sends new frames to a vision model (OCR and pixel rules instead), and `--vision-detect-all` asked for only here is off
+too; `--vision-detect` turns it on for one run. With `true`, a missing consent of the footage
+check is a `vision_consent_needed` warning. To send no frames for the analysis at all, set
+`false` and leave [`vision`](#vision) off. Not covered by either key: the VLM layer of `events`,
+and activity profile discovery (`analyze`, `edit`, `events`, `crashes`, `profile`), which still
+asks a local Ollama model to describe a few frames when no library profile matches, and without
+one uses the nearest library profile, the best CLIP activity term or the `generic` profile. The
+Models tab of `cutpoint ui` writes `false` when you untick "Recognize footage with vision model"
+and removes the key when you tick it; every analysis the UI starts passes `--no-vision-detect`
+or `--vision-detect` while the key is set. A project analysed with the detection's vision off
+keeps it off in its re-analyses and in `events` even with `true`. Up to 0.7 this was part of
+`"vision": false`, which now turns off only the rating; to keep sending no frames, set
+`"vision_detect": false`. Other values are rejected.
 
 ### visual_index
 
@@ -199,8 +217,8 @@ every source to the vision model, not only the unsure ones, as
 one only when it is gameplay in which the vision answer and the read HUD text both see no game
 (then Action, General or, long and mostly spoken, Talk); never on the vision answer alone. It costs about one
 vision call per source. `--no-vision-detect-all` turns it off for one run; with `false` or no
-key, only `--vision-detect-all` turns it on. `--no-vision` or `"vision": false` turns it off
-too. The Analysis options of `cutpoint ui` start from it before a project's first Auto
+key, only `--vision-detect-all` turns it on. `--no-vision-detect` or `"vision_detect": false`
+turns it off too. The Analysis options of `cutpoint ui` start from it before a project's first Auto
 analysis. Other values are rejected.
 
 ### vision_assistant
@@ -636,7 +654,7 @@ rule of the `feed_quiet` self-check, the
 OCR layer discovers that source's HUD again, alone, and reads it again with the result: it gets
 a key and a preset of its own as a source that does not fit does (recorded in `game_keys.json`
 with the key it had, so later runs read it with that preset), and an INFO line names it. The
-game's preset stays as it is. This needs a vision model (not with `--no-vision`) and runs once
+game's preset stays as it is. This needs a vision model (not with `--no-vision-detect`) and runs once
 per source: a source moved before is never moved again (also after `--discover-regions`), and
 if its own preset reads nothing too, `feed_quiet` warns. A discovery that fails or makes no
 preset does not count: the source keeps its key and a later run tries again. Sources named by `--game` or a `match` hint are not moved. The moved sources

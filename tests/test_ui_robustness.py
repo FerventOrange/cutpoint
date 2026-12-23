@@ -241,8 +241,21 @@ def test_save_is_refused_over_a_review_file_that_cannot_be_read(
     assert file.read_bytes() == raw
 
 
+@pytest.mark.parametrize(
+    ("windows", "says"),
+    [
+        (False, "ui/review.json cannot be read: locked. Fix or delete"),
+        (
+            True,
+            "Cannot read ui/review.json (locked): it is open in another program (a player, an "
+            "editor or a virus scanner), or you have no permission to it. Close it, or check "
+            "its permissions, and re-run. Fix or delete",
+        ),
+    ],
+    ids=["posix", "windows"],
+)
 def test_save_is_refused_while_review_json_stays_locked(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool, says: str
 ) -> None:
     p, seg = cli_project(tmp_path)
     file = p / "ui" / "review.json"
@@ -260,10 +273,11 @@ def test_save_is_refused_while_review_json_stays_locked(
 
     monkeypatch.setattr(Path, "read_text", locked)
     monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cache, "_ON_WINDOWS", windows)  # open() of a held file, on Windows
     res = client.put("/api/projects/cli/review", json={"segments": [seg]})
     monkeypatch.undo()
     assert res.status_code == 409, res.text
-    assert res.json()["detail"].startswith("ui/review.json cannot be read: locked. Fix or delete")
+    assert res.json()["detail"].startswith(says)
     assert len(tries) == cache.REPLACE_ATTEMPTS  # waited it out first
     assert file.read_text(encoding="utf-8") == good
 
