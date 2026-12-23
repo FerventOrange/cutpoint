@@ -601,7 +601,8 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     """Review of #2023: a file that stays locked stops the delete (409) with what comes after it
     still there and counted. ``ui/`` went in name order, before ``visual_check/`` say, so when
     a later item failed the project had left the list (its ``ui/meta.json`` was gone) and could
-    not be deleted again; it now goes last."""
+    not be deleted again; it now goes last. Since #2067 ``ui/`` and ``highlights.json`` go after
+    the failure too, and ``ui/meta.json`` is left as the marker of a partly deleted project."""
     p = make()
     write(p / "visual_check" / "a.jpg")
     target = p / failing
@@ -628,8 +629,10 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
         "detail": f"A file is in use ({target.name}); close it and try again.",
         "kept": len(plans[-1].kept),
     }
-    assert target.is_file() and (p / "ui" / "meta.json").is_file()
-    assert failing in plans[-1].kept and "ui/meta.json" in plans[-1].kept
+    assert target.is_file() and plans[-1].partly_deleted  # #2067: ui/meta.json is the marker
+    assert failing in plans[-1].kept and "ui/meta.json" not in plans[-1].kept
+    marker = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
+    assert marker["partly_deleted"]["kept"] == plans[-1].kept
     assert ui_client.get("/api/projects/trip").status_code == 200  # still listed
     monkeypatch.setattr(Path, "unlink", real)
     assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
@@ -1571,7 +1574,7 @@ def test_a_video_not_analysed_yet_in_a_picked_project_folder_stays(
     assert plan["kept"] == [f"final.mp4 {USED}", f"trip-final.mp4 {USED}", HELD]
     assert plan["deleted"] == []
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
-    assert sorted(f.name for f in p.iterdir()) == [REC, "final.mp4", "trip-final.mp4"]
+    assert sorted(f.name for f in p.iterdir()) == [REC, "final.mp4", "trip-final.mp4", "ui"]
 
 
 def test_a_clip_in_a_picked_clips_folder_stays_next_to_a_file_added_by_hand() -> None:
@@ -1593,8 +1596,14 @@ def test_a_recursive_source_above_the_projects_keeps_videos_and_nothing_else(
         HELD
     ]
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
-    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", "final.mp4", "trip-final.mp4"]
-    assert ui_client.get("/api/projects/trip").status_code == 404
+    assert sorted(f.name for f in p.iterdir()) == [
+        REC,
+        "clips",
+        "final.mp4",
+        "trip-final.mp4",
+        "ui",
+    ]
+    assert ui_client.get("/api/projects/trip").status_code == 200  # partly deleted (#2067)
 
 
 def test_a_source_above_the_projects_that_is_not_recursive_keeps_nothing() -> None:
@@ -2148,7 +2157,7 @@ def test_finals_and_clips_stay_while_another_project_is_damaged(
     assert plan["deleted"] == []
     res = ui_client.request("DELETE", "/api/projects/trip")
     assert res.status_code == 200 and res.json()["kept"] == 4
-    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", *FINALS]  # the rest went
+    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", *FINALS, "ui"]  # the rest went
 
 
 def test_a_damaged_project_with_an_odd_name_still_opens_the_dialog(ui_client: TestClient) -> None:
