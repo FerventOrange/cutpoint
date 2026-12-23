@@ -99,7 +99,8 @@ def _crash_windows(r: CrashPart, c: dict[str, Any], style: Style, forced: bool) 
     clip (approach, impact, aftermath) and, when ``forced``, its reaction. A forced one scores
     its confidence (:func:`cutpoint.scorer.score`); any other is scored from the part's grids
     over its span, as a picked window there would be. Word edges only (no scene snapping)."""
-    from cutpoint.analyze import DT, Candidate, describe_candidates, snap  # noqa: PLC0415 - analyze imports this module
+    from cutpoint.analyze import DT, Candidate, describe_candidates  # noqa: PLC0415 - analyze imports this module
+    from cutpoint.snap import snap  # noqa: PLC0415 - imported here as it was from analyze
 
     ps, off, span = r.signals, r.offset, r.duration
     if ps is None:

@@ -1,7 +1,7 @@
 """Units that decide what the transcript keeps and where clip boundaries go.
 
 ``transcribe.filter_hallucinations`` drops segments, ``analyze.transcript_text`` writes the
-``transcript.txt`` agents read, ``analyze.sentence_bounds`` / ``_snap_sentences`` and
+``transcript.txt`` agents read, ``snap.sentence_bounds`` / ``_snap_sentences`` and
 ``boundaries.fit_end`` / ``fit_start`` / ``separate`` move clip edges out of speech, and
 ``extend.apply_overrides`` applies ``--clip-override``. Synthetic segments and hand-built
 speech maps; no model, no ffmpeg.
@@ -17,7 +17,7 @@ from typing import ClassVar
 import pytest
 
 from conftest import media_info
-from cutpoint import analyze, planning, transcribe
+from cutpoint import analyze, planning, snap, transcribe
 from cutpoint.boundaries import (
     ClipBounds,
     Span,
@@ -113,7 +113,7 @@ def test_sentence_bounds_are_edges_at_terminal_punctuation_or_pauses():
         _seg(2.5, 3.0, "we"),  # continues "and then": no edge before it
         _seg(4.0, 5.0, "left?"),  # after a 1 s pause
     ]
-    starts, ends = analyze.sentence_bounds(segments)
+    starts, ends = snap.sentence_bounds(segments)
     assert starts == [0.0, 1.6, 4.0]
     assert ends == [1.5, 3.0, 5.0]
 
@@ -133,7 +133,7 @@ def _cand(start: float, end: float) -> analyze.Candidate:
 
 def test_snap_sentences_moves_edges_inside_speech_to_the_sentence_edges():
     c = _cand(14.5, 14.8)  # both edges inside "Second one here."
-    analyze._snap_sentences(c, SENTENCES, duration=60.0)
+    snap._snap_sentences(c, SENTENCES, duration=60.0)
     # start: back to the sentence start, padded by at most half the silence before it
     assert c.start == pytest.approx(13.0 - 0.2)
     # end: on to the sentence end, padded by at most half the silence after it
@@ -146,14 +146,14 @@ def test_snap_sentences_padding_never_reaches_into_the_neighbouring_word():
         _seg(12.1, 14.0, "Next part.", words=_words((12.1, 13.0, "Next"), (13.0, 14.0, "part."))),
     ]
     c = _cand(13.5, 13.8)
-    analyze._snap_sentences(c, tight, duration=60.0)
+    snap._snap_sentences(c, tight, duration=60.0)
     assert c.start == pytest.approx(12.1 - 0.05)  # half of the 0.1 s pause
     assert c.end == pytest.approx(14.0 + 0.4)  # nothing after: the full 0.4 s
 
 
 def test_snap_sentences_leaves_edges_in_silence_alone():
     c = _cand(16.5, 17.2)  # between "here." (16.0) and "Third." (18.0)
-    analyze._snap_sentences(c, SENTENCES, duration=60.0)
+    snap._snap_sentences(c, SENTENCES, duration=60.0)
     assert (c.start, c.end) == (16.5, 17.2)
 
 
@@ -371,9 +371,9 @@ def test_a_marker_only_holder_is_no_speech_and_no_line_or_subtitle():
     (seg,) = split_markers([holder])
     spoken = split_markers([_marked("so", "anyway")])[0]
 
-    assert analyze._SnapIndex([seg]).in_speech(11.0) is False
-    assert analyze.sentence_bounds([seg]) == ([], [])
-    assert analyze.sentence_bounds([spoken, seg]) == analyze.sentence_bounds([spoken])
+    assert snap._SnapIndex([seg]).in_speech(11.0) is False
+    assert snap.sentence_bounds([seg]) == ([], [])
+    assert snap.sentence_bounds([spoken, seg]) == snap.sentence_bounds([spoken])
     assert analyze.transcript_text("clip.mp4", [seg]) == []
     assert lines_from_segments([seg]) == []
     assert flat_words([seg]) == []

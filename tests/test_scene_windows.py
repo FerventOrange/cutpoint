@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import StubTranscriber, media_info, write
-from cutpoint import analyze, cache, scenes
+from cutpoint import analyze, cache, scenes, snap
 from cutpoint.styles import STYLES, get_style
 from scene_helpers import scene_world
 
@@ -127,7 +127,7 @@ def test_scene_snapping_reaches_one_second_but_sentence_snapping_goes_further():
     got = []
     for cuts in ([102.4], [101.3]):  # each within reach of the unsnapped start 101.9
         c = analyze.Candidate(Path("a.mp4"), 101.9, 130.0, 110.0, 1.0, {})
-        analyze.snap(c, cuts, segs, 600.0, get_style("commentary"))
+        snap.snap(c, cuts, segs, 600.0, get_style("commentary"))
         got.append(c.start)
     assert got[0] - got[1] > 2 * scenes.SNAP_REACH_S
 
@@ -298,7 +298,7 @@ def test_a_style_without_scene_weight_runs_no_full_pass(world, monkeypatch, name
 
 def test_every_unsnapped_edge_lies_inside_a_decoded_window(world, monkeypatch):
     seen = []
-    real = analyze.snap
+    real = snap.snap
 
     def spy(c, cuts, segments, duration, style, index=None):
         seen.append((c.start, c.end))
