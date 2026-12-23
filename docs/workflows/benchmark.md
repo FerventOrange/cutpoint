@@ -347,13 +347,18 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - Per variant, ranking per bucket: `keep_top10`, `keep_top20`, `skip_top10`, `skip_top20`,
   `keep_15`, `keep_30`, `ref_30`, each summed over the labelled videos as hits/labels, and how
   many videos' `keep_30` beats noise.
+- Per variant, the default edit (clips) / highlights (180 s) per bucket: over the labelled
+  videos, how many keeps, skips and references the default edit contains (what plain `clips`
+  exports; moment_eval's `edit`) and the same for the 180 s highlights edit (`edit_highlights`),
+  of how many, with their clips and seconds. A video whose results file has no edits is left out
+  and counted as `+N?` (all `?` when none has them), with a note to re-run the bench.
 - Per variant, with menu labels, menu time per source and per bucket (menu, tp, fp and fn
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
-  sums, the menu seconds and the short menu labels missed as A -> B), the sources that changed,
-  and the gate verdict. A results file from before the short menu label count shows it as `?`,
-  with a note to re-run the bench.
+  sums, the default and highlights edits, the menu seconds and the short menu labels missed as
+  A -> B), the sources that changed, and the gate verdict. A results file from before the short
+  menu label count shows it as `?`, with a note to re-run the bench.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
@@ -361,9 +366,10 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 
 A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
 makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
-verdict and exits 0 either way. A comparison that is refused (different editions, schema or
-overlap rule, or a holdout flag that differs) gives deltas only, no gate, and exits 4. The gate checks the tune split only; the
-holdout is checked by hand at release. B fails when, over the sources both runs scored:
+verdict and exits 0 whatever it is, a refused comparison included. A comparison that is refused
+(different editions, schema or overlap rule, or a holdout flag that differs) gives deltas only,
+no gate, and exits 4. The gate checks the tune split only; the holdout is checked by hand at
+release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |
 |---|---|
@@ -375,14 +381,21 @@ holdout is checked by hand at release. B fails when, over the sources both runs 
 | A bucket's summed `skip_top20` rose by more than N | `--gate-skip-rise` (1) |
 | The same two rules on the sums over all buckets (`all`), with limits of their own | `--gate-all-keep-drop` (1), `--gate-all-keep-drop-share` (0.10), `--gate-all-skip-rise` (1) |
 | One source's `keep_30` or `ref_30` fell by more than the larger of N ranges and a share of A's value | `--gate-source-drop` (2), `--gate-source-drop-share` (0.25) |
+| What a bucket's (or `all`'s) default edit contains, the edit plain `clips` exports: the keeps (`edit_keep`) fell by more than the larger of N and a share of A's count, or the skips (`edit_skip`) rose by more than N | `--gate-edit-keep-drop` (1), `--gate-edit-keep-drop-share` (0.10), `--gate-edit-skip-rise` (1) |
 | A bucket's summed `menu_fp_s` rose by more than the larger of N seconds and a share of A's sum | `--gate-menu-fp-rise` (5), `--gate-menu-fp-rise-share` (0.10) |
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
 | More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
 | Fewer of a bucket's videos beat noise on `keep_30` | - |
 
-Each failure is one line naming the bucket or source, the metric, the change and what was
+Each failed limit is one line naming the bucket or source, the metric, the change and what was
 allowed. The short menu label rule needs the count in both files: a results file from before it
-has none, and the rule is then skipped.
+has none, so it shows `?` for that rule and passes it; re-run old baselines before trusting it.
+The edit rules read the edits each results file already stores per labelled video, so older
+files are gated without a re-run; a video whose edits are missing in either file is left out of
+them (shown as `?`).
+
+The 180 s highlights edit (`edit_highlights_keep`, `edit_highlights_skip`) has the same limits
+as the default edit but only gives a warning: what users get by default is the `clips` edit.
 
 `keep_top10`, `keep_15`, `ref_15` and `skip_top10` have the same limits as the bucket metrics
 above, but only give a warning with the value of both runs. They never fail the gate: the baseline may have been the
