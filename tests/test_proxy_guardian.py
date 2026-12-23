@@ -490,10 +490,65 @@ def _run_in_process(
     monkeypatch.setattr(guardian, "CredentialStore", lambda root: store)
     monkeypatch.setattr(guardian, "time", type("T", (), {"monotonic": lambda: clock[0]}))
     monkeypatch.setattr(guardian.procs, "kill_with_parent", lambda child: None)
-    monkeypatch.setattr(guardian.subprocess, "Popen", lambda *a, **k: daemon)
+
+    def popen(*args, **kwargs) -> _FakeDaemon:
+        if errors.get("popen") is not None:  # the daemon cannot start
+            raise errors["popen"]
+        return daemon
+
+    monkeypatch.setattr(guardian.subprocess, "Popen", popen)
     monkeypatch.setattr(guardian.sys, "stdin", type("In", (), {"fileno": lambda self: 0})())
     code = guardian.main(["--root", str(tmp_path / "proxy"), "--parent-pid", "1", "--", "x"])
     return code, daemon, store
+
+
+def _gave_up(home: str) -> OSError:
+    """The PermissionError cache.retry_locked raises after its last try: a message naming the
+    full path, no errno or file name of its own, the locked error as its cause."""
+    cause = OSError(13, "used by another process", rf"{home}/credentials-runtime.json", 32)
+    wrapped = PermissionError(rf"Cannot replace {home}/credentials-runtime.json: it is open")
+    wrapped.__cause__ = cause
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    ("stage", "make", "shown", "hidden"),
+    [
+        (  # restoring an account's auth file: its name is the account's email
+            "credential preparation",
+            lambda home: PermissionError(
+                13,
+                "denied",
+                rf"{home}/auths/.cutpoint-credential-stage",
+                None,
+                rf"{home}/auths/codex-jane.doe@example.com.json",
+            ),
+            ["file .cutpoint-credential-stage", "an account file", "errno 13"],
+            ["jane", "example.com", "Users", "auths"],
+        ),
+        (
+            "credential preparation",
+            _gave_up,
+            ["file credentials-runtime.json", "errno 13"]
+            + (["winerror 32"] if os.name == "nt" else []),
+            ["jane", "Users", "Cannot replace"],
+        ),
+        ("credential preparation", lambda home: OSError("msg"), [], ["msg", "jane"]),
+        (  # a proxy binary that cannot start is no account file
+            "daemon start",
+            lambda home: FileNotFoundError(2, "not found", f"{home}/tools/cli-proxy-api.exe"),
+            ["another file", "errno 2"],
+            ["an account file", "cli-proxy-api", "jane", "tools"],
+        ),
+    ],
+)
+def test_an_os_error_line_names_only_cutpoint_s_own_files(stage, make, shown, hidden) -> None:
+    """#1941: the guardian's error line says which file failed and how, but never a folder or
+    an account file's name (an email), as the line can end up in a pasted log."""
+    detail = guardian._os_error_detail(make(r"C:/Users/jane.doe/.cutpoint/cliproxy"), stage)
+    assert all(part in detail for part in shown), detail
+    assert not any(part in detail for part in hidden), detail
+    assert detail.startswith(" (") if shown else detail == ""
 
 
 LOCKED = KeyringError("the keyring is locked")
@@ -537,3 +592,30 @@ def test_prepare_and_finish_still_fail_closed(monkeypatch, tmp_path: Path, capsy
     if step == "prepare":
         assert daemon.returncode is None  # never launched
     assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("step", "make", "line"),
+    [
+        (
+            "prepare",
+            lambda tmp: PermissionError(13, "denied", f"{tmp}/proxy/credentials-runtime.json"),
+            "during credential preparation (file credentials-runtime.json, errno 13)",
+        ),
+        (  # the daemon has no child yet while Popen runs: not a credential failure
+            "popen",
+            lambda tmp: FileNotFoundError(2, "x", f"{tmp}/tools/cli-proxy-api"),
+            "during daemon start (another file, errno 2)",
+        ),
+    ],
+)
+def test_the_error_line_names_the_step_that_failed(
+    monkeypatch, tmp_path: Path, capsys, step, make, line
+) -> None:
+    """#1941: the guardian's error line names the step that was running when it failed."""
+    error = make(tmp_path.as_posix())
+    code, _, _ = _run_in_process(monkeypatch, tmp_path, [], seconds=1, **{step: error})
+    assert code == 1
+    err = capsys.readouterr().err
+    assert line in err, err
+    assert tmp_path.name not in err
