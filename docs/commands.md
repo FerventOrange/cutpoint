@@ -161,7 +161,7 @@ So do these combinations:
 | `vl_check_unavailable` | `360 director` | `--vl-check` could not run or stopped answering |
 | `stitch_skipped` | `clips`, `assemble <project>` | A 360 export could not stitch its recordings first (an invalid `pano.auto_stitch`, the SDK missing or not running, no NVIDIA GPU, the free space unknown or short): it exports from the 360 preview (see [360 video](workflows/360.md#auto-stitch-on-export)) |
 | `stitch_failed` | `360 stitch`, `clips`, `assemble <project>` | A clip's stitch failed; `files` names its log. A `clips` or `assemble <project>` export of it goes on from the 360 preview |
-| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force` |
+| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force`. A stitched file in which ffprobe finds no video twice, 5 s apart, is a failed stitch instead (`stitch_failed`): it is removed and the export uses the 360 preview. When ffprobe cannot run or times out, the file is kept (`verify` says it was not checked) |
 | `qa_clips_skipped` | `360 qa` | Clips that could not be checked |
 | `qa_clips_unmatched` | `360 qa --compare` | Clips in only one of the two `qa.json` files |
 | `qa_source_mismatch` | `360 qa --compare` | A `qa.json` was written for another folder than `<dir>` |
@@ -397,20 +397,35 @@ saved again) stays, listed as "changed since Cutpoint wrote it". A clips folder 
 `manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
 whole, with that reason. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project. A final or a clips folder with a video that another
+is or holds a source video of any project. On Windows, a source another project names through a share of
+this computer (`\\localhost`, `\\127.0.0.1`, its name) is compared as the file it is; one named
+through a drive's share of any other computer (`\\<computer>\D$\...`) also keeps the file at
+that path on this computer's drive, as Cutpoint cannot tell without asking the network whether
+that computer is this one (an unrelated file may stay, none goes). A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
 delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
-source. The project folder is removed only once it is empty. A
+source. Each file goes only while its size and time are still the ones the delete found when it
+started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
+the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
+of their own, and the folder is removed once it is empty; `ui/` and Cutpoint's other folders go
+as one item each, only if they hold nothing else just before. If the trash stops part-way, what
+went is in the trash and the rest stays where it is; `ui/` goes last, so the project stays in
+the list and you can delete it again. A file you put
+into `ui/` or another of Cutpoint's own folders before you click Delete goes with it: those
+folders are Cutpoint's by name. A file replaced by one of the same size with its time set
+back counts as unchanged. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
-keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
+keep them (a fixed drive that is not a `subst` drive, not set to delete at once, and whose bin has room for all of the project's items on that drive
+together: 90% of its size limit, less what the bin already holds); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start
 screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `deleted`, `kept`,
-`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>` with
+`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>`, which
+answers `deleted` (the id) and `kept` (the number of files and folders left), with
 `{"permanent": true}` for the second case; a trash that cannot take the files answers 409 with
 `"code": "no_trash"`.
 
@@ -1997,7 +2012,9 @@ One run at a time works on a folder: `clips`, `extend` and `assemble` hold the l
 one's staging folder. A second run stops with an `ERROR` naming the process that holds the
 lock. The file is removed when the run ends, also on Ctrl+C. One left by a run that was
 killed (`taskkill /F`) is taken over once its process is gone; one from a run on another
-computer (a network folder) is not, so delete it by hand if no run is active.
+computer (a network folder) is not, so delete it by hand if no run is active. A
+`.<folder>.cutpoint-lock.*.takeover` file next to it is left by a take-over; delete it only when
+no run is active.
 
 ### Clips options
 

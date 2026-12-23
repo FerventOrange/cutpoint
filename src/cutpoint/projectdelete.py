@@ -13,6 +13,13 @@ is, or holds, a source video of a project (:class:`Sources`). A symlink or junct
 followed; it stays (and with it the folder that holds it). The project folder itself goes only
 once it is empty.
 
+A file goes only while its size and time are those the plan recorded, so anything added or
+changed since the plan stays (:func:`remove_items`) and is counted in :attr:`Plan.kept`; a clips
+or ``<clips>_qa`` folder goes, file by file, with ``os.rmdir`` once it is empty, also to the
+trash, and Cutpoint's own folders (``ui/`` and the others) go to the trash as one entry while
+they hold only what the plan recorded. Known limit: those own folders are Cutpoint's by name, so
+a file put into one before the plan is made goes with it.
+
 The files go to the Recycle Bin / Trash. ``send2trash`` deletes for good on Windows when an item
 cannot be recycled (network, removable and ``subst`` drives, a bin set to delete at once, an item over the
 bin's size limit) and in a container there is no trash: :func:`trash_blocker` finds those cases
@@ -23,13 +30,16 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import ipaddress
 import os
 import re
+import socket
 import stat
 import sys
 import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import send2trash
@@ -117,21 +127,34 @@ class NoTrash(OSError):
     """The Recycle Bin / Trash cannot take the files (none on this drive or here, say); nothing
     is lost: the files are still there, or in the trash."""
 
+    moved: bool = False  # set by remove_items: some files went to the trash before the refusal
+
 
 @dataclass
 class Plan:
     """What deleting a project removes and keeps."""
 
-    items: list[Path] = field(default_factory=list)  # files and folders to remove, each as one
+    items: list[Path] = field(default_factory=list)  # files and folders to remove
     sizes: list[int] = field(default_factory=list)  # bytes inside each of ``items``
     files: int = 0  # files inside ``items``
-    kept: list[str] = field(default_factory=list)  # what stays, with its reason when it has one
+    # what stays, with its reason when it has one; after :func:`remove_items`, what is left
+    kept: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)  # names of the finals and timelines that go
     # the damaged projects that keep videos here (:attr:`Sources.unknown`)
     damaged: list[str] = field(default_factory=list)
-    # the clips, ``.srt`` and manifests that go as Cutpoint wrote them, each with its
-    # :func:`~cutpoint.folders.entry_stamp` then: one changed since stays (:func:`remove_items`)
+    # every file that goes, in ``items`` or inside one of them, with its
+    # :func:`~cutpoint.folders.entry_stamp`: the clips, ``.srt`` and manifests as their manifest
+    # recorded them, the QA reports and sheets of a ``<clips>_qa`` folder and the other files as
+    # the plan found them. One changed since stays (:func:`remove_items`)
     own: dict[Path, tuple[int, int, int]] = field(default_factory=dict)
+    # the folders that go, in ``items`` or inside one of them: each only once it is empty
+    dirs: set[Path] = field(default_factory=set)
+    # the clips and ``<clips>_qa`` folders that go whole: their files go one by one, also to the
+    # trash, and the folder only once it is empty
+    stamped: set[Path] = field(default_factory=set)
+    kept_paths: list[Path] = field(default_factory=list)  # the path of each of ``kept``
+    project: Path | None = None
+    moved: bool = False  # set by remove_items: something went to the trash
 
     @property
     def size(self) -> int:
@@ -226,8 +249,8 @@ def _clips_folder(
     manifest = folder / MANIFEST
     if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
         items, left = _only(folder, QA_FILE)
-        # each report and sheet is stamped like a clip, so :func:`_unchanged` re-lists the folder
-        # before it goes whole (a file added since the plan stays)
+        # each report and sheet is stamped like a clip: :func:`remove_items` removes only those
+        # (a file added since the plan stays, and with it the folder)
         own = {
             c: stamp
             for c in _listed(folder)
@@ -343,6 +366,7 @@ class Sources:
         self.paths: dict[str, str] = {}
         self.ids: dict[tuple[int, int], str] = {}
         self.seen: set[str] = set()
+        self.checked: set[str] = set()  # of ``seen``, those whose identity was asked for
         self.real: dict[str, str] = {}  # folder -> its source_key: resolved once for all its files
         # folders whose videos a project reads
         self.folders: dict[str | tuple[int, int], list[SourceFolder]] = {}
@@ -354,17 +378,31 @@ class Sources:
 
     def add(self, path: str, who: str, *, check: bool = True) -> None:
         """Project ``who`` reads the file or folder ``path``. Without ``check`` the disk is not
-        asked for its identity (a drive that may hang)."""
+        asked for its identity (a drive that may hang). A drive's share of any computer
+        (:func:`_drive_share`) also names the same path here."""
+        if here := _drive_share(path):
+            self._add(here, who, check=False)
+        self._add(path, who, check=check)
+
+    def _add(self, path: str, who: str, *, check: bool) -> None:
         for p in _upwards(self._key(path)):
-            if p in self.seen:
+            if p in self.seen and (not check or p in self.checked):
                 break  # and so is every folder above it
             self.seen.add(p)
             self.paths.setdefault(_nfc(p), who)
-            if check and (same := self._identity(p)):
-                self.ids.setdefault(same, who)
+            if check:
+                self.checked.add(p)
+                if same := self._identity(p):
+                    self.ids.setdefault(same, who)
 
     def add_folder(self, path: str, rule: SourceFolder, *, check: bool = True) -> None:
-        """A project reads the videos in the folder ``path`` as ``rule`` says."""
+        """A project reads the videos in the folder ``path`` as ``rule`` says (also at the same
+        path here, for a drive's share of any computer: :func:`_drive_share`)."""
+        if here := _drive_share(path):
+            self._add_folder(here, rule, check=False)
+        self._add_folder(path, rule, check=check)
+
+    def _add_folder(self, path: str, rule: SourceFolder, *, check: bool) -> None:
         key = self._key(path)
         for k in (_nfc(key), self._identity(key) if check else None):
             if k is not None and rule not in (rules := self.folders.setdefault(k, [])):
@@ -487,7 +525,7 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     (:attr:`Sources.unknown`). Such a listing also finds the previews and temporary videos in
     Cutpoint's own folders (:data:`OWN_DIRS`, :data:`HIDDEN_OWN`) below a ``--recursive``
     source; those go, or no project under it could be deleted."""
-    plan = Plan()
+    plan = Plan(project=project)
     protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
     for entry in sorted(project.iterdir()):
@@ -506,6 +544,8 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
                 plan.own |= own
                 kept += why_left
                 left = []
+                if items == [entry]:
+                    plan.stamped.add(entry)
         elif (
             entry.name in OWN_FILES
             or FINAL_FILE.fullmatch(entry.name)
@@ -523,6 +563,10 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
             else:
                 plan.items.append(item)
     for item in plan.items:
+        if item in plan.stamped:
+            plan.dirs.add(item)
+        else:
+            _record(item, plan)
         files, size = _measure(item)
         plan.files += files
         plan.sizes.append(size)
@@ -532,9 +576,33 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         plan.damaged = protected.unknown
         kept.sort(key=lambda k: k[1] != MAY_USE)  # first: the page shows only the start
     for path, why in kept:
-        name = path.relative_to(project).as_posix() + ("/" if path.is_dir() else "")
-        plan.kept.append(f"{name} ({why})" if why else name)
+        plan.kept.append(_kept_name(path, why, project))
+        plan.kept_paths.append(path)
     return plan
+
+
+def _record(path: Path, plan: Plan) -> None:
+    """Put the file ``path`` in :attr:`Plan.own` with its stamp now, or the folder ``path`` in
+    :attr:`Plan.dirs` with the files and folders in it (a link in it is not followed, nor taken:
+    it keeps the folder)."""
+    stamp = folders.entry_stamp(path)
+    if stamp is None:
+        return  # gone already
+    if not stat.S_ISDIR(stamp[0]):
+        plan.own.setdefault(path, stamp)
+        return
+    plan.dirs.add(path)
+    for child in _listed(path):
+        if not _is_link(child):
+            _record(child, plan)
+
+
+def _kept_name(path: Path, why: str | None, project: Path | None) -> str:
+    """How :attr:`Plan.kept` names ``path``: relative to ``project``, ``/`` after a folder."""
+    name = (path.relative_to(project).as_posix() if project else str(path)) + (
+        "/" if path.is_dir() else ""
+    )
+    return f"{name} ({why})" if why else name
 
 
 def locked(project: Path) -> bool:
@@ -627,21 +695,31 @@ def windows_blocker(items: list[tuple[Path, int]]) -> str | None:
     Windows deletes for good what it cannot recycle: on a network, removable or ``subst`` drive, with
     ``NukeOnDelete`` or a Group Policy that turns the bin off, and when one operation holds more
     than the bin's size limit (it empties the oldest entries). Per volume the sum must fit in
-    90% of the limit, less what the bin already holds. Unknown counts as a reason."""
+    90% of the limit, less what the bin already holds. Unknown counts as a reason.
+
+    A share (``\\\\server\\share``, this machine's too: the Shell gets that path) and a drive that
+    is not fixed are told from the path as spelled, before it is resolved: resolving asks the
+    share, which may not answer or hang (#1904)."""
     try:
         sizes: dict[str, int] = {}
         for path, size in items:
-            drive = os.path.splitdrive(os.path.abspath(path))[0]  # noqa: PTH100
-            if (
-                len(drive) == 2
-                and drive[1] == ":"
-                and winvol.dos_target(drive).startswith("\\??\\")
-            ):
-                # realpath would show the real folder, but the Shell gets the X: paths and
-                # recycles nothing there
-                return "it is on a substituted drive (subst), which has no Recycle Bin"
-            real = os.path.realpath(path)
-            if real.startswith("\\\\"):
+            spelled = os.path.abspath(path)  # noqa: PTH100 - a string operation, asks no disk
+            if re.match(r"[\\/]{2}[?.][\\/][A-Za-z]:", spelled):
+                spelled = spelled[4:]
+            if spelled[:2] in ("\\\\", "//"):
+                if re.match(r"[\\/]{2}[?.][\\/]", spelled) and spelled[4:8].upper() != "UNC\\":
+                    raise ValueError(f"{spelled} is a device path")
+                return "it is on a network share, which has no Recycle Bin"
+            drive = os.path.splitdrive(spelled)[0]
+            if len(drive) == 2 and drive[1] == ":":
+                if winvol.dos_target(drive).startswith("\\??\\"):
+                    # realpath would show the real folder, but the Shell gets the X: paths and
+                    # recycles nothing there
+                    return "it is on a substituted drive (subst), which has no Recycle Bin"
+                if winvol.drive_type(drive + "\\") != winvol.DRIVE_FIXED:
+                    return f"{drive}\\ is not a fixed drive, so it has no Recycle Bin"
+            real = os.path.realpath(spelled)
+            if real.startswith("\\\\"):  # a link to a share
                 return "it is on a network share, which has no Recycle Bin"
             root = winvol.mount_root(real)
             sizes[root] = sizes.get(root, 0) + size
@@ -683,19 +761,54 @@ def on_fixed_drive(absolute: str) -> bool:
         return False
 
 
+def _this_machine(host: str) -> bool:
+    """The server ``host`` of a share is this machine: ``localhost``, a loopback address
+    (``127.x.x.x``, or ``::1``, which a share spells ``0--1.ipv6-literal.net``) or the machine's
+    own name, with or without a domain. Told from the name alone, as asking the network can hang;
+    another name of the machine (its address on the network, an alias) is not known."""
+    host = host.lower().rstrip(".")
+    if host.endswith(".ipv6-literal.net"):
+        host = host.removesuffix(".ipv6-literal.net").replace("-", ":").replace("s", "%")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        names = (socket.gethostname(), os.environ.get("COMPUTERNAME", ""), "localhost")
+        return bool(host) and host.split(".")[0] in {n.lower().split(".")[0] for n in names if n}
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return ip.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
+def _drive_share(path: str) -> str | None:
+    """Windows: the drive path that the share of a drive of another computer, or of this one
+    under a name :func:`_this_machine` does not know (its network address, an alias), would
+    name here: ``\\\\192.168.1.5\\D$\\a`` -> ``D:\\a``. Whether that computer is this one
+    is not known without asking the network, so a source there keeps the file at that path
+    too: an unrelated file may stay, none goes (#2003). None for any other path."""
+    if sys.platform != "win32":
+        return None
+    path = plain_path(path)
+    if m := re.match(r"\\\\[^\\]+\\([A-Za-z])\$(?:\\|$)", path):
+        return f"{m.group(1)}:\\{path[m.end() :]}"
+    return None
+
+
 def plain_path(path: str) -> str:
-    """``path`` without the ``\\\\?\\`` Windows takes before a drive path (``\\\\?\\D:\\a``) or a share
-    (``\\\\?\\UNC\\server\\share``), which names the same file, and as a drive path a loopback
-    share of one (``\\\\localhost\\D$\\a`` is ``D:\\a``); any other path is unchanged but for its
-    separators (Windows takes ``/`` for ``\\``)."""
+    """``path`` without the ``\\\\?\\`` or ``\\\\.\\`` Windows takes before a drive path
+    (``\\\\?\\D:\\a``) or a share (``\\\\?\\UNC\\server\\share``), which names the same file; a
+    share of this machine (:func:`_this_machine`) is spelled through ``localhost``, and its
+    drive's share as the drive path (``\\\\127.0.0.1\\D$\\a`` is ``D:\\a``, #2003). Any other path
+    is unchanged but for its separators (Windows takes ``/`` for ``\\``)."""
     if sys.platform == "win32" and not path.startswith("\\\\?\\"):
         path = path.replace("/", "\\")  # a ``\\\\?\\`` path takes no ``/``
-    if path[:8].upper() == "\\\\?\\UNC\\":
+    if path[:8].upper() in ("\\\\?\\UNC\\", "\\\\.\\UNC\\"):
         path = "\\\\" + path[8:]
-    elif re.match(r"\\\\\?\\[A-Za-z]:", path):
+    elif re.match(r"\\\\[?.]\\[A-Za-z]:", path):
         return path[4:]
-    if m := re.match(r"\\\\localhost\\([A-Za-z])\$(?:\\|$)", path, re.IGNORECASE):
-        return f"{m.group(1)}:\\{path[m.end() :]}"
+    if (m := re.match(r"\\\\([^\\]+)\\", path)) and _this_machine(m.group(1)):
+        rest = path[m.end() :]
+        if d := re.match(r"([A-Za-z])\$(?:\\|$)", rest):
+            return f"{d.group(1)}:\\{rest[d.end() :]}"
+        return "\\\\localhost\\" + rest
     return path
 
 
@@ -715,61 +828,106 @@ def trash_blocker(items: list[tuple[Path, int]]) -> str | None:
     return windows_blocker(items) if sys.platform == "win32" else None
 
 
-def _unchanged(plan: Plan) -> list[tuple[Path, int]]:
-    """``plan``'s items (path, bytes) still there, less the files of :attr:`Plan.own` changed
-    since the plan. A clips folder that was to go as one path goes so only while it holds just
-    those files, unchanged; else only its unchanged ones go and the rest stays."""
-    items: list[tuple[Path, int]] = []
-    for path, size in zip(plan.items, plan.sizes, strict=True):
-        if path in plan.own:
-            if folders.entry_stamp(path) == plan.own[path]:
-                items.append((path, size))
-            continue
-        files = {f: s for f, s in plan.own.items() if f.parent == path}
-        if not files:
-            if os.path.lexists(path):
-                items.append((path, size))
-            continue
-        if _is_link(path) or not path.is_dir():
-            continue
-        same = [(f, s[1]) for f, s in files.items() if folders.entry_stamp(f) == s]
-        try:
-            whole = len(same) == len(files) and set(path.iterdir()) == set(files)
-        except OSError:
+def _unchanged(path: Path, plan: Plan) -> bool:
+    """``path`` is a file of :attr:`Plan.own` with the stamp the plan recorded."""
+    stamp = folders.entry_stamp(path)
+    return stamp is not None and stamp == plan.own.get(path)
+
+
+def _real_dir(path: Path, plan: Plan) -> bool:
+    """``path`` is a folder of :attr:`Plan.dirs` and still a folder, not a link to one."""
+    return path in plan.dirs and not _is_link(path) and path.is_dir()
+
+
+def _unlink(path: Path, plan: Plan) -> None:
+    """Delete the file ``path`` if it is unchanged (:func:`_unchanged`), retried briefly while
+    it is locked, each try checked again (a program may save over it meanwhile); the last error
+    names it."""
+
+    def unlink() -> None:
+        if _unchanged(path, plan):
+            path.unlink()
+
+    cache.retry_locked(unlink, path, "remove", lambda err: isinstance(err, PermissionError))
+
+
+def _clear(folder: Path, plan: Plan, *, trash: bool = False) -> None:
+    """Delete for good the files the plan recorded in ``folder``, each while it is unchanged
+    (checked just before it goes), or with ``trash`` send them to the trash
+    (:func:`_trash_unchanged`: on Windows in one call, all checked just before it); then
+    ``folder`` and its recorded folders go, each with ``os.rmdir``: a folder with anything else
+    in it, added since the plan say, stays."""
+    files: list[Path] = []
+    for child in _listed(folder):
+        if _real_dir(child, plan):
+            _clear(child, plan, trash=trash)
+        elif not trash:
+            _unlink(child, plan)
+        else:
+            files.append(child)
+    _trash_unchanged(files, plan)
+    with contextlib.suppress(OSError):
+        cache.retry_locked(  # Windows may hold a file just deleted in it for a moment (145)
+            partial(os.rmdir, folder),
+            folder,
+            "remove",
+            lambda err: isinstance(err, PermissionError) or getattr(err, "winerror", None) == 145,
+        )
+
+
+def _parts(folder: Path, plan: Plan) -> tuple[list[Path], bool]:
+    """What of ``folder`` goes to the trash now: ``([folder], True)`` while it holds only what the
+    plan recorded, unchanged; else its parts that do, and False."""
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return [], False
+    parts: list[Path] = []
+    whole = True
+    for child in children:
+        if _real_dir(child, plan):
+            sub, all_in = _parts(child, plan)
+            parts += sub
+            whole = whole and all_in
+        elif _unchanged(child, plan):
+            parts.append(child)
+        elif child not in plan.own or os.path.lexists(child):
+            # listed, so something is there, even one Win32 cannot find under this path
             whole = False
-        items += [(path, size)] if whole else same
-    return items
+    return ([folder], True) if whole else (parts, False)
 
 
-def remove_items(plan: Plan, *, permanent: bool) -> None:
-    """Remove ``plan``'s paths to the Recycle Bin / Trash, or for good with ``permanent``.
+def _left(path: Path, plan: Plan) -> list[Path]:
+    """What is left of the plan's item ``path``: each file or folder that stays in it, or the
+    folder itself when nothing is in it but it stays all the same."""
+    if not os.path.lexists(path):
+        return []
+    if not _real_dir(path, plan):
+        return [path]
+    found = [x for child in _listed(path) for x in _left(child, plan)]
+    return found or [path]
 
-    The trash is one ``send2trash`` call for all of them, guarded first by
-    :func:`trash_blocker`, which sums the sizes per volume. A clip, ``.srt`` or manifest
-    changed since the plan stays, as does a file added to a clips folder since
-    (:func:`_unchanged`).
 
-    Raises:
-        NoTrash: The trash cannot be trusted with them (:func:`trash_blocker`) or refused them
-            (``TrashPermissionError``; on macOS the plain error for a volume without a trash);
-            checked before any is moved, so nothing is lost.
-        OSError: A path could not be deleted (a file in use, say); other items may be gone.
-    """
-    items = _unchanged(plan)
-    if permanent:
-        for item, _ in items:
-            if item.is_dir() and not _is_link(item):
-                folders._remove_leftover(item, "part of the project being deleted")
-            else:
-                item.unlink()
+def _trash_unchanged(files: list[Path], plan: Plan) -> None:
+    """Send the files of ``files`` still as the plan recorded them to the trash, each checked
+    just before it goes. On Windows they go in one call, all checked just before it (one call
+    per file is slow there): one changed while the call moves those before it goes too."""
+    if sys.platform == "win32":
+        _trash([f for f in files if _unchanged(f, plan)], plan)
         return
-    if why := trash_blocker(items):
-        raise NoTrash(why)
-    if not items:
+    for f in files:  # send2trash moves one path at a time here anyway
+        if _unchanged(f, plan):
+            _trash([f], plan)
+
+
+def _trash(paths: list[Path], plan: Plan) -> None:
+    if not paths:
         return
     try:
-        send2trash.send2trash([str(p) for p, _ in items])
+        send2trash.send2trash([str(p) for p in paths])
+        plan.moved = True
     except send2trash.TrashPermissionError as err:
+        _moved_some(paths, plan)
         raise NoTrash(f"the trash refused {err.filename}") from err
     except OSError as err:
         if (
@@ -777,8 +935,104 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
             and not isinstance(err, PermissionError)
             and "trash" in str(err).lower()
         ):
+            _moved_some(paths, plan)
             raise NoTrash(str(err)) from err  # a volume without a trash
         raise
+
+
+def _moved_some(paths: list[Path], plan: Plan) -> None:
+    """A trash call that failed may have moved the first of ``paths`` already (off Windows
+    send2trash moves them one at a time)."""
+    plan.moved = plan.moved or any(not os.path.lexists(p) for p in paths)
+
+
+def remove_items(plan: Plan, *, permanent: bool) -> None:
+    """Remove ``plan``'s paths to the Recycle Bin / Trash, or for good with ``permanent``, and
+    set :attr:`Plan.kept` to what is left.
+
+    A file goes only while its stamp is the one the plan recorded (:attr:`Plan.own`): a clip,
+    ``.srt``, QA report or other file changed since the plan stays. For good, every file goes by
+    itself, checked just before it goes. To the trash, the files of a clips or ``<clips>_qa``
+    folder (:attr:`Plan.stamped`) go each as an entry of their own, all checked just before one
+    call; the folders go with ``os.rmdir``, which leaves one when anything else is in it. Any
+    other folder of the plan (``ui/``, Cutpoint's other own folders) goes to the trash as one
+    entry while it still holds only what the plan recorded, unchanged: it is listed again just
+    before (a file added after that goes with it); otherwise only those files go. A link or
+    junction is never followed. The project's ``ui/`` goes last: its ``meta.json`` keeps the
+    project listed, so one that stops part-way can be deleted again. The trash is first checked
+    by :func:`trash_blocker`, for the project folder as spelled first, which sums the sizes per
+    volume. :attr:`Plan.kept` is set also when a removal fails part-way.
+
+    Known limits: a file replaced by one of the same size with its modification time set back
+    counts as unchanged (the stamp is kind, size and time); on Windows the files of a folder go
+    to the trash in one call, checked just before it, so one changed while the call runs goes
+    too.
+
+    Raises:
+        NoTrash: The trash cannot be trusted with them (:func:`trash_blocker`), checked before any
+            is moved, or refused them (``TrashPermissionError``; on macOS the plain error for a
+            volume without a trash); nothing is lost: what went before is in the trash, the rest
+            is where it was. Its ``moved`` is True when something went to the trash before.
+        OSError: A path could not be deleted (a file in use, say); other items may be gone.
+    """
+    if not permanent:
+        # the project folder as spelled first: nothing is asked of a share before its verdict
+        # (#1904), and an item that cannot be found then still meets the check
+        if plan.project and (why := trash_blocker([(plan.project, 0)])):
+            raise NoTrash(why)
+        there = zip(plan.items, plan.sizes, strict=True)
+        if why := trash_blocker([(p, s) for p, s in there if os.path.lexists(p)]):
+            raise NoTrash(why)
+    try:
+        _remove_all(plan, permanent=permanent)
+    except NoTrash as err:
+        err.moved = plan.moved  # the trash refused part-way: what went before is gone here
+        raise
+    finally:
+        _count_left(plan)
+
+
+def _remove_all(plan: Plan, *, permanent: bool) -> None:
+    files: list[Path] = []  # files at the top of the plan: one trash call for those in a row
+    ui = plan.project / UI_DIR if plan.project else None
+
+    def last(item: Path) -> bool:  # ui/meta.json keeps the project listed, to delete it again
+        return ui is not None and (item == ui or ui in item.parents)
+
+    for item in sorted(plan.items, key=last):
+        if _real_dir(item, plan):
+            _trash_unchanged(files, plan)
+            files = []
+            if permanent or item in plan.stamped:
+                _clear(item, plan, trash=not permanent)
+            else:
+                parts, _ = _parts(item, plan)
+                _trash(parts, plan)
+        elif item not in plan.dirs:
+            if permanent:
+                _unlink(item, plan)
+            else:
+                files.append(item)
+    _trash_unchanged(files, plan)
+
+
+def _count_left(plan: Plan) -> None:
+    """Set :attr:`Plan.kept` to what is left of the plan's items and of what it kept. A folder
+    that stays empty (``os.rmdir`` refused it) counts as one: the page's "N file(s) stayed"
+    then counts it as a file."""
+    left = [(p, k) for p, k in zip(plan.kept_paths, plan.kept, strict=True) if os.path.lexists(p)]
+    for item in plan.items:
+        left += [
+            (
+                p,
+                _kept_name(
+                    p, CHANGED if p in plan.own and not _unchanged(p, plan) else None, plan.project
+                ),
+            )
+            for p in _left(item, plan)
+        ]
+    plan.kept_paths = [p for p, _ in left]
+    plan.kept = [k for _, k in left]
 
 
 def remove_folder(project: Path) -> None:

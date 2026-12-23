@@ -10,7 +10,10 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+
+from cutpoint import cache
 
 logger = logging.getLogger(__name__)
 
@@ -616,7 +619,8 @@ def write_private(
     atomically: its folder is made private (``directory``) and an existing ``path`` is checked
     (``file``) first, then a temporary file in the same folder is made owner-only (``file``: mode
     0o600 on POSIX, the owner-only DACL on Windows) before any byte is written, flushed and
-    fsync-ed, and replaces ``path`` (``Path.replace``), which is checked again; on POSIX the folder
+    fsync-ed, and replaces ``path`` (``Path.replace``, retried briefly while another program holds
+    it open: :func:`cutpoint.cache.retry_locked`, #1941), which is checked again; on POSIX the folder
     is fsync-ed too. The unique temporary file is removed when it can be, also when a step fails
     (see ``temp`` for the fixed one).
 
@@ -645,7 +649,7 @@ def write_private(
             stream.write(data.encode("utf-8") if isinstance(data, str) else data)
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        cache.retry_locked(partial(temp.replace, path), path, "replace")
         file(path)
         if os.name != "nt":
             parent_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
