@@ -33,6 +33,7 @@ from cutpoint.assistant.offers import (
     _listed,
     _num,
     _range_edges,
+    _stands_in,
 )
 
 # offers' names the tests read from here (proposing.KEPT_LINE)
@@ -1197,9 +1198,14 @@ class Proposing(Offers):
         (:data:`KEEPS_TIMES`): one that also shortens, removes or adds is not judged here; nor is
         time off besides or inside the range ("cut 10 s out of 2:00-3:00": ``cut_seconds`` not the
         range's length). Each op's times count after the cuts before it, so a range may be given
-        either as the user named it or moved by those cuts."""
+        either as the user named it or moved by those cuts.
+
+        A proposal with no cut_range and no shorten for a range the message names misses it too
+        (:func:`_stands_in`: a trim, a remove or no cut at all in its place, #1462)."""
         ops = [op for op in main["ops"] if isinstance(op, dict)]
         cuts = [op for op in ops if op.get("op") == "cut_range"]
+        if self.intent.cut_range is not None and _stands_in(ops):
+            return True
         if not cuts or any(op.get("op") not in ("cut_range", *KEEPS_TIMES) for op in ops):
             return False
         total = self._now_seconds()

@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 
 MAX_SUMMARY = 500
 CUT_BY = ("shorten", "cut_range", "keep_range", "fit_to")  # ops where code picks a cut's edges
+# ops a proposal cuts a range with in the place of a cut_range, which code's cut_range replaces
+# (_cuts_part, #1462)
+STAND_INS = ("trim", "remove", "keep_range")
 FIT_OFF = 0.15  # a fit_to this far off the length asked is the model's miss: code fits it
 SAME_S = 0.5  # a length read this close to a kept range's edge or length is made of its numbers
 # The line that starts the summary of code's proposal from the reading (Offers._built_from_reading)
@@ -186,9 +189,11 @@ class Offers(TurnHost):
           the range, a ``shorten`` off the edge, or both, in the place of ``main``'s fit_to,
           shorten and cut_range ops (:func:`_cuts_part`) when ``main`` fits the whole edit's
           length, shortens clips outside the part (:meth:`_outside_edge`,
-          :meth:`_outside_range`), its cuts miss it (:meth:`_missed_cut`) or its shorten gives
-          the minutes said (:meth:`_minutes`); its other ops after them (when those do not
-          apply, its set_output op alone);
+          :meth:`_outside_range`), its cuts miss it (:meth:`_missed_cut`; for a range, also a
+          proposal with no cut_range or shorten, #1462) or its shorten gives the minutes said
+          (:meth:`_minutes`); its other ops after them (when those do not apply, its set_output
+          op alone), but for a range cut with none of those ops, its trims, removes and
+          keep_range ops (:data:`STAND_INS`): they stood in for the cut;
         - a length (:attr:`intent.Intent.target_seconds`, one fit_to can make): each fit_to of
           ``main`` more than :data:`FIT_OFF` off it (a window: outside it) fits to it (a window:
           its nearer end) instead;
@@ -215,7 +220,8 @@ class Offers(TurnHost):
                 or self._missed_cut(main)
                 or self._minutes(ops) is not None
             ):
-                others = [op for op in ops if not _cuts_part(op)]
+                stand_in = read.cut_range is not None and _stands_in(ops)
+                others = [op for op in ops if not _cuts_part(op, stand_in)]
                 output = [op for op in ops if op.get("op") == "set_output"]
                 built = self._checked_real([*part, *others])[0]
                 built = built or self._checked_real([*part, *output])[0]
@@ -431,9 +437,9 @@ class Offers(TurnHost):
         (``ToolCalls._offer_picked``), the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the export-only one sent back
         (:meth:`_offer_left_out`), the closest one sent back for its length
-        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
-        asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
-        fill (:meth:`_offer_own`). False for none."""
+        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`) or cuts
+        (:meth:`_offer_cut`), the clear asked for (:meth:`_offer_clear`; before the fill, which
+        would keep the clips) and the fill (:meth:`_offer_own`). False for none."""
         self._keep_wins()
         return (
             self._offer_picked()
@@ -441,6 +447,7 @@ class Offers(TurnHost):
             or self._offer_left_out()
             or self._offer_fallback()
             or self._offer_keep()
+            or self._offer_cut()
             # best_talk found nothing to put there: no clear, no fill of other moments
             or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
@@ -458,6 +465,23 @@ class Offers(TurnHost):
         note = self._edge_note(main, MAX_SUMMARY)
         self._noted(main)
         summary = f"Kept only the part you named (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
+    def _offer_cut(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that cuts a range of the
+        edit (:attr:`intent.Intent.cut_range`) in full: offer the ops code builds for it
+        (:meth:`_part_asked`; #1462), as :meth:`_offer_keep`. False for an advice question, a
+        reading that is not complete or ops that do not apply."""
+        if self.intent.advice or self.intent.cut_range is None:
+            return False
+        part = self._part_asked()
+        main = self._checked_real(part)[0] if part is not None else None
+        if main is None:
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"Cut the part you named (the assistant didn't propose an edit). {note}"
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 
@@ -538,11 +562,24 @@ def _range_edges(op: dict[str, Any]) -> tuple[float, float] | None:
     return found[0], found[1]
 
 
-def _cuts_part(op: dict[str, Any]) -> bool:
+def _cuts_part(op: dict[str, Any], stand_in: bool = False) -> bool:
     """Whether ``op`` is one a part of the edit the reading names takes the place of
     (``Proposing._built_from_reading``): a fit_to, a cut_range or a shorten (the reading's time
-    off is the part's; a second shorten would cut on past it)."""
-    return op.get("op") in ("fit_to", "cut_range", "shorten")
+    off is the part's; a second shorten would cut on past it). ``stand_in``: the proposal cut
+    the range some other way (:func:`_stands_in`), so its trims, removes and keep_range ops
+    go too (#1462)."""
+    return op.get("op") in ("fit_to", "cut_range", "shorten", *(STAND_INS if stand_in else ()))
+
+
+def _stands_in(ops: list[dict[str, Any]]) -> bool:
+    """Whether ``ops``, a proposal's for a range the message cuts, have no cut_range and no
+    shorten that may cut a part of the edit (not one of each clip: ``from: each`` or ``to``):
+    a trim, a remove or nothing in the cut's place (#1462)."""
+    return not any(
+        op.get("op") == "cut_range"
+        or (op.get("op") == "shorten" and op.get("from") != "each" and "to" not in op)
+        for op in ops
+    )
 
 
 def _fits(ops: Any) -> list[dict[str, Any]]:

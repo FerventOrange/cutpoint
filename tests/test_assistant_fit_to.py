@@ -1032,6 +1032,49 @@ def test_code_s_cut_for_a_range_asked_shorter_gets_no_longer_note() -> None:
     _code_first(fake, turn, [RANGE_OP], [{"op": "shorten", "seconds": 60}], proposing.CUT_LINE)
 
 
+# a range cut in full with no cut_range in the proposal (#1462): 1:00-1:30 lies in k2 (50-100 s)
+CUT_1 = intent.Intent(cut_range=(60.0, 90.0), trims_time=True, names_part=True, edit=True)
+CUT_1_OP = {"op": "cut_range", "edit_from": 60.0, "edit_to": 90.0}
+TRIM_K2 = {"op": "trim", "id": "m2", "start_delta": 10, "end_delta": -10}
+
+
+@pytest.mark.parametrize("ops_", [[TRIM_K2], [{"op": "remove", "id": "m2"}]])
+def test_a_trim_or_remove_for_a_range_cut_gets_code_s_cut_range_first(
+    ops_: list[dict[str, Any]],
+) -> None:
+    """#1462: "cut out 1:00 to 1:30" answered with a trim or a remove of the clip went through,
+    so the edit lost the wrong part (or all of the clip)."""
+    fake, turn = _part_turn("cut out 1:00 to 1:30", CUT_1, _proposed(*ops_), _proposed(*ops_))
+    proposal = _code_first(fake, turn, [CUT_1_OP], ops_, proposing.CUT_LINE)
+    assert proposal["length"] == pytest.approx(570.0, abs=0.1)
+
+
+def test_a_trim_for_time_taken_off_inside_the_range_goes_through() -> None:
+    # "cut 10 s out of 1:00 to 1:30": not one cut_range, so nothing is built
+    reading = replace(CUT_1, cut_seconds=10.0)
+    fake, turn = _part_turn("cut 10 s out of 1:00 to 1:30", reading, _proposed(TRIM_K2))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    assert turn.view()["events"][0]["ops"] == _real([TRIM_K2])
+
+
+@pytest.mark.parametrize("advice", [False, True])
+def test_a_text_turn_for_a_range_cut_ends_with_code_s_cut_unless_advice(advice: bool) -> None:
+    text = Reply("That part has the jump.", [], {"role": "assistant"})
+    reading = replace(CUT_1, advice=advice)
+    _fake, turn = _part_turn("cut out 1:00 to 1:30", reading, text, text, text)
+    assert turn.status == "done", turn.error
+    proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    if advice:
+        assert proposals == []
+        return
+    [proposal] = proposals
+    assert proposal["ops"] == [CUT_1_OP]
+    assert proposal["summary"].startswith(
+        "Cut the part you named (the assistant didn't propose an edit)."
+    ), proposal["summary"]
+
+
 # a cut_range that misses the range the message cuts, or the time it takes off an edge (#1851);
 # the twelve 50 s clips are 600 s
 CUT_40_60 = intent.Intent(cut_range=(40.0, 60.0), trims_time=True, names_part=True, edit=True)
