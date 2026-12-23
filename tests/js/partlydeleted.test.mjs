@@ -85,7 +85,11 @@ test('Delete on the entry reads a fresh plan, keeps the open project open and sa
 
 const ROWS = [
   ['partly deleted', { deleted: 'p1', kept: 2, kept_names: [], partly_deleted: true },
-    'Deleted most of Project One. 2 files stayed and the project is still listed: delete it again when they are free.'],
+    'Deleted most of Project One. 2 files stayed and the project is still listed: delete it again once nothing holds them.'],
+  ['partly deleted, one file', { deleted: 'p1', kept: 1, kept_names: [], partly_deleted: true },
+    'Deleted most of Project One. 1 file stayed and the project is still listed: delete it again once nothing holds it.'],
+  ['the marker failed, short reason', { deleted: 'p1', kept: 2, kept_names: [], partly_deleted: false, marker: 'failed', marker_reason: 'Cannot replace C:\\p\\ui\\meta.json (Access is denied): long, re-run.', marker_reason_short: 'ui/meta.json is in use or read-only' },
+    'Could not finish deleting Project One: 2 files stayed and Cutpoint could not mark the project (ui/meta.json is in use or read-only). It is still listed: delete it again to remove the rest.'],
   ['the marker failed', { deleted: 'p1', kept: 1, kept_names: [], partly_deleted: false, marker: 'failed', marker_reason: 'a folder named .ui.cutpoint-tmp is in the way' },
     'Could not finish deleting Project One: 1 file stayed and Cutpoint could not mark the project (a folder named .ui.cutpoint-tmp is in the way). It is still listed: delete it again to remove the rest.'],
   ['a file in use', reply(409, { detail: 'A file is in use (a.jpg); close it and try again.', kept: 3, partly_deleted: true }),

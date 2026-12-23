@@ -38,6 +38,7 @@ from cutpoint import (
 )
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
+from cutpoint.ui.common import MAX_KEPT_NAMES
 from cutpoint.ui.routes import assistant as assistant_routes
 from cutpoint.ui.routes import jobs as jobs_routes
 from cutpoint.ui.routes import projects as ui_project_routes
@@ -634,6 +635,7 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     assert res.json() == {
         "detail": f"A file is in use ({target.name}); close it and try again.",
         "kept": len(plans[-1].kept),
+        "kept_names": plans[-1].kept[:MAX_KEPT_NAMES],
         "partly_deleted": True,
     }
     assert target.is_file() and plans[-1].partly_deleted  # #2067: ui/meta.json is the marker

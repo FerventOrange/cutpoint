@@ -5268,9 +5268,9 @@ const cutList = (names, count) => [
 function deletedText(name, out) {
   const n = out?.kept ?? 0;
   const files = `${n} file${n === 1 ? '' : 's'}`;
-  if (out?.partly_deleted) return `Deleted most of ${name}. ${files} stayed and the project is still listed: delete it again when they are free.`;
+  if (out?.partly_deleted) return `Deleted most of ${name}. ${files} stayed and the project is still listed: delete it again once nothing holds ${n === 1 ? 'it' : 'them'}.`;
   // the marker failed: highlights.json stayed as it was, so the project is listed as a normal one and a delete finishes it
-  if (out?.marker === 'failed') return `Could not finish deleting ${name}: ${files} stayed and Cutpoint could not mark the project (${out.marker_reason}). It is still listed: delete it again to remove the rest.`;
+  if (out?.marker === 'failed') return `Could not finish deleting ${name}: ${files} stayed and Cutpoint could not mark the project (${out.marker_reason_short || out.marker_reason}). It is still listed: delete it again to remove the rest.`;
   return `Deleted project ${name}.${n ? ` ${files} stayed in its folder.` : ''}`;
 }
 

@@ -324,6 +324,7 @@ def test_a_marker_that_cannot_be_written_is_said(
     got = res.json()
     assert got["partly_deleted"] is False and got["marker"] == "failed"
     assert got["marker_reason"] == f"a folder named {projectdelete.STAGING} is in the way"
+    assert got["marker_reason_short"]  # one clause for the page
     assert json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))["name"] == "My Trip"
     assert ui_client.get("/api/projects/trip").status_code == 200  # the old project, not marked
 
@@ -351,9 +352,70 @@ def test_a_file_in_use_answers_409_with_the_project_partly_deleted(
     )
     assert not (p / "highlights.json").exists() and (p / "visual_check" / "a.jpg").is_file()
     assert ui_client.get("/api/projects/trip").status_code == 409
+    # the stopped delete's reply, the list entry and the marker carry the same lines
+    entry = next(x for x in ui_client.get("/api/projects").json()["projects"] if x["id"] == "trip")
+    assert res.json()["kept_names"] and res.json()["kept"] == len(res.json()["kept_names"])
+    assert entry["partly_deleted"]["kept"] == res.json()["kept_names"]
+    assert ui_files.read_meta(p)["partly_deleted"]["kept"] == res.json()["kept_names"]
     monkeypatch.setattr(projectdelete.send2trash, "send2trash", real)
     assert ui_client.request("DELETE", "/api/projects/trip").json()["partly_deleted"] is False
     assert not p.exists()
+
+
+@pytest.mark.parametrize(
+    ("winerror", "name", "want"),
+    [
+        (32, "final.srt", "A file is in use (final.srt); close it and try again."),
+        (None, None, "A file is in use; close it and try again."),
+        (
+            5,
+            "final.srt",
+            "A file could not be removed (final.srt): it is read-only or not permitted;"
+            " change that and try again.",
+        ),
+        (
+            5,
+            None,
+            "A file could not be removed: it is read-only or not permitted;"
+            " change that and try again.",
+        ),
+    ],
+    ids=["sharing-violation", "no-winerror", "access-denied", "access-denied-no-name"],
+)
+def test_the_409_tells_a_read_only_file_from_one_in_use(
+    winerror: int | None, name: str | None, want: str
+) -> None:
+    """A read-only file was said to be "in use": Windows tells them apart (5 versus 32). A
+    pure function of the exception: ``winerror`` is set by hand, so it runs on every OS."""
+    from cutpoint.ui.routes.projects import refused_text  # noqa: PLC0415
+
+    err = PermissionError(13, "x")
+    if winerror is not None:
+        err.winerror = winerror  # type: ignore[attr-defined]
+    assert refused_text(err, name) == want
+
+
+@pytest.mark.parametrize(
+    ("short", "keys"),
+    [("the disk is full", True), (None, False), ("", False)],
+    ids=["short", "none", "empty"],
+)
+def test_marked_sends_the_short_reason_only_when_there_is_one(
+    short: str | None, keys: bool
+) -> None:
+    """``marker_reason`` stays the long text; ``marker_reason_short`` is omitted when empty."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from cutpoint.ui.routes.projects import marked as reply_marked  # noqa: PLC0415
+
+    plan = SimpleNamespace(
+        project=None, partly_deleted=False, marker_error="long text", marker_reason_short=short
+    )
+    got = reply_marked(plan)  # type: ignore[arg-type]
+    assert got["marker"] == "failed" and got["marker_reason"] == "long text"
+    assert ("marker_reason_short" in got) is keys
+    if keys:
+        assert got["marker_reason_short"] == short
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows locks a file against delete")

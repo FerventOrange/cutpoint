@@ -597,11 +597,9 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         except PermissionError as err:
             logger.warning("deleting %s failed: %s", p, err)
             name = in_use_name(err)
-            what = f" ({valid_text(name)})" if name else ""
             # remove_items set plan.kept to what is left: the page can say how much stayed
             return JSONResponse(
-                {"detail": f"A file is in use{what}; close it and try again."}
-                | left(plan, removing),
+                {"detail": refused_text(err, name)} | left(plan, removing),
                 status_code=409,
             )
         except OSError as err:
@@ -622,9 +620,15 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         "deleted": pid,
         "kept": len(plan.kept),
         # what stayed, as the dialog listed it (relative to the project folder)
-        "kept_names": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
+        "kept_names": kept_names(plan),
         **marked(plan),
     }
+
+
+def kept_names(plan: projectdelete.Plan) -> list[str]:
+    """What stayed, as the dialog listed it, cut at :data:`MAX_KEPT_NAMES` (the same lines, in
+    the same order, as the project list entry and the marker carry)."""
+    return [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]]
 
 
 def deleted_clips(plan: projectdelete.Plan) -> int:
@@ -646,7 +650,9 @@ def left(plan: projectdelete.Plan, removing: bool) -> dict[str, Any]:
     removal started (:func:`remove_items` then set ``plan.kept`` to what is left and the
     marker); empty when the lock failed first: everything is still there, more than
     ``plan.kept`` counts."""
-    return {"kept": len(plan.kept), **marked(plan)} if removing else {}
+    if not removing:
+        return {}
+    return {"kept": len(plan.kept), "kept_names": kept_names(plan), **marked(plan)}
 
 
 def marked(plan: projectdelete.Plan) -> dict[str, Any]:
@@ -658,7 +664,26 @@ def marked(plan: projectdelete.Plan) -> dict[str, Any]:
     out: dict[str, Any] = {"partly_deleted": plan.partly_deleted and shown}
     if plan.marker_error:
         out |= {"marker": "failed", "marker_reason": valid_text(plan.marker_error)}
+        if plan.marker_reason_short:  # the page prefers it: the long text is for the log
+            out["marker_reason_short"] = valid_text(plan.marker_reason_short)
     return out
+
+
+ACCESS_DENIED = 5  # Windows error: the file is read-only or not ours to remove (32/33: in use)
+
+
+def refused_text(err: OSError, name: str | None) -> str:
+    """The 409 ``detail`` for a file the delete could not remove. Windows says "access denied"
+    (``winerror`` 5) for a read-only file and a sharing violation (32) for one in use: only the
+    first is worded as read-only. Any other error, also one without a ``winerror``, keeps the
+    "in use" wording (a pure function of the exception, so it runs on every OS)."""
+    what = f" ({valid_text(name)})" if name else ""
+    if getattr(err, "winerror", None) == ACCESS_DENIED:
+        return (
+            f"A file could not be removed{what}: it is read-only or not permitted; "
+            "change that and try again."
+        )
+    return f"A file is in use{what}; close it and try again."
 
 
 def in_use_name(err: OSError) -> str | None:
