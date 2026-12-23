@@ -1566,7 +1566,7 @@ source's scene cuts. After a re-rank, `sources`, like the step timings, describe
 own pass, usually all `cached`.
 `transcript.txt` has one line per pause or sentence: `[Round1.mp4 00:12:31.4-00:12:38.9] text`.
 
-Visual candidates (`action-cam`, `action` and `sport` styles, and learned styles based on
+Visual candidates (`action-cam`, `action` and `sport` styles, and fitted styles based on
 them). The scorer ranks scenery and steady motion low, so `analyze` also lists a few of them
 after the scored candidates, from the cached visual layer, action-cam grids and GPS speed
 (no extra decode): entries with `"pool": "visual"`, ids `v001`, `v002`, ... and a `kind`:

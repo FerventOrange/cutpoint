@@ -316,9 +316,10 @@ def test_the_players_names_follow_the_command_lines_rule_in_the_ui(
     field: str | None,
     sent: list[str],
 ) -> None:
-    """The field starts with the names of events.json (the one record) unless they are
-    config.json's `player_tags`; only a changed field sends `--player` (an emptied one `--player=`,
-    to forget the record); Analyze footage and One-Click Edit send none and the CLI decides."""
+    """The field starts with the names of events.json (the one record) unless
+    config.json has `player_tags`; only a changed field sends `--player` (an emptied one
+    `--player=`, to forget the record); Analyze footage and One-Click Edit send none and the
+    CLI decides."""
     set_config(home, player_tags=config)
     p, _ = cli_project(
         tmp_path, style="funny", meta={"style": "funny"} | ({"player": meta} if meta else {})

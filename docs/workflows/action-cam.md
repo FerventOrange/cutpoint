@@ -218,3 +218,6 @@ not write one. A project keeps the profile recorded in its `activity.json`: run
 - The accelerometer saturates near 8 g on GoPro, and jumps under 0.3 s are unreliable.
 - Wind masks speech above about 20 km/h, so talk while riding fast is mostly lost.
 - The person detector counts strangers; a lift-line crowd gives high "people" scores.
+
+To write or check a style by hand, see `cutpoint style` and
+[Custom styles](../configuration.md#custom-styles).

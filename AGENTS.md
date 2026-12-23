@@ -25,9 +25,9 @@ to edit video, read the user guide instead: run `cutpoint guide`, or open
 Requirements: Python 3.13 (a uv-managed one), uv, ffmpeg. A GPU is not needed for the tests.
 
 ```powershell
-uv sync                                  # add --no-group full for a CI-like environment, no torch
-uv run pytest                            # full suite; parallel by default (-n auto --dist loadfile)
-uv run --no-group full pytest            # as CI runs it
+uv sync --locked --no-group full --group ocr-test   # light setup as CI runs it, no torch
+uv run --no-group full pytest            # full suite as CI runs it; parallel by default (-n auto)
+uv sync                                  # everything, including torch (events, vision, GPU work)
 uv run pytest -m "not slow and not ffmpeg"   # quicker local run
 uv run pytest -n 0 path/to/test_file.py  # serial, needed for pdb
 uvx ruff@0.17.1 check src tests scripts
