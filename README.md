@@ -13,8 +13,9 @@ optional and off by default.
 Cutpoint aims to need nothing but your footage. It is meant to detect what is in the video
 (the kind of footage, the activity and the moments) and score from that, so you do not have to
 say what you recorded. Settings such as the style are overrides, not requirements. Today
-`analyze` and `edit` detect the footage by default (`--style auto`); the vision rating is off by default, and the goal is to make it
-automatic. What you ask for, such as funny moments or a length, steers the scoring.
+`analyze` and `edit` detect the footage by default (`--style auto`), and footage the detection is
+unsure about is shown to a vision model (on by default; `--no-vision` skips it). The per-moment
+vision rating is opt-in (`--vision`). What you ask for, such as funny moments or a length, steers the scoring.
 
 [Are you an AI agent? Start here](https://github.com/FerventOrange/cutpoint/blob/main/src/cutpoint/guide.md)
 
@@ -62,10 +63,11 @@ its session token. See the
 
 - Windows, Linux or macOS (macOS: CPU only; CI tests Windows and Linux). The installer sets up
   uv, Python 3.13 and ffmpeg for you
-- ffmpeg 6.1 or newer; for a clone, [uv](https://docs.astral.sh/uv/)
+- ffmpeg: the installer installs the build Cutpoint is tested with into Cutpoint's own folder
+  (macOS: Homebrew's ffmpeg). Another ffmpeg 6.1 or newer also works, with a warning. For a clone, [uv](https://docs.astral.sh/uv/)
 - An NVIDIA GPU is recommended. Without one, everything still runs but slower.
 - Optional: [Ollama](https://github.com/FerventOrange/cutpoint/blob/main/docs/getting-started.md#optional-ollama-for-frame-rating-and-ai-chat)
-  for AI frame rating, scene descriptions and the local AI Chat
+  for the footage check, AI frame rating, scene descriptions and the local AI Chat
 
 ## Install
 
@@ -84,7 +86,9 @@ Windows (PowerShell):
 irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.ps1 | iex
 ```
 
-- For lite mode (no torch; the lite installer does not install Ollama), end the Linux and macOS command with `| sh -s -- --lite`,
+- The full installer offers to install Ollama (default No; on Linux it prints the install
+  command instead); lite does not offer it.
+- For lite mode (no torch), end the Linux and macOS command with `| sh -s -- --lite`,
   or run `$env:CUTPOINT_LITE = 1` before `irm` on Windows.
 - To upgrade, run the installer again. Do not use `uv tool upgrade`: it drops the torch build.
 - Pinned releases, checksums, sources, prompts and installing from a clone are in

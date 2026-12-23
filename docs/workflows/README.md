@@ -44,9 +44,9 @@ To skip keeping the clips, assemble the project directly: `cutpoint assemble my-
 --transition fade --loudnorm` exports the moments into a temporary folder, writes
 `final.mp4` and `final.srt`, and removes the temporary clips.
 
-Choose the style by content: `funny` for banter and laughter, `gaming` or `action` for fast
-footage, `sport` for crowd-driven events, `commentary` for long talk (clips of 20-120 s, in
-chronological order).
+Cutpoint picks the style from the footage (`--style auto`, the default). To override it:
+`funny` for banter and laughter, `gaming` or `action` for fast footage, `sport` for crowd-driven
+events, `commentary` for long talk (clips of 20-120 s, in chronological order).
 
 ### Pick moments yourself
 
