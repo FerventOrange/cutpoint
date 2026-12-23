@@ -6,7 +6,7 @@ Usage::
 
     uv run --offline python scripts/label_pool.py --video race-1.mp4 --project runs/base/race-1 \\
         --project runs/novis/race-1 --top 30 --max-moment 30 --random-share 0.25 --seed 7 \\
-        --out pool.json
+        --max-moments 20 --out pool.json
 
 The pool is the union of the ``--top`` best candidates of each ``--project`` (one analysis of the
 source per variant, ranked as :func:`moment_eval.load_project` ranks them: best score first,
@@ -24,6 +24,15 @@ not depend on one variant's candidates and include real skips:
   ``--top``) are not avoided. Their number is ``--random-share`` of the whole pool (0.25: one
   in four moments), rounded. When a length no longer fits the free time another drawn length
   is tried; when none fits, fewer random windows are made and the script says so.
+- ``--max-moments N`` (optional; no cap without it) caps the pool. When it has more than N
+  moments, ``r = round(N * share)`` random windows (at most as many as were made) and ``c = N -
+  r`` candidate moments (at most as many as there are; the random windows then fill up to N)
+  are kept. Each kind is thinned by the same rule (:func:`spread`): of its ``n`` moments in
+  time order, the ones at indices ``(j * n + o) // k`` for ``j = 0 .. k-1`` are kept, with
+  the offset ``o`` drawn from ``0 .. n-1`` by ``--seed``. So the kept candidates are spread
+  evenly over all candidate moments in time order, whatever their variant or rank, and the
+  pieces of one split moment keep their share (``k * pieces / n``, rounded down or up). The
+  ids are numbered over the moments kept.
 - The same projects, options and ``--seed`` give the same pool.
 
 The pool file (keep it out of the repository: it describes private footage)::
@@ -36,8 +45,10 @@ The pool file (keep it out of the repository: it describes private footage)::
                  {"id": "m002", "start": 400.0, "end": 409.5, "from": [{"random": true}]}]}
 
 Moments are in time order; ``from`` is where each came from (``rank`` 1 is the best
-candidate). ``scripts/label_review.py`` never shows it. The script refuses to overwrite an
-existing pool file.
+candidate). With ``--max-moments`` the file also has ``"cap": {"max_moments": 20,
+"dropped": 36}`` (the number of moments left out; 0 when the pool was not larger).
+``scripts/label_review.py`` never shows it. The script refuses to overwrite an existing pool
+file.
 """
 
 from __future__ import annotations
@@ -191,6 +202,39 @@ def random_windows(
     return out
 
 
+def spread(n: int, k: int, rng: random.Random) -> list[int]:
+    """``k`` of the indices ``0 .. n-1`` spread evenly (systematic sampling): ``(j * n + o) //
+    k`` for ``j = 0 .. k-1``, ``o`` drawn from ``0 .. n-1``. Any run of ``m`` consecutive
+    indices gets ``m * k / n`` of them, rounded down or up. All of them when ``k >= n``."""
+    if k >= n:
+        return list(range(n))
+    if k <= 0:
+        return []
+    o = rng.randrange(n)
+    return [(j * n + o) // k for j in range(k)]
+
+
+def cap_moments(
+    cands: Sequence[dict[str, Any]],
+    rand: Sequence[dict[str, Any]],
+    limit: int,
+    share: float,
+    seed: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """At most ``limit`` of the candidate moments ``cands`` and random windows ``rand`` (each
+    in time order), as the module docstring says: the random share kept as close to ``share``
+    as the counts allow, each kind thinned by :func:`spread`."""
+    if len(cands) + len(rand) <= limit:
+        return list(cands), list(rand)
+    r = min(len(rand), round(limit * share))
+    c = min(len(cands), limit - r)
+    r = min(len(rand), limit - c)
+    rng = random.Random(f"label-pool-cap-{seed}")
+    return [cands[i] for i in spread(len(cands), c, rng)], [
+        rand[i] for i in spread(len(rand), r, rng)
+    ]
+
+
 def build_pool(
     video: str,
     projects: Sequence[Path],
@@ -198,6 +242,7 @@ def build_pool(
     share: float,
     seed: int,
     max_moment: float,
+    max_moments: int | None = None,
 ) -> dict[str, Any]:
     """The pool of ``video`` from the analysed ``projects`` (see the module docstring).
 
@@ -220,14 +265,21 @@ def build_pool(
     duration = durations[0]
     moments = candidate_moments(ranked, top, duration, max_moment)
     spans = [(m["start"], m["end"]) for m in moments]
-    moments += [
+    rand = [
         {"start": a, "end": b, "from": [{"random": True}]}
-        for a, b in random_windows(spans, share, duration, seed)
+        for a, b in sorted(random_windows(spans, share, duration, seed))
     ]
+    made = len(moments) + len(rand)
+    if max_moments is not None:
+        moments, rand = cap_moments(moments, rand, max_moments, share, seed)
+    moments += rand
     moments.sort(key=lambda m: (m["start"], m["end"]))
     width = max(3, len(str(len(moments))))
     for i, m in enumerate(moments, 1):
         m["id"] = f"m{i:0{width}d}"
+    cap = (
+        {} if max_moments is None else {"max_moments": max_moments, "dropped": made - len(moments)}
+    )
     return {
         "kind": KIND,
         "schema": SCHEMA,
@@ -238,6 +290,7 @@ def build_pool(
         "max_moment": max_moment,
         "random_share": share,
         "projects": [str(p) for p in projects],
+        **({"cap": cap} if cap else {}),
         "moments": [{k: m[k] for k in ("id", "start", "end", "from")} for m in moments],
     }
 
@@ -306,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="share of the pool that is random windows (0 to below 1)",
     )
+    ap.add_argument(
+        "--max-moments",
+        type=int,
+        metavar="N",
+        help="most moments in the pool; a larger one is thinned evenly over time (default: no cap)",
+    )
     ap.add_argument("--seed", type=int, required=True, help="seed of the random windows")
     ap.add_argument("--out", type=Path, required=True, help="the pool file to write")
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
@@ -321,12 +380,20 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--max-moment must be above 0")
     if not 0 <= args.random_share < 1:
         ap.error("--random-share must be at least 0 and below 1")
+    if args.max_moments is not None and args.max_moments < 1:
+        ap.error("--max-moments must be at least 1")
     if args.out.exists():
         logger.error("%s exists; the pool is not overwritten (delete it or pick another)", args.out)
         return 1
     try:
         pool = build_pool(
-            args.video, args.project, args.top, args.random_share, args.seed, args.max_moment
+            args.video,
+            args.project,
+            args.top,
+            args.random_share,
+            args.seed,
+            args.max_moment,
+            args.max_moments,
         )
         cache.save_json(args.out, pool)
     except (OSError, ValueError, KeyError) as err:  # JSONDecodeError is a ValueError
@@ -340,6 +407,10 @@ def main(argv: list[str] | None = None) -> int:
         len(pool["moments"]) - rand,
         rand,
     )
+    if pool.get("cap", {}).get("dropped"):
+        logger.info(
+            "--max-moments %d left out %d moments", args.max_moments, pool["cap"]["dropped"]
+        )
     return 0
 
 

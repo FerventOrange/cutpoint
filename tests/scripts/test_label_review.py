@@ -1,14 +1,21 @@
 """``scripts/label_review.py``, the blind review page: answers saved as a label file the bench
 reads and resumed from it, a file that is not this review never overwritten, the page and its
-state carrying no origin, write requests only from the page, byte ranges, and the ffmpeg clips
-(the source untouched, the temporary folder removed). Pools and footage are synthetic."""
+state carrying no origin, answers only for moments the page was given, write requests only from
+the page, byte ranges, the ffmpeg clips (the source untouched, the temporary folder removed),
+the pre-cut, a running cut stopped on close, and old folders swept. Pools and footage are
+synthetic."""
 
 from __future__ import annotations
 
 import hashlib
 import http.client
 import json
+import logging
+import os
+import re
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -173,16 +180,31 @@ def test_writes_only_from_the_page(served, tmp_path: Path) -> None:
 
 
 @pytest.mark.network
-def test_an_answer_goes_to_the_moment_its_token_names(served, tmp_path: Path) -> None:
-    """The answer is saved for the token in the request, not for the moment shown."""
+def test_an_answer_goes_to_a_moment_the_page_was_given(served, tmp_path: Path) -> None:
+    """The answer is saved for the token in the request, not for the moment shown, but only
+    for a moment the page has been given: the pilot's server took one for any token and then
+    skipped the moments in between. Back and a changed answer still work."""
     r, port = served
-    assert r.view()["position"] == 1
-    origin = f"http://127.0.0.1:{port}"
-    body = {"token": 2, "answer": "skip"}
-    assert request(port, "POST", "/api/answer", body, Origin=origin)[0] == 200
-    assert r.answers == {r.order[2]: "skip"}
-    data = json.loads((tmp_path / "labels.json").read_text(encoding="utf-8"))
-    assert data["skip"] == [list(r.moments[r.order[2]])] and data["keep"] == []
+
+    def post(path: str, body: dict) -> tuple[int, dict]:
+        status, raw = request(port, "POST", path, body, Origin=f"http://127.0.0.1:{port}")
+        return status, json.loads(raw)
+
+    assert json.loads(request(port, "GET", "/api/state")[1])["moment"]["token"] == 0
+    assert post("/api/answer", {"token": 0, "answer": "keep"})[1]["position"] == 2
+    labels = tmp_path / "labels.json"
+    before = labels.read_bytes()
+    status, body = post("/api/answer", {"token": 3, "answer": "skip"})  # never shown
+    assert status == 409 and "not been shown" in body["error"]
+    assert r.answers == {r.order[0]: "keep"} and r.view()["position"] == 2
+    assert labels.read_bytes() == before
+    assert post("/api/answer", {"token": 1, "answer": "skip"})[0] == 200
+    post("/api/back", {})
+    assert post("/api/back", {})[1]["moment"]["token"] == 0
+    assert post("/api/answer", {"token": 1, "answer": "unsure"})[0] == 200  # not the one shown
+    assert r.answers == {r.order[0]: "keep", r.order[1]: "unsure"}
+    data = json.loads(labels.read_text(encoding="utf-8"))
+    assert data["unsure"] == [list(r.moments[r.order[1]])] and data["skip"] == []
 
 
 @pytest.mark.network
@@ -257,3 +279,90 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
         clips.close()
     assert not clips.folder.exists()
     assert hashlib.sha256(src.read_bytes()).hexdigest() == digest
+
+
+def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> None:
+    """The pilot (#1392, Windows): a stopped server left its clip folder and a running ffmpeg
+    behind, and a SIGTERM waited for the running cut. close() stops the child (a stand-in
+    for a long ffmpeg) and removes the folder without waiting for the cut."""
+    cutter = lr.ChildCutter(lambda *_: [sys.executable, "-c", "import time; time.sleep(600)"])
+    clips = lr.Clips(tmp_path / "clip-a.mp4", 600.0, 0.0, cutter, root=tmp_path)
+    clips.prefetch([("0", (1.0, 2.0))])
+    deadline = time.monotonic() + 60
+    while not cutter.running and time.monotonic() < deadline:
+        time.sleep(0.05)
+    (proc,) = list(cutter.running)
+    try:
+        clips.close()
+        assert proc.poll() is not None  # stopped and waited for, not left running
+        assert not clips.folder.exists()
+        with pytest.raises(lr.CutError):  # no new child after the stop
+            cutter(tmp_path / "clip-a.mp4", 1.0, 2.0, tmp_path / "x.mp4")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(30)
+
+
+def test_folders_of_a_killed_session_are_swept(tmp_path: Path) -> None:
+    """A folder of this script whose owner process is gone is removed at the start; one whose
+    owner runs is kept however old it is (a session left open for days keeps its clips). One
+    without an owner file (the earlier version, a crash before it was written) is removed only
+    once it is older than a day, and anything not named as this script's folders never."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(60)
+
+    def folder(name: str, pid: int | None) -> Path:
+        path = tmp_path / name
+        path.mkdir()
+        if pid is not None:
+            owner = {"pid": pid, "started": time.time()}
+            (path / lr.OWNER).write_text(json.dumps(owner), encoding="utf-8")
+        (path / "0.mp4").write_bytes(b"clip")
+        return path
+
+    dead = folder(f"{lr.PREFIX}dead", gone.pid)
+    live = folder(f"{lr.PREFIX}live", os.getpid())
+    no_owner = folder(f"{lr.PREFIX}no-owner", None)
+    foreign = folder("someone-else", None)
+    assert lr.sweep_stale(tmp_path, now=time.time()) == [dead]  # no_owner is fresh
+    assert not dead.exists() and all(p.exists() for p in (live, no_owner, foreign))
+    later = time.time() + 2 * lr.STALE_S  # every folder is now older than a day
+    assert lr.sweep_stale(tmp_path, now=later) == [no_owner]
+    assert not no_owner.exists() and live.exists() and foreign.exists()
+
+
+def test_precut_cuts_every_clip_before_the_address(tmp_path: Path, monkeypatch, caplog) -> None:
+    """--precut: every clip exists before the page's address is printed, the progress lines
+    name no pool id, token or source time, and the folder is gone at the end."""
+    from cutpoint import ffmpeg_utils  # noqa: PLC0415
+
+    pool, video = tmp_path / "pool.json", tmp_path / "clip-a.mp4"
+    pool.write_text(json.dumps(POOL), encoding="utf-8")
+    video.write_bytes(b"")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(lr.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(lr, "_STOPPING", threading.Event())
+    monkeypatch.setattr(ffmpeg_utils, "probe", lambda _: type("I", (), {"duration": 600.0}))
+    monkeypatch.setattr(lr, "ffmpeg_cutter", lambda _: lambda v, lo, hi, out: out.write_bytes(b"x"))
+    seen = {}
+    real = lr.make_server
+
+    def make_server(review, clips, **kw):
+        seen["clips"] = sorted(p.name for p in clips.folder.glob("*.mp4"))
+        seen["address"] = "open http" in caplog.text
+        seen["folder"] = clips.folder
+        server = real(review, clips, **kw)
+        server.serve_forever = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        return server
+
+    monkeypatch.setattr(lr, "make_server", make_server)
+    caplog.set_level(logging.INFO)
+    argv = ["--pool", str(pool), "--video", str(video), "--out", str(tmp_path / "labels.json")]
+    assert lr.main([*argv, "--seed", "5", "--pad", "2", "--precut"]) == 0
+    assert seen["clips"] == [f"{i}.mp4" for i in range(4)] and not seen["address"]
+    assert "open http" in caplog.text and not seen["folder"].exists()
+    progress = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Cut clip")]
+    assert len(progress) == 4
+    pattern = re.compile(r"Cut clip [1-4] of 4 \(\d+ s so far, about \d+ s left\)")
+    assert all(pattern.fullmatch(line) for line in progress)
