@@ -3,18 +3,20 @@
 This module is part of every install; the full feature set needs the `events` extra, which
 Cutpoint lite leaves out, and `cutpoint setup`. It uses telemetry in GoPro HERO 9-13 files (accelerometer, gyro, GPS) to
 score moments by what happened: speed, airtime, carving, crashes. Lifts and stops are masked
-even with friends in view. The style is `action-cam`; the signals apply to any riding or action footage that
+even with friends in view. Auto detection picks the `action-cam` style when the files with telemetry make up most of the
+footage; `--style action-cam` forces it, for example for a trip where only a few files carry
+telemetry. The signals apply to any riding or action footage that
 carries telemetry.
 
 ```powershell
 cutpoint stage D:\Videos\trip                        # optional: staging speeds up telemetry reading from slow storage
-cutpoint analyze D:\Videos\trip --style action-cam --out trip
+cutpoint analyze D:\Videos\trip --out trip
 cutpoint events trip                                 # optional: model tags (VLM layer, needs the Ollama vision model) or forced layers
 cutpoint clips trip --max-total 150
 cutpoint assemble projects/trip/clips --loudnorm
 ```
 
-`analyze --style action-cam`:
+`analyze` with the `action-cam` style:
 
 - skips scene detection;
 - runs the reaction (sound events, voice), keyframe (visual, with a CUDA GPU; without one only the AI Chat's light frame index) and crash
@@ -31,7 +33,7 @@ Action-cam needs GoPro or Insta360 X3 telemetry. When no source has any (phones,
 cameras), `analyze` and `edit` use the `action` style instead, with a WARNING and an
 `action_cam_no_telemetry` warning; `highlights.json` records `style` `action`,
 `settings.style_requested` (the style you gave) and `settings.style_fallback`. The same happens when no telemetry could be read from any source (read errors, the rest having none: the warning names the files, `reason` is `telemetry not read`, nothing is cached, so a later run tries again). Give
-`--style action` (or `auto`, the default) to choose it yourself. A project where only some sources have
+`--style action` (or `auto`, the default) to choose it yourself. With `--style action-cam`, a project where only some sources have
 telemetry stays action-cam: the sources without it (or whose telemetry could not be read) are
 scored from audio, speech and model features only, with no speed, airtime or masking, and the
 same warning names them. Their scores are taken over those features alone (the telemetry
