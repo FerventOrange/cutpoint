@@ -1249,9 +1249,13 @@ def _hud_sources(run: _Run) -> list[Any]:
     game_style = not set(GAME_STYLES).isdisjoint(analysis_names(run.hl))
     reranked = isinstance((run.hl.get("settings") or {}).get("reranked"), dict)
     # funny-moments: detection picks funny for every category, so the style tells nothing of
-    # unsure footage; its guess does (gameplay above, else General's layers: no discovery)
+    # unsure footage; the project's category does (gameplay: the layers read the HUD of every
+    # source; else General's layers: no discovery), and a source leaning to gameplay (above)
     unsure_game = game_style and (
-        reranked or not isinstance(det, dict) or det.get("emphasis") != FUNNY
+        reranked
+        or not isinstance(det, dict)
+        or det.get("emphasis") != FUNNY
+        or det.get("category") == GAMEPLAY
     )
     out = []
     for s in run.sources:

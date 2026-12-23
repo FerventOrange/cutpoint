@@ -1628,6 +1628,8 @@ def test_a_resumed_analysis_without_a_style_uses_the_default(
         ),
         (CHAT, ["--no-vision"], "auto", True),
         (CHAT, ["--no-vision"], "funny", False),
+        # funny-moments' auto still asks the footage question: the Vision role counts
+        ({"vision_assistant": {"provider": "codex"}}, ["--kind", "funny-moments"], "auto", True),
         # funny-moments' auto always picks funny: no dialogue step
         (CHAT, ["--no-vision", "--kind", "funny-moments"], "auto", False),
         (CHAT, ["--no-vision", "--skip", "reactions", "dialogue"], "gaming", False),

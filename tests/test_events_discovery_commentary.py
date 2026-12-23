@@ -187,9 +187,17 @@ def test_unsure_gameplay_source_in_a_commentary_project_discovers(
     assert _discovery_sources(monkeypatch, tmp_path, [game], hl) == [[game]]
 
 
-@pytest.mark.parametrize(("settings", "found"), [({}, False), ({"reranked": {"from": "x"}}, True)])
+@pytest.mark.parametrize(
+    ("settings", "project", "found"),
+    [
+        ({}, "general", False),
+        ({"reranked": {"from": "x"}}, "general", True),
+        # a gameplay project reads the HUD of every source, so discovery runs as before
+        ({}, "gameplay", True),
+    ],
+)
 def test_funny_moments_on_unsure_general_footage_discovers_only_after_a_rerank(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict, found: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict, project: str, found: bool
 ) -> None:
     """funny-moments planned gameplay layers (HUD OCR, discovery) on any footage: the detection
     picks ``funny`` for every category, so an unsure source that leans to general gets no
@@ -201,6 +209,7 @@ def test_funny_moments_on_unsure_general_footage_discovers_only_after_a_rerank(
         "settings": settings,
         "detection": {
             "emphasis": "funny",
+            "category": project,
             "sources": [_entry(tmp_path, "clip.mp4", "general", True)],
         },
     }
