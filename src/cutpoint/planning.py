@@ -782,8 +782,8 @@ def kept_why(
     in case only (``renamed`` maps them to their exported names, see :func:`manifest_entries`
     on the old manifest.json), listed but ``changed`` since Cutpoint wrote them, else not listed
     in the old manifest.json, else no readable manifest.json. ``in_place`` (``extend`` into its
-    own folder): a renamed clip is also said to be not extended and no longer listed, and how
-    to have it extended."""
+    own folder): a renamed clip is also said to be not extended and no longer listed, so no
+    later extend of the folder extends it."""
     if not had_manifest:
         return "not replaced because there is no readable manifest.json"
     cased = [n for n in kept if n in renamed and renamed[n].casefold() == n.casefold()]
@@ -802,12 +802,11 @@ def kept_why(
         )
     if in_place and (back := [n for n in kept if n in renamed]):
         one = len(back) == 1
+        it = "it" if one else "them"
         whys.append(
-            f"extend kept {'it as it is' if one else 'them as they are'}: not extended, and "
-            "no longer listed in manifest.json; to have "
-            f"{'it' if one else 'them'} extended, rename "
-            + (f"it back to {renamed[back[0]]}" if one else "each back to its exported name")
-            + " and run extend again"
+            f"extend kept {'it as it is' if one else 'them as they are'}: not extended, and no "
+            f"longer listed in manifest.json, so a later extend of this folder does not extend "
+            f"{it} either, even under {'its exported name' if one else 'their exported names'}"
         )
     if edited:
         one = len(edited) == 1

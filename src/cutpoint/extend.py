@@ -20,8 +20,8 @@ after smart tails and event tails, to the final in/out points:
 
 ``cutpoint extend`` re-exports an existing clips folder from its ``manifest.json``
 (source, in and out points, crop, ``--lut`` or ``--color`` grade, format), keeping the exact file names and
-order of the clips *still in the folder*, so renames and deletions made
-during review are respected. Per-clip speech-aware caps come from the
+order of the clips still in the folder under their manifest.json names; a clip renamed or
+deleted during review is not re-exported and is left out of the new manifest.json. Per-clip speech-aware caps come from the
 manifest entry (``speech_max_extend`` / ``speech_max_lead``, set by a
 segment) or ``--clip-override``, which can also set one clip's total padding
 (``extend`` / ``extend_start`` / ``extend_end``); ``--reuse DIR`` copies clips whose result is
