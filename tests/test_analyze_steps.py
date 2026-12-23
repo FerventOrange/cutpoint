@@ -3000,7 +3000,7 @@ def test_vision_detect_all_reaches_the_probes_of_the_detection(probed, monkeypat
     assert asked == [False]
 
 
-def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, monkeypatch):
+def test_vision_detect_all_off_with_the_detections_vision_off_asks_as_today(probed, monkeypatch):
     asked = []
     monkeypatch.setattr(
         category,
@@ -3009,10 +3009,52 @@ def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, m
             asked.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
         ),
     )
-    probed.go(analyze.AutoRequest("hype"), vision=False, vision_detect_all=True)
+    probed.go(analyze.AutoRequest("hype"), vision_detect=False, vision_detect_all=True)
     assert asked == [None]  # no vision client at all
     assert "vision_detect_all" not in _hl(probed)["detection"]
-    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision guard
+    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision-detect guard
+
+
+@pytest.mark.parametrize(
+    ("cfg", "argv", "rated", "footage", "frames"),
+    [
+        ({}, [], False, True, True),  # the defaults: no rating, the detection's vision on
+        ({}, ["--vision"], True, True, True),
+        ({}, ["--no-vision"], False, True, True),  # the breaking change: the detection stays on
+        ({}, ["--vision", "--no-vision-detect"], True, False, False),  # the rating unaffected
+        ({"vision": False}, [], False, True, True),  # an old config.json: the rating only
+        ({"vision_detect": False}, ["--vision-detect"], False, True, True),  # the flag wins
+    ],
+)
+def test_the_rating_and_the_detections_vision_are_two_switches(
+    probed, home, capsys, monkeypatch, cfg, argv, rated, footage, frames
+):
+    """--vision / --no-vision / "vision" turn only the per-moment rating on or off;
+    --vision-detect / --no-vision-detect / "vision_detect" (default on) decide whether new
+    frames go to a vision model for the detection: the footage check of --style auto
+    (``footage``), and the HUD map, its top-up, the feed labels and the overlay reads
+    (``frames``, in this run and in the later ``events`` / ``resume`` that follow the record).
+    Breaking change: --no-vision (and "vision": false) no longer turns the detection's off."""
+    set_config(home, **cfg)
+    probed.plan = analyze.LayerPlan(layers={"keyframes": ("ocr",)}, game=True)
+    clients = []
+    monkeypatch.setattr(
+        category,
+        "probe_source",
+        lambda src, vision=None: (
+            clients.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
+        ),
+    )
+    argv = ["analyze", str(probed.video), "--style", "auto", "--out", "s", *argv]
+    code, doc = run_json(capsys, argv)
+    assert code == 0, doc["error"]
+    hl = json.loads(Path(doc["outputs"]["highlights"]).read_text(encoding="utf-8"))
+    assert (probed.rated > 0) is rated
+    assert [c is not None for c in clients] == [footage]
+    [(_, _, kw)] = probed.events_calls
+    now = not pipeline.vision_detect_off(kw["vision_detect"], hl)
+    later = not pipeline.vision_detect_off(None, hl)
+    assert (now, later) == (frames, frames)
 
 
 def test_reanalyze_keeps_vision_detect_all_and_never_probes_again(probed, monkeypatch):

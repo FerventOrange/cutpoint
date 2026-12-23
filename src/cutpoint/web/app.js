@@ -2741,10 +2741,11 @@ function analyzeOptions(style) {
 }
 
 // What "Look closer with vision during the analysis" does to this run. Unticked, config.json decides: with a
-// "vision" key the run gets --no-vision, without one no flag, and the other uses of the model stay.
+// "vision" key the run gets --no-vision, without one no flag; either way only the rating is off. The other uses of
+// the model follow "Recognize footage with vision model" in the Models tab (``vision_detect``).
 const VISION_ON = 'A vision model rates frames of the strongest moments, which takes longer.';
 const VISION_UNRATED = 'No moment is rated by a vision model. The analysis can still ask one to recognize unsure footage (Auto style), read a game\'s HUD or find the activity for crash detection.';
-const VISION_OFF = 'No vision model is used to rate moments, recognize the footage (Auto style) or read a game\'s HUD, so "Show every video to the vision model" is off in this run too; your choice for it is kept. Only crash detection can still ask one, to find the activity.';
+const VISION_NO_DETECT = 'No moment is rated by a vision model, and "Recognize footage with vision model" is off in the Models tab: no frames go to one to recognize the footage (Auto style) or read a game\'s HUD, so "Show every video to the vision model" is off in this run too; your choice for it is kept. Only crash detection can still ask one, to find the activity.';
 
 const AFTER_ANALYSIS = 'Available after the first analysis';
 
@@ -2768,9 +2769,9 @@ function fillRefine(p, style = p.style) {
   const box = $('#anVision');
   box.checked = r.vision === true;
   box.onchange = () => {
-    const none = !box.checked && typeof r.vision === 'boolean'; // --no-vision
-    why('#anVisionRun', box.checked ? VISION_ON : none ? VISION_OFF : VISION_UNRATED);
-    $('#anVisionDetectAll').disabled = style !== 'auto' || none;
+    const noDetect = r.vision_detect === false; // --no-vision-detect
+    why('#anVisionRun', box.checked ? VISION_ON : noDetect ? VISION_NO_DETECT : VISION_UNRATED);
+    $('#anVisionDetectAll').disabled = style !== 'auto' || noDetect;
   };
   box.onchange();
   why('#anDescribeWhen', pano ? "Describe the footage doesn't apply to 360 footage." : analyzed ? 'A changed description takes effect when you analyze again.' : '');

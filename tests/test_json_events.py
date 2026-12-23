@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import envelope, run_json, warned_about, warning_codes, write
+from conftest import envelope, run_json, set_config, warned_about, warning_codes, write
 from cutpoint import cache, cli, crash, reanalyze
 from cutpoint.events import pipeline, scoring
 
@@ -94,6 +94,26 @@ def test_events_json_no_rescore(project, monkeypatch, capsys):
     code, doc = run_json(capsys, ["events", "ev", "--no-rescore", "--layers", "audio"])
     assert code == 0 and doc["ok"] is True
     assert doc["outputs"]["highlights"] is None and "highlights_backup" not in doc["outputs"]
+
+
+@pytest.mark.parametrize(("setting", "passed"), [(None, None), (False, False), (True, None)])
+def test_events_takes_the_detection_s_vision_off_from_config(
+    home, project, monkeypatch, setting, passed
+):
+    """#2041 F1: "vision_detect": false in config.json only takes frames away, so events passes
+    it over what the project recorded; a true leaves the record's choice (an off stays off)."""
+    if setting is not None:
+        set_config(home, vision_detect=setting)
+    seen: dict = {}
+
+    def run(project: Path, **kwargs):
+        seen.update(kwargs)
+        raise SystemExit(0)  # what was passed is all this test needs
+
+    monkeypatch.setattr(pipeline, "run_events", run)
+    with pytest.raises(SystemExit):
+        cli.main(["events", "ev", "--no-rescore"])
+    assert seen["vision_detect"] is passed
 
 
 def test_events_json_ski_rerank_skipped(project, monkeypatch, capsys):
