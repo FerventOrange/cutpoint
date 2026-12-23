@@ -1262,12 +1262,25 @@ def _ours(path: Path, record: dict[str, dict[str, int]]) -> bool:
     return stamp is not None and folders.owns(folders.entry_stamp(path), stamp)
 
 
-def check_out(out_dir: Path, names: tuple[str, ...], older: bool = True) -> None:
-    """Before a run writes ``names`` into its QA folder ``out_dir``: refuse when one of them is
-    there but not as Cutpoint wrote it (the folder's record says otherwise), so nothing is
-    analysed, written or deleted. A folder an older version made (files, no record) is taken
-    over once: its files are replaced by name and recorded from then on (one INFO line, when
-    ``older``: the folder is a QA folder Cutpoint names, not one of the user's).
+# the sheets 360 qa names (flagged_01.jpg; flagged_01-2.jpg next to a sheet of the user's)
+SHEET_NAME = re.compile(r"(?:flagged|overview)_\d{2,}(?:-\d+)?\.jpg")
+GAP_NAME = "edge_gap.json"  # what `360 qa --compare` writes next to the rendered qa.json
+
+
+def check_out(
+    out_dir: Path, names: tuple[str, ...], older: bool = True, starts: bool = True
+) -> None:
+    """Before a run writes the reports ``names`` into ``out_dir``: refuse when one of them is
+    the user's, so nothing is analysed, written or deleted.
+
+    In a QA folder Cutpoint names (``older``: ``<dir>_qa``, ``<dir>_paths_qa``), a report is
+    the user's only when the folder's record lists it and it changed since. One the record
+    does not list (the folder has no record: an older version made it; or the record was made
+    after the report was written, or could not be written then) is Cutpoint's: it is replaced
+    and recorded from now on (one INFO line). Elsewhere (a folder of the user's), one with a
+    record that does not hold the report as it is, is the user's; without a record nothing is
+    checked. ``starts``: this run starts the record of a folder without one (``360 qa``, not
+    ``--compare``, which only adds to a record that is there).
 
     Raises:
         UserError: Naming the file.
@@ -1275,7 +1288,7 @@ def check_out(out_dir: Path, names: tuple[str, ...], older: bool = True) -> None
     from cutpoint.errors import UserError  # noqa: PLC0415
 
     if not (out_dir / written.RECORD).is_file():
-        if older and out_dir.is_dir() and any(out_dir.iterdir()):
+        if older and starts and out_dir.is_dir() and any(out_dir.iterdir()):
             logger.info(
                 "%s was made by an older version of Cutpoint: its QA files are replaced and "
                 "recorded from now on",
@@ -1285,12 +1298,21 @@ def check_out(out_dir: Path, names: tuple[str, ...], older: bool = True) -> None
     record = written.recorded(out_dir)
     for name in names:
         path = out_dir / name
-        if os.path.lexists(path) and not _ours(path, record):
-            raise UserError(
-                f"Cannot replace {name} in {out_dir}: not as Cutpoint wrote it (added, changed "
-                "or renamed since?), so it is yours. Nothing was changed. Move or rename it, "
-                "then run again."
+        if not os.path.lexists(path) or _ours(path, record):
+            continue
+        if older and path_key(name, out_dir) not in record:
+            logger.info(
+                "%s in %s was written before the folder's record: it is replaced and recorded "
+                "from now on",
+                name,
+                out_dir,
             )
+            continue
+        raise UserError(
+            f"Cannot replace {name} in {out_dir}: not as Cutpoint wrote it (added, changed "
+            "or renamed since?), so it is yours. Nothing was changed. Move or rename it, "
+            "then run again."
+        )
 
 
 def _clear_sheets(out_dir: Path) -> None:
@@ -1298,15 +1320,19 @@ def _clear_sheets(out_dir: Path) -> None:
     the folder's record (:mod:`cutpoint.written`) holds and that are unchanged. Any other is
     the user's (added, or changed since): it stays, with a WARNING, and the new sheet of that
     name gets a free one (:func:`_free_sheet`). A folder without a record (an older version's)
-    has its sheets deleted by name, as before."""
-    old = [*out_dir.glob("flagged_*.jpg"), *out_dir.glob("overview_*.jpg")]
-    if not (out_dir / written.RECORD).is_file():
-        for f in old:
-            f.unlink()
-        return
-    record = written.recorded(out_dir)
+    loses its sheets by the names Cutpoint gives them (:data:`SHEET_NAME`) and its
+    ``edge_gap.json``, which compared the qa.json this run replaces: so no file of Cutpoint's
+    is left unrecorded there. A sheet of another name (``flagged_notes.jpg``) always stays."""
+    old = sorted({*out_dir.glob("flagged_*.jpg"), *out_dir.glob("overview_*.jpg")})
+    if not (out_dir / written.RECORD).is_file():  # taken over once (check_out said so)
+        gap = out_dir / GAP_NAME
+        if gap.is_file() and not gap.is_symlink():
+            gap.unlink()
+        record = None
+    else:
+        record = written.recorded(out_dir)
     for f in old:
-        if _ours(f, record):
+        if SHEET_NAME.fullmatch(f.name) and (record is None or _ours(f, record)):
             f.unlink()
         else:
             logger.warning(

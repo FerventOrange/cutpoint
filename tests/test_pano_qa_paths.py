@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import cutpoint.errors as E
 from conftest import set_config
 from cutpoint import paths, written
 from cutpoint.config import path_key
@@ -24,6 +25,7 @@ from cutpoint.pano import cli
 from cutpoint.pano import director as D
 from cutpoint.pano import geometry as G
 from cutpoint.pano import project as P
+from cutpoint.pano import qa_compare as QC
 from cutpoint.pano import qa_paths as QP
 from cutpoint.pano import views as VW
 from cutpoint.pano.candidates import prompts_key
@@ -661,3 +663,35 @@ def test_cmd_director_rerun_keeps_bak_of_hand_edited_path(
     assert json.loads(bak.read_text()) == edited
     assert "kept as" in caplog.text and bak.name in caplog.text
     assert json.loads(f.read_text()) != edited
+
+
+@pytest.mark.parametrize("command", ["paths", "compare"])
+def test_a_report_changed_since_it_was_written_stops_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """`360 qa --paths` (its qa.json) and `--compare` (edge_gap.json) leave a report the user
+    changed since as it is."""
+    d = tmp_path / "pano_paths" / "trial"
+    d.mkdir(parents=True)
+    (d / "001_a.json").write_text(json.dumps({**fixed_path(), "source": "g.lrv"}))
+    pv = make_views({f: [FRIEND] for f in range(10)}, source="g.lrv")
+    monkeypatch.setattr(VW, "load_views", lambda src, params=None: pv)
+    paths = Path(QP.run_paths_qa(d)["out_dir"]) / "qa.json"
+    rendered = d.with_name("trial_qa") / "qa.json"
+    rendered.parent.mkdir()
+    rep = {"version": 1, "source_dir": str(d), "mode": "rendered", "fps": 2.0,
+           "thresholds": asdict(QAThresholds()), "clips": [], "edit": {}}  # fmt: skip
+    written.save_recorded(rendered, json.dumps(rep).encode("utf-8"), always=True)
+
+    def again() -> None:
+        if command == "paths":
+            QP.run_paths_qa(d)
+        else:
+            QC.run_compare(d, rendered, paths)
+
+    again()  # written through the command
+    changed = paths if command == "paths" else rendered.parent / QC.GAP_FILE
+    changed.write_text('{"edited": true}', encoding="utf-8")
+    with pytest.raises(E.UserError, match=f"Cannot replace {changed.name} in .*so it is yours"):
+        again()
+    assert changed.read_text(encoding="utf-8") == '{"edited": true}'

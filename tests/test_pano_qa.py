@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +23,7 @@ from cutpoint.config import path_key
 from cutpoint.events.visual import VisualData
 from cutpoint.pano import geometry as G
 from cutpoint.pano import qa
+from cutpoint.pano import qa_compare as QC
 from pano_helpers import orientation
 
 TH = qa.QAThresholds()
@@ -589,6 +591,8 @@ def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
     out = tmp_path / "preview_qa"
     out.mkdir()
     (out / "flagged_01.jpg").write_bytes(b"old")
+    (out / "flagged_notes.jpg").write_bytes(b"mine")  # not a name 360 qa gives: stays
+    (out / "edge_gap.json").write_bytes(b"{}")  # compared the old qa.json: goes with it
 
     def boom(video, fps, size):
         raise E.FFmpegError("decode failed")
@@ -601,6 +605,9 @@ def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
     assert rep["clips"] == []
     assert rep["skipped"] == [{"file": "001_a.mp4", "error": "decode failed"}]
     assert not (out / "flagged_01.jpg").exists()
+    assert not (out / "edge_gap.json").exists()
+    assert (out / "flagged_notes.jpg").read_bytes() == b"mine"
+    assert "Kept flagged_notes.jpg" in caplog.text
     assert json.loads((out / "qa.json").read_text(encoding="utf-8"))["skipped"]
     assert f"{out} was made by an older version of Cutpoint" in caplog.text
     assert path_key("qa.json", out) in written.recorded(out)  # recorded from now on
@@ -977,3 +984,59 @@ def test_a_recorded_qa_json_changed_since_refuses_the_run_before_any_work(
         qa.run_qa(d, json_only=True)
     assert (out / "qa.json").read_text(encoding="utf-8") == '{"mine": 1}'
     assert (out / "flagged_01.jpg").read_bytes() == b"jpeg"  # nothing deleted either
+
+
+def _old_report(d: Path, mode: str) -> bytes:
+    rep = {"version": 1, "source_dir": str(d), "mode": mode, "fps": 2.0,
+           "thresholds": asdict(TH), "clips": [], "edit": {}}  # fmt: skip
+    return json.dumps(rep).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("state", "steps"),
+    [
+        ("older", ["qa", "compare"]),  # an older version's folder, `360 qa` first
+        ("older", ["compare", "qa", "compare"]),  # the same, `--compare` first
+        ("late_record", ["compare"]),  # a record without the edge_gap.json written before it
+    ],
+)
+def test_qa_and_compare_take_over_cutpoints_unrecorded_reports_in_either_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, state, steps
+) -> None:
+    """Review F1 (#2053): whichever ran first after the upgrade, the other refused the file an
+    older Cutpoint wrote, for good."""
+    caplog.set_level("INFO", logger="cutpoint")
+    d = tmp_path / "preview"
+    d.mkdir()
+    (d / "001_a.json").write_text(json.dumps({**make_path(), "segment": {"start": 0.0}}))
+    (d / "001_a.mp4").write_bytes(b"")
+    out, paths = tmp_path / "preview_qa", tmp_path / "preview_paths_qa" / "qa.json"
+    paths.parent.mkdir()
+    paths.write_bytes(_old_report(d, "paths"))
+    out.mkdir()
+    if state == "older":
+        (out / "qa.json").write_bytes(_old_report(d, "rendered"))
+        (out / "flagged_01.jpg").write_bytes(b"old sheet")
+    else:
+        written.save_recorded(out / "qa.json", _old_report(d, "rendered"), always=True)
+    (out / "edge_gap.json").write_bytes(b"{}")  # unrecorded
+
+    def boom(video, fps, size):
+        raise E.FFmpegError("decode failed")
+
+    monkeypatch.setattr(V, "VisualModels", Models)
+    monkeypatch.setattr(qa, "decode", boom)
+    for step in steps:  # none refuses
+        if step == "qa":
+            qa.run_qa(d, json_only=True)
+        else:
+            QC.run_compare(d, out / "qa.json", paths)
+    for name in ("qa.json", "edge_gap.json"):
+        st, stamp = (out / name).stat(), written.recorded(out).get(path_key(name, out))
+        assert stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}, name
+    assert sorted(p.name for p in out.iterdir()) == [
+        ".cutpoint-written.json",
+        "edge_gap.json",
+        "qa.json",
+    ]
+    assert "older version of Cutpoint" in caplog.text or "before the folder's record" in caplog.text

@@ -508,11 +508,15 @@ def _on_disk(path: Path) -> bool:
     return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-@pytest.mark.parametrize("ours", [True, False])
-def test_edge_gap_is_recorded_only_in_the_qa_folder_cutpoint_made(tmp_path: Path, ours) -> None:
+@pytest.mark.parametrize("folder", ["recorded_qa", "older_qa", "mine"])
+def test_edge_gap_is_recorded_only_where_360_qa_started_a_record(tmp_path: Path, folder) -> None:
+    """``--compare`` adds to the record ``360 qa`` started in ``<dir>_qa``; it never starts
+    one (an older version's folder, review F1 #2053) nor writes one into a folder of the user's."""
     d = tmp_path / "mix"
     a, b = write_pair(tmp_path, d)
-    if not ours:  # a copy of the rendered qa.json in a folder of the user's
+    if folder == "recorded_qa":  # as 360 qa writes it
+        written.save_recorded(a, a.read_bytes(), always=True)
+    if folder == "mine":  # a copy of the rendered qa.json in a folder of the user's
         mine = tmp_path / "mine"
         mine.mkdir()
         a = mine / "qa.json"
@@ -520,4 +524,7 @@ def test_edge_gap_is_recorded_only_in_the_qa_folder_cutpoint_made(tmp_path: Path
     QC.run_compare(d, a, b)
     gap = a.parent / QC.GAP_FILE
     assert gap.is_file()
-    assert _on_disk(gap) if ours else not (a.parent / written.RECORD).exists()
+    if folder == "recorded_qa":
+        assert _on_disk(gap)
+    else:
+        assert not (a.parent / written.RECORD).exists()
