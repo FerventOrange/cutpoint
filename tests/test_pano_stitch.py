@@ -25,7 +25,7 @@ import pytest
 from conftest import remap, set_config, write
 from cutpoint import paths, procs
 from cutpoint.pano import cli as pano_cli
-from cutpoint.pano import project, stitch
+from cutpoint.pano import project, stitch, x3
 from cutpoint.pano.x3 import X3Clip
 from pano_helpers import x3clip
 
@@ -455,6 +455,21 @@ def no_ffprobe(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(stitch, "_verify", lambda clip, path: [])
 
 
+INVALID = f"s.partial.mp4: {x3.FFPROBE_INVALID_DATA}"  # ffprobe's stderr on a broken file
+
+
+def _ffprobe_raises(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    """The real stitch check, with ffprobe (the process boundary) failing with ``message``."""
+    from cutpoint import ffmpeg_utils  # noqa: PLC0415
+    from cutpoint.errors import FFmpegError  # noqa: PLC0415
+
+    def ffprobe_json(*_a, **_k):
+        raise FFmpegError(message)
+
+    monkeypatch.setattr(stitch, "_verify", _REAL_VERIFY)
+    monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", ffprobe_json)
+
+
 def _log(out_dir: Path) -> str:
     logs = list((out_dir / "logs").glob("*.log"))
     assert len(logs) == 1, logs
@@ -506,6 +521,29 @@ class TestStitchOne:
         assert out.is_file()
         assert "failed its check: not 2:1 (10x10)" in caplog.text
         assert "result: ok; verify: not 2:1 (10x10)" in _log(out_dir)
+
+    @pytest.mark.slow
+    def test_an_unreadable_stitch_is_a_failure_and_removed(self, fake, clip, paths_, monkeypatch):
+        """An unreadable stitch was kept as ok and its render failed: it is a failed stitch,
+        its partial removed, so the export uses the 360 preview."""
+        out_dir, out, part = paths_
+        _ffprobe_raises(monkeypatch, f"ffprobe failed on {part} (exit 1):\n{INVALID}")
+        rec = stitch._stitch_one(clip, fake("ok", part), part, out, out_dir, None)
+        assert rec["status"] == "failed"
+        assert "the stitched file is unreadable (no video size)" in rec["error"]
+        assert not out.exists() and not part.exists()
+        assert not project.equirect_sidecar(out).exists()
+        assert "result: FAILED:" in _log(out_dir)
+
+    @pytest.mark.slow
+    def test_a_probe_that_could_not_run_keeps_the_stitch(self, fake, clip, paths_, monkeypatch):
+        """A probe that could not run must not delete a good stitch."""
+        out_dir, out, part = paths_
+        _ffprobe_raises(monkeypatch, f"ffprobe timed out after 120s on {part}")
+        rec = stitch._stitch_one(clip, fake("ok", part), part, out, out_dir, None)
+        assert rec["status"] == "ok" and rec["verify"] == stitch.NOT_CHECKED
+        assert out.stat().st_size == 1_200_000 and not part.exists()
+        assert project.equirect_sidecar(out).is_file()
 
     @pytest.mark.slow
     def test_stale_partial_is_replaced(self, fake, clip, paths_):
@@ -1221,7 +1259,7 @@ class TestSidecarOnRestitch:
     ("stream", "frames", "want"),
     [
         ({"width": 400, "height": 200, "nb_frames": "30"}, 30, []),
-        ({}, 30, ["unreadable"]),  # ffprobe failed: 0x0 passed the 2:1 test
+        ({}, 30, ["unreadable"]),  # ffprobe read it, no video: 0x0 passed the 2:1 test
         ({"width": 0, "height": 0, "nb_frames": "30"}, 30, ["unreadable"]),
         ({"width": 400, "height": 300, "nb_frames": "30"}, 30, ["not 2:1"]),
     ],
@@ -1229,9 +1267,7 @@ class TestSidecarOnRestitch:
 def test_stitch_check_fails_an_unreadable_file_and_a_wrong_shape(
     monkeypatch, tmp_path, stream, frames, want
 ) -> None:
-    from cutpoint.pano import x3  # noqa: PLC0415
-
-    monkeypatch.setattr(x3, "probe_video_stream", lambda path: stream)
+    monkeypatch.setattr(x3, "probe_video_stream_or_none", lambda path: stream)
     clip = SimpleNamespace(frames=frames)
     notes = _REAL_VERIFY(clip, tmp_path / "s.mp4")
     assert [n.split(" (")[0] for n in notes if "frames" not in n] == want
