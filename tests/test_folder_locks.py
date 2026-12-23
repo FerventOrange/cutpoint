@@ -72,8 +72,16 @@ def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
     seen = {"inside": 0, "together": 0, "lost": 0}
     errors: list[BaseException] = []
 
+    workers = 8
+    start = threading.Barrier(workers)  # all contend from the first turn
+
     def work(i: int) -> None:
-        for r in range(150):
+        try:
+            start.wait(timeout=30)
+        except threading.BrokenBarrierError as err:
+            errors.append(err)
+            raise
+        for r in range(300):
             local.leave = (r + i) % 3 == 0
             try:
                 with folders.swap_lock(dst):
@@ -94,7 +102,7 @@ def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
     switch = sys.getswitchinterval()
     sys.setswitchinterval(1e-5)  # threads switch often: the windows get hit
     try:
-        threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(workers)]
         for t in threads:
             t.start()
         for t in threads:
@@ -116,7 +124,9 @@ def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
         assert folders._claim_stale(claim, content), claim.name
         pid = json.loads(content)["pid"]
         if of_lock is not None and claim.name.startswith(of_lock):
-            assert pid == 0, claim.name  # of the lock still left: only given up ones
+            # of the lock still left: given up ones (pid 0); on Windows also one whose give-up
+            # rewrite failed for good, left with this process's record (stale once unmarked)
+            assert pid == 0 or (_REMOVAL_CAN_FAIL and pid == os.getpid()), claim.name
         else:  # of a lock that is gone: only where its removal can fail
             assert _REMOVAL_CAN_FAIL and pid in (0, os.getpid()), claim.name
 
