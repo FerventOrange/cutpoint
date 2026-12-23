@@ -362,7 +362,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
 makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
 verdict and exits 0 either way. A comparison that is refused (different editions, schema or
-overlap rule, or a holdout flag that differs) gives deltas only, no gate, and exits 0. The gate checks the tune split only; the
+overlap rule, or a holdout flag that differs) gives deltas only, no gate, and exits 4. The gate checks the tune split only; the
 holdout is checked by hand at release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |

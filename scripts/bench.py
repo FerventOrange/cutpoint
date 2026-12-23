@@ -54,7 +54,8 @@ while each run goes. Results go to ``<bench>/results/<timestamp>-<variant>.json`
 ``<timestamp>-report.md`` (also printed). One bench runs at a time on the machine (a lock in the
 temporary folder). Exit codes: 0 done (or any gate with ``--advice``), 1 error, 2 bad arguments, a refused
 manifest or a file ``--compare`` cannot read, 3 a failed gate (or no source scored in both
-runs), 130
+runs), 4 a refused comparison (runs not comparable, no gate given; a failed gate beside it
+exits 3), 130
 interrupted (Ctrl+C, Ctrl+Break or SIGTERM).
 """
 
@@ -777,6 +778,16 @@ def _git(*args: str) -> str | None:
 
 
 GATE_EXIT = ("fail", "no_coverage")  # verdicts that exit 3 unless --advice
+REFUSED_EXIT = 4  # a "refused" verdict (runs not comparable), unless --advice
+
+
+def gate_exit(verdicts: Sequence[str], advice: bool) -> int:
+    """The exit code of these gate verdicts: 3 a failure, else 4 a refusal, else 0."""
+    if advice:
+        return 0
+    if any(v in GATE_EXIT for v in verdicts):
+        return 3
+    return REFUSED_EXIT if "refused" in verdicts else 0
 
 
 GIT_STATE_PATHS = ("src", "scripts")  # the results identity
@@ -2200,7 +2211,7 @@ def main(argv: list[str] | None = None) -> int:
         "--advice",
         action="store_true",
         help="exit 0 whatever the gate says (default: exit 3 on a FAIL or a gate not given "
-        "for lack of coverage)",
+        "for lack of coverage, 4 on a refused comparison)",
     )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
     args = ap.parse_args(argv)
@@ -2234,7 +2245,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         cmp = compare_results(a, b, rules, args.holdout)
         print("\n".join(compare_lines(cmp)))
-        return 3 if not args.advice and cmp["gate"]["verdict"] in GATE_EXIT else 0
+        return gate_exit([cmp["gate"]["verdict"]], args.advice)
     if not args.manifest:
         ap.error("give a manifest or --compare A B")
     if args.runs < 1:
@@ -2302,8 +2313,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s: %s", type(err).__name__, err)
         return 1
     print(report)
-    failed = any(c["gate"]["verdict"] in GATE_EXIT for c in comparisons)
-    return 3 if not args.advice and failed else 0
+    return gate_exit([c["gate"]["verdict"] for c in comparisons], args.advice)
 
 
 if __name__ == "__main__":
