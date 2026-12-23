@@ -275,6 +275,12 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
     try:
         clip = clips.get("m001", (5.0, 9.0))
         assert abs(ffmpeg_utils.probe(clip).duration - 6.0) < 0.5
+        tags = subprocess.run(
+            [ffmpeg_utils.find_tool("ffprobe"), "-v", "error", "-show_entries",
+             "format_tags:stream_tags", "-of", "json", str(clip)],
+            check=True, capture_output=True, text=True,
+        ).stdout.lower()  # fmt: skip
+        assert not any(tag in tags for tag in ("location", "title", "timecode"))
     finally:
         clips.close()
     assert not clips.folder.exists()
@@ -282,6 +288,38 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
 
 
 @pytest.mark.slow
+def test_the_cut_argv_drops_global_tags_and_chapters(monkeypatch) -> None:
+    """The clips carry no camera tags: the argv asks for no global metadata and no chapters,
+    before the output file, and maps one video and the audio only."""
+    import cutpoint.encode  # noqa: PLC0415
+
+    monkeypatch.setattr(cutpoint.encode, "preview_filter", lambda _: "")
+    info = type("I", (), {"audio_streams": 1, "duration": 60.0})
+    argv = lr.ffmpeg_cutter(info).argv(Path("a.mp4"), 1.0, 5.0, Path("out.mp4"))
+    assert argv[-1] == "out.mp4"
+    assert argv[argv.index("-map_metadata") + 1] == "-1"
+    assert argv[argv.index("-map_chapters") + 1] == "-1"
+    assert argv.index("-map_chapters") < len(argv) - 1
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-map"] == ["0:V:0", "0:a:0?"]
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_a_cut_ended_while_stopping_is_a_stop_not_a_failure(monkeypatch, stop: bool) -> None:
+    """Ctrl+Break reaches ffmpeg too (exit 255): with a stop requested that is "stopping";
+    without one it is still "ffmpeg failed"."""
+    stopping = threading.Event()
+    if stop:
+        stopping.set()
+    monkeypatch.setattr(lr, "_STOPPING", stopping)
+    cutter = lr.ChildCutter(
+        lambda *_: [sys.executable, "-c", "import sys; sys.stderr.write('x'); sys.exit(255)"]
+    )
+    with pytest.raises(lr.CutError) as err:
+        cutter(Path("a.mp4"), 1.0, 2.0, Path("out.mp4"))
+    assert ("stopping" in str(err.value)) is stop
+    assert ("ffmpeg failed (exit 255)" in str(err.value)) is not stop
+
+
 def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> None:
     """The pilot (#1392, Windows): a stopped server left its clip folder and a running ffmpeg
     behind, and a SIGTERM waited for the running cut. close() stops the child (a stand-in

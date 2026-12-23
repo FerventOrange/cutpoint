@@ -348,7 +348,7 @@ class ChildCutter:
         finally:
             with self.lock:
                 self.running.discard(proc)
-        if self.stopped:
+        if self.stopped or _STOPPING.is_set():  # Ctrl+Break reaches ffmpeg too (exit 255)
             raise CutError("the review is stopping")
         if proc.returncode != 0:
             tail = "\n".join(err.decode("utf-8", "replace").strip().splitlines()[-5:])
@@ -386,6 +386,9 @@ def ffmpeg_cutter(info: Any) -> ChildCutter:
         # private on purpose: the argv ffmpeg_utils.run would start (the tool found, inputs
         # staged, protocols limited); there is no public helper that gives it for a Popen child
         # that can be stopped, and run() blocks
+        # no camera tags in a clip (a timecode, a GPS location): grading needs none; only the
+        # first video and audio streams are mapped, so no data or timecode track comes along
+        args[-1:-1] = ["-map_metadata", "-1", "-map_chapters", "-1"]
         return ffmpeg_utils._command(args[0], args[1:])
 
     return ChildCutter(argv)
@@ -828,6 +831,7 @@ _STOPPING = threading.Event()  # set once the clean-up runs: a second signal doe
 
 def _interrupt(signum: int, frame: object) -> None:
     if not _STOPPING.is_set():
+        _STOPPING.set()  # a cut that ffmpeg ends on the same key is a stop, not a failure
         raise KeyboardInterrupt
 
 
