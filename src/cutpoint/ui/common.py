@@ -41,8 +41,8 @@ BROWSER_CONTAINERS = {".mp4", ".m4v", ".mov", ".webm"}
 BROWSER_VIDEO = {"h264", "vp8", "vp9", "av1"}
 BROWSER_AUDIO = {None, "aac", "mp3", "opus", "vorbis"}
 SAFE_NAME = re.compile(r"\w[\w.-]*")  # a name inside the project: no ".", ".." or ".x"
-# What ``assemble`` writes next to ``<stem>.mp4`` (.ass: the --captions subtitles it burns in).
-FINAL_EXTS = (".mp4", ".fcpxml", ".otio", ".srt", ".ass")
+# What ``assemble`` writes next to ``<stem>.mp4`` (--captions burns in from a temporary file).
+FINAL_EXTS = (".mp4", ".fcpxml", ".otio", ".srt")
 # A final in the project folder: ``assemble``'s final.mp4 / final_<x>.mp4 (UI exports included)
 # and ``edit``'s <name>-final.mp4 / <name>-final_vertical.mp4, or the .fcpxml / .otio timeline
 # that ``--format`` writes instead. Partial and staging files, ``assemble <project>``'s
