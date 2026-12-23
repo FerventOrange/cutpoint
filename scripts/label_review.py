@@ -16,11 +16,14 @@ is. Each clip is cut by ffmpeg into a temporary folder as a 720p H.264/AAC file 
   moment's and the next ``--ahead`` (default 3) moments'. With ``--precut`` every clip is cut
   first, with a line per clip (``n of N``, the time so far and an estimate of the rest) and the
   folder's size at the end, and only then is the address printed, so no moment waits.
-- The folder is removed when the script ends by Ctrl+C, SIGTERM, SIGHUP (POSIX), Ctrl+Break or
-  closing the console (Windows), or an error, also during ``--precut``; a running ffmpeg is
-  stopped first (asked to stop, then killed after a few seconds). ffmpeg runs in its own
-  process group, tied to the script (a Windows job object, a Linux parent-death signal), so a
-  hard kill of the script ends it too.
+- The folder is removed when the script ends by Ctrl+C, SIGTERM, SIGHUP (POSIX), Ctrl+Break
+  (Windows) or an error, also during ``--precut``; a running ffmpeg is stopped first (asked to
+  stop, then killed after a few seconds). ffmpeg is started as the package starts its own
+  (``ffmpeg_utils._spawn``: its own process group or session; on Windows also a job object
+  that ends it with Python). After a hard kill of the script, or closing the console on
+  Windows (which may end the script before it cleans up), ffmpeg is ended by the job object
+  on Windows; on Linux and macOS the running cut goes on until it finishes that one clip.
+  Either way the folder is left behind and removed at the next start.
 - A folder of an earlier session that was killed hard is removed at the start: only folders
   named ``cutpoint-label-review-*`` in the system temp folder whose owner file names a process
   that is no longer running (however old), or, without a readable owner file, that are older
@@ -308,9 +311,11 @@ class ChildCutter:
     """A cutter that runs ``argv(video, lo, hi, out)`` as a child process that :meth:`stop`
     ends: in its own process group or session (:func:`cutpoint.procs.isolated_kwargs`, so
     the console's Ctrl+C reaches only this script, which stops it), in the Windows job object
-    that ends it with Python (:func:`cutpoint.procs.kill_with_parent`), and on Linux with a
-    parent-death signal (:func:`cutpoint.procs.pdeathsig_hook`). A child that runs longer than
-    :func:`cut_timeout` is killed."""
+    that ends it with Python (:func:`cutpoint.procs.kill_with_parent`): the start of
+    ``ffmpeg_utils._spawn``. No ``preexec_fn`` (a parent-death signal): it makes Python fork
+    the whole process for each cut, which failed with ENOMEM on CI (review round 1, F1) and is
+    unsafe with threads; so on POSIX a hard kill of the script leaves the running cut to
+    finish its clip. A child that runs longer than :func:`cut_timeout` is killed."""
 
     def __init__(self, argv: Callable[[Path, float, float, Path], list[str]]) -> None:
         self.argv = argv
@@ -321,7 +326,6 @@ class ChildCutter:
     def __call__(self, src: Path, lo: float, hi: float, out: Path) -> None:
         from cutpoint import procs  # noqa: PLC0415
 
-        hook = procs.pdeathsig_hook()
         with self.lock:  # stop() sees every child that started
             if self.stopped:
                 raise CutError("the review is stopping")
@@ -329,7 +333,6 @@ class ChildCutter:
                 self.argv(src, lo, hi, out),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                **({"preexec_fn": hook} if hook else {}),
                 **procs.isolated_kwargs(),
             )
             self.running.add(proc)
@@ -413,7 +416,7 @@ def sweep_stale(root: Path | None = None, now: float | None = None) -> list[Path
     removed = []
     for folder in sorted(root.glob(f"{PREFIX}*")):
         try:
-            if folder.is_symlink() or not folder.is_dir():
+            if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
                 continue
             owner = _owner(folder)
             if owner is None:

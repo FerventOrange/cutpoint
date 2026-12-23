@@ -281,6 +281,7 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
     assert hashlib.sha256(src.read_bytes()).hexdigest() == digest
 
 
+@pytest.mark.slow
 def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> None:
     """The pilot (#1392, Windows): a stopped server left its clip folder and a running ffmpeg
     behind, and a SIGTERM waited for the running cut. close() stops the child (a stand-in
@@ -290,6 +291,10 @@ def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> Non
     clips.prefetch([("0", (1.0, 2.0))])
     deadline = time.monotonic() + 60
     while not cutter.running and time.monotonic() < deadline:
+        job = clips.jobs.get("0")
+        if job is not None and job.done():
+            clips.close()
+            pytest.fail(f"the cut ended early: {job.exception()!r}")
         time.sleep(0.05)
     (proc,) = list(cutter.running)
     try:
@@ -304,6 +309,7 @@ def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> Non
             proc.wait(30)
 
 
+@pytest.mark.slow
 def test_folders_of_a_killed_session_are_swept(tmp_path: Path) -> None:
     """A folder of this script whose owner process is gone is removed at the start; one whose
     owner runs is kept however old it is (a session left open for days keeps its clips). One
@@ -332,6 +338,7 @@ def test_folders_of_a_killed_session_are_swept(tmp_path: Path) -> None:
     assert not no_owner.exists() and live.exists() and foreign.exists()
 
 
+@pytest.mark.network
 def test_precut_cuts_every_clip_before_the_address(tmp_path: Path, monkeypatch, caplog) -> None:
     """--precut: every clip exists before the page's address is printed, the progress lines
     name no pool id, token or source time, and the folder is gone at the end."""

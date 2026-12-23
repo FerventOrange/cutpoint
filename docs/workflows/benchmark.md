@@ -124,10 +124,11 @@ are examples; every option without a default must be given.
    `--ahead` (default 3); a clip not cut yet can take a while on a large source. With
    `--precut` every clip is cut first, with a progress line per clip (n of N, time so far, an
    estimate of the rest) and the folder's size at the end, and only then is the address
-   printed. Ctrl+C, SIGTERM, Ctrl+Break, closing the console where Windows lets the script
-   see it, or an error stop a running ffmpeg (asked first, killed after 3 s) and remove the
-   folder, also during the pre-cut. A hard kill of the script still ends ffmpeg (a Windows job
-   object, a Linux parent-death signal); its folder is removed at the next start, which
+   printed. Ctrl+C, SIGTERM, Ctrl+Break or an error stop a running ffmpeg (asked first,
+   killed after 3 s) and remove the folder, also during the pre-cut. After a hard kill of the
+   script, or closing the console on Windows, ffmpeg is ended by a job object on Windows; on
+   Linux and macOS the cut running then finishes its one clip on its own. The folder is left
+   behind and removed at the next start, which
    removes only `cutpoint-label-review-*` folders in the system temp folder whose owner
    process is gone (a running session keeps its folder however long it is open) or, without
    an owner file, that are older than a day, and says so. Keys: K keep, S skip, U unsure,
