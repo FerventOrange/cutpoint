@@ -399,7 +399,7 @@ allowed. The short menu label rule needs the count in both files: a results file
 has none, so it shows `?` for that rule and passes it; re-run old baselines before trusting it.
 The edit rules read the edits each results file already stores per labelled video, so older
 files are gated without a re-run; a video whose edits are missing in either file is left out of
-them (shown as `?`). References are reported, not gated.
+them (shown as `?`). The edits' references are reported, not gated.
 
 The 180 s highlights edit (`edit_highlights_keep`, `edit_highlights_skip`) has the same limits
 as the default edit but only gives a warning: what users get by default is the `clips` edit.
@@ -416,15 +416,18 @@ against full), schemas or overlap rules, or when a source's holdout flag differs
 The paired test compares the order of variant A's and variant B's moments on the same labelled
 videos, rather than each against random placement:
 
-- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney). Each keep and skip range is
-  placed at the rank of the best-ranked candidate that hits it (the overlap rule); a range no
-  candidate hits is below every rank. A (keep, skip) pair scores 1 when the keep is placed
-  higher, 0.5 when one candidate is the best to hit both, and 0 otherwise, including when
-  neither is hit. So returning fewer candidates can never raise the AUC, and dropping a
-  candidate that hits a skip still does. 1 puts every keep above every skip; 0.5 is chance when
-  every range is hit. One limit remains: a single long candidate that hits a keep and a skip
-  ties them at 0.5. The mean candidate length line shows such a change, and `skip_top20` catches
-  it inside the 20 best.
+- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney) of the 20 best candidates,
+  the same top 20 as `keep_top20`, in both runs. Each keep and skip range is placed at the rank
+  of the best-ranked of those 20 that hits it (the overlap rule); a range none of them hits is
+  below every rank, even when a candidate below rank 20 hits it. A (keep, skip) pair scores 1
+  when the keep is placed higher, 0.5 when one candidate is the best to hit both, and 0
+  otherwise, including when neither is hit. So returning fewer candidates can never raise the
+  AUC, candidates after rank 20 never change it, and dropping a candidate that hits a skip
+  still raises it. 1 puts every keep above every skip; 0.5 is chance when every range is hit.
+  Two limits remain. A list of fewer than 20 candidates can gain by adding candidates up to 20:
+  that is real retrieval, which `keep_top20` rewards too. And one long candidate in the top 20
+  that hits a keep and a skip ties them at 0.5: the mean candidate length line shows such a
+  change, and `skip_top20` counts the skip.
 - A video takes part when both runs ranked it and it has at least 3 keep and 3 skip ranges
   (`--gate-paired-min-keeps`, `--gate-paired-min-skips`). Its difference is d = B's AUC minus
   A's.

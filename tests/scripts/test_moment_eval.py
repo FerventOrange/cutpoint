@@ -452,7 +452,7 @@ def test_no_prefix_of_a_candidate_list_scores_above_the_whole_list():
     for _ in range(300):
         # candidates of 10 to 50 s: a long one hits several ranges, keeps and skips alike
         cands = [
-            (a, a + rng.choice((10, 30, 50))) for a, _ in rng.sample(slots, rng.randint(0, 12))
+            (a, a + rng.choice((10, 30, 50))) for a, _ in rng.sample(slots, rng.randint(0, 28))
         ]
         labels = rng.sample(slots, rng.randint(2, 14))
         cut = rng.randint(1, len(labels) - 1)
@@ -460,6 +460,30 @@ def test_no_prefix_of_a_candidate_list_scores_above_the_whole_list():
         whole = me.auc_keep_skip(cands, keeps, skips, 0.5)
         for k in range(len(cands)):
             assert me.auc_keep_skip(cands[:k], keeps, skips, 0.5) <= whole + 1e-12
+
+
+def test_candidates_after_rank_20_never_change_the_auc():
+    """Bug: with unhit pairs counting 0, candidates appended at ranks 26-34 hitting the other
+    labels in random order raised the AUC from 0.20 to about 0.6; only the top 20 is scored."""
+    assert me.AUC_TOP == me.TOPS[-1] == 20  # the depth of keep_top20 / skip_top20
+    keeps = [(i * 100.0, i * 100.0 + 10) for i in range(5)]
+    skips = [(1000 + i * 100.0, 1000 + i * 100.0 + 10) for i in range(5)]
+    filler = [(2000 + i * 30.0, 2000 + i * 30.0 + 10) for i in range(24)]  # hits no label
+    ranked = [keeps[0], *filler]
+    assert me.auc_keep_skip(ranked, keeps, skips, 0.5) == 0.2
+    assert me.auc_keep_skip([*ranked, *keeps[1:], *skips], keeps, skips, 0.5) == 0.2
+    assert me.auc_keep_skip([*ranked, (0.0, 3000.0)], keeps, skips, 0.5) == 0.2
+    rng = random.Random(5)
+    slots = [(i * 20.0, i * 20.0 + 10) for i in range(60)]
+    for _ in range(300):
+        pick = [(a, a + rng.choice((10, 30, 50, 400))) for a, _ in rng.sample(slots, 40)]
+        cands, extra = pick[: rng.randint(20, 30)], pick[30 : 30 + rng.randint(1, 10)]
+        labels = rng.sample(slots, rng.randint(2, 20))
+        cut = rng.randint(1, len(labels) - 1)
+        keeps, skips = labels[:cut], labels[cut:]
+        assert me.auc_keep_skip(cands + extra, keeps, skips, 0.5) == me.auc_keep_skip(
+            cands, keeps, skips, 0.5
+        )
 
 
 def test_evaluate_video_stores_the_auc_and_the_candidate_length(tmp_path):

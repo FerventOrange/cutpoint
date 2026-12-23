@@ -62,12 +62,14 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
   "cannot be judged" (``beats_noise`` null) when even hitting every label would not be above it
   (with one or two labels, a random placement often hits them all). The control rewards where
   the candidates lie, not their order; ``auc_keep_skip`` measures the order.
-- ``auc_keep_skip``: keep-vs-skip AUC (Mann-Whitney). Each keep and skip range is placed at the
-  rank of the best-ranked candidate that hits it, a range no candidate hits below every rank. A
-  (keep, skip) pair scores 1 when the keep is placed higher, 0.5 when one candidate is the best
-  to hit both, else 0: a pair neither is hit in scores 0, so a shorter candidate list can never
-  raise it. 1 puts every keep above every skip; 0.5 is chance when every range is hit. Null
-  without a keep or without a skip. One long candidate that hits a keep and a skip ties them.
+- ``auc_keep_skip``: keep-vs-skip AUC (Mann-Whitney) of the 20 best candidates (the top 20 of
+  ``keep_top20``). Each keep and skip range is placed at the rank of the best-ranked of them
+  that hits it, a range none of them hits below every rank. A (keep, skip) pair scores 1 when
+  the keep is placed higher, 0.5 when one candidate is the best to hit both, else 0: a pair
+  neither is hit in scores 0, so a shorter list can never raise it, and candidates after rank
+  20 never change it. 1 puts every keep above every skip; 0.5 is chance when every range is
+  hit. Null without a keep or without a skip. A list of fewer than 20 can still gain by adding
+  candidates up to 20, and one long candidate that hits a keep and a skip ties them.
   ``candidate_mean_s`` is the mean length of the ranked candidates (grades can
   favour long moments). ``scripts/bench.py`` compares both per video between two runs.
 - Default edit: ``select_moments(project)``, what ``clips`` takes without options (the
@@ -107,6 +109,7 @@ DEFAULT_RUNS = 1000
 DEFAULT_SEED = 7
 DEFAULT_MIN_OVERLAP = 0.5
 TOPS = (10, 20)
+AUC_TOP = TOPS[-1]  # auc_keep_skip scores the same 20 best as keep_top20 / skip_top20
 BUDGETS = (0.15, 0.30)
 HIGHLIGHTS_TOTAL = 180.0  # ``edit --kind highlights``
 DURATION_TOLERANCE_S = 1.0
@@ -388,19 +391,25 @@ EXACT_FLIPS_MAX = 16  # up to this many videos every one of the 2**n sign flips 
 def auc_keep_skip(
     cands: Sequence[Range], keeps: Sequence[Range], skips: Sequence[Range], min_overlap: float
 ) -> float | None:
-    """Keep-vs-skip AUC of the ranking ``cands`` (best first): over every (keep, skip) pair of
-    ranges, 1 when the keep is hit by a better-ranked candidate than the skip, 0.5 when the same
-    candidate is the best to hit both, else 0. A range is placed at the rank of the best-ranked
-    candidate that hits it (:func:`hit`); a range no candidate hits is below every rank, and a
-    pair where neither is hit counts 0, not half, so returning fewer candidates can never raise
-    the AUC. None without a keep or without a skip."""
+    """Keep-vs-skip AUC of the :data:`AUC_TOP` (20) best of the ranking ``cands`` (best first,
+    the same top 20 as ``keep_top20``): over every (keep, skip) pair of ranges, 1 when the keep
+    is hit by a better-ranked candidate than the skip, 0.5 when the same candidate is the best to
+    hit both, else 0. A range is placed at the rank of the best-ranked of those candidates that
+    hits it (:func:`hit`); a range none of them hits (or that only a candidate below rank 20
+    hits) is below every rank, and a pair where neither is hit counts 0, not half.
+
+    So cutting the list can never raise the AUC, and candidates after rank 20 never change it.
+    What remains: a list of fewer than 20 can gain by adding candidates up to 20 (real
+    retrieval, which ``keep_top20`` rewards too), and one long candidate in the top 20 that hits
+    a keep and a skip ties them at 0.5 (the mean candidate length shows it). None without a
+    keep or without a skip."""
     if not keeps or not skips:
         return None
-
-    n = len(cands)  # the place of a range no candidate hits
+    top = cands[:AUC_TOP]
+    n = len(top)  # the place of a range no candidate of the top hits
 
     def place(lab: Range) -> int:
-        return next((i for i, c in enumerate(cands) if hit(c, lab, min_overlap)), n)
+        return next((i for i, c in enumerate(top) if hit(c, lab, min_overlap)), n)
 
     kp, sp = [place(lab) for lab in keeps], [place(lab) for lab in skips]
     wins = sum((k < s) + 0.5 * (k == s < n) for k in kp for s in sp)
