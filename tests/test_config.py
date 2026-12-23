@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from conftest import messages, set_config, write
+from conftest import envelope, messages, set_config, write
 from cutpoint import cli, config
 from cutpoint.pano import project, stitch
 
@@ -33,7 +33,7 @@ def test_player_tags_normalised(home, value, want):
     assert config.player_tags() == want
 
 
-# -- boolean options: vision, visual_index, vision_detect_all, ocr_det_skip -------------------
+# -- boolean options: vision, vision_detect, visual_index, vision_detect_all, ocr_det_skip ----
 
 
 class Option(NamedTuple):
@@ -48,6 +48,13 @@ class Option(NamedTuple):
 
 OPTIONS = [
     Option("vision", lambda: config.get_config().vision, None, "--vision", "--no-vision"),
+    Option(
+        "vision_detect",
+        lambda: config.get_config().vision_detect,
+        None,
+        "--vision-detect",
+        "--no-vision-detect",
+    ),
     Option(
         "visual_index",
         config.visual_index_default,
@@ -430,21 +437,33 @@ def test_analyze_vision_detect_all_is_for_auto_only(home, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("cfg", "vision", "argv"),
+    ("cfg", "detect", "argv"),
     [
-        (None, None, ["--vision-detect-all", "--no-vision"]),  # --no-vision wins
-        (True, False, []),  # "vision": false wins over the config's option
-        (None, False, ["--vision-detect-all"]),
+        (True, None, ["--no-vision-detect"]),  # --no-vision-detect wins over the config's option
+        (True, False, []),  # "vision_detect": false wins over the config's option
     ],
 )
-def test_vision_detect_all_yields_to_vision_off(home, tmp_path, monkeypatch, cfg, vision, argv):
+def test_vision_detect_all_yields_to_vision_detect_off(
+    home, tmp_path, monkeypatch, cfg, detect, argv
+):
     set_config(
         home,
         **({} if cfg is None else {"vision_detect_all": cfg}),
-        **({} if vision is None else {"vision": vision}),
+        **({} if detect is None else {"vision_detect": detect}),
     )
     video = write(tmp_path / "a.mp4")
     assert _handed_on(monkeypatch, "analyze", video, argv, "vision_detect_all") == [False]
+
+
+def test_vision_detect_all_turns_the_detection_on_over_the_config_s_false(
+    home, tmp_path, monkeypatch
+):
+    """An explicit --vision-detect-all beats "vision_detect": false (on, quiet: None)."""
+    set_config(home, vision_detect=False)
+    video = write(tmp_path / "a.mp4")
+    argv = ["--vision-detect-all"]
+    assert _handed_on(monkeypatch, "analyze", video, argv, "vision_detect") == [None]
+    assert _handed_on(monkeypatch, "analyze", video, argv, "vision_detect_all") == [True]
 
 
 @pytest.mark.parametrize("cfg", [None, True], ids=["flag", "config"])
@@ -471,21 +490,46 @@ def test_detect_hands_vision_detect_all_on(home, tmp_path, monkeypatch, cfg):
     assert seen == [True]
 
 
-@pytest.mark.parametrize("argv", [["--no-vision"], []])
-def test_no_vision_turns_vision_detect_all_off_with_an_info_line(
+@pytest.mark.parametrize("argv", [["--no-vision-detect"], []])
+def test_no_vision_detect_turns_vision_detect_all_off_with_an_info_line(
     home, tmp_path, monkeypatch, caplog, argv
 ):
     import cutpoint.analyze  # noqa: PLC0415
 
-    if not argv:
-        set_config(home, vision=False)
+    set_config(home, vision_detect_all=True, **({} if argv else {"vision_detect": False}))
     video = write(tmp_path / "a.mp4")
     monkeypatch.setattr(cutpoint.analyze, "analyze", lambda *a, **kw: None)
     with caplog.at_level(logging.INFO):
-        assert cli.main(["analyze", str(video), "--out", "p", "--vision-detect-all", *argv]) == 0
+        assert cli.main(["analyze", str(video), "--out", "p", *argv]) == 0
     [line] = [m for m in messages(caplog, "INFO") if "--vision-detect-all is off" in m]
-    assert "vision model is off" in line
+    assert "detection's vision is off" in line
     assert not messages(caplog, "WARNING")
+
+
+@pytest.mark.parametrize("command", ["analyze", "edit", "detect"])
+def test_vision_detect_all_with_no_vision_detect_is_bad_args(
+    home, tmp_path, monkeypatch, capsys, command
+):
+    """--vision-detect-all needs the detection's vision: with --no-vision-detect it is refused
+    before any work (exit 2, ``bad_args`` in the --json envelope). detect has no --vision any
+    more (it rates nothing): the parser rejects it."""
+    import cutpoint.analyze  # noqa: PLC0415
+    from cutpoint import category  # noqa: PLC0415
+
+    video = write(tmp_path / "a.mp4")
+    monkeypatch.setattr(cutpoint.analyze, "analyze", lambda *a, **k: pytest.fail("analyzed"))
+    monkeypatch.setattr("cutpoint.edit.run_edit", lambda *a, **k: pytest.fail("edited"))
+    monkeypatch.setattr(category, "footage_vision", lambda *a, **k: pytest.fail("detected"))
+    argv = [command, str(video), "--vision-detect-all", "--no-vision-detect", "--json"]
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    error = envelope(capsys.readouterr().out)["error"]
+    assert error["code"] == "bad_args" and "--no-vision-detect" in error["message"]
+    if command == "detect":
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["detect", str(video), "--vision"])
+        assert exc.value.code == 2
 
 
 def test_vision_detect_all_off_logs_nothing_about_no_vision(home, tmp_path, monkeypatch, caplog):

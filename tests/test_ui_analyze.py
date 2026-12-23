@@ -400,15 +400,16 @@ def test_a_run_without_vision_keeps_the_projects_vision_detect_all(
     cfg: bool,
     resumed: bool,
 ) -> None:
-    """--no-vision turns the option off and the analysis records none (#1068): the next dialog
-    and One-Click Edit still get the project's choice, also after an edit without vision."""
-    set_config(home, vision=cfg)
+    """The detection's vision off in Settings (--no-vision-detect) leaves the option out and the
+    analysis records none (#1068): the next dialog still gets the project's choice, also after a
+    resumed run. The rating setting (``cfg``) changes nothing."""
+    set_config(home, vision=cfg, vision_detect=False)
     p = _auto_project(tmp_path, vision_detect_all=True)
     spy = JobSpy(monkeypatch)
     body = {"action": "analyze", "vision": False, "vision_detect_all": True}
     assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
     args = _cli_args(spy.args[0])
-    assert "--no-vision" in args and args.count("--vision-detect-all") == 1
+    assert "--no-vision-detect" in args and "--vision-detect-all" not in args
 
     hl = cache.load_json(p / "highlights.json")
     del hl["settings"]["vision_detect_all"]  # what that run records
@@ -430,7 +431,8 @@ def test_a_run_without_vision_keeps_the_projects_vision_detect_all(
     spy = JobSpy(monkeypatch)
     body = {"action": "edit", "kind": "clips"}
     assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
-    assert "--vision-detect-all" in _cli_args(spy.args[0])
+    edit_args = _cli_args(spy.args[0])
+    assert "--no-vision-detect" in edit_args and "--vision-detect-all" not in edit_args
     cache.save_json(p / "highlights.json", {**hl, "created": "2026-10-02T09:00:00"})
     assert choice() is False  # analyzed again on the command line
 
@@ -621,6 +623,39 @@ def test_analyze_follows_settings_saved_just_before(
         (False, False),  # unticked: the key is gone, so neither flag
         (True, False),
     ]
+
+
+def test_settings_round_trip_vision_detect_and_analyze_passes_it(
+    client: TestClient, home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The "Recognize footage with vision model" box (``vision_detect``, on by default): unticked
+    writes ``false`` and the analysis gets --no-vision-detect; ticked removes the key and passes
+    no flag (on); a hand-set ``true`` passes --vision-detect. The rating flag stays apart."""
+    cfg = home / "config.json"
+    pid, _ = make_project(client, tmp_path, {"a.mp4": b"x"})
+    captured = JobSpy(monkeypatch, check=False).args
+
+    def state() -> tuple:
+        res = client.post(f"/api/projects/{pid}/jobs", json={"action": "analyze"})
+        assert res.status_code == 200, res.text
+        flags = [a for a in captured[-1] if a.endswith(("-vision-detect", "-vision"))]
+        return (
+            client.get("/api/settings").json()["vision_detect"],
+            client.get(f"/api/projects/{pid}").json()["refine"]["vision_detect"],
+            json.loads(cfg.read_text("utf-8")).get("vision_detect", "unset"),
+            flags,
+        )
+
+    for put, want in (
+        (False, (False, False, False, ["--no-vision-detect"])),
+        (True, (True, True, "unset", [])),
+    ):
+        res = client.put("/api/settings", json={"vision_detect": put})
+        assert res.status_code == 200, res.text
+        assert res.json()["vision_detect"] is put
+        assert state() == want, put
+    set_config(home, vision_detect=True)
+    assert state() == (True, True, True, ["--vision-detect"])
 
 
 @pytest.mark.slow

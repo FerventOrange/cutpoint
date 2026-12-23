@@ -88,6 +88,7 @@ class Config:
     visual_index: bool = False  # analyze writes frame embeddings for every style, not just action
     ocr_det_skip: bool = False  # HUD OCR skips the det gate of unchanged regions (#807)
     vision_detect_all: bool = False  # --style auto shows every source to the vision model (#1069)
+    vision_detect: bool | None = None  # None: not set (the detection's vision is on)
     # cache size cap of the automatic pass, as written (#1058); cacheprune.run_configured
     # parses it and warns about a bad value instead of failing every command
     cache_max_size: object = None
@@ -212,6 +213,7 @@ def _load_config(path: Path) -> Config:
     _check_type(path, data, "visual_index", _is_bool, "true or false")
     _check_type(path, data, "ocr_det_skip", _is_bool, "true or false")
     _check_type(path, data, "vision_detect_all", _is_bool, "true or false")
+    _check_type(path, data, "vision_detect", _is_bool, "true or false")
     skip = _analysis_skip(path, data)
     projects = resolve_projects_dir(data)
     remap = data.get("source_remap") or {}
@@ -259,6 +261,9 @@ def _load_config(path: Path) -> Config:
         visual_index=data.get("visual_index") is True,
         ocr_det_skip=data.get("ocr_det_skip") is True,
         vision_detect_all=data.get("vision_detect_all") is True,
+        vision_detect=data.get("vision_detect")
+        if isinstance(data.get("vision_detect"), bool)
+        else None,
         cache_max_size=data.get("cache_max_size"),
     )
 

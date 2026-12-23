@@ -155,8 +155,11 @@ REPORT_METRICS = (
     "keep_30",
     "ref_30",
 )
+#: Gated per bucket (and ``all``) on a drop (:func:`gate`), and per source (:func:`_source_floor`).
+GATE_KEEPS = ("keep_top20", "keep_30", "ref_30")
+SOURCE_KEEPS = ("keep_30", "ref_30")
 #: Compared with the gate's limits, but only warned about (:func:`ranking_warnings`).
-WARN_KEEPS = ("keep_top10", "keep_15")
+WARN_KEEPS = ("keep_top10", "keep_15", "ref_15")
 WARN_SKIPS = ("skip_top10",)
 #: Menu-time label categories (``menus`` files): menu time the menu test should find, and
 #: neutral time it is neither expected to flag nor punished for flagging. Unlabelled time is
@@ -1186,12 +1189,16 @@ def score_menus(
     label widened by ``tolerance``|, ``menu_fn_s`` = |M narrowed by ``tolerance``, outside D|,
     ``menu_precision`` = tp / (tp + fp) and ``menu_recall`` = 1 - fn / |M narrowed by
     ``tolerance``|, the same base as fn (None when they divide by 0), with the false (``fp_spans``) and missed (``fn_spans``) spans of
-    :data:`MENU_SPAN_MIN_S` or longer."""
+    :data:`MENU_SPAN_MIN_S` or longer. ``menu_short_missed`` counts the menu labels of
+    2 * ``tolerance`` or less (they have no narrowed span, so recall does not see them) that no
+    detected span overlaps."""
     d = merge(detected)
     menu = merge((s["start"], s["end"]) for s in labels if s["menu"])
     every = merge((s["start"], s["end"]) for s in labels)
     wide = merge((a - tolerance, b + tolerance) for a, b in every)
     narrow = [(a + tolerance, b - tolerance) for a, b in menu if b - a > 2 * tolerance]
+    short = [(a, b) for a, b in menu if b - a <= 2 * tolerance]
+    short_missed = sum(not any(c < b and e > a for c, e in d) for a, b in short)
     fp, fn = _subtract(d, wide), _subtract(narrow, d)
     menu_s = _length(menu)
     narrow_s = _length(narrow)
@@ -1206,6 +1213,7 @@ def score_menus(
         "menu_fn_s": round(fn_s, 2),
         "menu_precision": tp_s / (tp_s + fp_s) if tp_s + fp_s > 0 else None,
         "menu_recall": 1 - fn_s / narrow_s if narrow_s > 0 else None,
+        "menu_short_missed": short_missed,
         "tolerance_s": tolerance,
         "fp_spans": _listed(fp),
         "fn_spans": _listed(fn),
@@ -1343,7 +1351,8 @@ def ranking_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, An
 
 def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Per bucket (and ``all``): the menu seconds of the sources with menu labels summed, and
-    precision and recall of the sums (as :func:`score_menus`)."""
+    precision and recall of the sums (as :func:`score_menus`). ``menu_short_missed`` is the sum,
+    or None when a source has no count (a results file from before it)."""
     out: dict[str, dict[str, Any]] = {}
     for s in sources:
         m = s.get("menus")
@@ -1357,6 +1366,7 @@ def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
                     "menu_s": 0.0,
                     "menu_narrow_s": 0.0,
                     **dict.fromkeys(MENU_METRICS, 0.0),
+                    "menu_short_missed": 0,
                 },
             )
             b["sources"] += 1
@@ -1364,6 +1374,12 @@ def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
                 b[name] = round(b[name] + m[name], 2)
             # results files from before menu_narrow_s have only menu_s
             b["menu_narrow_s"] = round(b["menu_narrow_s"] + m.get("menu_narrow_s", m["menu_s"]), 2)
+            # ... and those from before menu_short_missed have no count: unknown, not 0
+            short = m.get("menu_short_missed")
+            if short is None or b["menu_short_missed"] is None:
+                b["menu_short_missed"] = None
+            else:
+                b["menu_short_missed"] += short
     for b in out.values():
         tp, fp = b["menu_tp_s"], b["menu_fp_s"]
         b["menu_precision"] = tp / (tp + fp) if tp + fp > 0 else None
@@ -1395,12 +1411,18 @@ def summarize(sources: Sequence[dict[str, Any]]) -> dict[str, Any]:
 @dataclass
 class GateRules:
     ambiguous_pp: float = 5.0  # a bucket's ambiguous rate may rise this many points
-    keep_drop: float = 1.0  # keep_top20 / keep_30 may drop this many ranges ...
+    keep_drop: float = 1.0  # a bucket's keep_top20 / keep_30 / ref_30 may drop this many ...
     keep_drop_share: float = 0.10  # ... or this share of the baseline, whichever is more
     skip_rise: float = 1.0  # skip_top20 may rise this many ranges
     menu_fp_rise: float = 5.0  # menu_fp_s may rise this many seconds ...
     menu_fp_rise_share: float = 0.10  # ... or this share of the baseline, whichever is more
     menu_recall_drop: float = 0.05  # menu_recall may drop this much
+    all_keep_drop: float = 1.0  # as keep_drop, for the sum over all buckets ...
+    all_keep_drop_share: float = 0.10  # ... and keep_drop_share
+    all_skip_rise: float = 1.0  # as skip_rise, for the sum over all buckets
+    source_drop: float = 2.0  # one source's keep_30 / ref_30 may drop this many ...
+    source_drop_share: float = 0.25  # ... or this share of its baseline, whichever is more
+    accept_relabel: bool = False  # a source labelled differently in B is left out, not a FAIL
 
 
 def compare_issues(a: dict[str, Any], b: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -1538,8 +1560,12 @@ def _det_text(d: dict[str, Any] | None) -> str:
     return f"{d['category']}{'?' if d['ambiguous'] else ''}"
 
 
-def gate(delta: dict[str, Any], rules: GateRules) -> list[str]:
-    """The failed rules of the tune split (empty: pass)."""
+def gate(
+    delta: dict[str, Any],
+    rules: GateRules,
+    pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]],
+) -> list[str]:
+    """The failed rules of the tune split (empty: pass); ``pairs`` are its (A, B) sources."""
     fails = [f"{sid}: scored in A, failed or unscored in B" for sid in delta["lost"]]
     da, db = delta["detection"]["a"], delta["detection"]["b"]
     old_wrong = set(da.get(ALL, {}).get("sure_wrong", []))
@@ -1560,28 +1586,58 @@ def gate(delta: dict[str, Any], rules: GateRules) -> list[str]:
     ra, rb = delta["ranking"]["a"], delta["ranking"]["b"]
     for bucket, bb in rb.items():
         ba = ra.get(bucket)
-        if bucket == ALL or ba is None:
+        if ba is None:
             continue
+        whole = bucket == ALL  # the sum over all buckets has limits of its own
+        keep_drop = rules.all_keep_drop if whole else rules.keep_drop
+        keep_share = rules.all_keep_drop_share if whole else rules.keep_drop_share
+        skip_rise = rules.all_skip_rise if whole else rules.skip_rise
         ma, mb = ba["metrics"], bb["metrics"]
-        for name in ("keep_top20", "keep_30"):
+        for name in GATE_KEEPS:
             if name in ma and name in mb:
                 drop = ma[name]["value"] - mb[name]["value"]
-                allowed = max(rules.keep_drop, rules.keep_drop_share * ma[name]["value"])
+                allowed = max(keep_drop, keep_share * ma[name]["value"])
                 if drop > allowed:
                     fails.append(f"{bucket}: {name} down {drop:g} (allowed {allowed:g})")
         if "skip_top20" in ma and "skip_top20" in mb:
             rise = mb["skip_top20"]["value"] - ma["skip_top20"]["value"]
-            if rise > rules.skip_rise:
-                fails.append(f"{bucket}: skip_top20 up {rise:g} (allowed {rules.skip_rise:g})")
-        if "keep_30" in ma and "keep_30" in mb:
+            if rise > skip_rise:
+                fails.append(f"{bucket}: skip_top20 up {rise:g} (allowed {skip_rise:g})")
+        if not whole and "keep_30" in ma and "keep_30" in mb:
             lost = ma["keep_30"]["beats_noise"] - mb["keep_30"]["beats_noise"]
             if lost > 0:
                 fails.append(f"{bucket}: keep_30 beats noise in {lost} fewer video(s)")
-    return fails + _menu_gate(delta["menus"], rules)
+    return fails + _source_floor(pairs, rules) + _menu_gate(delta["menus"], rules)
+
+
+def _source_floor(
+    pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]], rules: GateRules
+) -> list[str]:
+    """The sources both runs ranked whose :data:`SOURCE_KEEPS` fell by more than the larger of
+    ``source_drop`` and ``source_drop_share`` of A's value (a bucket's sum can hide one source's
+    collapse behind another's gain)."""
+    fails = []
+    for x, y in pairs:
+        rx, ry = x.get("ranking"), y.get("ranking")
+        if not (rx and ry):
+            continue
+        for name in SOURCE_KEEPS:
+            mx, my = rx["metrics"].get(name), ry["metrics"].get(name)
+            if mx is None or my is None:
+                continue
+            drop = mx["value"] - my["value"]
+            allowed = max(rules.source_drop, rules.source_drop_share * mx["value"])
+            if drop > allowed:
+                fails.append(
+                    f"{y['id']}: {name} down {drop:g} in this source, from {mx['value']:g} to "
+                    f"{my['value']:g} (allowed {allowed:g})"
+                )
+    return fails
 
 
 def _menu_gate(menus: dict[str, Any], rules: GateRules) -> list[str]:
-    """The failed menu-time rules per bucket: false menu time up, menu recall down."""
+    """The failed menu-time rules per bucket: false menu time up, menu recall down, more short
+    menu labels missed."""
     fails = []
     for bucket, bb in menus["b"].items():
         ba = menus["a"].get(bucket)
@@ -1595,6 +1651,12 @@ def _menu_gate(menus: dict[str, Any], rules: GateRules) -> list[str]:
         if ra is not None and rb is not None and ra - rb > rules.menu_recall_drop:
             fails.append(
                 f"{bucket}: menu_recall down {ra - rb:.2f} (allowed {rules.menu_recall_drop:g})"
+            )
+        sa, sb = ba["menu_short_missed"], bb["menu_short_missed"]  # None: an older file
+        if sa is not None and sb is not None and sb > sa:
+            fails.append(
+                f"{bucket}: menu_short_missed up {sb - sa}, from {sa} to {sb} (menu labels of "
+                f"{2 * MENU_TOLERANCE_S:g} s or less that no detected span overlaps; allowed 0)"
             )
     return fails
 
@@ -1634,7 +1696,9 @@ def compare_results(
     runs viewed it), and the gate verdict of the tune split (``refused`` when the runs are not
     comparable). A source labelled differently in the two runs (:func:`label_mismatches`) is
     left out of both, with a warning; without ``holdout`` a source that is holdout in either run
-    is left out silently, so no holdout id is named."""
+    is left out silently, so no holdout id is named. A holdout flag that differs refuses the
+    gate (without naming the source); a tune source A scored that was relabelled fails it
+    unless ``rules.accept_relabel``."""
     warnings, refusals = compare_issues(a, b)
     skip = label_mismatches(a, b)
     held = {s["id"] for r in (a, b) for s in r["sources"] if s.get("holdout")}
@@ -1643,7 +1707,17 @@ def compare_results(
         for sid, keys in skip.items()
         if holdout or sid not in held
     ]
-    tune = split_delta(_split_pairs(a, b, False, list(skip)))
+    if any("holdout" in keys for keys in skip.values()):
+        refusals.append("a source's holdout flag differs between the runs")
+    scored = {s["id"] for s in a["sources"] if _scored(s)}
+    relabelled = [
+        f"{sid}: {', '.join(keys)} differ between the runs; the source is left out, which fails "
+        "the gate unless --accept-relabel is given"
+        for sid, keys in skip.items()
+        if sid in scored and sid not in held
+    ]
+    pairs = _split_pairs(a, b, False, list(skip))
+    tune = split_delta(pairs)
     tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
@@ -1659,7 +1733,7 @@ def compare_results(
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
         warnings += ranking_warnings(tune, rules)
-        fails = gate(tune, rules)
+        fails = ([] if rules.accept_relabel else relabelled) + gate(tune, rules, pairs)
         if fails:
             out["gate"] = {"verdict": "fail", "failures": fails}
         elif not _covered(tune):
@@ -1800,14 +1874,21 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
     if mb:
         lines += ["", "Menu time (sources with menu labels scored in both; A -> B):", ""]
         lines += [
-            "| bucket | tp s | fp s | fn s | precision | recall |",
-            "|---|---|---|---|---|---|",
+            "| bucket | tp s | fp s | fn s | precision | recall | short labels missed |",
+            "|---|---|---|---|---|---|---|",
         ]
+        unknown = False
         for bucket in [*[b for b in BUCKETS if b in mb], ALL]:
             x, y = ma[bucket], mb[bucket]
             cells = [f"{_n(x[n])} -> {_n(y[n])}" for n in MENU_METRICS]
             cells += [f"{_pct(x[n])} -> {_pct(y[n])}" for n in ("menu_precision", "menu_recall")]
+            short = [r["menu_short_missed"] for r in (x, y)]
+            unknown = unknown or None in short
+            cells.append(" -> ".join("?" if v is None else str(v) for v in short))
             lines.append(f"| {bucket} | " + " | ".join(cells) + " |")
+        if unknown:
+            lines.append("")
+            lines.append("?: short labels missed is not in this results file; re-run the bench")
     if delta["lost"]:
         lines += ["", "Scored in A, not in B: " + ", ".join(delta["lost"])]
     lines += ["", "Per source:", ""]
@@ -2115,6 +2196,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-menu-fp-rise", type=float, default=rules.menu_fp_rise)
     ap.add_argument("--gate-menu-fp-rise-share", type=float, default=rules.menu_fp_rise_share)
     ap.add_argument("--gate-menu-recall-drop", type=float, default=rules.menu_recall_drop)
+    ap.add_argument("--gate-all-keep-drop", type=float, default=rules.all_keep_drop)
+    ap.add_argument("--gate-all-keep-drop-share", type=float, default=rules.all_keep_drop_share)
+    ap.add_argument("--gate-all-skip-rise", type=float, default=rules.all_skip_rise)
+    ap.add_argument("--gate-source-drop", type=float, default=rules.source_drop)
+    ap.add_argument("--gate-source-drop-share", type=float, default=rules.source_drop_share)
+    ap.add_argument(
+        "--accept-relabel",
+        action="store_true",
+        help="a source labelled differently in the two runs is left out of the gate without "
+        "failing it (default: it fails the gate)",
+    )
     ap.add_argument(
         "--advice",
         action="store_true",
@@ -2136,6 +2228,12 @@ def main(argv: list[str] | None = None) -> int:
         args.gate_menu_fp_rise,
         args.gate_menu_fp_rise_share,
         args.gate_menu_recall_drop,
+        args.gate_all_keep_drop,
+        args.gate_all_keep_drop_share,
+        args.gate_all_skip_rise,
+        args.gate_source_drop,
+        args.gate_source_drop_share,
+        args.accept_relabel,
     )
     if args.compare:
         if args.manifest:
