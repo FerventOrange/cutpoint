@@ -546,7 +546,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         except FolderBusyError as err:
             raise bad(BUSY_TEXT, 409) from err
         except projectdelete.NoTrash as err:
-            removing = False  # raised before any file is moved
+            removing = getattr(err, "moved", False)  # True: the trash refused after a move
             logger.warning("could not move %s to the trash: %s", p, err)
             return JSONResponse(
                 {

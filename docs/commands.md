@@ -109,6 +109,7 @@ So do these combinations:
 | `temporary_clips` | `assemble <project>`, `edit --no-keep-clips` | The clips were exported into a temporary folder and removed after the join; `outputs` lists no clips. Export them with `clips` to keep them |
 | `temporary_clips_left` | `assemble <project>`, `edit --no-keep-clips` | A temporary clips folder could not be removed (a file in it is open in another program); `files` names it. Delete it, or the next such run in the project removes it |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported; the message says why for each (a source, renamed during review, or added by hand) |
+| `missing_clips` | `extend` in place | Clips the folder's `manifest.json` lists are not in the folder under any spelling (deleted or moved) and the resume folder of the last interrupted run does not list them: they were left out of the new `manifest.json`, so `assemble` no longer includes them; `files` names them. A clip an interrupted run had finished is made again instead |
 | `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`). Also when a single rating call took over 120 s (a stuck model): the moments rated by then keep their ratings, the rest stay unrated, and the run's scores can differ from another run's |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision role's provider needs the Vision consent and it was not given, so nothing was sent to it: a hosted provider (an API key or a subscription login), or an Ollama on another machine (`--ollama-url`, `vision_assistant.url`, `OLLAMA_HOST` or `ollama_url` is not `localhost` or a loopback address, or is on the Cutpoint proxy's port; `profile` and `crashes` use only that Ollama). Vision was skipped, or the activity profile fell back without the model; allow vision requests in the Models tab of `cutpoint ui` (Vision role), or add the key the message names (`vision-v2:<provider>@<host>[:port]`, such as `vision-v2:ollama@10.0.0.5:11434` or `vision-v2:openai@api.openai.com`) to the [`vision_assistant.consent`](configuration.md#vision_assistant) list in `config.json`. For the footage check of `--style auto` and `detect`, only when vision was asked for (`--vision` or `"vision": true`); by default the check is skipped with an INFO line |
 | `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step found no usable text model and the AI Chat model is hosted (an API key, a subscription login, or an Ollama on another machine) without the AI Chat consent, so no transcript was sent. The step was skipped; allow it in the AI Chat tab of `cutpoint ui`, or add the key the message names (`assistant-v3:<provider>@<host>`) to [`assistant.consent`](configuration.md#assistant) in `config.json`. The Vision consent does not count. It is not given when a local Ollama answers instead |
@@ -161,7 +162,7 @@ So do these combinations:
 | `vl_check_unavailable` | `360 director` | `--vl-check` could not run or stopped answering |
 | `stitch_skipped` | `clips`, `assemble <project>` | A 360 export could not stitch its recordings first (an invalid `pano.auto_stitch`, the SDK missing or not running, no NVIDIA GPU, the free space unknown or short): it exports from the 360 preview (see [360 video](workflows/360.md#auto-stitch-on-export)) |
 | `stitch_failed` | `360 stitch`, `clips`, `assemble <project>` | A clip's stitch failed; `files` names its log. A `clips` or `assemble <project>` export of it goes on from the 360 preview |
-| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force` |
+| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force`. A stitched file in which ffprobe finds no video twice, 5 s apart, is a failed stitch instead (`stitch_failed`): it is removed and the export uses the 360 preview. When ffprobe cannot run or times out, the file is kept (`verify` says it was not checked) |
 | `qa_clips_skipped` | `360 qa` | Clips that could not be checked |
 | `qa_clips_unmatched` | `360 qa --compare` | Clips in only one of the two `qa.json` files |
 | `qa_source_mismatch` | `360 qa --compare` | A `qa.json` was written for another folder than `<dir>` |
@@ -397,20 +398,35 @@ saved again) stays, listed as "changed since Cutpoint wrote it". A clips folder 
 `manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
 whole, with that reason. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project. A final or a clips folder with a video that another
+is or holds a source video of any project. On Windows, a source another project names through a share of
+this computer (`\\localhost`, `\\127.0.0.1`, its name) is compared as the file it is; one named
+through a drive's share of any other computer (`\\<computer>\D$\...`) also keeps the file at
+that path on this computer's drive, as Cutpoint cannot tell without asking the network whether
+that computer is this one (an unrelated file may stay, none goes). A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
 delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
-source. The project folder is removed only once it is empty. A
+source. Each file goes only while its size and time are still the ones the delete found when it
+started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
+the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
+of their own, and the folder is removed once it is empty; `ui/` and Cutpoint's other folders go
+as one item each, only if they hold nothing else just before. If the trash stops part-way, what
+went is in the trash and the rest stays where it is; `ui/` goes last, so the project stays in
+the list and you can delete it again. A file you put
+into `ui/` or another of Cutpoint's own folders before you click Delete goes with it: those
+folders are Cutpoint's by name. A file replaced by one of the same size with its time set
+back counts as unchanged. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
-keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
+keep them (a fixed drive that is not a `subst` drive, not set to delete at once, and whose bin has room for all of the project's items on that drive
+together: 90% of its size limit, less what the bin already holds); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start
 screen. API: `GET /api/projects/<id>/delete-plan` (`name`, `size`, `files`, `deleted`, `kept`,
-`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>` with
+`damaged`, and a `_count` for each of these lists) and `DELETE /api/projects/<id>`, which
+answers `deleted` (the id) and `kept` (the number of files and folders left), with
 `{"permanent": true}` for the second case; a trash that cannot take the files answers 409 with
 `"code": "no_trash"`.
 
@@ -1576,6 +1592,7 @@ in `reply_s`. `-v` logs one DEBUG line per request. `scripts/vision_eval.py` com
 The steps run one after another, and only one model is loaded at a time. One exception: with a
 CUDA GPU, the HUD OCR of `keyframes` starts in the background while `transcribe` and `reactions`
 use the GPU, and `keyframes` takes its results in its turn. It runs only for `gaming` and `funny`
+(`funny-moments`: on gameplay footage)
 when Whisper runs on CUDA, every game has a HUD preset (discovery stays in its turn), a source
 read without errors, and the GPU has at least 2 GB free and 8 GB in all (unknown counts as
 enough). The results, `events.json`, `highlights.json`, the OCR caches and the progress steps
@@ -1603,8 +1620,8 @@ the transcription starts. Any other value, or unset: as described above.
 |---|---|
 | `transcribe` | Whisper transcription, scoring and scene detection |
 | `reactions` | PANNs sound events (laughter, screams, cheering). Also the voice layer when `crashes` will run |
-| `keyframes` | Game HUD text (OCR). For `gaming` and `funny`, HUD region discovery runs when no preset matches the game; the vision model, when it answers, points at the HUD (kill feed, score, banners, replay marker; OCR confirms each) and labels the regions it proposes, and tops up an installed discovered preset that has no `discovery.hud_map` yet, once ([Game streams](workflows/game-streams.md#hud-presets)). For `action`, `action-cam` and `sport`, the CLIP visual layer, with a CUDA GPU; without one, a light frame index for the AI Chat only (CLIP ViT-L/14 on the CPU, centre crop, one frame every ~10 s plus a few per candidate, its own cache file; an INFO line gives the estimate, about 1 s per frame plus model load on a desktop CPU; `--skip keyframes` skips it; it never affects ranking, `rerank` or `clips`, and `rerank` asks no `needs_analyze` for its absence; a later full index replaces it; out of memory while building it gives a WARNING and a `step_failed` warning and `analyze` continues); with `--visual-index` that layer runs for `gaming`, `funny` and `commentary` too (frame embeddings for the AI Chat's visual search, no effect on ranking). The `overlay` layer of [`events`](#events) (scoreboards, gauges, lower-thirds) is off by default and not part of this step; `commentary` footage has no keyframes step without `--visual-index` |
-| `crashes` | Action-cam footage only (telemetry found, or style `action-cam`, `action` or `sport`) |
+| `keyframes` | Game HUD text (OCR). For `gaming` and `funny` (for `edit --kind funny-moments` only on footage detected as gameplay, sure or as the best guess: other footage gets the layers `--style auto` plans for it), HUD region discovery runs when no preset matches the game; the vision model, when it answers, points at the HUD (kill feed, score, banners, replay marker; OCR confirms each) and labels the regions it proposes, and tops up an installed discovered preset that has no `discovery.hud_map` yet, once ([Game streams](workflows/game-streams.md#hud-presets)). For `action`, `action-cam` and `sport`, the CLIP visual layer, with a CUDA GPU; without one, a light frame index for the AI Chat only (CLIP ViT-L/14 on the CPU, centre crop, one frame every ~10 s plus a few per candidate, its own cache file; an INFO line gives the estimate, about 1 s per frame plus model load on a desktop CPU; `--skip keyframes` skips it; it never affects ranking, `rerank` or `clips`, and `rerank` asks no `needs_analyze` for its absence; a later full index replaces it; out of memory while building it gives a WARNING and a `step_failed` warning and `analyze` continues); with `--visual-index` that layer runs for `gaming`, `funny` and `commentary` too (frame embeddings for the AI Chat's visual search, no effect on ranking). The `overlay` layer of [`events`](#events) (scoreboards, gauges, lower-thirds) is off by default and not part of this step; `commentary` footage has no keyframes step without `--visual-index` |
+| `crashes` | Action-cam footage only (telemetry found, or style `action-cam`, `action` or `sport`); for `edit --kind funny-moments`, footage detected as action cam, action or general, and unsure footage whose best guess is not gameplay |
 | `dialogue` | A text model reads the whole transcript and marks talk worth keeping. Open-list styles only (`gaming`). See [Dialogue reader](#dialogue-reader) |
 | `ranking` | Re-ranks the candidates with the events, after leaving out those in HUD menu time ([game streams](workflows/game-streams.md)); `highlights.json`, `events.json`, `events.txt` and the other result files are written after the last step |
 | `vision` | Ollama frame rating, only when vision is on. The model sees frames only, so a moment with laughter heard in it (`signals.events.laughter` of 0.12 or more) gets a sentence in the prompt saying so |
@@ -1983,12 +2000,15 @@ a file (one that took the name of a new clip, its `.srt` or `manifest.json` whil
 exported) is never replaced: it stops every later run that needs its name until you move or
 rename it, and the next run then takes over the finished clips. The same holds when you swapped
 one of Cutpoint's clips or `.srt` files for a file of your own during an export that was then
-stopped or killed, even before its first clip was finished. If you edit Cutpoint's
+stopped or killed, even before its first clip was finished. Once you moved it, `extend` in
+place makes such a clip again only if the last stopped run into the folder had finished it (an
+INFO line says so); a clip it had not finished is left out of the new `manifest.json` with the `missing_clips` warning, as
+is any other listed clip that is missing from the folder. If you edit Cutpoint's
 `manifest.json` during an export, the run stops too, and so does every later one: nothing in the
 folder is provably Cutpoint's then; rename the folder, or use `--out` with a new one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
-the folder by hand to start over; it only holds clips Cutpoint exported and the names of such
-files of yours, so move those first.
+the folder by hand to start over; it only holds clips Cutpoint exported (`extend` in place then
+no longer makes its missing clips again).
 
 ### Folder lock
 
@@ -1997,7 +2017,9 @@ One run at a time works on a folder: `clips`, `extend` and `assemble` hold the l
 one's staging folder. A second run stops with an `ERROR` naming the process that holds the
 lock. The file is removed when the run ends, also on Ctrl+C. One left by a run that was
 killed (`taskkill /F`) is taken over once its process is gone; one from a run on another
-computer (a network folder) is not, so delete it by hand if no run is active.
+computer (a network folder) is not, so delete it by hand if no run is active. A
+`.<folder>.cutpoint-lock.*.takeover` file next to it is left by a take-over; delete it only when
+no run is active.
 
 ### Clips options
 

@@ -100,9 +100,11 @@ from cutpoint.styles import (
     ACTION_CAM,
     ACTION_STYLES,
     AUTO,
+    FUNNY,
     PROFANITY,
     AutoRequest,
     Style,
+    auto_fallback_category,
     style_hash,
 )
 from cutpoint.telemetry import has_telemetry
@@ -2129,6 +2131,18 @@ def layer_category(style: Style) -> str:
     return category.TALK
 
 
+def _auto_layer_category(cat: str, fallback: str | None, emphasis: str | None) -> str | None:
+    """The category whose layers a ``--style auto`` analysis plans (None: the style's own,
+    :func:`layer_category`), from its detection: the category ``cat`` when it is sure. When it
+    is not (``fallback``, :func:`cutpoint.category.choose_style`), a hype fallback style is the
+    style of :func:`~cutpoint.styles.auto_fallback_category`, so its own layers are that
+    category's; the ``funny`` style is the same for every category, so that category plans
+    them (never gameplay's for a guess that is not gameplay)."""
+    if not fallback:
+        return cat
+    return auto_fallback_category(cat) if emphasis == FUNNY else None
+
+
 def _light_index(cat: str, visual_index: bool) -> bool:
     """Whether a run without a CUDA GPU writes the light frame index for the AI Chat (#989),
     for footage of category ``cat``: only where a GPU run writes the full index, action-cam,
@@ -3075,14 +3089,15 @@ def _start_style(
         if det.pending:
             logger.info("Footage looks %s so far (%s)", category.label(det.category), det.reason)
         style = auto.style(name)
-        cat = det.category if fallback is None else None
+        cat = _auto_layer_category(det.category, fallback, auto.emphasis)
         pending = det.pending  # the style's text signals wait for talk
-    elif (
-        opts.detection is not None and opts.reranked is None and not opts.detection.get("fallback")
-    ):
+    elif opts.detection is not None and opts.reranked is None:
         # a re-run: as decided
         stored = opts.detection.get("category")
-        cat = stored if stored in category.CATEGORIES else None
+        if stored in category.CATEGORIES:
+            cat = _auto_layer_category(
+                stored, opts.detection.get("fallback"), opts.detection.get("emphasis")
+            )
     # action-cam without any telemetry: the action style, decided before the OCR prefetch, the
     # scene setting and the layer plan, which all follow the style
     style_fallback: dict[str, str] | None = None
@@ -3288,7 +3303,7 @@ def _final_style(
         if start.pending:  # talk or general: this style's transcript signals and candidates
             # (otherwise the speech only adds the commentary hint: the style stays)
             name, fallback = category.choose_style(det, auto.emphasis)
-            cat = det.category if fallback is None else None
+            cat = _auto_layer_category(det.category, fallback, auto.emphasis)
             style = auto.style(name)
             for r in results:
                 if r.signals is not None:

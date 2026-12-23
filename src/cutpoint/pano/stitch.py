@@ -67,6 +67,9 @@ MIN_FREE_GB = 20.0
 MIN_OUTPUT_BYTES = 1_000_000  # an empty/aborted MP4 is far smaller than any real stitch
 MIN_OUTPUT_BYTES_PER_S = 125_000  # 1 Mb/s floor (the default -bitrate is 100 Mb/s)
 TAIL_LINES = 20
+UNREADABLE = "unreadable"  # the check's note for a stitch ffprobe cannot read: a failed stitch
+NOT_CHECKED = "not checked (ffprobe gave no answer: it could not start, timed out or failed)"
+REPROBE_DELAY_S = 5.0  # wait before the second probe of a stitch ffprobe found no video in
 PROGRESS_STEP = 5  # log progress every 5 % ...
 PROGRESS_EVERY_S = 10.0  # ... or every 10 s, whichever comes first
 HELP_TIMEOUT_S = 60.0
@@ -999,6 +1002,10 @@ def _stitch_one(
     )
     if run.timed_out:
         reasons.insert(0, f"timed out after {timeout_s:.0f}s (pano.stitch_timeout_s)")
+    notes = [] if reasons else _verify(c, part)
+    # ffprobe read it and found no video: a render from it would fail, so it is a failed
+    # stitch and the export uses the preview (a probe that gave no answer only notes it)
+    reasons += [f"the stitched file is {n}" for n in notes if n.startswith(UNREADABLE)]
     rec: dict[str, Any] = {
         "clip": c.clip_id,
         "output": str(out),
@@ -1022,7 +1029,6 @@ def _stitch_one(
             tail,
         )
         return rec
-    notes = _verify(c, part)
     # --force: drop the old sidecar first, so an interruption before the new one is
     # written leaves a sidecar-less (warned, FlowState) file rather than a stale record
     with contextlib.suppress(OSError):
@@ -1061,13 +1067,23 @@ def _stitch_one(
 def _verify(clip: X3Clip, path: Path) -> list[str]:
     """Compare the stitched file's frames and size with the clip: the problems found
     (empty when it matches)."""
-    from cutpoint.pano.x3 import probe_video_stream  # noqa: PLC0415
+    from cutpoint.pano.x3 import probe_video_stream_or_none  # noqa: PLC0415
 
-    s = probe_video_stream(path)
-    w, h, n = int(s.get("width") or 0), int(s.get("height") or 0), int(s.get("nb_frames") or 0)
+    def size(s: dict[str, Any]) -> tuple[int, int]:
+        return int(s.get("width") or 0), int(s.get("height") or 0)
+
+    s = probe_video_stream_or_none(path)
+    if s is not None and min(size(s)) <= 0:
+        # no video: ask once more, so a read that failed for a moment (a network drive)
+        # does not get a good stitch deleted; the second answer counts
+        time.sleep(REPROBE_DELAY_S)
+        s = probe_video_stream_or_none(path)
+    if s is None:  # ffprobe gave no answer (did not start, timed out): the file is kept
+        return [NOT_CHECKED]
+    (w, h), n = size(s), int(s.get("nb_frames") or 0)
     notes = []
     if w <= 0 or h <= 0:
-        notes.append("unreadable (no video size)")
+        notes.append(f"{UNREADABLE} (no video size)")
     elif w != 2 * h:
         notes.append(f"not 2:1 ({w}x{h})")
     if clip.frames and abs(n - clip.frames) > 1:

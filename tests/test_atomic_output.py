@@ -261,6 +261,8 @@ def test_locked_final_video_names_the_file(monkeypatch, tmp_path):
 @pytest.mark.usefixtures("no_sleep")
 def test_non_lock_permission_error_is_reraised_unchanged(monkeypatch, tmp_path, winerror):
     out = tmp_path / "final.mp4"
+    # without a winerror it is POSIX's: on Windows os.replace always has one
+    monkeypatch.setattr(folders.cache, "_ON_WINDOWS", False)
 
     def replace(self, target):
         err = PermissionError(13, "denied")
@@ -1611,9 +1613,10 @@ def test_pid_alive_counts_a_process_it_cannot_open_as_alive():
     assert procs.pid_alive(4 if sys.platform == "win32" else 1)
 
 
-def test_stale_lock_replaced_meanwhile_by_a_live_one_is_put_back(monkeypatch, home):
+def test_stale_lock_replaced_meanwhile_by_a_live_one_is_left_alone(monkeypatch, home):
     """Judged stale from an old reading, the lock on disk is another run's fresh one by the
-    time it is moved aside: it goes back unchanged and the run stops."""
+    time it is taken over: it stays unchanged and the run stops. #1928: it was moved aside and
+    put back, and a third run that took the lock in between had it replaced (two holders)."""
     project = _setup(home, monkeypatch)
     lock = lock_file(project)
     live = _lock_record(1111)
@@ -1621,10 +1624,25 @@ def test_stale_lock_replaced_meanwhile_by_a_live_one_is_put_back(monkeypatch, ho
     old = _lock_record(4321)
     monkeypatch.setattr(folders, "_read_lock", lambda _p: (old, json.loads(old)))
     monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
+    third: list[bool] = []
+
+    def moving(real):
+        def move(src, *a, **kw):
+            result = real(src, *a, **kw)
+            if Path(src) == lock and not lock.exists():  # a third run starts right then
+                with suppress(FolderBusyError), folders.swap_lock(project / "clips"):
+                    third.append(True)
+            return result
+
+        return move
+
+    monkeypatch.setattr(os, "replace", moving(os.replace))
+    monkeypatch.setattr(os, "rename", moving(os.rename))
     with pytest.raises(FolderBusyError), folders.swap_lock(project / "clips"):
         pytest.fail("locked")
     assert lock.read_bytes() == live
-    assert list(project.glob("*.stale")) == []
+    assert third == []
+    assert [p.name for p in project.glob(f"{lock.name}*")] == [lock.name]
 
 
 @pytest.mark.slow

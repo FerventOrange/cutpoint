@@ -1318,8 +1318,8 @@ def _check_assemble(parser: argparse.ArgumentParser, a: argparse.Namespace) -> N
 
 def _check_edit(parser: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Refuse ``--no-keep-clips`` where the clips are needed or nothing is replaced (exit 2).
-    Without ``--style``, set the kind's style (auto, funny for funny-moments), so progress.json
-    records the style the run used."""
+    Without ``--style``, set the kind's style (auto; funny-moments always picks funny), so
+    progress.json records the style the run used."""
     if a.style is None:
         a.style = KINDS[a.kind].style
     if a.keep_clips:
@@ -2304,9 +2304,9 @@ def _add_edit_parser(sub: argparse._SubParsersAction) -> None:
     ed.add_argument(
         "--style",
         choices=[AUTO, *style_names()],
-        help="analysis preset (default: auto, funny for funny-moments); auto picks one from "
-        "the footage (gameplay, action cam, action, talk or general; ambiguous: gaming when it "
-        f"leans to gameplay, else {auto_fallback(HYPE)})",
+        help="analysis preset (default: auto; funny-moments always picks funny); auto picks one "
+        "from the footage (gameplay, action cam, action, talk or general; ambiguous: gaming when "
+        f"it leans to gameplay, else {auto_fallback(HYPE)})",
     )
     ed.add_argument(
         "--out",

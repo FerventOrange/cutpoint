@@ -24,12 +24,14 @@ from cutpoint.config import (
     vision_assistant_settings,
     vision_detect_all_default,
 )
+from cutpoint.kinds import KINDS
 from cutpoint.pano import stitch as pano_stitch
 from cutpoint.projectfiles import ACTIVITY, CRASHES
 from cutpoint.segments import MAX_SEGMENTS
 from cutpoint.styles import (
     ACTION_CAM,
     AUTO,
+    FUNNY,
     HYPE,
     Style,
     auto_fallback,
@@ -507,8 +509,8 @@ def detected_view(meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, 
 def _subscription_roles(args: list[str], style: object) -> bool:
     """Whether an analyze/edit job with ``args`` on ``style`` has a role on a subscription
     provider (#832): Vision (rating on) or the AI Chat model of the ``dialogue`` step (open-list
-    styles; ``auto`` may pick one; not when ``--skip`` names it, ``analysis.skip`` when there is
-    none). An explicit ``--ollama-url`` or ``--ollama-model`` wins over both."""
+    styles; ``auto`` may pick one, but not for ``--kind funny-moments``, which always picks
+    ``funny``; not when ``--skip`` names it, ``analysis.skip`` when there is none). An explicit ``--ollama-url`` or ``--ollama-model`` wins over both."""
     if any(a.startswith(("--ollama-url", "--ollama-model")) for a in args):
         return False
     try:
@@ -522,7 +524,10 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         skipped = _values(args, "--skip") if given else analysis_skip()
         if "dialogue" in skipped or not ai_providers.is_subscription(assistant_settings().provider):
             return False
-        return style == AUTO or get_style(str(style)).open_list
+        if style == AUTO:  # funny emphasis (funny-moments): always funny, no dialogue step
+            kind = KINDS.get(next(iter(_values(args, "--kind")), ""))
+            return kind is None or kind.emphasis != FUNNY
+        return get_style(str(style)).open_list
     except (ValueError, TypeError, AttributeError):  # an invalid config.json or style: the job says
         return False
 

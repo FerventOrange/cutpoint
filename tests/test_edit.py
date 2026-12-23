@@ -81,7 +81,7 @@ def test_edit_runs_the_steps_in_order_and_names_the_final(pipeline, home):
     assert cli.main(["edit", str(video), "--kind", "funny-moments"]) == 0
     project = home / "projects" / "My Clip"
     assert [c[0] for c in calls] == ["analyze", "clips", "assemble"]
-    assert calls[0][1] == ([video], "funny", project)
+    assert calls[0][1] == ([video], styles.AutoRequest("funny"), project)  # detected
     selection = calls[1][2]["selection"]
     assert (selection.top, selection.order) == (8, "chronological")  # funny-moments
     assert calls[2][1] == (project / "clips", None)
@@ -419,14 +419,15 @@ def test_edit_with_an_explicit_style_never_probes(pipeline, monkeypatch):
         ([], ("auto", "hype")),
         (["--kind", "montage"], ("auto", "hype")),
         (["--kind", "clips"], ("auto", "hype")),
-        (["--kind", "funny-moments"], ("funny", None)),  # funny is the kind's request
+        (["--kind", "funny-moments"], ("auto", "funny")),  # detected, funny emphasis
         (["--kind", "funny-moments", "--style", "auto"], ("auto", "funny")),
         (["--style", "gaming"], ("gaming", None)),  # an explicit style wins
     ],
     ids=["flagless", "montage", "clips", "funny-moments", "funny-auto", "explicit"],
 )
 def test_edit_without_style_detects_it(pipeline, argv, expect):
-    """#899: no --style is --style auto, but for funny-moments (funny)."""
+    """#899: no --style is --style auto; funny-moments detects too, with the emphasis
+    ``funny`` (the footage plans the layers, the style stays funny)."""
     assert cli.main(["edit", str(pipeline.video), *argv]) == 0
     style = pipeline.calls[0][1][1]
     if isinstance(style, styles.AutoRequest):
