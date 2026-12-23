@@ -1358,6 +1358,23 @@ def _cat(src: Path) -> Path:
 _FULL = ((0.0, LENGTH), (0.0, LENGTH))
 _MPG, _AC3 = ("-c:v", "mpeg2video", "-c:a", "mp2"), ("-c:v", "mpeg2video", "-c:a", "ac3")
 _WRAP = ("-output_ts_offset", f"{2**33 / 90000 - 6}")
+# both tracks have sound 0-2 s and 6-8 s, its last frames reach to about 2.03 s; _BIG: a PES of
+# its sound holds about 0.36 s, the last one from 1.81 s on
+_GAP = ("-af", "aselect='between(t,0,2)+between(t,6,8)'")
+_BIG = ("-pes_payload_size", "30000")
+_GAPS = {
+    "ts": ("ts", _GAP),
+    "mp2": ("mpg", (*_MPG, *_GAP)),
+    "ac3": ("mpg", (*_AC3, *_GAP)),
+    "ts large pes": ("ts", (*_GAP, *_BIG)),
+    "ac3 ts large pes": ("ts", (*_GAP, "-c:a", "ac3", *_BIG)),
+}
+# clips that start 0.1, 0.3 and 0.9 s after the sound of _GAP ends, and 0.05 s before
+_AFTER_GAP = [
+    (name, *_GAPS[name], (at, 4.5), sound)
+    for name in _GAPS
+    for at, sound in ((2.1, False), (2.3, False), (2.9, False), (1.95, True))
+]
 
 
 @needs_ffmpeg
@@ -1414,6 +1431,132 @@ def test_a_clip_of_several_ts_tracks_is_quiet_only_without_packets(
     info = probe(src)
     assert encode._unsure(src, info, *clip)
     assert encode._quiet_unconfirmed(src, info, *clip) is not sound
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("name", "ext", "extra", "clip", "sound"),
+    [
+        *_AFTER_GAP,
+        ("ts", *_GAPS["ts"], (2.5, 4.0), False),
+        ("ts", *_GAPS["ts"], (3.0, 5.0), False),
+        ("mp2", *_GAPS["mp2"], (2.5, 4.0), False),
+        ("ts", *_GAPS["ts"], (4.6, 5.9), False),
+        ("ts", *_GAPS["ts"], (5.95, 7.0), True),
+    ],
+    ids=[
+        *(f"{n} {c[0]:g}" for n, *_, c, _s in _AFTER_GAP),
+        "ts 2.5-4", "ts 3-5", "mp2 2.5-4", "ts until 0.1 s before", "ts from 0.05 s before",
+    ],
+)  # fmt: skip
+def test_a_clip_after_sound_that_ends_is_quiet_from_its_last_frame(
+    tmp_path, monkeypatch, name, ext, extra, clip, sound
+):
+    """The last packet before a gap reaches as far as its samples go, also in a PES of many
+    frames, whose last one holds the clip from 1.95 s on (#2070)."""
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+    src = _make(tmp_path / f"src.{ext}", _FULL, *extra)
+    info = probe(src)
+    assert encode._unsure(src, info, *clip)
+    assert encode._quiet_unconfirmed(src, info, *clip) is not sound
+
+
+@pytest.fixture(scope="module")
+def gapped(tmp_path_factory):
+    """``gapped(name)``: the file of ``_GAPS[name]``, made once."""
+    folder = tmp_path_factory.mktemp("gapped")
+    made: dict[str, Path] = {}
+
+    def get(name: str) -> Path:
+        if name not in made:
+            ext, extra = _GAPS[name]
+            made[name] = _make(folder / f"{len(made)}.{ext}", _FULL, *extra)
+        return made[name]
+
+    return get
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("name", "clip"), [("ts", (2.5, 4.0)), ("ts", (3.0, 5.0)), ("mp2", (2.5, 4.0))]
+)
+def test_a_clip_right_after_the_sound_of_several_ts_tracks_is_silent(
+    gapped, tmp_path, runs, unconfirmed, name, clip
+):
+    """With a warning, on every version (#2070)."""
+    src, out = gapped(name), tmp_path / "clip.mp4"
+    assert unconfirmed(lambda: _export(src, out, clip)) == [_unconfirmed_warning("clip.mp4", src)]
+    _check_silent(out, clip[1] - clip[0])
+    assert [any(encode.SILENCE in a for a in r) for r in runs] == [False, True]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("name", "clip"), [*((n, (1.95, 4.5)) for n in _GAPS), ("ts", (5.95, 7.0))]
+)
+def test_a_failed_gpu_encoder_keeps_sound_that_ends_or_starts_in_the_clip(
+    gapped, gpu, monkeypatch, tmp_path, unconfirmed, name, clip
+):
+    """Its sound lasts 0.05 s into the clip, or starts 0.05 s into it."""
+    real, calls = ffmpeg_utils.run, []
+
+    def run(args, **kw):
+        if "framecrc" not in args:
+            calls.append("h264_nvenc" in args)
+        if "h264_nvenc" in args:
+            raise FFmpegError(NVENC_FAILED)
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+    src, out = gapped(name), tmp_path / "clip.mp4"
+    assert unconfirmed(lambda: _export(src, out, clip)) == []
+    assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
+    assert calls == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("times", "frames", "stops"),
+    [
+        (("4.5", "7.5"), [], True),
+        (("4.5", "7.5"), [("4.5", "0.02")], False),
+        (("4.5", "7.5"), [("4.5", "0.02"), ("4.97", "0.021333")], False),
+        (("4.5", "7.5"), [("4.5", "0.02"), ("4.99", "0.021333")], True),
+        (("4.5", "7.5"), [("4.5", None)], True),
+        (("4.5",), [], True),
+        (("4.5",), [("4.5", "0.02"), ("4.97", "0.021333")], False),
+    ],
+    ids=[
+        "no frame", "a frame", "frames to its start", "a frame into it", "a frame without length",
+        "the last pes", "the last pes with frames to its start",
+    ],
+)  # fmt: skip
+def test_the_frames_of_the_parser_tell_how_far_a_pes_reaches(
+    monkeypatch, tmp_path, times, frames, stops
+):
+    """A PES read without the parser, at 4.5 s, reaches up to the next one at 7.5 s, by 1 s at
+    most (that much when it is the last one, though it tells the duration of one frame), unless
+    the parser finds frames that start in that span: then to the end of them."""
+    export, sound, calls = _several_ts_tracks(monkeypatch, tmp_path, True, [])
+    pes = [{"stream_index": 1, "pts_time": t, "duration_time": "0.02", "flags": "K__"}
+           for t in times]  # fmt: skip
+    parsed = [
+        {"stream_index": 1, "pts_time": t, "flags": "K__"} | ({"duration_time": d} if d else {})
+        for t, d in frames
+    ]
+    streams = [{"index": i, "codec_type": "audio" if i else "video"} for i in range(3)]
+
+    def ffprobe_json(*_a, options, **_k):
+        return {"streams": streams, "packets": pes if "+noparse" in options else parsed}
+
+    monkeypatch.setattr(encode, "ffprobe_json", ffprobe_json)
+    if stops:
+        with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
+            export()
+    else:
+        export()
+    assert calls == ([False] if stops else [False, True])
+    assert sound.unconfirmed is not stops
 
 
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):

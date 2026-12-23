@@ -135,7 +135,7 @@ So do these combinations:
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
 | `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
-| `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing |
+| `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
 | `read_stopped_early` | `analyze` (so `edit`) | A source's read stopped before its end (a truncated or damaged file); the footage after that point was left out, or analysed again from where the read resumed with `--recover`. The run still ends `done`. `files` names the source, the message the time where the read stopped |
@@ -189,7 +189,7 @@ So do these combinations:
 | `sequence apply` | `sequence` (the file written, or that would be with `--dry-run`), `dry_run`, `base_key_before`, `base_key` (the new sequence's), `rows` (as `sequence show`, after the ops), `diff` (per row `id`, `label`, `changes`, `before`, `after`), `length_before`, `length` (planned seconds), `adjustments` (a line per range op), `line` (the result line), `notes`, `removed` (ids) |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
 | `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech`, `vision` or `vision + HUD text` (`--vision-detect-all`: the vision answer and the HUD text both saw no game in sure gameplay); empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry), `speech` (share of the source covered by words, `null` before transcription) and `vision_check` (`asked`, `answered` and `why_not`: `null` when answered, `not_needed`, `off`, or why a needed vision check got no answer, see [Vision check](#detect))), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
-| `clips` | `clips_dir`, `manifest`, `clips` (each `file`, `srt`, `label`, `source`, `start`, `end`, `score`), `count`, `total_seconds`, `taken_over` (finished clips taken over from a stopped export's `.<folder>.cutpoint-resume`, not encoded again; 0 when none, missing for temporary clips) |
+| `clips` | `clips_dir`, `manifest`, `clips` (each `file`, `srt`, `label`, `source`, `start`, `end`, `score`, and `sound` when its manifest entry has one), `count`, `total_seconds`, `taken_over` (finished clips taken over from a stopped export's `.<folder>.cutpoint-resume`, not encoded again; 0 when none, missing for temporary clips) |
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
 | `edit` | `kind`, the outputs of `analyze` (`visual_candidates` only for action-cam, action and sport), `clips` (none with `--no-keep-clips`) and `assemble`, and `copy` and `copy_srt` (the `<name>-final` files: the video, or the timeline with `--format fcpxml\|otio`; `copy_srt` is `null` if none was written). One envelope holds the warnings of all steps |
@@ -2218,7 +2218,9 @@ Notes:
   `smart_tail.enabled` and `speech_aware.enabled` are `true` only when at least one clip got
   them (a sequence whose every segment sets `"smart_tail": false` or a `tail`, or
   `"speech_aware": false`, records `false`). `extend` and
-  `assemble` read it. Manifests without `size` or `generator` (written by earlier versions)
+  `assemble` read it. A clip exported silent with a `sound_unconfirmed` warning has
+  `"sound": "unconfirmed"` in its entry; other clips have no `sound` key, and a value other
+  than `unconfirmed` is ignored. Manifests without `size` or `generator` (written by earlier versions)
   still work for `assemble` and for `extend --out` into a new folder, where their clips are
   matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
   into its folder before exporting: rename the folder, or use `--out` with a new one.
@@ -2242,10 +2244,15 @@ Notes:
   the clip. In a `.ts` or `.mpg` recording with several audio tracks Cutpoint cannot confirm that
   a clip has no sound: such a clip is exported silent with a `sound_unconfirmed` warning naming
   it, on every ffmpeg version, but only when no audio packet of its tracks reaches into the
-  clip's range, up to its very first and last moment (a packet counts for its own duration, or
-  up to the next packet of its track within 1 s; the packets are read from 1 s before the clip to
-  10 s past it, as the audio can be stored behind the picture). When one does, or the check
-  fails, the export stops on ffmpeg 7 and later, as it did before.
+  clip's range, up to its very first and last moment. The packets are read twice, from 1 s
+  before the clip to 10 s past it, as the audio can be stored behind the picture. Read frame by
+  frame, a packet counts for its own duration, or for 1 s when it has no duration or no time of
+  its own. Read as stored (one packet may hold many frames but tells the length of one), a
+  packet counts up to the next packet of its track within 1 s (1 s when it is the last or has
+  no duration), but only as far as the frames of the first read that start in that span go,
+  when it found any: so a clip that starts just after the sound ends, before a pause or at the end of its tracks,
+  is silent with the warning. When a packet does reach in, or the check fails, the export
+  stops on ffmpeg 7 and later, as it did before.
 
 ## extend
 

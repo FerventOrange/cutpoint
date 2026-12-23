@@ -768,7 +768,7 @@ def test_render_and_manifest_after_read_error(plan_env, monkeypatch, tmp_path, c
     err = {"failure_time": 21.5, "messages": [], "retried": True, "end": 21.0}
     calls = []
 
-    def fake_checked(src, info, start, end, out, *a):
+    def fake_checked(src, info, start, end, out, *a, **_kw):
         calls.append(out)
         return err if out.name == plans[0].name else None
 
