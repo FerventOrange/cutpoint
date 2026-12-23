@@ -384,8 +384,8 @@ holdout is checked by hand at release. B fails when, over the sources both runs 
 | A bucket's summed `menu_fp_s` rose by more than the larger of N seconds and a share of A's sum | `--gate-menu-fp-rise` (5), `--gate-menu-fp-rise-share` (0.10) |
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
 | More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
-| The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (15) |
-| With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05) |
+| The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (32) |
+| With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05), `--gate-paired-category-videos` (3) |
 
 Each failure is one line naming the bucket or source, the metric, the change and what was
 allowed. The short menu label rule needs the count in both files: a results file from before it
@@ -403,52 +403,66 @@ against full), schemas or overlap rules, or when a source's holdout flag differs
 The paired test compares the order of variant A's and variant B's moments on the same labelled
 videos, rather than each against random placement:
 
-- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney, ties count half): the chance
-  that a keep range is hit by a better-ranked candidate than a skip range. Each range is placed
-  at the rank of the best-ranked candidate that hits it (the overlap rule); ranges no candidate
-  hits tie below every rank. 1 puts every keep above every skip, 0.5 is chance.
+- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney). Each keep and skip range is
+  placed at the rank of the best-ranked candidate that hits it (the overlap rule); a range no
+  candidate hits is below every rank. A (keep, skip) pair scores 1 when the keep is placed
+  higher, 0.5 when one candidate is the best to hit both, and 0 otherwise, including when
+  neither is hit. So returning fewer candidates can never raise the AUC, and dropping a
+  candidate that hits a skip still does. 1 puts every keep above every skip; 0.5 is chance when
+  every range is hit. One limit remains: a single long candidate that hits a keep and a skip
+  ties them at 0.5. The mean candidate length line shows such a change, and `skip_top20` catches
+  it inside the 20 best.
 - A video takes part when both runs ranked it and it has at least 3 keep and 3 skip ranges
   (`--gate-paired-min-keeps`, `--gate-paired-min-skips`). Its difference is d = B's AUC minus
   A's.
 - The report prints `Paired (n=11 videos, 214 graded): mean delta AUC +0.031 [-0.004, +0.066],
   p=0.09`: the mean of d, its 95% interval (2000 bootstrap resamples of the videos, seeded with
   the runs' `--seed`) and the two-sided p of a paired sign-flip test (exact up to 16 videos,
-  10,000 random flips above). Below it: the per-video change in the `keep_30` share (hits /
-  keeps), the mean d per category, and the mean candidate length of each variant. Grades can
-  favour long moments, so a gain that comes with much longer candidates may be a length effect.
+  10,000 random flips above). Below it come the per-video change in the `keep_30` share (hits /
+  keeps), which is reported only and never gated, the mean d per category with its number of
+  videos, and the mean candidate length of each variant. Grades can favour long moments, so a
+  gain that comes with much longer candidates may be a length effect.
 - **No-harm**, in every comparison: B has to show that it is not worse by more than 0.03
   (`--gate-paired-harm-margin`): the interval's low end must not be below -0.03. This is a
-  non-inferiority test, so a wide interval counts against B as well as a clear regression, and a
-  quiet regression cannot pass for lack of labels. A change that leaves every video's AUC as it
-  was always shows no harm.
-  - From 15 qualifying videos on (`--gate-paired-block-videos`), a violation fails the gate.
-  - With 6 to 14, the numbers are printed and a violation is a warning only, for example
-    `WARNING: no harm not shown (lower end -0.120 < -0.030); a warning while fewer than 15
+  non-inferiority test, so a wide interval counts against B as well as a clear regression. A
+  change that leaves every video's AUC as it was always shows no harm.
+  - From 32 qualifying videos on (`--gate-paired-block-videos`), a violation fails the gate.
+  - With 6 to 31, the numbers are printed and a violation is a warning only, for example
+    `WARNING: no harm not shown (lower end -0.120 < -0.030); a warning while fewer than 32
     videos are graded, ...`. The other gate rules decide and the exit code does not change. The
-    reason: with so few videos the interval is so wide that most changes with no real effect
-    could not show no harm either (see the estimates below).
-- **Claimed gain**, only with `--claim-gain` (for example a ranking change or a default that
-  is meant to help), judged in full from 6 videos on, whatever the no-harm size: the gate fails
-  unless the mean is at least 0.05
-  (`--gate-paired-gain`), p is below 0.05 (`--gate-paired-alpha`) and no category's mean is below
-  -0.03. Without `--claim-gain`, a category below -0.03 is a warning only.
+    reason: with fewer videos the interval is so wide that most changes with no real effect
+    could not show no harm either (see the table below).
+- **Claimed gain**, only with `--claim-gain` (for example a ranking change or a default that is
+  meant to help), judged in full from 6 videos on, whatever the no-harm size. The gate fails
+  unless the observed mean is at least 0.05 (`--gate-paired-gain`), p is below 0.05
+  (`--gate-paired-alpha`) and no category with at least 3 qualifying videos
+  (`--gate-paired-category-videos`) has a mean below -0.03. A smaller category is listed with its
+  number of videos and marked "too few to judge". Without `--claim-gain`, a category below -0.03
+  is a warning only.
 - **Not enough labels to judge**: fewer than 6 such videos (`--gate-paired-min-videos`). The
   report says so. Without `--claim-gain` this is advisory and the other gate rules decide; with
   it, the gate fails. A results file from before `auc_keep_skip` is treated the same way, with
   "not in this results file; re-run the bench".
 
-How much the test can see (estimates from a normal approximation, assuming the per-video
-differences spread by about 0.07 AUC, which has not been measured on real labels yet):
+How much the test can see. These shares are simulated with the bench's own code (2000 trials
+per row, per-video differences drawn from a normal distribution with a spread of 0.07 AUC around
+the true mean); they are not measured on real grades:
 
-| qualifying videos | a change with no real effect shows no harm | a real gain of 0.05 is shown (`--claim-gain`) | no-harm |
-|---|---|---|---|
-| 6 | about 1 in 4 | under half (p < 0.05 is possible only from 6 videos: with 5, five gains give p = 0.0625) | warning |
-| 10 | about 1 in 3 | about half | warning |
-| 15 | about 2 in 5 | about 4 in 5 | blocks |
-| 32 | about 7 in 10 | almost always | blocks |
+| qualifying videos | the interval contains the true mean | a change with no real effect shows no harm | a true +0.05 passes a claimed gain | a true +0.08 passes | a change with no real effect wrongly passes a claim | no-harm |
+|---|---|---|---|---|---|---|
+| 6 | 0.86 | 0.29 | 0.18 | 0.43 | 0.011 | warning |
+| 10 | 0.90 | 0.34 | 0.45 | 0.87 | 0.010 | warning |
+| 15 | 0.91 | 0.43 | 0.51 | 0.95 | 0.004 | warning |
+| 32 | 0.93 | 0.69 | 0.50 | 0.99 | 0.000 | blocks |
 
-So with few videos the test can catch a large loss and confirm a large gain, but it cannot tell
-a small loss from no change: "no harm not shown" below 15 videos usually means "too few labels",
-not "worse". Even from 15 videos, a change with no real effect often fails no-harm; adding
-labelled videos is what makes the rule fair. Today only a few labelled sources have 3 keeps and
-3 skips, so the paired test usually reports "not enough labels to judge".
+- A true gain of exactly 0.05 passes a claimed gain about half the time at any number of videos,
+  because the rule needs the observed mean to reach 0.05. Only a larger true gain passes
+  reliably.
+- With 6 videos only six positive differences can pass: one unchanged video already gives
+  p = 0.0625 (five videos are never enough).
+- At small numbers the 95% interval covers the true mean less often than 95% of the time (86% at
+  6 videos, 90% at 10). That makes no-harm slightly easier to pass there.
+- So with few videos the test can catch a large loss and confirm a large gain, but it cannot
+  tell a small loss from no change: "no harm not shown" below 32 videos usually means "too few
+  labels", not "worse". Today only a few labelled sources have 3 keeps and 3 skips, so the
+  paired test usually reports "not enough labels to judge".

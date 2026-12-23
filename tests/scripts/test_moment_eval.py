@@ -413,7 +413,7 @@ RANKED = [(0.0, 10.0), (50.0, 60.0), (100.0, 110.0), (150.0, 160.0)]  # best fir
     [
         ([(0, 10), (50, 60)], [(100, 110), (150, 160)], 1.0),  # every keep above every skip
         ([(100, 110), (150, 160)], [(0, 10), (50, 60)], 0.0),  # reversed
-        ([(500, 510)], [(600, 610), (700, 710)], 0.5),  # nothing hit: all tie at the bottom
+        ([(500, 510)], [(600, 610), (700, 710)], 0.0),  # nothing hit: no pair is ranked
         ([(0, 10)], [(2, 8)], 0.5),  # the same candidate hits both: a tie
         ([(0, 10), (900, 910)], [(50, 60)], 0.5),  # an unhit keep is below a hit skip
         ([(150, 160)], [(900, 910)], 1.0),  # a keep at the last rank beats an unhit skip
@@ -422,6 +422,44 @@ RANKED = [(0.0, 10.0), (50.0, 60.0), (100.0, 110.0), (150.0, 160.0)]  # best fir
 )
 def test_auc_keep_skip_hand_computed(keeps, skips, auc):
     assert me.auc_keep_skip(RANKED, keeps, skips, 0.5) == auc
+
+
+K3 = [(0.0, 10.0), (100.0, 110.0), (200.0, 210.0)]
+S3 = [(300.0, 310.0), (400.0, 410.0), (500.0, 510.0)]
+
+
+def test_a_shorter_candidate_list_cannot_raise_the_auc():
+    """Bug: pairs of unhit ranges tied at 0.5, so [K1, S1, S2, S3, K2, K3] scored 1/3 and the
+    same order cut to [K1] scored 2/3; a good list cut to its top 2 was penalised."""
+    bad = [K3[0], *S3, K3[1], K3[2]]
+    assert me.auc_keep_skip(bad, K3, S3, 0.5) == pytest.approx(1 / 3)
+    assert me.auc_keep_skip(bad[:1], K3, S3, 0.5) == pytest.approx(1 / 3)
+    assert me.auc_keep_skip([], K3, S3, 0.5) == 0.0
+    good = [K3[0], K3[1], S3[0], K3[2], S3[1], S3[2]]
+    assert me.auc_keep_skip(good, K3, S3, 0.5) == pytest.approx(8 / 9)
+    assert me.auc_keep_skip(good[:2], K3, S3, 0.5) == pytest.approx(2 / 3)
+    # dropping a candidate that hits a skip still raises it
+    assert me.auc_keep_skip([K3[0], S3[0], K3[1]], K3, S3, 0.5) < me.auc_keep_skip(
+        [K3[0], K3[1]], K3, S3, 0.5
+    )
+    # the limit: one long candidate over a keep and a skip ties them
+    assert me.auc_keep_skip([(5.0, 305.0)], [(0.0, 10.0)], [(300.0, 310.0)], 0.5) == 0.5
+
+
+def test_no_prefix_of_a_candidate_list_scores_above_the_whole_list():
+    rng = random.Random(11)
+    slots = [(i * 20.0, i * 20.0 + 10) for i in range(30)]
+    for _ in range(300):
+        # candidates of 10 to 50 s: a long one hits several ranges, keeps and skips alike
+        cands = [
+            (a, a + rng.choice((10, 30, 50))) for a, _ in rng.sample(slots, rng.randint(0, 12))
+        ]
+        labels = rng.sample(slots, rng.randint(2, 14))
+        cut = rng.randint(1, len(labels) - 1)
+        keeps, skips = labels[:cut], labels[cut:]
+        whole = me.auc_keep_skip(cands, keeps, skips, 0.5)
+        for k in range(len(cands)):
+            assert me.auc_keep_skip(cands[:k], keeps, skips, 0.5) <= whole + 1e-12
 
 
 def test_evaluate_video_stores_the_auc_and_the_candidate_length(tmp_path):

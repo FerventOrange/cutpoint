@@ -62,10 +62,13 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
   "cannot be judged" (``beats_noise`` null) when even hitting every label would not be above it
   (with one or two labels, a random placement often hits them all). The control rewards where
   the candidates lie, not their order; ``auc_keep_skip`` measures the order.
-- ``auc_keep_skip``: keep-vs-skip AUC (Mann-Whitney, ties count half). Each keep and skip range
-  is placed at the rank of the best-ranked candidate that hits it; ranges no candidate hits tie
-  below every rank. 1 puts every keep above every skip, 0.5 is chance. Null without a keep or
-  without a skip. ``candidate_mean_s`` is the mean length of the ranked candidates (grades can
+- ``auc_keep_skip``: keep-vs-skip AUC (Mann-Whitney). Each keep and skip range is placed at the
+  rank of the best-ranked candidate that hits it, a range no candidate hits below every rank. A
+  (keep, skip) pair scores 1 when the keep is placed higher, 0.5 when one candidate is the best
+  to hit both, else 0: a pair neither is hit in scores 0, so a shorter candidate list can never
+  raise it. 1 puts every keep above every skip; 0.5 is chance when every range is hit. Null
+  without a keep or without a skip. One long candidate that hits a keep and a skip ties them.
+  ``candidate_mean_s`` is the mean length of the ranked candidates (grades can
   favour long moments). ``scripts/bench.py`` compares both per video between two runs.
 - Default edit: ``select_moments(project)``, what ``clips`` takes without options (the
   best moments that fit the style's ``target_total``; ``--edit-total`` gives it a ``max_total``). Edit highlights:
@@ -385,18 +388,22 @@ EXACT_FLIPS_MAX = 16  # up to this many videos every one of the 2**n sign flips 
 def auc_keep_skip(
     cands: Sequence[Range], keeps: Sequence[Range], skips: Sequence[Range], min_overlap: float
 ) -> float | None:
-    """Keep-vs-skip AUC of the ranking ``cands`` (best first): the chance that a keep range is
-    hit by a better-ranked candidate than a skip range (Mann-Whitney, ties count half). A range
-    is placed at the rank of the best-ranked candidate that hits it (:func:`hit`); ranges no
-    candidate hits tie below every rank. None without a keep or without a skip."""
+    """Keep-vs-skip AUC of the ranking ``cands`` (best first): over every (keep, skip) pair of
+    ranges, 1 when the keep is hit by a better-ranked candidate than the skip, 0.5 when the same
+    candidate is the best to hit both, else 0. A range is placed at the rank of the best-ranked
+    candidate that hits it (:func:`hit`); a range no candidate hits is below every rank, and a
+    pair where neither is hit counts 0, not half, so returning fewer candidates can never raise
+    the AUC. None without a keep or without a skip."""
     if not keeps or not skips:
         return None
 
+    n = len(cands)  # the place of a range no candidate hits
+
     def place(lab: Range) -> int:
-        return next((i for i, c in enumerate(cands) if hit(c, lab, min_overlap)), len(cands))
+        return next((i for i, c in enumerate(cands) if hit(c, lab, min_overlap)), n)
 
     kp, sp = [place(lab) for lab in keeps], [place(lab) for lab in skips]
-    wins = sum((k < s) + 0.5 * (k == s) for k in kp for s in sp)
+    wins = sum((k < s) + 0.5 * (k == s < n) for k in kp for s in sp)
     return wins / (len(kp) * len(sp))
 
 

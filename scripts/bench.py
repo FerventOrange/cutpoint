@@ -1432,9 +1432,10 @@ class GateRules:
     paired_min_keeps: int = 3  # ... that each have at least this many keep ranges ...
     paired_min_skips: int = 3  # ... and this many skip ranges
     paired_harm_margin: float = 0.03  # FAIL when the paired interval's low end is below -this
-    paired_block_videos: int = 15  # ... with this many videos or more; below, a warning
+    paired_block_videos: int = 32  # ... with this many videos or more; below, a warning
     paired_gain: float = 0.05  # with claim_gain: the mean delta AUC must be at least this ...
     paired_alpha: float = 0.05  # ... with a sign-flip p below this
+    paired_category_videos: int = 3  # a category with fewer videos cannot fail a claimed gain
     claim_gain: bool = False  # B claims a gain: the paired test must show it (else a FAIL)
 
 
@@ -1724,6 +1725,7 @@ def paired_summary(
         "min_skips": rules.paired_min_skips,
         "harm_margin": rules.paired_harm_margin,
         "block_videos": rules.paired_block_videos,
+        "category_videos": rules.paired_category_videos,
         "gain": rules.paired_gain,
         "alpha": rules.paired_alpha,
         "ranked": len(ranked),
@@ -1766,7 +1768,14 @@ def paired_summary(
         "keep_30_share": me.paired_bootstrap(
             [r["keep_30_share"] for r in rows], me.PAIRED_RUNS, seed
         ),
-        "categories": {c: {"videos": len(v), "mean": _mean(v)} for c, v in sorted(cats.items())},
+        "categories": {
+            c: {
+                "videos": len(v),
+                "mean": _mean(v),
+                "judged": len(v) >= rules.paired_category_videos,
+            }
+            for c, v in sorted(cats.items())
+        },
         "length_a": lengths["a"],
         "length_b": lengths["b"],
     }
@@ -1783,7 +1792,8 @@ def paired_gate(paired: dict[str, Any], rules: GateRules) -> list[str]:
     """The failed paired rules. No-harm (every comparison with at least
     ``paired_block_videos`` videos; with fewer it is a warning in the report): the interval's low
     end is below ``-paired_harm_margin``. Claimed gain (``rules.claim_gain`` only): the mean is below
-    ``paired_gain``, p is not below ``paired_alpha`` or a category's mean is below the margin.
+    ``paired_gain``, p is not below ``paired_alpha`` or the mean of a category with at least
+    ``paired_category_videos`` videos is below the margin.
     Without enough labels, or with a results file from before ``auc_keep_skip``, the test gives
     no verdict: that fails a claimed gain only."""
     status, claim = paired["status"], rules.claim_gain
@@ -1825,7 +1835,7 @@ def paired_gate(paired: dict[str, Any], rules: GateRules) -> list[str]:
             f"paired test: claimed gain not shown: {cat} mean delta AUC {c['mean']:+.3f} is "
             f"below -{margin:g}"
             for cat, c in paired["categories"].items()
-            if c["mean"] < -margin
+            if c["judged"] and c["mean"] < -margin
         ]
     return fails
 
@@ -2076,12 +2086,16 @@ def _paired_lines(paired: dict[str, Any]) -> list[str]:
             f"{_interval(auc)}, p={p:.2g}"
         )
         lines.append(
-            f"- delta keep_30 share (hits / keeps): {_interval(paired['keep_30_share'], 2)}"
+            f"- delta keep_30 share (hits / keeps): {_interval(paired['keep_30_share'], 2)} "
+            "(reported only, not gated)"
         )
         lines.append(
             "- per category (mean delta AUC, videos): "
             + ", ".join(
-                f"{c} {v['mean']:+.3f} ({v['videos']})" for c, v in paired["categories"].items()
+                f"{c} {v['mean']:+.3f} ({v['videos']}"
+                + ("" if v["judged"] else ", too few to judge")
+                + ")"
+                for c, v in paired["categories"].items()
             )
         )
         la, lb = paired["length_a"], paired["length_b"]
@@ -2114,13 +2128,13 @@ def _paired_lines(paired: dict[str, Any]) -> list[str]:
         lines.append(
             f"- no-harm: pass, the interval's low end {auc['low']:+.3f} is above -{margin:g}"
         )
-    worse = [c for c, v in paired["categories"].items() if v["mean"] < -margin]
+    worse = [c for c, v in paired["categories"].items() if v["judged"] and v["mean"] < -margin]
     if claim:
         shown = auc["mean"] >= paired["gain"] and paired["p"] < paired["alpha"] and not worse
         lines.append(
             f"- claimed gain (--claim-gain): {'shown' if shown else 'NOT shown'} (needs a mean of "
-            f"at least {paired['gain']:g}, p below {paired['alpha']:g} and no category below "
-            f"-{margin:g})"
+            f"at least {paired['gain']:g}, p below {paired['alpha']:g} and no category of "
+            f"{paired['category_videos']} or more videos below -{margin:g})"
         )
     elif worse:
         lines.append(
@@ -2439,6 +2453,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-paired-min-skips", type=int, default=rules.paired_min_skips)
     ap.add_argument("--gate-paired-harm-margin", type=float, default=rules.paired_harm_margin)
     ap.add_argument("--gate-paired-block-videos", type=int, default=rules.paired_block_videos)
+    ap.add_argument("--gate-paired-category-videos", type=int, default=rules.paired_category_videos)
     ap.add_argument("--gate-paired-gain", type=float, default=rules.paired_gain)
     ap.add_argument("--gate-paired-alpha", type=float, default=rules.paired_alpha)
     ap.add_argument(
@@ -2482,6 +2497,7 @@ def main(argv: list[str] | None = None) -> int:
         paired_block_videos=args.gate_paired_block_videos,
         paired_gain=args.gate_paired_gain,
         paired_alpha=args.gate_paired_alpha,
+        paired_category_videos=args.gate_paired_category_videos,
         claim_gain=args.claim_gain,
     )
     if args.compare:

@@ -1566,12 +1566,12 @@ def test_paired_section_prints_auc_interval_p_and_secondary_lines():
 @pytest.mark.parametrize(
     ("d", "low"),
     [
-        ([-0.1] * 15, "-0.100"),  # a clear regression
-        ([0.2, -0.2] * 7 + [0.0], "-0.093"),  # a mean of 0 with an interval too wide
+        ([-0.1] * 32, "-0.100"),  # a clear regression
+        ([0.2, -0.2] * 16, "-0.075"),  # a mean of 0 with an interval too wide
     ],
 )
-def test_no_harm_fails_from_15_videos(d, low):
-    """Non-inferiority: from 15 videos, B must show it is not worse by more than 0.03; an
+def test_no_harm_fails_from_32_videos(d, low):
+    """Non-inferiority: from 32 videos, B must show it is not worse by more than 0.03; an
     interval too wide to rule that out fails as well as a clear regression."""
     cmp = paired_compare(d)
     assert cmp["gate"]["verdict"] == "fail"
@@ -1581,18 +1581,22 @@ def test_no_harm_fails_from_15_videos(d, low):
     assert "an interval too wide to rule out harm fails" in text
 
 
-@pytest.mark.parametrize("d", [[-0.1] * 10, [0.2, -0.2] * 5])
-def test_no_harm_only_warns_below_15_videos(d):
-    """With 10 videos a neutral change rarely shows no harm, so the rule warns and the other
-    gate rules decide; the flag moves the boundary."""
+@pytest.mark.parametrize(
+    "d", [[-0.1] * 10, [0.2, -0.2] * 5, [-0.1] * 15, [0.2, -0.2] * 7 + [0.0], [-0.1] * 31]
+)
+def test_no_harm_only_warns_below_32_videos(d):
+    """Below 32 videos a change with no real effect often cannot show no harm, so the rule
+    warns and the other gate rules decide; the flag moves the boundary."""
     cmp = paired_compare(d)
     assert cmp["gate"] == {"verdict": "pass", "failures": []}
     text = "\n".join(bench.compare_lines(cmp))
     assert "- WARNING: no harm not shown (lower end -0." in text
-    assert "a warning while fewer than 15 videos are graded" in text
-    block10 = paired_compare(d, bench.GateRules(paired_block_videos=10))
-    assert block10["gate"]["verdict"] == "fail" and paired_fails(block10)
-    assert paired_compare(d, bench.GateRules(paired_block_videos=11))["gate"]["verdict"] == "pass"
+    assert "a warning while fewer than 32 videos are graded" in text
+    n = len(d)
+    at_n = paired_compare(d, bench.GateRules(paired_block_videos=n))
+    assert at_n["gate"]["verdict"] == "fail" and paired_fails(at_n)
+    above = bench.GateRules(paired_block_videos=n + 1)
+    assert paired_compare(d, above)["gate"]["verdict"] == "pass"
 
 
 def test_a_warning_does_not_change_the_exit_code(tmp_path, capsys):
@@ -1604,8 +1608,8 @@ def test_a_warning_does_not_change_the_exit_code(tmp_path, capsys):
     assert bench.main(["--compare", str(a), str(b), "--gate-paired-block-videos", "10"]) == 3
 
 
-def test_a_claimed_gain_is_judged_in_full_below_15_videos():
-    """10 videos: the claim still needs the gain, the p and no worse category."""
+def test_a_claimed_gain_is_judged_in_full_below_32_videos():
+    """10 videos: the claim still needs the gain, the p and no worse category of 3 or more."""
     good = paired_compare([0.05, 0.06, 0.07, 0.06, 0.06] * 2, CLAIM)
     assert good["gate"] == {"verdict": "pass", "failures": []}
     noisy = paired_compare([0.25, -0.13] * 5, CLAIM)  # mean 0.06, p 0.43, low end -0.054
@@ -1614,8 +1618,20 @@ def test_a_claimed_gain_is_judged_in_full_below_15_videos():
     assert "WARNING: no harm not shown" in "\n".join(bench.compare_lines(noisy))
     small = paired_compare([0.03, 0.04, 0.05, 0.04, 0.04] * 2, CLAIM)
     assert "mean delta AUC +0.040 is below 0.05" in paired_fails(small)[0]
-    worse = paired_compare([0.08] * 9 + [-0.05], CLAIM, ["gameplay"] * 9 + ["talk"])
-    assert "talk mean delta AUC -0.050" in paired_fails(worse)[0]
+    one = paired_compare([0.08] * 9 + [-0.05], CLAIM, ["gameplay"] * 9 + ["talk"])
+    assert one["gate"] == {"verdict": "pass", "failures": []}  # one talk video: too few
+    assert "talk -0.050 (1, too few to judge)" in "\n".join(bench.compare_lines(one))
+    three = paired_compare([0.12] * 7 + [-0.05] * 3, CLAIM, ["gameplay"] * 7 + ["talk"] * 3)
+    assert three["paired"]["p"] < 0.05 and three["paired"]["auc"]["mean"] >= 0.05
+    assert len(paired_fails(three)) == 1
+    assert "talk mean delta AUC -0.050" in paired_fails(three)[0]
+    loose = bench.GateRules(claim_gain=True, paired_category_videos=4)
+    assert (
+        paired_compare([0.12] * 7 + [-0.05] * 3, loose, ["gameplay"] * 7 + ["talk"] * 3)["gate"][
+            "verdict"
+        ]
+        == "pass"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1624,7 +1640,6 @@ def test_a_claimed_gain_is_judged_in_full_below_15_videos():
         (CLEAN, None, None),  # mean 0.06, p 0.03125
         ([0.12, 0.10, 0.09, 0.08, 0.0, -0.03], None, "p=0.125 is not below 0.05"),
         ([0.03, 0.04, 0.05, 0.03, 0.04, 0.05], None, "mean delta AUC +0.040 is below 0.05"),
-        ([0.08] * 6 + [-0.05], ["gameplay"] * 6 + ["talk"], "talk mean delta AUC -0.050"),
     ],
 )
 def test_a_claimed_gain_needs_the_gain_the_p_and_no_worse_category(d, cats, failure):
@@ -1639,7 +1654,7 @@ def test_a_claimed_gain_needs_the_gain_the_p_and_no_worse_category(d, cats, fail
 
 
 def test_a_worse_category_without_the_claim_is_a_warning_only():
-    cmp = paired_compare([0.08] * 6 + [-0.05], None, ["gameplay"] * 6 + ["talk"])
+    cmp = paired_compare([0.12] * 7 + [-0.05] * 3, None, ["gameplay"] * 7 + ["talk"] * 3)
     assert cmp["gate"]["verdict"] == "pass"
     assert "WARNING: talk below -0.03 on average" in "\n".join(bench.compare_lines(cmp))
 
