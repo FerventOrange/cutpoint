@@ -578,7 +578,7 @@ are blank or 0 and Smart edges is off (extend would have nothing to do); the too
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
-Peaks choices, the vision choice from the Models tab and the description the analysis recorded (`--context`); "Look closer with vision" chosen for one analysis is not repeated. Clips go to `clips` and the video to
+Peaks choices, the vision choices the last analysis recorded (the rating and the footage check, as `events` and `rerank --analyze` read them, whatever the Models tab says now; the job log says "vision rating: on, footage check: off, as in the last analysis"; `"vision_detect": false` in `config.json` still turns the footage check off; a project with no recorded choice uses the Models tab) and the description the analysis recorded (`--context`). A new Analyze records the Models tab's choice again. Clips go to `clips` and the video to
 `final.mp4` (`clips_vertical` and `final_vertical.mp4` when vertical), with the `<name>-final`
 copy next to it; that export becomes the current one. If earlier clips exist,
 a second run asks before replacing them and passes `--force` only when you confirm. The presets

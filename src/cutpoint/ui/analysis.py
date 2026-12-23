@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from cutpoint import cache, progress, selfcheck, transcribe, utils
 from cutpoint.assistant import providers as ai_providers
@@ -536,7 +536,54 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         return False
 
 
-def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
+class RecordedVision(NamedTuple):
+    """The vision choices the project's last analysis recorded (:func:`recorded_vision`)."""
+
+    rating: bool
+    detect: bool
+    config_off: bool  # ``"vision_detect": false`` in config.json turned the detection off now
+
+    def line(self) -> str:
+        """The job line that says they were repeated."""
+        on = {True: "on", False: "off"}
+        if self.config_off:
+            return (
+                f"vision rating: {on[self.rating]}, as in the last analysis; footage check: off, "
+                "as the Models tab says"
+            )
+        return (
+            f"vision rating: {on[self.rating]}, footage check: {on[self.detect]}, "
+            "as in the last analysis"
+        )
+
+
+def recorded_vision(hl: dict[str, Any] | None) -> RecordedVision | None:
+    """The rating and the detection's vision the project's analysis recorded, read as ``events``
+    and ``rerank --analyze`` read them (#1903): the rating was on when ``settings.vision_requested``
+    is true (an older file's ``vision_off`` is off); the detection is off when
+    ``settings.vision_detect_off`` or an older file's ``vision_off`` says so
+    (:func:`~cutpoint.events.pipeline.vision_detect_off`), and ``"vision_detect": false`` in
+    config.json always turns it off. None: no recorded choice (a new project, or a file from before
+    analyses recorded one): the Models tab decides."""
+    from cutpoint.events.pipeline import vision_detect_off  # noqa: PLC0415 - heavy import
+
+    st = (hl or {}).get("settings")
+    if not isinstance(st, dict) or not any(
+        k in st for k in ("vision_requested", "vision_detect_off", "vision_off")
+    ):
+        return None
+    recorded_on = not vision_detect_off(None, hl or {})
+    config_off = get_config().vision_detect is False
+    return RecordedVision(
+        rating=st.get("vision_requested") is True,
+        detect=recorded_on and not config_off,
+        config_off=recorded_on and config_off,
+    )
+
+
+def _vision_args(
+    st: dict[str, Any], chosen: bool | None = None, recorded: RecordedVision | None = None
+) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
     the recorded Ollama options. The rating: with no ``vision`` key in config.json no rating flag
@@ -544,14 +591,19 @@ def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
     run only: True passes ``--vision``; False overrides a Settings ``true`` and else changes
     nothing. The detection's vision (the footage check of ``auto``, the HUD map, the feed labels,
     the overlays): ``--no-vision-detect`` with ``"vision_detect": false``, ``--vision-detect``
-    with ``true``, none without the key (on)."""
+    with ``true``, none without the key (on). ``recorded`` (One-Click Edit, #1903): both choices
+    as the last analysis recorded them instead of the Settings values."""
     cfg = get_config()
-    setting = cfg.vision
-    if chosen or (chosen is False and setting):
-        setting = chosen
-    args = [] if setting is None else ["--vision" if setting else "--no-vision"]
-    if cfg.vision_detect is not None:
-        args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
+    if recorded is not None:
+        args = ["--vision" if recorded.rating else "--no-vision"]
+        args.append("--vision-detect" if recorded.detect else "--no-vision-detect")
+    else:
+        setting = cfg.vision
+        if chosen or (chosen is False and setting):
+            setting = chosen
+        args = [] if setting is None else ["--vision" if setting else "--no-vision"]
+        if cfg.vision_detect is not None:
+            args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
     args.append("--visual-index" if cfg.visual_index else "--no-visual-index")
     vision_top = st.get("vision_top")
     if number_in(vision_top, 1, integer=True) is not None:

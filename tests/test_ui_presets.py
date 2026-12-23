@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 from conftest import set_config, write
 from cutpoint import cache, edit, ui
 from cutpoint.assistant import session as ai_session
+from cutpoint.ui.jobs import Job
 from ui_helpers import (
+    JobSpy,
     _after,
     _cli_args,
     _css_decls,
@@ -55,6 +57,74 @@ def test_a_preset_passes_vertical_compress_peaks_and_the_settings_vision(
     assert "--vertical" in args and _after(args, "--compress-peaks") == "strong"
     assert args[-4:] == ["--vision", "--no-visual-index", "--vision-top=12", "--ollama-model=m:1"]
     assert "--force" not in args
+
+
+ON_ON = "vision rating: on, footage check: on, as in the last analysis"
+OFF_OFF = "vision rating: off, footage check: off, as in the last analysis"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "config", "flags", "line"),
+    [
+        # the last analysis wins over the Models tab, both choices (#1903)
+        ({"vision_requested": True}, {}, ["--vision", "--vision-detect"], ON_ON),
+        ({"vision_requested": False}, {"vision": True}, ["--no-vision", "--vision-detect"],
+         "vision rating: off, footage check: on, as in the last analysis"),
+        ({"vision_requested": False, "vision_detect_off": True}, {"vision": True},
+         ["--no-vision", "--no-vision-detect"], OFF_OFF),
+        # an older file's --no-vision meant both off
+        ({"vision_off": True}, {"vision": True}, ["--no-vision", "--no-vision-detect"], OFF_OFF),
+        # "vision_detect": false in config.json always wins; a recorded off stays off
+        ({"vision_requested": True}, {"vision_detect": False}, ["--vision", "--no-vision-detect"],
+         "vision rating: on, as in the last analysis; footage check: off, as the Models tab says"),
+        ({"vision_requested": True, "vision_detect_off": True}, {"vision_detect": True},
+         ["--vision", "--no-vision-detect"],
+         "vision rating: on, footage check: off, as in the last analysis"),
+        # no recorded choice (a new project): the Models tab, no line
+        ({}, {"vision": True, "vision_detect": False}, ["--vision", "--no-vision-detect"], None),
+        ({}, {}, [], None),
+    ],
+)  # fmt: skip
+def test_a_preset_repeats_the_vision_choice_the_last_analysis_recorded(
+    client: TestClient,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recorded: dict,
+    config: dict,
+    flags: list[str],
+    line: str | None,
+) -> None:
+    """#1903: One-Click Edit ran with the Models tab's vision choice, not the analysis's."""
+    set_config(home, **config)
+    cli_project(tmp_path, settings=recorded, style="funny")
+    spy = JobSpy(monkeypatch)
+    res = client.post("/api/projects/cli/jobs", json={"action": "edit", "kind": "clips"})
+    assert res.status_code == 200, res.text
+    args = _cli_args(spy.args[0])
+    got = [a for a in args if a.startswith(("--vision", "--no-vision")) and "top" not in a]
+    assert got == flags
+    before = spy.calls[0]["before"]
+    job = Job("cli", "edit")
+    if line is None:
+        assert before is None
+    else:
+        assert before is not None and before(job) is None
+        assert [ln.split(" ", 2)[2] for ln in job.logs] == [line]
+
+
+def test_analyze_keeps_the_models_tab_vision_choice_over_the_recorded_one(
+    client: TestClient, home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A plain Analyze sets the next recorded choice from the Models tab (#1903)."""
+    set_config(home, vision=False, vision_detect=False)
+    cli_project(tmp_path, settings={"vision_requested": True}, style="funny")
+    spy = JobSpy(monkeypatch)
+    res = client.post("/api/projects/cli/jobs", json={"action": "analyze"})
+    assert res.status_code == 200, res.text
+    args = _cli_args(spy.args[0])
+    assert "--no-vision" in args and "--no-vision-detect" in args and "--vision" not in args
+    assert spy.calls[0]["before"] is None
 
 
 @pytest.mark.parametrize(
