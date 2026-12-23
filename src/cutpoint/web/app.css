@@ -1386,6 +1386,9 @@ details.more > p { margin-top: var(--space-1); overflow-wrap: anywhere; }
 .job-status[data-status=completed] { color: var(--ok); }
 .job-status[data-status=failed] { color: var(--bad); }
 .job-status[data-status=cancelled] { color: var(--muted); }
+.job-warnings { margin-top: var(--space-2); overflow-wrap: anywhere; }
+.job-warnings summary { cursor: pointer; color: var(--amber-text); }
+.job-warnings ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); max-height: 170px; overflow: auto; }
 .indeterminate { height: 3px; margin-top: var(--space-2); background: var(--track); border-radius: var(--radius-xs); overflow: hidden; position: relative; }
 .indeterminate::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 30%; background: var(--amber); animation: slide 1.4s ease-in-out infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }

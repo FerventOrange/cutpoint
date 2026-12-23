@@ -5047,10 +5047,40 @@ function jobLine(j) {
   return `${n} failed${on}${j.error ? `: ${j.error}` : ''}`;
 }
 
+/** The number of warnings of a finished job ``j`` (its envelope's, as the server keeps them); 0 while it runs. */
+const jobWarningCount = (j) => (j && !live(j.status) ? (j.warnings?.length ?? 0) + (j.warnings_more ?? 0) : 0);
+const warningsText = (n) => `${n} warning${n === 1 ? '' : 's'}`;
+
+/** A warning as the job log notes it: the CLI's message, then its files (as the CLI gives them) that the message does not name. */
+function warningLine(w) {
+  const files = (w.files ?? []).filter((f) => !w.message.includes(f) && !w.message.includes(baseName(f)));
+  const more = w.files_more ? [`${w.files_more} more`] : [];
+  return files.length || more.length ? `${w.message} (${[...files, ...more].join(', ')})` : w.message;
+}
+
+/** The finished job's warnings under the status line: a details whose summary counts them; rebuilt only when they change, so an open list stays open while the page polls. */
+function renderJobWarnings(j) {
+  const box = $('#jobWarnings');
+  const n = jobWarningCount(j);
+  const sig = n ? JSON.stringify([j.id, j.warnings, j.warnings_more]) : '';
+  box.hidden = !n;
+  if (box.dataset.key === sig) return;
+  if (box.dataset.jobId !== j?.id) box.open = false; // another job's warnings start closed
+  box.dataset.key = sig;
+  box.dataset.jobId = j?.id ?? '';
+  $('#jobWarningsCount').textContent = n ? warningsText(n) : '';
+  const more = j?.warnings_more ? [h('li', { text: `${j.warnings_more} more not listed here.` })] : [];
+  $('#jobWarningsList').replaceChildren(...(n ? j.warnings.map((w) => h('li', { text: warningLine(w) })) : []), ...more);
+}
+
 function renderJobs() {
   const j = S.active ?? S.jobs[S.jobs.length - 1];
   const st = $('#jobStatus');
-  st.textContent = j ? jobLine(j) : 'No job has run yet';
+  const warned = jobWarningCount(j);
+  // the status line is the live region: it says the count, the list under it the messages
+  const line = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
+  if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
+  renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;
   const cancel = $('#cancelBtn');
