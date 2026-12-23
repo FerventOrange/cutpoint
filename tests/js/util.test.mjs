@@ -90,6 +90,16 @@ test('the model picker: default and placeholder, option order, saved model with 
   assert.equal(u.aiModelChoices('claude-a', listed, { typing: true }).value, 'claude-a', 'an id the list has is chosen in the list');
 });
 
+test('soundNote names the clips whose sound was not confirmed; a missing key, null or another value says nothing', () => {
+  const cases = [
+    [[{ file: '001_a.mp4', sound: 'unconfirmed' }], 'Silent: sound not confirmed (001_a.mp4).'],
+    [[{ file: '001_a.mp4', sound: 'unconfirmed' }, { file: '002_a.mp4' }, { file: '003_a.mp4', sound: 'unconfirmed' }], 'Silent: sound not confirmed (001_a.mp4, 003_a.mp4).'],
+    [[{ file: 'a.mp4' }, { file: 'b.mp4', sound: null }, { file: 'c.mp4', sound: 'other' }], ''],
+    [undefined, ''],
+  ];
+  for (const [clips, expected] of cases) assert.equal(u.soundNote(clips), expected);
+});
+
 test('colorNote says how many clips were graded and why the others were not; a LUT or Strength 0 says nothing', () => {
   const clip = (color) => ({ color });
   const cases = [

@@ -364,6 +364,28 @@ test('every "Latest export" sentence carries the Color note of the exported clip
   assert.ok(x.$('#exportState').textContent.includes(note.trim()), x.$('#exportState').textContent);
 });
 
+test('the Export state names a clip whose sound was not confirmed, next to the Color note, as text with the fuller sentence as title', async (t) => {
+  const { colorNote, SOUND_NOTE_TITLE } = await importPure('util.js');
+  const clip = (file, extra) => ({ file, source: '/videos/a.mp4', start: 10, end: 18, ...extra });
+  const graded = { color: { method: 'auto', strength: 1, skip: 'veto_clipped' } };
+  const note = colorNote([clip('001_a.mp4', graded)]).trim();
+  const state = async (clips) => {
+    const x = await exportTab(t, { project: makeProject({ clips: { dir: 'clips', clips } }) });
+    await setPicks(x, 'auto');
+    return x.$('#exportState');
+  };
+  const on = await state([clip('001_a.mp4', { ...graded, sound: 'unconfirmed' }), clip('<b>2.mp4</b>', { sound: 'unconfirmed' })]);
+  const span = on.querySelector('.sound-note');
+  assert.ok(span.textContent.includes('Silent: sound not confirmed (001_a.mp4, <b>2.mp4</b>)'), span.textContent);
+  assert.equal(span.title, SOUND_NOTE_TITLE);
+  assert.equal(on.querySelector('b'), null, 'file names are text, not HTML');
+  assert.ok(on.textContent.includes(note), 'the Color note is still there');
+  for (const sound of [undefined, null, 'other']) {
+    const off = await state([clip('001_a.mp4', { sound })]);
+    assert.equal(off.querySelector('.sound-note'), null, String(sound));
+  }
+});
+
 test('a viewer who changed nothing exports with Smart edges, Light peaks and the sequence; loudness and Link on', async (t) => {
   const jobs = [];
   const x = await exportTab(t, { routes: { 'PUT /api/projects/p1/review': {}, 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });
