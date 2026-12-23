@@ -1407,8 +1407,10 @@ def _still(lock: Path, raw: bytes) -> bool | None:
 
 
 def _claim_stale(claim: Path, content: bytes) -> bool:
-    """Whether the take-over file ``claim`` that holds ``content`` is no run's going on."""
-    return _lock_stale(claim, _parse_lock(content))
+    """Whether the take-over file ``claim`` that holds ``content`` is no run's going on. One
+    given up (pid 0) is, whatever computer wrote it: all never-written locks share one name."""
+    rec = _parse_lock(content)
+    return (rec is not None and rec["pid"] == 0) or _lock_stale(claim, rec)
 
 
 def _remove_claim(claim: Path) -> None:
@@ -1447,8 +1449,13 @@ def _take_stale(lock: Path, raw: bytes, rec: dict[str, Any] | None) -> None:
     error (on Windows a file open elsewhere) leaves the lock alone; :func:`swap_lock` tries
     again or reports it busy.
     """
+    if _still(lock, raw) is not True:  # unreadable now (open elsewhere, Windows): held
+        return
     stem = f"{lock.name}.{hashlib.sha256(raw).hexdigest()[:12]}"
+    token = uuid.uuid4().hex
+    mine = _lock_record(token)
     passed: list[Path] = []  # stale take-over files this call stepped over
+    gone = False
     n = 0
     while True:  # each number is taken once while raw is the lock
         claim = lock.with_name(f"{stem}.{n}.takeover")
@@ -1469,13 +1476,9 @@ def _take_stale(lock: Path, raw: bytes, rec: dict[str, Any] | None) -> None:
             return  # a run still going takes it over (another thread of this one included)
         passed.append(claim)
         n += 1
-    token = uuid.uuid4().hex
-    mine = _lock_record(token)
-    key = path_key(str(claim))
-    _hold(key, token)  # before the write, as swap_lock: our other threads wait
-    gone = False
-    try:
+    try:  # straight after os.open: the descriptor is closed whatever happens
         try:
+            _hold(path_key(str(claim)), token)  # before the write, as swap_lock: ours wait
             os.write(fd, mine)
         finally:
             os.close(fd)
@@ -1500,15 +1503,17 @@ def _take_stale(lock: Path, raw: bytes, rec: dict[str, Any] | None) -> None:
         gone = True
         logger.info("Removed %s, left by a cutpoint run that is no longer running", lock)
     finally:
-        if gone:  # raw is no more: its take-over files are of no use
-            for path in passed:
-                if (seen := _content(path)) is not None and _claim_stale(path, seen):
-                    _remove_claim(path)
-            if _content(claim) == mine:
-                _remove_claim(claim)
-        elif _content(claim) == mine:
-            _give_up_claim(claim, token)
-        _drop_held(key, token)
+        try:
+            if gone:  # raw is no more: its take-over files are of no use
+                for path in passed:
+                    if (seen := _content(path)) is not None and _claim_stale(path, seen):
+                        _remove_claim(path)
+                if _content(claim) == mine:
+                    _remove_claim(claim)
+            elif _content(claim) == mine:
+                _give_up_claim(claim, token)
+        finally:  # Ctrl+C included: a file left with our record is then stale to this process
+            _drop_held(path_key(str(claim)), token)
 
 
 def _dir_writable(folder: Path) -> bool:

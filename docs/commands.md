@@ -1997,7 +1997,9 @@ One run at a time works on a folder: `clips`, `extend` and `assemble` hold the l
 one's staging folder. A second run stops with an `ERROR` naming the process that holds the
 lock. The file is removed when the run ends, also on Ctrl+C. One left by a run that was
 killed (`taskkill /F`) is taken over once its process is gone; one from a run on another
-computer (a network folder) is not, so delete it by hand if no run is active.
+computer (a network folder) is not, so delete it by hand if no run is active. A
+`.<folder>.cutpoint-lock.*.takeover` file next to it is left by a take-over; delete it only when
+no run is active.
 
 ### Clips options
 

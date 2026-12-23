@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from cutpoint import folders, procs
+from cutpoint import cache, folders, procs
 from cutpoint.errors import FolderBusyError
 
 
@@ -184,15 +184,14 @@ def test_a_take_over_held_up_is_not_stepped_over_while_its_run_is_going(monkeypa
     monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: pid != 4321)
     paused, resume, b_done, c_settled = (threading.Event() for _ in range(4))
     real_read = Path.read_bytes
-    b_reads: list[Path] = []
 
     def read_bytes(path):
         data = real_read(path)
-        if path == lock and threading.current_thread().name == "B":
-            b_reads.append(path)
-            if len(b_reads) == 2:  # the first reading found it stale; this one is in the take-over
-                paused.set()
-                assert resume.wait(10)
+        mine = path == lock and threading.current_thread().name == "B"
+        # B in its take-over (its take-over file is there), the lock read again
+        if mine and not paused.is_set() and any(lock.parent.glob("*.takeover")):
+            paused.set()
+            assert resume.wait(10)
         return data
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
@@ -300,22 +299,86 @@ def test_a_released_lock_never_drops_the_marker_of_the_thread_that_took_it_next(
     assert not folders.lock_path(dst).exists()
 
 
-@pytest.mark.parametrize("failing", ["read", "unlink"])
+def test_a_given_up_take_over_of_another_computer_does_not_block_the_lock(monkeypatch, tmp_path):
+    """On a shared folder, a take-over given up (pid 0) by another computer counted as a run
+    still going there, and all never-written locks share its name: none was taken over again."""
+    dst = tmp_path / "work" / "out"
+    dst.parent.mkdir()
+    lock = folders.lock_path(dst)
+    lock.write_bytes(b"")  # never written: a run killed at once
+    old = time.time() - 3600
+    os.utime(lock, (old, old))
+    real_unlink = Path.unlink
+
+    def unlink(path, *a, **kw):  # the first take-over cannot remove it: given up
+        if path == lock:
+            raise PermissionError(errno.EACCES, "Access is denied")
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+        pytest.fail("locked")
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    for claim in lock.parent.glob("*.takeover"):  # as if written on another computer
+        rec = json.loads(claim.read_bytes())
+        claim.write_bytes(json.dumps({**rec, "host": "other-pc"}).encode("utf-8"))
+    assert _given_up(lock.parent)
+
+    with folders.swap_lock(dst):
+        assert json.loads(lock.read_bytes())["pid"] == os.getpid()
+    assert list(lock.parent.iterdir()) == []
+
+
+def test_a_take_over_interrupted_in_its_cleanup_does_not_block_this_process(monkeypatch, tmp_path):
+    """Ctrl+C while the take-over tidied up (a retry of its file) kept the marker that this
+    process was taking the lock over: its own take-over file then read as a run going on."""
+    dst = tmp_path / "work" / "out"
+    lock = _dead_lock(dst)
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
+    real_unlink, real_retry = Path.unlink, cache.retry_locked
+
+    def unlink(path, *a, **kw):  # open elsewhere: the take-over gives its file up
+        if path == lock:
+            raise PermissionError(errno.EACCES, "Access is denied")
+        return real_unlink(path, *a, **kw)
+
+    def retry(op, path, *a, **kw):
+        if str(path).endswith(".takeover"):
+            raise KeyboardInterrupt  # in the retry sleep
+        return real_retry(op, path, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(cache, "retry_locked", retry)
+    with pytest.raises(KeyboardInterrupt), folders.swap_lock(dst):
+        pytest.fail("locked")
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    monkeypatch.setattr(cache, "retry_locked", real_retry)
+
+    with folders.swap_lock(dst):
+        assert json.loads(lock.read_bytes())["pid"] == os.getpid()
+    assert list(lock.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("failing", ["read-again", "unreadable", "unlink"])
 def test_a_stale_lock_open_elsewhere_is_left_alone(monkeypatch, tmp_path, failing):
     """Windows: a file open in another program cannot be read or removed (PermissionError).
-    The lock is then taken for held, never for stale: it stays as it is and the run stops."""
+    The lock is then taken for held, never for stale: it stays as it is and the run stops.
+    "unreadable": an old lock never readable now (it reads as empty, so it looks stale by its
+    age) made each try leave a take-over file; only a failed removal leaves one, given up."""
     dst = tmp_path / "work" / "out"
     lock = _dead_lock(dst)
     stale = lock.read_bytes()
+    old = time.time() - 3600
+    os.utime(lock, (old, old))
     monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
     denied = PermissionError(errno.EACCES, "Access is denied")
     reads = []
     real_read, real_unlink = Path.read_bytes, Path.unlink
 
     def read_bytes(path):
-        if path == lock and failing == "read":
+        if path == lock and failing != "unlink":
             reads.append(path)
-            if len(reads) > 1:  # the first reading found it stale; now it is open elsewhere
+            if failing == "unreadable" or len(reads) > 1:  # "read-again": found stale first
                 raise denied
         return real_read(path)
 
@@ -326,8 +389,10 @@ def test_a_stale_lock_open_elsewhere_is_left_alone(monkeypatch, tmp_path, failin
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     monkeypatch.setattr(Path, "unlink", unlink)
-    with pytest.raises(FolderBusyError), folders.swap_lock(dst):
-        pytest.fail("locked")
+    for _ in range(3):
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked")
     assert real_read(lock) == stale
     assert [p.name for p in lock.parent.iterdir() if p.suffix != ".takeover"] == [lock.name]
-    assert all(_given_up(lock.parent))  # the next run steps over them
+    left = _given_up(lock.parent)
+    assert all(left) and (failing == "unlink" or left == [])  # the next run steps over them
