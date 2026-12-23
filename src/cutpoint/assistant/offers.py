@@ -260,11 +260,26 @@ class Offers(TurnHost):
         1:30"), that names no clip another way (:func:`intent.names_one_clip`, a label of the
         sequence; a label inside another word errs toward none). The clip playing then in the
         edit as the turn began (its planned edges); None on a boundary (within 0.05 s), past
-        the end and for anything else. A known limit: the time is read as the edit's, also when
-        the message means the source's ("the part at 3:25 in the source"); telling them apart
-        would take a new English pattern."""
-        read = self.intent
+        the end and for anything else.
+
+        Both readers read a clip removed: the model's own reading (:attr:`_model_read`; none
+        with no reader or a failed reading) has remove true, and the merged one has no pauses,
+        export setting or color ("remove the pauses at 1:30" is a tighten, "delete the caption
+        at 1:30" a setting). The fill-in also needs the English regexes (:meth:`_offer_remove_at`).
+
+        Known limits: the time is read as the edit's, also when the message means the source's
+        ("the part at 3:25 in the source": a new English pattern would tell them apart); a
+        model that reads a removal in a negated message and proposes removing another clip
+        gets code's clip ("lösche nicht den Clip bei 1:30": the model decided twice); a silent
+        model's "the clip at 1:30 and the one after it" gets the first clip alone."""
+        read, own = self.intent, self._model_read
+        if own is None or not own.remove:
+            return None
         if not read.remove or read.advice or read.clear or read.clear_model:
+            return None
+        if read.tightens or read.every_pause or read.pauses_clips is not None:
+            return None
+        if read.output or read.color or read.settings:
             return None
         lengths = (read.target_seconds, read.length_change, read.change_factor)
         cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)

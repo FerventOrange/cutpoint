@@ -1218,63 +1218,111 @@ def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_r
 
 # "delete the clip at 1:30": the model removed another clip in most turns (#1462,
 # in-en-delete-at-1-30); code corrects its one remove to the clip playing then (k2 plays at
-# 50-100 s of the edit, k5 at 200-250 s)
+# 50-100 s of the edit, k5 at 200-250 s). The model's own reading removes a clip there.
 REMOVES = intent.Intent(remove=True, edit=True)
 REMOVE_K2 = [{"op": "remove", "id": "k2"}]
 REMOVE_M3 = {"op": "remove", "id": "m3"}
+# something else removed at one time: no clip removal, whatever the regexes read (#1462, F5)
+NOT_A_CLIP = [
+    ("remove the pauses at 1:30", intent.Intent(tightens=True, pauses_clips="named", edit=True)),
+    ("remove the pauses at 1:30", intent.Intent(tightens=True, pauses_clips="all", edit=True)),
+    ("take out the silence at 1:30", intent.Intent(tightens=True, pauses_clips="named", edit=True)),
+    ("remove the music at 1:30", intent.Intent(edit=True)),
+    ("delete the caption at 1:30", intent.Intent(output=True, settings=("captions",), edit=True)),
+    ("delete the caption at 1:30", intent.Intent(edit=True)),
+    ("delete the clip at 1:30", "no reader"),
+    ("delete the clip at 1:30", "failed"),
+]
+
+
+def _remove_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    reading: intent.Intent | str,
+    *replies: Reply,
+    labels: dict[str, str] | None = None,
+) -> tuple[FakeProvider, Any]:
+    """:func:`_part_turn` read as ``reading``: "no reader", or "failed" (the reader gives none)."""
+    if reading == "failed":
+        monkeypatch.setattr(_Reads, "read", lambda _self, _text, cancelled=None: None)
+    read = None if reading == "no reader" else REMOVES if reading == "failed" else reading
+    assert not isinstance(read, str)
+    return _part_turn(text, read, *replies, labels=labels)
 
 
 @pytest.mark.parametrize(
-    ("text", "model", "code", "labels"),
+    ("text", "model", "code", "labels", "reading"),
     [
-        # the model removes one other clip, in any language: code's remove of k2 first
-        ("delete the clip at 1:30", [REMOVE_M5], REMOVE_K2, None),
-        ("lösche den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None),
-        ("lösche nicht den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None),  # the model's choice
-        ("delete the clip at 1:30", [REMOVE_M5, NAME_M2], [_real([NAME_M2])[0], *REMOVE_K2], None),
+        # the model reads and removes one other clip, in any language: code's remove of k2 first
+        ("delete the clip at 1:30", [REMOVE_M5], REMOVE_K2, None, REMOVES),
+        ("delete it at 1:30", [REMOVE_M5], REMOVE_K2, None, REMOVES),
+        ("lösche den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None, REMOVES),
+        ("supprime le clip à 1:30", [REMOVE_M5], REMOVE_K2, None, REMOVES),
+        # a known limit: the model read a removal and removed a clip, so it decided twice
+        ("lösche nicht den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None, REMOVES),
+        (
+            "delete the clip at 1:30",
+            [REMOVE_M5, NAME_M2],
+            [_real([NAME_M2])[0], *REMOVE_K2],
+            None,
+            REMOVES,
+        ),
         # a known limit: a source time is read as the edit's (source 3:25 is in k2)
         (
             "remove the part at 3:25 in the source",
             [{"op": "remove", "id": "m2"}],
             [{"op": "remove", "id": "k5"}],
             None,
+            REMOVES,
         ),
         # the model right, removing none or several, or code cannot tell: the model's stands
-        ("delete the clip at 1:30", [{"op": "remove", "id": "m2"}], None, None),
+        ("delete the clip at 1:30", [{"op": "remove", "id": "m2"}], None, None, REMOVES),
         (
             "lösche den Clip bei 1:30",
             [{"op": "cut_range", "edit_from": 90, "edit_to": 100}],
             None,
             None,
+            REMOVES,
         ),
         (
             "delete the clip at 1:30 and the one after it",
             [{"op": "remove", "id": "m2"}, REMOVE_M3],
             None,
             None,
+            REMOVES,
         ),
-        ("delete the clip at 1:30 and the one after it", [REMOVE_M3, REMOVE_M5], None, None),
-        ("delete the clip at 1:40", [REMOVE_M5], None, None),  # on a boundary
-        ("delete the clip at 11:00", [REMOVE_M5], None, None),  # past the end
-        ("delete the clips at 1:30 and 2:30", [REMOVE_M5], None, None),  # two times
-        ("delete clip 5 at 1:30", [REMOVE_M5], None, None),  # a clip named as well
-        ("delete the k5 clip at 1:30", [REMOVE_M5], None, None),  # by its label
+        (
+            "delete the clip at 1:30 and the one after it",
+            [REMOVE_M3, REMOVE_M5],
+            None,
+            None,
+            REMOVES,
+        ),
+        ("delete the clip at 1:40", [REMOVE_M5], None, None, REMOVES),  # on a boundary
+        ("delete the clip at 11:00", [REMOVE_M5], None, None, REMOVES),  # past the end
+        ("delete the clips at 1:30 and 2:30", [REMOVE_M5], None, None, REMOVES),  # two times
+        ("delete clip 5 at 1:30", [REMOVE_M5], None, None, REMOVES),  # a clip named as well
+        ("delete the k5 clip at 1:30", [REMOVE_M5], None, None, REMOVES),  # by its label
         # a label inside an ordinary word ("art" in "start") errs toward building nothing
-        ("delete the clip at 1:30 from the start", [REMOVE_M5], None, {"k7": "art"}),
+        ("delete the clip at 1:30 from the start", [REMOVE_M5], None, {"k7": "art"}, REMOVES),
+        # no clip removal read by the model itself, or none read
+        *((text, [REMOVE_M5], None, None, reading) for text, reading in NOT_A_CLIP),
     ],
 )
 def test_a_clip_removed_by_its_time_gets_code_s_remove_in_the_place_of_the_model_s_other(
+    monkeypatch: pytest.MonkeyPatch,
     text: str,
     model: list[dict[str, Any]],
     code: list[dict[str, Any]] | None,
     labels: dict[str, str] | None,
+    reading: intent.Intent | str,
 ) -> None:
-    fake, turn = _part_turn(text, REMOVES, _proposed(*model), labels=labels)
+    fake, turn = _remove_turn(monkeypatch, text, reading, _proposed(*model), labels=labels)
     if code is not None:
         _code_first(fake, turn, code, model, offers.REMOVED_AT_LINE)
         return
     assert turn.status == "done", turn.error
-    proposal = turn.view()["events"][0]
+    proposal = next(e for e in turn.view()["events"] if e["kind"] == "proposal")
     assert proposal["ops"] == _real(model) and not proposal.get("suggestions")
 
 
@@ -1289,31 +1337,36 @@ def test_the_eval_switch_turns_code_s_remove_off(monkeypatch: pytest.MonkeyPatch
     ("text", "reading", "offered"),
     [
         ("delete the clip at 1:30", REMOVES, True),  # the regexes read the removal too
+        ("delete it at 1:30", REMOVES, True),
         ("lösche den Clip bei 1:30", REMOVES, False),  # the model's alone
         ("don't delete the clip at 1:30", REMOVES, False),  # the regexes read it negated
         ("delete the clip at 1:30 and the one at 2:00", REMOVES, False),  # two times
+        # a known limit: one clock, so the first clip alone (less than asked)
+        ("delete the clip at 1:30 and the one after it", REMOVES, True),
         (  # a range read: no clip named by its time
             "delete everything after 1:30",
             replace(REMOVES, cut_range=(90.0, 600.0)),
             False,
         ),
+        *((text, reading, False) for text, reading in NOT_A_CLIP),
     ],
 )
 def test_a_turn_without_a_proposal_gets_code_s_remove_only_where_the_regexes_read_it(
-    monkeypatch: pytest.MonkeyPatch, text: str, reading: intent.Intent, offered: bool
+    monkeypatch: pytest.MonkeyPatch, text: str, reading: intent.Intent | str, offered: bool
 ) -> None:
-    """Code fills in a removal the model did not propose only where the English regexes read it
-    as well: the model's alone may be wrong ("lösche nicht den Clip bei 1:30", #1462)."""
+    """Code fills in a removal the model did not propose only where its own reading and the
+    English regexes both read one: the model's alone may be wrong ("lösche nicht den Clip bei
+    1:30"), the regexes' alone may be of something else ("remove the pauses at 1:30", #1462)."""
     reply_ = Reply("Which clip do you mean?", [], {"role": "assistant"})
-    _fake, turn = _part_turn(text, reading, reply_, reply_)
+    _fake, turn = _remove_turn(monkeypatch, text, reading, reply_, reply_)
     assert turn.status == "done", turn.error
     proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
-    assert [p["ops"] for p in proposals] == ([REMOVE_K2] if offered else [])
+    built = [p for p in proposals if p["summary"].startswith(offers.REMOVED_AT_LINE[:-1])]
+    assert [p["ops"] for p in built] == ([REMOVE_K2] if offered else [])
     if offered:
-        assert proposals[0]["summary"].startswith(offers.REMOVED_AT_LINE[:-1])
         # ... with the eval's switch off, nothing
         monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"built_remove_at"}))
-        _fake, turn = _part_turn(text, reading, reply_, reply_)
+        _fake, turn = _remove_turn(monkeypatch, text, reading, reply_, reply_)
         assert not [e for e in turn.view()["events"] if e["kind"] == "proposal"]
 
 
