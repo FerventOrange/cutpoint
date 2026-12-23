@@ -798,6 +798,124 @@ def test_a_holdout_flag_that_differs_refuses_the_gate_without_naming_the_source(
         assert ("h0" in "\n".join(bench.compare_lines(cmp))) is flag
 
 
+def test_a_holdout_flag_that_differs_exits_4_through_main(tmp_path, capsys):
+    """The refusal reaches ``--compare``'s exit code: 4, not a pass, and no holdout id named."""
+    held = {**entry("h0", holdout=True), "labels_sha256": "aa"}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(run_result("A", [*BASE, held], holdout=True)))
+    b.write_text(json.dumps(run_result("B", [*BASE, {**held, "holdout": False}], holdout=True)))
+    assert bench.main(["--compare", str(a), str(b)]) == 4
+    out = capsys.readouterr().out
+    assert "a source's holdout flag differs between the runs" in out and "h0" not in out
+
+
+# -- the default edit --------------------------------------------------------------------------
+
+
+def edit_of(keep=8, skip=1, clips=5, seconds=60.0, keeps=10, skips=5) -> dict:
+    """A moment_eval ``edit`` record: the first ``keep`` of ``keeps`` keep ranges contained, ..."""
+    return {
+        "max_total": None,
+        "clips": clips,
+        "clips_all": clips,
+        "seconds": seconds,
+        "keep": {"contained": [[i, i + 1.0] for i in range(keep)], "total": keeps},
+        "skip": {"contained": [[i, i + 1.0] for i in range(skip)], "total": skips},
+        "reference": {"contained": [], "total": 0},
+    }
+
+
+def with_edits(sources, edit=None, highlights=None, only=()):
+    """``sources`` (``entry`` dicts) with the same ranking and these edits; the keywords of
+    ``edit_of`` are applied to the sources in ``only`` (all when empty)."""
+    out = []
+    for s in sources:
+        mine = not only or s["id"] in only
+        ranking = s["ranking"] | {
+            "edit": edit_of(**(edit if mine and edit else {})),
+            "edit_highlights": edit_of(**(highlights if mine and highlights else {})),
+        }
+        out.append({**s, "ranking": ranking})
+    return out
+
+
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        # the bucket's edits contain 40 keeps: 10% is 4
+        (
+            {"keep": 3},
+            "gameplay-kills: edit_keep down 5, from 40/50 to 35/50 (keeps the default edit",
+        ),
+        ({"keep": 4}, None),  # 4 of 40 lost: within the allowance
+        ({"skip": 3}, "gameplay-kills: edit_skip up 2, from 5/25 to 7/25 (skips the default edit"),
+        ({"skip": 2}, None),
+    ],
+)
+def test_the_default_edit_fails_and_the_highlights_edit_warns(change, failure):
+    """The ranking holds but what plain ``clips`` exports loses keeps or gains skips: a FAIL.
+    The same change in the 180 s highlights edit only warns (owner decision, 2026-12-23)."""
+    a = run_result("A", with_edits(BASE))
+    only = ["g0"]
+    b = run_result("B", with_edits(BASE, edit=change, only=only))
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["tune"]["ranking"]["a"] == cmp["tune"]["ranking"]["b"]
+    if failure:
+        assert cmp["gate"]["verdict"] == "fail"
+        assert cmp["gate"]["failures"][0].startswith(failure), cmp["gate"]["failures"]
+    else:
+        assert cmp["gate"] == {"verdict": "pass", "failures": []}
+    assert not any("edit" in w for w in cmp["warnings"])
+    high = bench.compare_results(
+        a, run_result("B", with_edits(BASE, highlights=change, only=only)), bench.GateRules()
+    )
+    assert high["gate"] == {"verdict": "pass", "failures": []}
+    warned = [w for w in high["warnings"] if "edit_highlights_" in w]
+    assert bool(warned) is bool(failure)
+    if failure:
+        assert warned[0].startswith(failure.replace("edit_", "edit_highlights_").split(" (")[0])
+        assert warned[0].endswith("does not fail the gate)")
+    text = "\n".join(bench.compare_lines(cmp))
+    assert "Default edit (clips) / highlights (180 s)" in text
+    assert "| gameplay-kills | 5 | 40 -> " in text
+
+
+def test_the_default_edit_is_gated_on_the_sum_over_all_buckets():
+    """Six buckets each lose one contained keep: each is within its limit, the sum of 48 lost 6."""
+    six = [entry(f"s{i}", bucket, det=None) for i, bucket in enumerate(bench.BUCKETS[:6])]
+    cmp = bench.compare_results(
+        run_result("A", with_edits(six)),
+        run_result("B", with_edits(six, edit={"keep": 7})),
+        bench.GateRules(),
+    )
+    assert cmp["gate"]["failures"] == [
+        "all: edit_keep down 6, from 48/60 to 42/60 (keeps the default edit contains; allowed 4.8)"
+    ]
+
+
+def test_results_files_without_the_edits_show_a_question_mark_and_do_not_fail(tmp_path, capsys):
+    """A results file whose rankings have no edits (older than them): the table shows ``?``,
+    the edit rules are skipped, and a source without them in one run is left out of both."""
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(run_result("A", BASE)))  # entry() stores no edits
+    b.write_text(json.dumps(run_result("B", with_edits(BASE, edit={"keep": 0}))))
+    assert bench.main(["--compare", str(a), str(b)]) == 0
+    out = capsys.readouterr().out
+    assert "Gate (tune split only): PASS" in out
+    assert "| gameplay-kills | 0 +5? | ? | ? |" in out
+    assert "?: the edits are not in this results file; re-run the bench" in out
+    old = bench.render_report([run_result("A", BASE)], [])
+    assert "| all | 0 +7? | ? |" in old and "re-run the bench" in old
+    mixed = with_edits(BASE, edit={"keep": 0})
+    mixed[0] = BASE[0]  # g0 has no edits in B: left out of A's sums too
+    cmp = bench.compare_results(run_result("A", with_edits(BASE)), run_result("B", mixed),
+                                bench.GateRules())  # fmt: skip
+    edit = cmp["tune"]["edit"]
+    assert edit["a"]["gameplay-kills"]["edit"]["keep"]["contained"] == 32
+    assert edit["b"]["gameplay-kills"]["unknown"] == 1
+    assert cmp["gate"]["verdict"] == "fail"  # the other four sources still count
+
+
 def test_two_variants_report(tmp_path, fake_run):
     labels = {"k.json": {"video": VIDEO, "keep": [[0, 10], [900, 910]]}}
     manifest = write_manifest(
