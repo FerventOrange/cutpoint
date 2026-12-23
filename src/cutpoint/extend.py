@@ -437,7 +437,9 @@ def extend_clips(
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
                 folders.swap_in(work, out_dir, replaced.replace)
-        warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
+        warn_kept(
+            out_dir, replaced, "a source of these clips is never replaced;", in_place=in_place
+        )
         if job.missing:  # only now: a run that stops leaves them listed
             jsonout.log_warn(
                 "missing_clips",
