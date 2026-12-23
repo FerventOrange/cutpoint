@@ -518,11 +518,20 @@ def test_a_run_that_stops_after_planning_warns_of_no_missing_clip(project, encod
     assert _entries(two) == ["001_a.mp4", "002_b.mp4"]
 
 
+@pytest.mark.parametrize(
+    ("windows", "winerror", "says"),
+    [
+        (True, None, "open in another program .*, or you have no permission to it"),  # open()
+        (True, 32, r"open in another program .*\. Close it and re-run"),
+        (False, None, r"\[Errno 13\] Permission denied: .*resume\.json"),  # EACCES: as raised
+    ],
+    ids=["windows-open", "windows-32", "posix"],
+)
 def test_a_locked_resume_record_stops_extend_in_place_before_any_change(
-    project, encoded, two, monkeypatch
+    project, encoded, two, monkeypatch, windows, winerror, says
 ):
     """Windows: a held record is not taken for an empty one, which would leave the finished
-    clip it lists out of the manifest and delete it."""
+    clip it lists out of the manifest and delete it; the message says what to do."""
     monkeypatch.setattr(folders.cache.time, "sleep", lambda _s: None)
     _stopped(encoded, lambda: _in_place(project), "ctrl+c", 1, lambda: _put(two / "001_a.mp4"))
     (two / "001_a.mp4").rename(project / "moved")
@@ -533,14 +542,16 @@ def test_a_locked_resume_record_stops_extend_in_place_before_any_change(
 
     def locked(self):
         if self == record:
-            err = PermissionError(13, "locked")
-            err.winerror = 32  # as Windows reports a file another program holds
+            err = PermissionError(13, "Permission denied", str(self))
+            if winerror is not None:
+                err.winerror = winerror
             raise err
         return real(self)
 
     with monkeypatch.context() as m:
         m.setattr(Path, "read_bytes", locked)
-        with pytest.raises(PermissionError, match="open in another program"):
+        m.setattr(folders.cache, "_ON_WINDOWS", windows)
+        with pytest.raises(PermissionError, match=says):
             _in_place(project)
     assert (_files(keep), (two / "manifest.json").read_bytes()) == before
     assert not folders.staging_path(two).exists()

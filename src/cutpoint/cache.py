@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import glob
 import hashlib
 import io
@@ -545,6 +546,7 @@ REPLACE_ATTEMPTS = 5
 # (error 5 can also mean a read-only file or folder).
 _LOCKED_WINERRORS = (5, 32)
 _LOCK_HINT = "it is open in another program (a player, an editor or a virus scanner)"
+_ON_WINDOWS = os.name == "nt"
 
 
 def retry_locked[T](
@@ -559,7 +561,8 @@ def retry_locked[T](
     Raises:
         PermissionError: Naming ``path`` and the program holding it, if it is still locked
             (Windows error 5 or 32) after the retries (for error 5 also a read-only file or
-            folder); any other error as raised by ``op``.
+            folder; for errno 13 without a Windows error, as opening a file another program
+            holds gives, also missing permission); any other error as raised by ``op``.
     """
     for attempt in range(REPLACE_ATTEMPTS):
         try:
@@ -570,17 +573,23 @@ def retry_locked[T](
             if attempt < REPLACE_ATTEMPTS - 1:
                 time.sleep(min(0.05 * 2**attempt, 0.5))
                 continue
-            if locked or getattr(err, "winerror", None) not in _LOCKED_WINERRORS:
+            winerror = getattr(err, "winerror", None)
+            # open() reports a sharing violation through the C runtime: errno 13, no winerror
+            either = _ON_WINDOWS and winerror is None and err.errno == errno.EACCES
+            if locked or (winerror not in _LOCKED_WINERRORS and not either):
                 raise
+            if either:
+                fix = ", or you have no permission to it. Close it, or check its permissions,"
+            else:
+                fix = ". Close it"
             read_only = (
                 " If no program has it open, the file or its folder may be read-only: clear the"
                 " read-only attribute and re-run."
-                if getattr(err, "winerror", None) == 5
+                if winerror == 5
                 else ""
             )
             raise PermissionError(
-                f"Cannot {action} {path}: {_LOCK_HINT}. Close it and re-run.{read_only} "
-                f"({err.strerror})"
+                f"Cannot {action} {path}: {_LOCK_HINT}{fix} and re-run.{read_only} ({err.strerror})"
             ) from err
     raise AssertionError("unreachable")
 
