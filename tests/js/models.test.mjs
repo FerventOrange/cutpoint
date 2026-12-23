@@ -716,6 +716,24 @@ test('changing a provider or the enabled box marks the form unsaved; Discard res
   m.page.assertNoUnhandled();
 });
 
+test('"Recognize footage with vision model" shows vision_detect and saves only itself, apart from the rating box', async (t) => {
+  const m = await modelsTab(t, {
+    routes: { 'PUT /api/settings': (req) => ({ ...settings(), vision_detect: req.body.vision_detect }) },
+  });
+  const box = m.$('#visionDetectEnabled');
+  assert.equal(box.checked, true, 'on by default');
+  box.checked = false;
+  box.dispatchEvent(new m.page.window.Event('change'));
+  assert.equal(dirtyState(m).save, true);
+  await m.click('#btnSaveModels');
+  const put = m.page.requests.find((r) => r.method === 'PUT');
+  assert.deepEqual(put.body, { vision_detect: false }, 'the rating box is not sent');
+  assert.equal(box.checked, false);
+  assert.equal(m.$('#visionRoleEnabled').checked, false);
+  assert.equal(dirtyState(m).save, false, 'saved: the form is clean');
+  m.page.assertNoUnhandled();
+});
+
 test('a model typed under Other counts as a change; saving it makes the form clean', async (t) => {
   const m = await modelsTab(t, {
     routes: { 'PUT /api/settings': (req) => ({ ...settings(), assistant: { ...settings().assistant, model: req.body.assistant.model } }) },

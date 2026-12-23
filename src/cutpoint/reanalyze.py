@@ -249,11 +249,16 @@ def reanalyze(
         [Path(p) for p in inputs],
         style,
         project,
-        # rating opt-in: only if the earlier run asked (older projects record no request:
-        # off); --no-vision recorded (settings.vision_off) keeps every vision call off
+        # rating opt-in: only if the earlier run asked (older projects record no request: off);
+        # an older file's vision_off (its --no-vision: no vision at all) keeps it off explicitly
         vision=True
         if st.get("vision_requested") is True
         else (False if st.get("vision_off") is True else None),
+        # --no-vision-detect recorded (settings.vision_detect_off, or an older file's
+        # vision_off of --no-vision, which also meant it) keeps the detection's vision off
+        vision_detect=False
+        if st.get("vision_detect_off") is True or st.get("vision_off") is True
+        else None,
         vision_top=st.get("vision_top"),
         ollama_url=st.get("ollama_url"),
         ollama_model=st.get("ollama_model"),

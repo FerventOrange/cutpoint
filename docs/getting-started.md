@@ -392,11 +392,11 @@ packages; the `pip` step only checks them and prints the install command. The VL
 
 Ollama runs local models. Cutpoint works without it. These features use it:
 
-- The vision check of `--style auto` (on by default, `--no-vision` skips it): footage the
+- The vision check of `--style auto` (on by default, `--no-vision-detect` skips it): footage the
   detection is unsure about, and camera footage without telemetry, is shown to the vision model.
   `--vision-detect-all` shows it every source.
 - `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
-  feed labels (vision model; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
+  feed labels (vision model, also off with `--no-vision-detect`; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
@@ -404,7 +404,10 @@ Ollama runs local models. Cutpoint works without it. These features use it:
   unless you ask for it per run or turn it on by default with "Rate frames with vision
   model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)
   in `config.json` (unticking removes the key) (`--no-vision` then skips it for one run). In `cutpoint ui`, that setting is
-  the only switch: every analysis there follows it. The model is unloaded from GPU memory as soon
+  the only switch for the rating: every analysis there follows it. `--no-vision` turns off only
+  the rating; "Recognize footage with vision model" in the same tab
+  ([`vision_detect`](configuration.md#vision_detect), `--no-vision-detect`) turns off the vision
+  check and the HUD map above. The model is unloaded from GPU memory as soon
   as the rating is done.
 - The VLM layer of `cutpoint events` (and `edit --events`): the same vision model describes
   candidate windows from frames, the transcript and the other layers' hints. Without Ollama, it

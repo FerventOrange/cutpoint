@@ -58,6 +58,7 @@ from cutpoint.ui.analysis import (
     _vision_detect_all_arg,
     analyze_options,
     crash_step_runs,
+    detect_all_left_out,
     events_unavailable,
     keep_context,
     kept_options,
@@ -246,6 +247,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     if vision is not None and not isinstance(vision, bool):
         raise bad("vision must be true or false")
     args += opts + _vision_args(st, vision)
+    detect_all = detect_all_left_out(args)  # --no-vision-detect: the choice is saved instead
     # the description (#1068): as typed now, else the project's
     kept_context = project_context(p, meta, hl) or ""
     context = sent_context(body["context"]) if "context" in body else kept_context
@@ -254,7 +256,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     prepare: Callable[[], None] | None = None
     if skip:  # last: its steps follow it
         args += ["--skip", *skip]
-    if any(unrecorded_options(args)):
+    if any(unrecorded_options(args, detect_all)):
         _own(p, ANALYSIS_FILE)  # refuse now, not after the analysis
 
         def make_ui_folder() -> None:
@@ -263,7 +265,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
         prepare = make_ui_folder  # restyle below makes it as well
 
     def on_success() -> None:
-        analyzed(p, unrecorded_options(args))
+        analyzed(p, unrecorded_options(args, detect_all))
 
     if new is not None:
         _own(p, META_FILE)  # refuse now, not when the job starts
@@ -340,13 +342,14 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     )
     if live == AUTO:  # the analysis's --vision-detect-all, so the detection repeats
         args += _vision_detect_all_arg(_vision_detect_all(p, hl))
+    detect_all = detect_all_left_out(args)  # --no-vision-detect: the choice is saved instead
     # the analysis's own description, so it repeats; one typed since waits for Analyze again
     if context := recorded_context(hl) if hl else project_context(p, meta, hl):
         args.append(f"--context={context}")
     # edit analyzes again: with the Analyze options' --skip, or it would run those steps
     if skip := _saved_skip(p, hl):
         args += ["--skip", *skip]
-    if any(unrecorded_options(args)):
+    if any(unrecorded_options(args, detect_all)):
         _own(p, ANALYSIS_FILE)
 
     # a re-rank's style is kept in meta.json too: the edit's analysis records no
@@ -365,7 +368,7 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / clips_name / MANIFEST).is_file() or not (p / final_name).is_file():
             raise RuntimeError("edit finished without its clips and final video")
-        analyzed(p, unrecorded_options(args))  # edit rewrote the analysis
+        analyzed(p, unrecorded_options(args, detect_all))  # edit rewrote the analysis
         record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
 
     roles = (args, str(live))
@@ -636,7 +639,11 @@ def _resume_job(r: _JobRequest) -> JobSpec:
         raise bad("this project has no stopped run to resume", 409)
     options = None
     if run["command"] in ("analyze", "edit"):
-        options = unrecorded_options([str(a) for a in rec.get("argv") or []])
+        argv = [str(a) for a in rec.get("argv") or []]
+        # a --vision-detect-all the UI left out for --no-vision-detect: the project's choice
+        options = unrecorded_options(
+            argv, "--no-vision-detect" in argv and _vision_detect_all(p, hl)
+        )
     elif run["command"] in ("crashes", "events"):
         options = kept_options(p, hl)
     saves = options is not None and any(options)

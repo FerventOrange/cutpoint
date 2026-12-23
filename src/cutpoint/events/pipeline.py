@@ -215,7 +215,7 @@ def run_events(
     batch_size: int = 0,
     dialogue: Callable[[dict[str, list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     context: str | None = None,
-    vision: bool | None = None,
+    vision_detect: bool | None = None,
 ) -> tuple[Path, Path]:
     """Run the event layers on every source of ``project``.
 
@@ -278,9 +278,10 @@ def run_events(
             with the layer-1 events per source path (before they are normalized) after the
             VLM layer; returns events.json entries (:func:`cutpoint.events.dialogue.to_events`)
             that replace the earlier dialogue events. None: the earlier ones are kept.
-        vision: ``--no-vision`` / ``"vision": false`` (False): no frames go to a vision model
-            for the HUD map, its top-up or the overlays (:func:`vision_off`); None: as the
-            analysis recorded it (``settings.vision_off``).
+        vision_detect: ``--no-vision-detect`` / ``"vision_detect": false`` (False): no frames
+            go to a vision model for the HUD map, its top-up, the feed labels or the overlays
+            (:func:`vision_detect_off`); None: as the analysis recorded it
+            (``settings.vision_detect_off``).
 
     Returns:
         Paths of events.json and events.txt.
@@ -313,7 +314,7 @@ def run_events(
         is_cam=is_cam,
         crash_run="crash" in layers and not only,  # project-wide ranking: all sources
         layer1={str(s.path): [] for s in sources},
-        vision_off=vision_off(vision, hl),
+        vision_detect_off=vision_detect_off(vision_detect, hl),
     )
     by_path = {str(s.path): s for s in sources}
     transcript = load_transcript_lines(project)
@@ -425,7 +426,8 @@ class _Run:
     kept: list[Any] = field(default_factory=list)  # a CLIP handed over to the crash layer
     # the OCR engine's maker; a stage that suppresses the OCR layer's error keeps the current one
     make_engine: Callable[[], OcrEngine] | None = None
-    vision_off: bool = False  # --no-vision: no HUD map, top-up or overlays (:func:`vision_off`)
+    # --no-vision-detect: no HUD map, top-up, feed labels or overlays (:func:`vision_detect_off`)
+    vision_detect_off: bool = False
     # (source, game) -> the source's new key: its HUD discovered again for a misplaced feed
     # (:func:`_rediscover_feed`); None without discovery or a vision model (#1491)
     rediscover: Callable[[Any, str], str | None] | None = None
@@ -440,13 +442,17 @@ class _Run:
     keep: dict[str, set[str]] = field(default_factory=dict)
 
 
-def vision_off(vision: bool | None, hl: dict[str, Any]) -> bool:
-    """Whether vision is off for the HUD map, its top-up and the overlays: ``vision`` False
-    (``--no-vision``, ``"vision": false`` in config.json), or None and the analysis recorded
-    it (``settings.vision_off``, so ``cutpoint events`` and ``edit --events`` follow it)."""
-    if vision is not None:
-        return vision is False
-    return (hl.get("settings") or {}).get("vision_off") is True
+def vision_detect_off(vision_detect: bool | None, hl: dict[str, Any]) -> bool:
+    """Whether the detection's vision is off (no new frames to a vision model for the HUD map,
+    its top-up, the feed labels and the overlays): ``vision_detect`` False
+    (``--no-vision-detect``, ``"vision_detect": false`` in config.json), or None and the
+    analysis recorded it (``settings.vision_detect_off``, or an older file's
+    ``settings.vision_off`` of ``--no-vision``, which then meant the same; so ``cutpoint
+    events`` and ``edit --events`` follow it)."""
+    if vision_detect is not None:
+        return vision_detect is False
+    st = hl.get("settings") or {}
+    return st.get("vision_detect_off") is True or st.get("vision_off") is True
 
 
 def _raise_if_all_failed(
@@ -752,14 +758,14 @@ def _ocr_discovery(
     # prompt carries the user's words about the footage (#1068)
     calls = VisionCalls(rater) if rater is not None else None
     vision_rater = rater  # None with vision off: no frame or crop goes to the model
-    if run.vision_off:
+    if run.vision_detect_off:
         logger.info(
-            'Vision is off (--no-vision or "vision": false): no HUD map or top-up; the HUD '
-            "regions come from pixels and OCR"
+            'Vision is off for detection (--no-vision-detect or "vision_detect": false): no HUD '
+            "map or top-up; the HUD regions come from pixels and OCR"
         )
         logger.info(
-            'Vision is off (--no-vision or "vision": false): no feed labels; the kill feed is '
-            "read by the rules"
+            'Vision is off for detection (--no-vision-detect or "vision_detect": false): no feed '
+            "labels; the kill feed is read by the rules"
         )
         vision_rater = None
     words = footage_context(
@@ -1041,7 +1047,7 @@ def _overlay_layer(
             force="overlay" in run.force,
             hwaccel=hwaccel,
             avoid=run.bad,
-            vision=not run.vision_off,
+            vision=not run.vision_detect_off,
         )
     except Exception as err:  # optional (a LowMemoryError too: the overlays only boost)
         message = f"Overlays skipped: {err}; continuing without reading them"

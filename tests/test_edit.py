@@ -333,12 +333,12 @@ def test_edit_style_auto_probes_before_the_events_preflight(
     assert request.emphasis == emphasis
 
 
-@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision"], False)])
+@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision-detect"], False)])
 def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
     pipeline, monkeypatch, flag, shared
 ):
     """The events preflight and analyze detect with one client (a failed request is not asked
-    twice); --no-vision hands none on and asks nothing."""
+    twice); --no-vision-detect hands none on and asks nothing."""
     from cutpoint import category  # noqa: PLC0415
     from cutpoint.events import cli as events_cli  # noqa: PLC0415
     from cutpoint.events import pipeline as events_pipeline  # noqa: PLC0415
@@ -361,10 +361,11 @@ def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
 
 @pytest.mark.parametrize(
     ("flag", "every"),
-    [([], False), (["--vision-detect-all"], True), (["--vision-detect-all", "--no-vision"], None)],
+    [([], False), (["--vision-detect-all"], True), (["--no-vision-detect"], None)],
 )
 def test_edit_hands_vision_detect_all_to_the_shared_vision_client(pipeline, flag, every):
-    """The client both detections share asks about every source; none with --no-vision."""
+    """The client both detections share asks about every source; none with
+    --no-vision-detect."""
     argv = ["edit", str(pipeline.video), "--style", "auto", *flag]
     assert cli.main(argv) == 0
     footage = pipeline.calls[0][2]["footage"]
@@ -391,7 +392,7 @@ def test_analyze_hands_vision_and_ollama_options_to_the_detection(tmp_path, monk
             video,
             styles.AutoRequest("hype"),
             tmp_path / "p",
-            vision=False,
+            vision_detect=False,
             ollama_url="http://h:1",
             ollama_model="m",
         )

@@ -1218,10 +1218,11 @@ def _skip_after(argv: list[str]) -> list[str]:
     return [s for s in progress.SKIPPABLE if s in steps]
 
 
-def unrecorded_options(argv: list[str]) -> tuple[list[str], bool]:
+def unrecorded_options(argv: list[str], detect_all: bool = False) -> tuple[list[str], bool]:
     """The options of an ``analyze`` or ``edit`` command line its analysis does not record: the
-    ``--skip`` steps, and whether ``--no-vision`` turned a ``--vision-detect-all`` off."""
-    return _skip_after(argv), "--no-vision" in argv and "--vision-detect-all" in argv
+    ``--skip`` steps, and ``detect_all``: whether the UI left a ``--vision-detect-all`` out for
+    its ``--no-vision-detect`` (:func:`~cutpoint.ui.analysis.detect_all_left_out`)."""
+    return _skip_after(argv), detect_all
 
 
 def analyzed(p: Path, options: tuple[list[str], bool]) -> None:
