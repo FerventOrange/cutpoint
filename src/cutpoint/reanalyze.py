@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, projectfiles
+from cutpoint.config import get_config
 from cutpoint.projectfiles import HIGHLIGHTS, RERANK_BACKUP
 from cutpoint.styles import AUTO, Style, analysis_style, style_name
 
@@ -255,9 +256,13 @@ def reanalyze(
         if st.get("vision_requested") is True
         else (False if st.get("vision_off") is True else None),
         # --no-vision-detect recorded (settings.vision_detect_off, or an older file's
-        # vision_off of --no-vision, which also meant it) keeps the detection's vision off
+        # vision_off of --no-vision, which also meant it) keeps the detection's vision off, and
+        # so does "vision_detect": false in config.json now (it only takes frames away); a
+        # config true never turns a recorded off back on
         vision_detect=False
-        if st.get("vision_detect_off") is True or st.get("vision_off") is True
+        if st.get("vision_detect_off") is True
+        or st.get("vision_off") is True
+        or get_config().vision_detect is False
         else None,
         vision_top=st.get("vision_top"),
         ollama_url=st.get("ollama_url"),

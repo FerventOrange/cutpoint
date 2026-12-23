@@ -875,6 +875,17 @@ def test_a_re_analysis_repeats_each_recorded_vision_choice(home, tmp_path, monke
         assert (seen["vision"], seen["vision_detect"]) == (rating, detect), hl["settings"]
         # events, resume and rerank --analyze read the same record
         assert pipeline.vision_detect_off(None, hl) is (detect is False)
+    # #2041 F1: "vision_detect": false in config.json wins over the record (it only takes frames
+    # away); a true never turns a recorded off back on
+    for setting, hl, detect in (
+        (False, {"style": "funny", "sources": [], "settings": {}}, False),
+        (True, recorded, False),
+    ):
+        set_config(home, vision_detect=setting)
+        write(hl_file, json.dumps(hl))
+        seen.clear()
+        reanalyze.reanalyze(proj)
+        assert seen["vision_detect"] is detect, setting
 
 
 def test_a_read_that_stopped_early_is_a_json_warning(recovering):

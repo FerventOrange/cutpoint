@@ -14,6 +14,7 @@ import importlib.util
 import io
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -756,12 +757,49 @@ _CRASH_SUMMARY_KEYS = (
 )
 
 
+# the last version whose --no-vision also stopped the detection's vision (#2041)
+_VISION_SPLIT_AFTER = (0, 7, 0)
+
+
+def _recorded_after_the_split(rec: dict[str, Any], argv: list[str]) -> bool:
+    """``rec`` was written by a cutpoint whose ``--no-vision`` is the rating only (#2041): its
+    ``generator`` is a later version than 0.7.0, or its ``options_key`` is that of ``argv`` as
+    parsed now (the options before the split had no ``vision_detect``, so theirs never is)."""
+    found = re.fullmatch(r"cutpoint (\d+)\.(\d+)\.(\d+)\b.*", str(rec.get("generator") or ""))
+    if found and tuple(int(n) for n in found.groups()) > _VISION_SPLIT_AFTER:
+        return True
+    try:
+        parsed = build_parser(quiet=True).parse_args(argv)
+        if (check := getattr(parsed, "usage_check", None)) is not None:
+            check(parsed)  # as _parse: it may complete the options (edit's --style)
+    except (SystemExit, UsageError):  # not a command line of this version: the argv decides
+        return False
+    return runstate.options_key(vars(parsed)) == rec.get("options_key")
+
+
+def replayed_argv(rec: dict[str, Any]) -> list[str]:
+    """The command line ``resume`` replays from ``rec``, a ``progress.json`` record: its ``argv``,
+    except that a record of the time ``--no-vision`` also meant ``--no-vision-detect`` (#2041) gets
+    ``--no-vision-detect`` added and its ``--vision-detect-all`` dropped, so the run sends no more
+    frames than the one it continues. Such a record: not :func:`_recorded_after_the_split`, with a
+    ``--no-vision`` and neither ``--vision-detect`` nor ``--no-vision-detect``."""
+    argv = [str(t) for t in rec.get("argv") or []]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    options = argv[:cut]
+    if "--no-vision" not in options or {"--vision-detect", "--no-vision-detect"} & set(options):
+        return argv
+    if _recorded_after_the_split(rec, argv):
+        return argv
+    kept = [t for t in options if t != "--vision-detect-all"]
+    return [*kept, "--no-vision-detect", *argv[cut:]]
+
+
 def _cmd_resume(a: argparse.Namespace) -> int:
     """Replay the run recorded in ``progress.json`` (#109); see :func:`_resume_command`."""
     project = resolve_project_path(a.project).absolute()  # before the chdir below
     jsonout.set_project(project)
     rec = runstate.resumable(project)
-    argv, status = rec["argv"], rec.get("status")
+    argv, status = replayed_argv(rec), rec.get("status")
     counts = runstate.step_counts(rec)
     jsonout.output("resume", {"argv": argv, "status_before": status, "done_before": counts})
     jsonout.output("resumed", False)

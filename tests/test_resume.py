@@ -359,6 +359,48 @@ def test_dry_run_prints_the_command_and_counts(project, monkeypatch, capsys):
     assert calls == [] and read_progress(project)["status"] == "interrupted"
 
 
+_AS_IS = ["analyze", "a.mp4", "--no-vision"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "generator", "same_key", "replayed"),
+    [
+        # a record of 0.7.0 or older (or with no generator) whose options are not this version's:
+        # --no-vision then also stopped the detection's vision
+        (
+            ["analyze", "a.mp4", "--no-vision", "--vision-detect-all", "--", "-b.mp4"],
+            "cutpoint 0.7.0",
+            False,
+            ["analyze", "a.mp4", "--no-vision", "--no-vision-detect", "--", "-b.mp4"],
+        ),
+        (_AS_IS, None, False, [*_AS_IS, "--no-vision-detect"]),
+        # written after the split (a later version, or the options of this one), or choosing
+        # the detection itself: replayed as is
+        (_AS_IS, "cutpoint 0.7.0", True, None),
+        ([*_AS_IS, "--vision-detect-all"], "cutpoint 0.8.0", False, None),
+        ([*_AS_IS, "--vision-detect"], "cutpoint 0.7.0", False, None),
+        ([*_AS_IS, "--no-vision-detect"], "cutpoint 0.7.0", False, None),
+        (["analyze", "a.mp4", "--vision-detect-all"], "cutpoint 0.7.0", False, None),
+    ],
+)
+def test_resume_of_an_older_no_vision_record_sends_no_frames(
+    project, capsys, argv, generator, same_key, replayed
+):
+    """#2041: an older record's --no-vision meant no vision at all; its replay adds
+    --no-vision-detect (and drops --vision-detect-all, refused with it) so the resumed run sends
+    no more frames than the one it continues."""
+    rec = _record(project, argv=argv, generator=generator)
+    if generator is None:
+        del rec["generator"]
+    if same_key:
+        rec["options_key"] = runstate.options_key(vars(cli._parse(cli.build_parser(), argv)))
+    cache.save_json(project / runstate.FILE, rec)
+    expected = argv if replayed is None else replayed
+    assert cli.replayed_argv(rec) == expected
+    assert cli.main(["resume", "p", "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"cutpoint {command_line(expected)}"
+
+
 # -- warnings ---------------------------------------------------------------------------------
 
 

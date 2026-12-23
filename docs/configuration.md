@@ -169,8 +169,9 @@ footage check a `vision_consent_needed` warning.
 `--style auto` and `cutpoint detect` (unsure footage and camera footage without telemetry go to
 the vision model), the gameplay HUD map and its top-up, the gameplay feed labels and the overlay
 reads of `events --layers overlay`. With `false`, as
-[`--no-vision-detect`](commands.md#analyze) on every run, none of these sends new frames to a
-vision model (OCR and pixel rules instead), and `--vision-detect-all` asked for only here is off
+[`--no-vision-detect`](commands.md#analyze) on every run (also `events` and the re-analyses
+of `rerank --analyze` and `crashes --reanalyze`, whatever the project recorded), none of these
+sends new frames to a vision model (OCR and pixel rules instead), and `--vision-detect-all` asked for only here is off
 too; `--vision-detect` turns it on for one run. With `true`, a missing consent of the footage
 check is a `vision_consent_needed` warning. To send no frames for the analysis at all, set
 `false` and leave [`vision`](#vision) off. Not covered by either key: the VLM layer of `events`,
@@ -179,8 +180,10 @@ asks a local Ollama model to describe a few frames when no library profile match
 one uses the nearest library profile, the best CLIP activity term or the `generic` profile. The
 Models tab of `cutpoint ui` writes `false` when you untick "Recognize footage with vision model"
 and removes the key when you tick it; every analysis the UI starts passes `--no-vision-detect`
-or `--vision-detect` while the key is set. Before version 1.0 this was part of `"vision": false`,
-which now turns off only the rating. Other values are rejected.
+or `--vision-detect` while the key is set. A project analysed with the detection's vision off
+keeps it off in its re-analyses and in `events` even with `true`. Up to 0.7 this was part of
+`"vision": false`, which now turns off only the rating; to keep sending no frames, set
+`"vision_detect": false`. Other values are rejected.
 
 ### visual_index
 

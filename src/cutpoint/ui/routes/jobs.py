@@ -637,9 +637,11 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     run = run_state(p, hl is not None)
     if rec is None or run is None or not run["resumable"]:
         raise bad("this project has no stopped run to resume", 409)
+    from cutpoint.cli import replayed_argv  # noqa: PLC0415 (only for a resume)
+
+    argv = replayed_argv(rec)  # the command line cutpoint resume runs (an older one: #2041)
     options = None
     if run["command"] in ("analyze", "edit"):
-        argv = [str(a) for a in rec.get("argv") or []]
         # a --vision-detect-all the UI left out for --no-vision-detect: the project's choice
         options = unrecorded_options(
             argv, "--no-vision-detect" in argv and _vision_detect_all(p, hl)
@@ -683,7 +685,6 @@ def _resume_job(r: _JobRequest) -> JobSpec:
 
     roles = None
     if run["command"] in ("analyze", "edit"):  # the roles of the command it replays
-        argv = [str(a) for a in rec.get("argv") or []]
         # no --style: auto (edit: its kind's default, funny for funny-moments)
         kind_arg = next(iter(_values(argv, "--kind")), "highlights")
         default = KINDS[kind_arg].style if run["command"] == "edit" and kind_arg in KINDS else AUTO

@@ -17,6 +17,7 @@ import math
 from pathlib import Path
 
 from cutpoint import cache, jsonout, projectfiles
+from cutpoint.config import get_config
 from cutpoint.events.layers import ACTION_CAM_LAYERS, DEFAULT_LAYERS, LAYERS
 from cutpoint.styles import ACTION_CAM, project_kind
 from cutpoint.utils import non_negative_float, positive_float, positive_int, unit_float
@@ -298,6 +299,8 @@ def run_args(
         ocr=ocr,
         vlm=vlm,
         force=tuple(args.force),
+        # "vision_detect": false in config.json only takes frames away: it wins over the record
+        vision_detect=False if get_config().vision_detect is False else None,
         ocr_debug=args.ocr_debug,
         avoid=tuple(args.avoid),
         discover=args.discover,

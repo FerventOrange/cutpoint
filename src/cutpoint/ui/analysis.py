@@ -530,9 +530,7 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         return False
 
 
-def _vision_args(
-    st: dict[str, Any], chosen: bool | None = None, detect: bool | None = None
-) -> list[str]:
+def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
     the recorded Ollama options. The rating: with no ``vision`` key in config.json no rating flag
@@ -540,16 +538,14 @@ def _vision_args(
     run only: True passes ``--vision``; False overrides a Settings ``true`` and else changes
     nothing. The detection's vision (the footage check of ``auto``, the HUD map, the feed labels,
     the overlays): ``--no-vision-detect`` with ``"vision_detect": false``, ``--vision-detect``
-    with ``true``, none without the key (on); ``detect`` given passes its flag whatever
-    config.json says."""
+    with ``true``, none without the key (on)."""
     cfg = get_config()
     setting = cfg.vision
     if chosen or (chosen is False and setting):
         setting = chosen
     args = [] if setting is None else ["--vision" if setting else "--no-vision"]
-    found = cfg.vision_detect if detect is None else detect
-    if found is not None:
-        args.append("--vision-detect" if found else "--no-vision-detect")
+    if cfg.vision_detect is not None:
+        args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
     args.append("--visual-index" if cfg.visual_index else "--no-visual-index")
     vision_top = st.get("vision_top")
     if number_in(vision_top, 1, integer=True) is not None:
