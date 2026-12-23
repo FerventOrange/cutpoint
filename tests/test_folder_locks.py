@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import socket
@@ -17,6 +18,9 @@ import pytest
 
 from cutpoint import cache, folders, procs
 from cutpoint.errors import FolderBusyError
+
+# Windows: a file open in another thread cannot be removed, so a removal can fail for good
+_REMOVAL_CAN_FAIL = sys.platform == "win32"
 
 
 class Killed(BaseException):
@@ -44,7 +48,13 @@ def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
     """#1928: the take-over moved a lock aside and put it back, replacing a lock another
     thread had created meanwhile (two holders) or losing it. Threads take the lock in turn;
     every third take leaves it behind (its removal fails, as after a hard kill), so the others
-    keep taking stale locks over. None may be inside together or find its lock file gone."""
+    keep taking stale locks over. None may be inside together or find its lock file gone.
+
+    Left at the end: no take-over going on. Take-over files of the lock still there are only
+    given up ones (pid 0, their numbers stay taken). Those of a lock that is gone are removed by
+    the run that removed it, but on Windows a file another thread has open cannot be removed
+    (cache.retry_locked gives up): such a one is left, given up or with this process's record
+    (stale to it), and is harmless, as no lock with that content comes again."""
     work_dir = tmp_path / "work"  # tmp_path is also the isolated home
     work_dir.mkdir()
     dst = work_dir / "out"
@@ -96,8 +106,19 @@ def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
     assert seen["together"] == 0
     assert seen["lost"] == 0
     assert "left by a cutpoint run that is no longer running" in caplog.text  # taken over
-    # none left of a take-over going on: only given up ones, beside the lock still left
-    assert all(_given_up(work_dir)) and (lock.exists() or _given_up(work_dir) == [])
+    # The lock is gone, or left by the last take (its removal failed) and held by nobody
+    assert [p.name for p in work_dir.iterdir() if p.suffix != ".takeover"] in ([], [lock.name])
+    assert not folders.lock_held(dst)
+    raw = lock.read_bytes() if lock.exists() else None
+    of_lock = f"{lock.name}.{hashlib.sha256(raw).hexdigest()[:12]}." if raw is not None else None
+    for claim in work_dir.glob("*.takeover"):  # none of a take-over going on
+        content = claim.read_bytes()
+        assert folders._claim_stale(claim, content), claim.name
+        pid = json.loads(content)["pid"]
+        if of_lock is not None and claim.name.startswith(of_lock):
+            assert pid == 0, claim.name  # of the lock still left: only given up ones
+        else:  # of a lock that is gone: only where its removal can fail
+            assert _REMOVAL_CAN_FAIL and pid in (0, os.getpid()), claim.name
 
 
 def test_a_take_over_killed_midway_holds_the_lock_back_only_until_it_is_old(monkeypatch, tmp_path):
