@@ -20,7 +20,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from cutpoint import cache, category, folders, jsonout, progress, runstate, tsrepair
+from cutpoint import category, folders, jsonout, progress, runstate, tsrepair
 from cutpoint.assemble import JoinOptions, assemble, temporary_clips
 from cutpoint.clips import ExportOptions, Selection, export_clips
 from cutpoint.config import remap_source
@@ -30,6 +30,7 @@ from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO, HIGHLIGHTS
 from cutpoint.styles import ACTION_CAM, AUTO, AutoRequest, Style, get_style
 from cutpoint.telemetry import has_telemetry
 from cutpoint.utils import file_stamp, input_name
+from cutpoint.written import recorded_output, save_recorded
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +87,10 @@ def _action_cam(
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
-    """Make ``dst`` a hard link to ``src`` (a copy where links are not possible), atomically."""
-    with folders.atomic_output(dst) as part:
+    """Make ``dst`` a hard link to ``src`` (a copy where links are not possible), atomically,
+    and record it (:func:`cutpoint.written.recorded_output`). ``src`` is a final, stamped
+    already, so stamping the part changes no time: a link shares its time, a copy keeps it."""
+    with recorded_output(dst, by="edit") as part:
         part.unlink(missing_ok=True)  # left by a hard-killed run
         try:
             os.link(src, part)
@@ -379,7 +382,7 @@ def _publish(
     _link_or_copy(final, named)
     written = (now := file_stamp(srt)) is not None and now != before
     if written:
-        cache.save_bytes(named_srt, srt.read_bytes())
+        save_recorded(named_srt, srt.read_bytes(), by="edit")
     elif named_srt.exists():
         message = f"{named_srt} is from an earlier run and does not match {named.name}"
         jsonout.log_warn("stale_srt", message, [named_srt], logger=logger)

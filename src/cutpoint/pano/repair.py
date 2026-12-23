@@ -66,6 +66,10 @@ from cutpoint.pano.qa import runs_of
 from cutpoint.pano.render import free_backup_name
 from cutpoint.projectfiles import MANIFEST, MIX_REPORT
 
+# qa.json is stamped (cutpoint.folders.set_stamp) with its time rounded down to an even
+# second: a clip up to this much newer than that time is not newer than the QA
+STAMP_ROUNDING_S = 2.0
+
 logger = logging.getLogger(__name__)
 
 BLOCK_RUN_S = 0.5  # occluded / too-close / dark run that blocks a clip
@@ -141,7 +145,7 @@ def _match(
     Rendered clips (``manifest.json`` in ``src_dir``): the entry's ``id``, its pick
     inside the segment. Director previews ``NNN_<label>``: segment ``NNN`` of the list,
     checked against the path's ``segment``. Stale clips (no match, missing or newer
-    than the QA at ``qa_time``) are skipped.
+    than the QA at ``qa_time``, more than :data:`STAMP_ROUNDING_S`) are skipped.
     """
     manifest = cache.load_json(src_dir / MANIFEST)
     entries = {e["file"]: e for e in (manifest or {}).get("clips", [])}
@@ -170,7 +174,7 @@ def _match(
             skipped += 1
             continue
         video = src_dir / clip["file"]
-        if not video.is_file() or video.stat().st_mtime > qa_time:
+        if not video.is_file() or video.stat().st_mtime > qa_time + STAMP_ROUNDING_S:
             logger.warning("%s: clip missing or newer than QA; re-run 360 qa", clip["file"])
             skipped += 1
             continue
