@@ -120,7 +120,9 @@ def test_delete_trashes_cutpoints_files_and_keeps_the_rest(
     write(p / "staged" / "copy.mp4")
     res = ui_client.request("DELETE", "/api/projects/trip", json={})
     assert res.status_code == 200, res.text
-    assert res.json() == {"deleted": "trip", "kept": 3}
+    # kept_names: what stayed, relative to the project folder, as the dialog lists it
+    assert res.json()["kept"] == 3 and "kept_names" in res.json()
+    assert sorted(res.json()["kept_names"]) == ["clips/hand-made.mp4", "notes.txt", "staged/"]
     left = sorted(f.relative_to(p).as_posix() for f in p.rglob("*") if f.is_file())
     assert left == ["clips/hand-made.mp4", "notes.txt", "staged/copy.mp4"]
     assert any("final" in f.name for f in bin_dir.iterdir())
@@ -215,8 +217,10 @@ def test_a_delete_that_fails_half_way_forgets_the_project(
     app.state.planners[p] = object()
     app.state.sources.kept[str(p)] = (0.0, [], [], None, [{"path": "x.mp4"}])
     real = projectdelete.remove_items
+    plans: list[projectdelete.Plan] = []
 
     def fail(plan: projectdelete.Plan, *, permanent: bool) -> None:
+        plans.append(plan)
         if error is None:
             real(plan, permanent=permanent)
             return
@@ -224,11 +228,15 @@ def test_a_delete_that_fails_half_way_forgets_the_project(
             (p / "final.mp4").unlink()
             if isinstance(error, projectdelete.NoTrash):
                 error.moved = True  # as remove_items sets it
+        projectdelete._count_left(plan)  # as remove_items does on a failure: what is left
         raise error
 
     monkeypatch.setattr(projectdelete, "remove_items", fail)
     res = ui_client.request("DELETE", "/api/projects/trip")
     assert res.status_code == status, res.text
+    if isinstance(error, OSError) and not isinstance(error, projectdelete.NoTrash):
+        # how much is left, for the page to say (remove_items sets plan.kept on a failure too)
+        assert res.json()["kept"] == len(plans[0].kept) > 0
     assert (p not in app.state.planners) is forgotten
     assert (str(p) not in app.state.sources.kept) is forgotten
     assert not ui.DELETING
@@ -445,7 +453,11 @@ def test_the_reply_counts_what_is_left(
     monkeypatch.setattr(projectdelete, "make_plan", plan_then_edit)
     res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
     assert res.status_code == 200, res.text
-    assert res.json() == {"deleted": "trip", "kept": 1}
+    assert res.json() == {
+        "deleted": "trip",
+        "kept": 1,
+        "kept_names": [f"clips/001_a.mp4 ({projectdelete.CHANGED})"],
+    }
     assert [f.relative_to(p).as_posix() for f in p.rglob("*")] == ["clips", "clips/001_a.mp4"]
 
 
@@ -541,7 +553,7 @@ def test_a_folder_that_cannot_be_removed_stays_and_is_counted(
     monkeypatch.setattr(os, "rmdir", rmdir)
     res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
     assert res.status_code == 200, res.text
-    assert res.json() == {"deleted": "trip", "kept": 1}
+    assert res.json() == {"deleted": "trip", "kept": 1, "kept_names": ["clips/"]}
     assert (p / "clips").is_dir() and not list((p / "clips").iterdir())
 
 
@@ -573,7 +585,12 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
 
     monkeypatch.setattr(Path, "unlink", unlink)
     res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
-    assert res.status_code == 409 and target.name in res.json()["detail"]
+    assert res.status_code == 409, res.text
+    # the permanent path names the file in use; the reply counts what is left (all of it here)
+    assert res.json() == {
+        "detail": f"A file is in use ({target.name}); close it and try again.",
+        "kept": len(plans[-1].kept),
+    }
     assert target.is_file() and (p / "ui" / "meta.json").is_file()
     assert failing in plans[-1].kept and "ui/meta.json" in plans[-1].kept
     assert ui_client.get("/api/projects/trip").status_code == 200  # still listed
@@ -581,6 +598,7 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
         "deleted": "trip",
         "kept": 0,
+        "kept_names": [],
     }
     assert not p.exists()
 
@@ -1005,18 +1023,40 @@ def test_macos_volume_without_a_trash_is_a_missing_trash(
     assert not isinstance(err.value, projectdelete.NoTrash) and f.is_file()
 
 
-def test_a_list_filename_names_the_file_in_use(
-    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("moved", "named"),
+    [("all-but-last", True), ("first", False), ("none", False), ("all", False)],
+    ids=["one-left", "several-left", "none-gone", "all-gone"],
+)
+def test_a_trash_call_of_several_paths_names_only_the_file_in_use(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, bin_dir: Path, moved: str, named: bool
 ) -> None:
+    """Windows hand check: send2trash's legacy call raises ``WindowsError(None, msg, <all its
+    paths>, 32)``, and the 409 named the first of them, usually in the bin already. A file is
+    named only when it is the one path of the call still there."""
     p = make()
+    calls: list[list[str]] = []
+    real = projectdelete.send2trash.send2trash
 
     def locked(paths: list[str]) -> None:
-        raise PermissionError(13, "Access is denied", paths)  # a list, as a batch call gives
+        if len(paths) < 3 or calls:  # one batch fails: the clips folder's files
+            real(paths)
+            return
+        calls.append(paths)
+        cut = {"all-but-last": len(paths) - 1, "first": 1, "none": 0, "all": len(paths)}[moved]
+        real(paths[:cut])
+        raise PermissionError(None, "The process cannot access the file", paths, 32)
 
     monkeypatch.setattr(projectdelete.send2trash, "send2trash", locked)
     res = ui_client.request("DELETE", "/api/projects/trip")
-    assert res.status_code == 409 and "in use" in res.json()["detail"]
-    assert (p / "highlights.json").is_file()
+    assert res.status_code == 409, res.text
+    detail = res.json()["detail"]
+    assert Path(calls[0][0]).name not in detail
+    if named:
+        assert detail == f"A file is in use ({Path(calls[0][-1]).name}); close it and try again."
+    else:
+        assert detail == "A file is in use; close it and try again."
+    assert (p / "ui" / "meta.json").is_file()
 
 
 @pytest.mark.parametrize("reason", ["on a network share", "a drive is not fixed", "too big"])

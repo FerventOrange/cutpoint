@@ -370,7 +370,12 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
             # the reason, naming the file as the page does (never its absolute path)
             if isinstance(err, OSError) and err.strerror:
                 why = f"ui/review.json cannot be read: {err.strerror}"
-            else:  # read_json's ValueError, retry_locked's PermissionError on Windows
+            elif isinstance(err, OSError):
+                # retry_locked's worded PermissionError (Windows) ends with its own instruction:
+                # that one alone, in the page's words, then what it means for the sequence
+                told = str(err).replace(str(file), "ui/review.json").replace("re-run", "save again")
+                raise bad(f"{told.rstrip('.')}; the sequence was not saved", 409) from err
+            else:  # read_json's ValueError
                 why = str(err).replace(str(file), "ui/review.json")
             raise bad(
                 f"{why.rstrip('.')}. Fix or delete ui/review.json (it keeps the "
@@ -557,18 +562,26 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             )
         except PermissionError as err:
             logger.warning("deleting %s failed: %s", p, err)
-            f = err.filename
-            name = (
-                Path(f[0] if isinstance(f, (list, tuple)) and f else str(f)).name if f else "a file"
+            name = in_use_name(err)
+            what = f" ({valid_text(name)})" if name else ""
+            # remove_items set plan.kept to what is left: the page can say how much stayed
+            return JSONResponse(
+                {
+                    "detail": f"A file is in use{what}; close it and try again.",
+                    "kept": len(plan.kept),
+                },
+                status_code=409,
             )
-            raise bad(
-                f"A file is in use ({valid_text(name)}); close it and try again.", 409
-            ) from err
         except OSError as err:
             logger.warning("deleting %s failed: %s", p, err)
-            raise bad(
-                f"could not delete the project: {valid_text(str(err.strerror or err))}", 500
-            ) from err
+            return JSONResponse(
+                {
+                    "detail": "could not delete the project: "
+                    f"{valid_text(str(err.strerror or err))}",
+                    "kept": len(plan.kept),
+                },
+                status_code=500,
+            )
         projectdelete.remove_folder(p)
     finally:
         lookups.forget(p)  # before the 409 ends: the media routes check it again
@@ -576,4 +589,20 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             DELETING.discard(p)
         if removing:
             forget_project(app, p)
-    return {"deleted": pid, "kept": len(plan.kept)}
+    return {
+        "deleted": pid,
+        "kept": len(plan.kept),
+        # what stayed, as the dialog listed it (relative to the project folder)
+        "kept_names": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
+    }
+
+
+def in_use_name(err: OSError) -> str | None:
+    """The name of the file ``err`` says is in use, else None. A trash call of several paths
+    (send2trash on Windows) gives them all as ``filename``, the first often gone already: one is
+    named only when it is the only one still there."""
+    f = err.filename
+    if isinstance(f, (list, tuple)):
+        left = [x for x in f if isinstance(x, (str, os.PathLike)) and os.path.lexists(x)]
+        return Path(left[0]).name if len(left) == 1 else None
+    return Path(f).name if isinstance(f, (str, os.PathLike)) and f else None
