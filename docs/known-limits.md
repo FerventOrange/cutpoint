@@ -25,8 +25,8 @@ limit is fixed.
 
 ## Rerank
 
-- After a cache prune followed by a `cutpoint analyze` that stopped before its event layers, `cutpoint rerank` can rank without the visual moments and not say so. Run `cutpoint analyze` on the same footage again and let it finish to get them back. (#1918)
-- After a cache prune followed by such a stopped `analyze`, a source with sound can be taken as silent, so `cutpoint rerank` asks for no new voice analysis and ranks without it. Let `cutpoint analyze` finish to get it back. (#1918)
+- After a cache prune followed by a `cutpoint analyze` that stopped before its event layers, `cutpoint rerank` can rank without the visual moments and not say so. Run the same `cutpoint analyze` command again (same inputs, `--out` and `--style`) and let it finish to get them back. (#1918)
+- After a cache prune followed by such a stopped `analyze`, a source with sound can be taken as silent, so `cutpoint rerank` asks for no new voice analysis and ranks without it. Run the same `cutpoint analyze` command again (same inputs, `--out` and `--style`) and let it finish to get it back. (#1918)
 - When the visual layer decodes no frames of a source, `cutpoint rerank` asks for a new analysis every time, even right after one. Re-ranking that project then needs `--analyze`. (#1918)
 - When the HUD text reading finds no region inside a source's frame, a later `cutpoint events` run without the OCR layer makes `cutpoint rerank` ask for a new analysis although the reading ran. (#1918)
 - When crash detection skips a source whose inputs do not load (a warning says so), that source still counts as checked, and `cutpoint rerank` ranks it without crash moments. (#1918)
