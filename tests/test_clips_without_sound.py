@@ -1234,6 +1234,188 @@ def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
     assert sound.unconfirmed is (tracks > 1 and not stops)
 
 
+def _several_ts_tracks(monkeypatch, tmp_path, written: bool, packets):
+    """A unit export of CLIP from a two-track TS on ffmpeg 9.0.2 that leaves the sound out
+    (``written``: exit 0 without an audio stream, else a -22 failure), with ``packets`` as what
+    ffprobe finds (an exception is raised); returns it and whether each run had silence."""
+    calls: list[bool] = []
+
+    def run(args, **_kw):
+        if "-version" in args:
+            return "ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers"
+        if "framecrc" in args:
+            raise FFmpegError(EMPTY_AUDIO)
+        calls.append(encode.SILENCE in args)
+        if not written and not calls[-1]:
+            raise FFmpegError(EMPTY_AUDIO)
+        return ""
+
+    def ffprobe_json(*_a, **_k):
+        if isinstance(packets, BaseException):
+            raise packets
+        streams = [{"index": i, "codec_type": "audio" if i else "video"} for i in range(3)]
+        return {"streams": streams, "packets": packets}
+
+    for module in (encode, ffmpeg_utils):
+        monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda _s, n, *_a, **_k: tuple(range(n)))
+    monkeypatch.setattr(encode, "sample_rates", lambda _p: [48000] * 2)
+    monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
+    monkeypatch.setattr(encode, "probe", lambda p: media_info(p, 2.0, audio_streams=calls[-1]))
+    monkeypatch.setattr(encode, "ffprobe_json", ffprobe_json)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    info = media_info(tmp_path / "src.ts", LENGTH, container="mpegts", audio_streams=2)
+    sound = encode.ClipSound()
+
+    def export() -> str:
+        out = tmp_path / "clip.mp4"
+        return encode._export(
+            info.path, info, *CLIP, out, FMT, False, None, 0.0, "clip.mp4", sound=sound
+        )
+
+    return export, sound, calls
+
+
+@pytest.mark.parametrize("written", [True, False], ids=["exit 0", "-22"])
+@pytest.mark.parametrize(
+    "packets",
+    [
+        [{"stream_index": 2, "pts_time": "6.0", "flags": "K__"}],
+        [{"stream_index": 1, "pts_time": "4.99", "duration_time": "0.021333", "flags": "K__"}],
+        [{"stream_index": 1, "pts_time": "6.99", "flags": "K__"}],
+        [
+            {"stream_index": 1, "pts_time": "4.9", "duration_time": "0.02", "flags": "K__"},
+            {"stream_index": 1},
+        ],
+        [{"stream_index": 1, "flags": "K__"}],
+        FFmpegError("ffprobe failed"),
+        OSError("no such file"),
+    ],
+    ids=[
+        "in the clip",
+        "reaching into it",
+        "at its end",
+        "untimed",
+        "never timed",
+        "ffprobe",
+        "os",
+    ],
+)
+def test_sound_that_may_be_there_still_stops_the_export(monkeypatch, tmp_path, written, packets):
+    """A packet whose samples may be in the clip, or a failed check, is evidence (#2070)."""
+    export, sound, calls = _several_ts_tracks(monkeypatch, tmp_path, written, packets)
+    with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
+        export()
+    assert calls == [False]
+    assert not sound.unconfirmed
+
+
+@pytest.mark.parametrize("written", [True, False], ids=["exit 0", "-22"])
+@pytest.mark.parametrize(
+    "packets",
+    [
+        [],
+        [{"stream_index": 1, "pts_time": "4.97", "duration_time": "0.021333", "flags": "K__"}],
+        [{"stream_index": 1, "pts_time": "7.05", "flags": "K__"}],
+        [{"stream_index": 1, "pts_time": "6.0", "flags": "KD_"}],
+    ],
+    ids=["none", "ending before", "after", "cut away"],
+)
+def test_no_packet_in_the_clip_gives_silence(monkeypatch, tmp_path, written, packets):
+    export, sound, calls = _several_ts_tracks(monkeypatch, tmp_path, written, packets)
+    export()
+    assert calls == [False, True]
+    assert sound.silent and sound.unconfirmed
+
+
+def test_a_failed_gpu_encoder_does_not_silence_sound_that_cannot_be_confirmed(
+    gpu, monkeypatch, source, tmp_path, unconfirmed
+):
+    """The silent run fails on the GPU too: the CPU tries the sound again (#2070)."""
+    real, calls = ffmpeg_utils.run, []
+
+    def run(args, **kw):
+        if "framecrc" not in args:
+            calls.append((args[args.index("-c:v") + 1], encode.SILENCE in " ".join(args)))
+        if "h264_nvenc" in args:
+            raise FFmpegError(NVENC_FAILED)
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+    monkeypatch.setattr(encode, "ffprobe_json", lambda *_a, **_k: {"streams": [], "packets": []})
+    src, out = source("ts", (0.0, LENGTH), (0.0, LENGTH)), tmp_path / "clip.mp4"
+    assert unconfirmed(lambda: _export(src, out)) == []
+    assert calls == [("h264_nvenc", False), ("h264_nvenc", True), ("libx264", False)]
+    assert np.abs(decode_pcm(out, sr=16000)).max() > 1000
+
+
+def _cat(src: Path) -> Path:
+    src.write_bytes(src.read_bytes() * 2)
+    return src
+
+
+_FULL = ((0.0, LENGTH), (0.0, LENGTH))
+_MPG, _AC3 = ("-c:v", "mpeg2video", "-c:a", "mp2"), ("-c:v", "mpeg2video", "-c:a", "ac3")
+_WRAP = ("-output_ts_offset", f"{2**33 / 90000 - 6}")
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "spans", "extra", "clip", "sound"),
+    [
+        ("mpg", _FULL, _MPG, (4.0, 4.6), True),
+        ("mpg", _FULL, _AC3, (4.0, 4.8), True),
+        ("ts", _FULL, (), (4.0, 4.35), True),
+        ("ts", ((5.95, LENGTH),) * 2, (), (4.0, 6.0), True),
+        ("ts", ((0.0, 4.05),) * 2, (), (4.0, 6.0), True),
+        ("mpg", ((5.9, LENGTH),) * 2, _MPG, (4.0, 6.0), True),
+        ("ts", _FULL, ("-output_ts_offset", "100"), (4.0, 4.35), True),
+        ("ts", _FULL, ("-muxdelay", "3"), (4.0, 4.35), True),
+        ("mpg", _FULL, (*_MPG, "-muxdelay", "3"), (4.0, 4.6), True),
+        ("ts", _FULL, _WRAP, (5.8, 6.2), True),
+        ("ts", _FULL, ("cat",), (4.0, 4.35), True),
+        ("ts", _FULL, ("-pes_payload_size", "30000"), (4.0, 4.35), True),
+        ("ts", _FULL, ("-c:a", "ac3", "-pes_payload_size", "30000"), (4.0, 4.35), True),
+        ("ts", ((0.0, 4.0), (0.0, LENGTH)), (), (5.0, 7.0), True),
+        ("ts", ((0.0, 4.0), (0.0, 3.0)), (), (5.0, 7.0), False),
+        ("mpg", ((0.0, 4.0), (0.0, 3.0)), _MPG, (5.0, 7.0), False),
+        ("ts", ((6.5, 8.0),) * 2, (), (1.0, 3.0), False),
+        ("mpg", ((6.5, 8.0),) * 2, _MPG, (1.0, 3.0), False),
+        ("ts", ((0.0, 3.0), (8.0, LENGTH)), (), (4.5, 6.5), False),
+        ("ts", ((6.0, LENGTH),) * 2, (), (4.0, 5.7), False),
+        ("ts", ((6.0, LENGTH),) * 2, (), (4.0, 5.9), False),
+        ("ts", ((6.0, LENGTH),) * 2, (), (4.0, 6.05), True),
+        ("ts", ((0.0, 4.0),) * 2, (), (4.1, 6.0), False),
+        ("ts", ((0.0, 4.0),) * 2, (), (3.95, 6.0), True),
+        ("mpg", ((6.0, LENGTH),) * 2, _MPG, (4.0, 5.7), False),
+        ("mpg", ((6.0, LENGTH),) * 2, _MPG, (4.0, 6.05), True),
+        ("mpg", ((0.0, 4.0),) * 2, _MPG, (4.3, 6.0), False),
+        ("mpg", ((0.0, 4.0),) * 2, _MPG, (3.95, 6.0), True),
+    ],
+    ids=[
+        "mp2 short", "ac3 short", "ts short", "ts sound at the end", "ts sound at the start",
+        "mp2 sound at the end", "ts offset", "ts muxdelay", "mp2 muxdelay", "ts wrap", "ts twice",
+        "ts large pes", "ac3 ts large pes", "ts one track ended", "ts ended", "mp2 ended",
+        "ts before", "mp2 before", "ts gap", "ts 0.3 s before", "ts 0.1 s before",
+        "ts 0.05 s into", "ts 0.1 s after", "ts 0.05 s before the end", "mp2 0.3 s before",
+        "mp2 0.05 s into", "mp2 0.3 s after", "mp2 0.05 s before the end",
+    ],
+)  # fmt: skip
+def test_a_clip_of_several_ts_tracks_is_quiet_only_without_packets(
+    tmp_path, monkeypatch, ext, spans, extra, clip, sound
+):
+    """Packets that reach into the clip are found however the audio is muxed (#2070)."""
+    monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
+    opts = [a for a in extra if a != "cat"]
+    src = _make(tmp_path / f"src.{ext}", spans, *opts)
+    if "cat" in extra:
+        _cat(src)
+    info = probe(src)
+    assert encode._unsure(src, info, *clip)
+    assert encode._quiet_unconfirmed(src, info, *clip) is not sound
+
+
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):
     results = [NVENC_FAILED, NVENC_FAILED, None]
     export, calls = _fake(monkeypatch, tmp_path, results, sound=False)
