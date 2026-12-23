@@ -192,18 +192,30 @@ def test_beats_noise_only_above_the_p95(tmp_path, monkeypatch):
     k10 = v["metrics"]["keep_top10"]
     assert k10["value"] == 2 and k10["control_p95"] < 2
     assert k10["beats_noise"] is True
-    # a value equal to the p95 is not above it
+    # a value equal to the p95 is not above it (a third keep, [990, 1000], no candidate hits)
     real = me.control
+    p95 = {"keep_top10": 2.0}
 
     def tied(*a, **k):
         out = real(*a, **k)
-        out["keep_top10"]["p95"] = 2.0
+        out["keep_top10"]["p95"] = p95["keep_top10"]
         return out
 
     monkeypatch.setattr(me, "control", tied)
-    k10 = me.evaluate_video(project, labels, 300, 1, 0.5, None)["metrics"]["keep_top10"]
+    three = me.load_labels(
+        write_labels(tmp_path, "three.json", keep=[[0, 10], [50, 60], [990, 1000]])
+    )
+    k10 = me.evaluate_video(project, three, 300, 1, 0.5, None)["metrics"]["keep_top10"]
     assert k10["value"] == k10["control_p95"] == 2
     assert k10["beats_noise"] is False
+    # a p95 of 3 with 3 keeps: even hitting all three would not be above it, so the metric
+    # cannot be judged (None), not "no"; the same for 2 of 2 at a p95 of 2
+    p95["keep_top10"] = 3.0
+    k10 = me.evaluate_video(project, three, 300, 1, 0.5, None)["metrics"]["keep_top10"]
+    assert k10["beats_noise"] is None
+    p95["keep_top10"] = 2.0
+    k10 = me.evaluate_video(project, labels, 300, 1, 0.5, None)["metrics"]["keep_top10"]
+    assert (k10["value"], k10["beats_noise"]) == (2, None)
     monkeypatch.setattr(me, "control", real)
     assert v["metrics"]["skip_top10"]["value"] == 1
     assert v["metrics"]["skip_top10"]["beats_noise"] is False  # a skip is never flagged
@@ -331,6 +343,36 @@ def test_compare_shows_changes(tmp_path, capsys):
     assert "10 ->" in text and "(-10)" in text and "no longer beats noise" in text
 
 
+def test_compare_lists_a_video_missing_from_one_run_and_exits_3(tmp_path, capsys):
+    def video(name: str, keep: int) -> dict:
+        metric = {"value": keep, "beats_noise": True}
+        return {"video": name, "holdout": False, "metrics": {"keep_top10": metric}}
+
+    run = {"schema": 2, "seed": 7, "runs": 1000, "min_overlap": 0.5}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({**run, "videos": [video("a.mp4", 3), video("b.mp4", 2)]}))
+    b.write_text(json.dumps({**run, "videos": [video("A.MP4", 1), video("c.mp4", 4)]}))
+    assert me.main(["--compare", str(a), str(b)]) == 3
+    text = capsys.readouterr().out
+    assert "video b.mp4: in A, not in B" in text and "video c.mp4: in B, not in A" in text
+    assert "video a.mp4" not in text and "(-2)" in text  # matched by name, case-insensitive
+    assert me.main(["--compare", str(a), str(a)]) == 0
+
+
+def test_compare_counts_a_repeated_video_name(tmp_path, capsys):
+    def video(name: str) -> dict:
+        metric = {"value": 1, "beats_noise": True}
+        return {"video": name, "holdout": False, "metrics": {"keep_top10": metric}}
+
+    run = {"schema": 2, "seed": 7, "runs": 1000, "min_overlap": 0.5}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({**run, "videos": [video("GX010001.MP4"), video("gx010001.mp4")]}))
+    b.write_text(json.dumps({**run, "videos": [video("GX010001.MP4")]}))
+    assert me.main(["--compare", str(a), str(b)]) == 3
+    assert "  video GX010001.MP4: 2 in A, 1 in B\n" in capsys.readouterr().out
+    assert me.main(["--compare", str(a), str(a)]) == 0
+
+
 def test_bad_input_is_an_error_exit(tmp_path):
     project = write_project(tmp_path, grid())
     labels = write_labels(tmp_path, video="nothing.mp4", keep=[[0, 10]])
@@ -359,3 +401,120 @@ def test_compare_warns_on_different_settings_and_has_edit_rows(tmp_path, monkeyp
     rows = {r["metric"]: r for r in me.compare(old, new)[0]["metrics"]}
     assert (rows["edit_clips"]["old"], rows["edit_clips"]["new"]) == (2, 5)
     assert "edit_keep" in rows and "edit_highlights_secs" in rows
+
+
+# -- paired A-vs-B statistics ------------------------------------------------------------------
+
+RANKED = [(0.0, 10.0), (50.0, 60.0), (100.0, 110.0), (150.0, 160.0)]  # best first
+
+
+@pytest.mark.parametrize(
+    ("keeps", "skips", "auc"),
+    [
+        ([(0, 10), (50, 60)], [(100, 110), (150, 160)], 1.0),  # every keep above every skip
+        ([(100, 110), (150, 160)], [(0, 10), (50, 60)], 0.0),  # reversed
+        ([(500, 510)], [(600, 610), (700, 710)], 0.0),  # nothing hit: no pair is ranked
+        ([(0, 10)], [(2, 8)], 0.5),  # the same candidate hits both: a tie
+        ([(0, 10), (900, 910)], [(50, 60)], 0.5),  # an unhit keep is below a hit skip
+        ([(150, 160)], [(900, 910)], 1.0),  # a keep at the last rank beats an unhit skip
+        ([(0, 10)], [], None),  # no skip: no AUC
+    ],
+)
+def test_auc_keep_skip_hand_computed(keeps, skips, auc):
+    assert me.auc_keep_skip(RANKED, keeps, skips, 0.5) == auc
+
+
+K3 = [(0.0, 10.0), (100.0, 110.0), (200.0, 210.0)]
+S3 = [(300.0, 310.0), (400.0, 410.0), (500.0, 510.0)]
+
+
+def test_a_shorter_candidate_list_cannot_raise_the_auc():
+    """Bug: pairs of unhit ranges tied at 0.5, so [K1, S1, S2, S3, K2, K3] scored 1/3 and the
+    same order cut to [K1] scored 2/3; a good list cut to its top 2 was penalised."""
+    bad = [K3[0], *S3, K3[1], K3[2]]
+    assert me.auc_keep_skip(bad, K3, S3, 0.5) == pytest.approx(1 / 3)
+    assert me.auc_keep_skip(bad[:1], K3, S3, 0.5) == pytest.approx(1 / 3)
+    assert me.auc_keep_skip([], K3, S3, 0.5) == 0.0
+    good = [K3[0], K3[1], S3[0], K3[2], S3[1], S3[2]]
+    assert me.auc_keep_skip(good, K3, S3, 0.5) == pytest.approx(8 / 9)
+    assert me.auc_keep_skip(good[:2], K3, S3, 0.5) == pytest.approx(2 / 3)
+    # dropping a candidate that hits a skip still raises it
+    assert me.auc_keep_skip([K3[0], S3[0], K3[1]], K3, S3, 0.5) < me.auc_keep_skip(
+        [K3[0], K3[1]], K3, S3, 0.5
+    )
+    # the limit: one long candidate over a keep and a skip ties them
+    assert me.auc_keep_skip([(5.0, 305.0)], [(0.0, 10.0)], [(300.0, 310.0)], 0.5) == 0.5
+
+
+def test_no_prefix_of_a_candidate_list_scores_above_the_whole_list():
+    rng = random.Random(11)
+    slots = [(i * 20.0, i * 20.0 + 10) for i in range(30)]
+    for _ in range(300):
+        # candidates of 10 to 50 s: a long one hits several ranges, keeps and skips alike
+        cands = [
+            (a, a + rng.choice((10, 30, 50))) for a, _ in rng.sample(slots, rng.randint(0, 28))
+        ]
+        labels = rng.sample(slots, rng.randint(2, 14))
+        cut = rng.randint(1, len(labels) - 1)
+        keeps, skips = labels[:cut], labels[cut:]
+        whole = me.auc_keep_skip(cands, keeps, skips, 0.5)
+        for k in range(len(cands)):
+            assert me.auc_keep_skip(cands[:k], keeps, skips, 0.5) <= whole + 1e-12
+
+
+def test_candidates_after_rank_20_never_change_the_auc():
+    """Bug: with unhit pairs counting 0, candidates appended at ranks 26-34 hitting the other
+    labels in random order raised the AUC from 0.20 to about 0.6; only the top 20 is scored."""
+    assert me.AUC_TOP == me.TOPS[-1] == 20  # the depth of keep_top20 / skip_top20
+    keeps = [(i * 100.0, i * 100.0 + 10) for i in range(5)]
+    skips = [(1000 + i * 100.0, 1000 + i * 100.0 + 10) for i in range(5)]
+    filler = [(2000 + i * 30.0, 2000 + i * 30.0 + 10) for i in range(24)]  # hits no label
+    ranked = [keeps[0], *filler]
+    assert me.auc_keep_skip(ranked, keeps, skips, 0.5) == 0.2
+    assert me.auc_keep_skip([*ranked, *keeps[1:], *skips], keeps, skips, 0.5) == 0.2
+    assert me.auc_keep_skip([*ranked, (0.0, 3000.0)], keeps, skips, 0.5) == 0.2
+    rng = random.Random(5)
+    slots = [(i * 20.0, i * 20.0 + 10) for i in range(60)]
+    for _ in range(300):
+        pick = [(a, a + rng.choice((10, 30, 50, 400))) for a, _ in rng.sample(slots, 40)]
+        cands, extra = pick[: rng.randint(20, 30)], pick[30 : 30 + rng.randint(1, 10)]
+        labels = rng.sample(slots, rng.randint(2, 20))
+        cut = rng.randint(1, len(labels) - 1)
+        keeps, skips = labels[:cut], labels[cut:]
+        assert me.auc_keep_skip(cands + extra, keeps, skips, 0.5) == me.auc_keep_skip(
+            cands, keeps, skips, 0.5
+        )
+
+
+def test_evaluate_video_stores_the_auc_and_the_candidate_length(tmp_path):
+    project = write_project(tmp_path, grid(4))
+    labels = me.load_labels(write_labels(tmp_path, keep=[[0, 10], [150, 160]], skip=[[50, 60]]))
+    v = me.evaluate_video(project, labels, 5, 1, 0.5, None)
+    assert v["auc_keep_skip"] == 0.5 and v["candidate_mean_s"] == 10.0
+    assert v["labels"]["keep"] == 2 and v["labels"]["skip"] == 1
+    only = me.load_labels(write_labels(tmp_path, "k.json", keep=[[0, 10]]))
+    assert me.evaluate_video(project, only, 5, 1, 0.5, None)["auc_keep_skip"] is None
+
+
+def test_paired_bootstrap_mean_and_percentile_interval():
+    assert me.paired_bootstrap([]) is None
+    assert me.paired_bootstrap([0.1] * 4) == {"mean": 0.1, "low": 0.1, "high": 0.1}
+    # [0, 1]: a quarter of the resamples are both 0, a quarter both 1
+    assert me.paired_bootstrap([0.0, 1.0], 2000, 7) == {"mean": 0.5, "low": 0.0, "high": 1.0}
+    d = [0.3, -0.1, 0.2, 0.05, -0.02]
+    assert me.paired_bootstrap(d, 500, 3) == me.paired_bootstrap(d, 500, 3)  # seeded
+
+
+def test_sign_flip_p_exact_and_random():
+    assert me.sign_flip_p([]) is None
+    # six positive differences: only all-plus and all-minus are as extreme, 2 of 2**6
+    assert me.sign_flip_p([0.1, 0.2, 0.05, 0.3, 0.1, 0.15]) == 0.03125
+    assert me.sign_flip_p([0.1] * 5) == 0.0625  # five videos can never reach p < 0.05
+    # +-1 +-2 +-3: |sum| >= 6 in 2 of the 8 flips
+    assert me.sign_flip_p([1.0, 2.0, 3.0]) == 0.25
+    assert me.sign_flip_p([1.0, -1.0]) == 1.0
+    # 20 values: 10,000 random flips, the observed one counted in
+    many = [0.1] * 20
+    assert me.sign_flip_p(many, 7) == me.sign_flip_p(many, 7) == 1 / 10_001
+    mixed = [0.1, -0.1] * 10
+    assert me.sign_flip_p(mixed, 7) == 1.0

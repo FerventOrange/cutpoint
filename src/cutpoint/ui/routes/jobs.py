@@ -58,6 +58,7 @@ from cutpoint.ui.analysis import (
     _vision_detect_all_arg,
     analyze_options,
     crash_step_runs,
+    detect_all_left_out,
     events_unavailable,
     keep_context,
     kept_options,
@@ -65,6 +66,7 @@ from cutpoint.ui.analysis import (
     preset_taken,
     project_context,
     recorded_context,
+    recorded_vision,
     sent_context,
     set_style,
     stitch_first,
@@ -111,6 +113,7 @@ from cutpoint.ui.projects import (
     project_dir,
     prune_resume_folders,
     record_export,
+    refuse_partly_deleted,
     resumed,
     run_state,
     unrecorded_options,
@@ -158,6 +161,7 @@ class JobSpec:
     roles: tuple[list[str], str] | None = None
     vision: bool = False
     prune: bool = False  # the resume folders are pruned when the job ends
+    notes: list[str] = field(default_factory=list)  # INFO lines the job's log starts with
 
 
 def _analyze_360_job(r: _JobRequest) -> JobSpec:
@@ -246,6 +250,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     if vision is not None and not isinstance(vision, bool):
         raise bad("vision must be true or false")
     args += opts + _vision_args(st, vision)
+    detect_all = detect_all_left_out(args)  # --no-vision-detect: the choice is saved instead
     # the description (#1068): as typed now, else the project's
     kept_context = project_context(p, meta, hl) or ""
     context = sent_context(body["context"]) if "context" in body else kept_context
@@ -254,7 +259,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
     prepare: Callable[[], None] | None = None
     if skip:  # last: its steps follow it
         args += ["--skip", *skip]
-    if any(unrecorded_options(args)):
+    if any(unrecorded_options(args, detect_all)):
         _own(p, ANALYSIS_FILE)  # refuse now, not after the analysis
 
         def make_ui_folder() -> None:
@@ -263,7 +268,7 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
         prepare = make_ui_folder  # restyle below makes it as well
 
     def on_success() -> None:
-        analyzed(p, unrecorded_options(args))
+        analyzed(p, unrecorded_options(args, detect_all))
 
     if new is not None:
         _own(p, META_FILE)  # refuse now, not when the job starts
@@ -335,18 +340,23 @@ def _edit_job(r: _JobRequest) -> JobSpec:
         args.append("--vertical")
     if force:  # the user confirmed replacing the earlier run's clips
         args.append("--force")
+    # what the last analysis recorded wins over the Models tab (#1903); a new project: the tab
+    recorded = recorded_vision(hl)
     args += (
-        _compress_peaks(body) + _color_args(body) + _vision_args((hl or {}).get("settings") or {})
+        _compress_peaks(body)
+        + _color_args(body)
+        + _vision_args((hl or {}).get("settings") or {}, recorded=recorded)
     )
     if live == AUTO:  # the analysis's --vision-detect-all, so the detection repeats
         args += _vision_detect_all_arg(_vision_detect_all(p, hl))
+    detect_all = detect_all_left_out(args)  # --no-vision-detect: the choice is saved instead
     # the analysis's own description, so it repeats; one typed since waits for Analyze again
     if context := recorded_context(hl) if hl else project_context(p, meta, hl):
         args.append(f"--context={context}")
     # edit analyzes again: with the Analyze options' --skip, or it would run those steps
     if skip := _saved_skip(p, hl):
         args += ["--skip", *skip]
-    if any(unrecorded_options(args)):
+    if any(unrecorded_options(args, detect_all)):
         _own(p, ANALYSIS_FILE)
 
     # a re-rank's style is kept in meta.json too: the edit's analysis records no
@@ -365,11 +375,12 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / clips_name / MANIFEST).is_file() or not (p / final_name).is_file():
             raise RuntimeError("edit finished without its clips and final video")
-        analyzed(p, unrecorded_options(args))  # edit rewrote the analysis
+        analyzed(p, unrecorded_options(args, detect_all))  # edit rewrote the analysis
         record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
 
     roles = (args, str(live))
-    return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles)
+    notes = [recorded.line()] if recorded is not None else []
+    return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles, notes=notes)
 
 
 def _clips_job(r: _JobRequest) -> JobSpec:
@@ -634,9 +645,15 @@ def _resume_job(r: _JobRequest) -> JobSpec:
     run = run_state(p, hl is not None)
     if rec is None or run is None or not run["resumable"]:
         raise bad("this project has no stopped run to resume", 409)
+    from cutpoint.cli import replayed_argv  # noqa: PLC0415 (only for a resume)
+
+    argv = replayed_argv(rec)  # the command line cutpoint resume runs (an older one: #2041)
     options = None
     if run["command"] in ("analyze", "edit"):
-        options = unrecorded_options([str(a) for a in rec.get("argv") or []])
+        # a --vision-detect-all the UI left out for --no-vision-detect: the project's choice
+        options = unrecorded_options(
+            argv, "--no-vision-detect" in argv and _vision_detect_all(p, hl)
+        )
     elif run["command"] in ("crashes", "events"):
         options = kept_options(p, hl)
     saves = options is not None and any(options)
@@ -676,7 +693,6 @@ def _resume_job(r: _JobRequest) -> JobSpec:
 
     roles = None
     if run["command"] in ("analyze", "edit"):  # the roles of the command it replays
-        argv = [str(a) for a in rec.get("argv") or []]
         # no --style: auto (edit: its kind's default; funny-moments always picks funny)
         kind_arg = next(iter(_values(argv, "--kind")), "highlights")
         default = KINDS[kind_arg].style if run["command"] == "edit" and kind_arg in KINDS else AUTO
@@ -738,6 +754,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
             raise bad("this project is being deleted", 409)
         if not p.is_dir():  # deleted after ``p`` was resolved
             raise bad("unknown project", 404)
+        refuse_partly_deleted(p)  # a delete since ``p`` was resolved kept part of it
         if spec.prepare:
             try:
                 spec.prepare()  # only once the job may start: a refused one leaves no file behind
@@ -757,11 +774,21 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     else:
         needs_proxy = False
     before = spec.before
+    if spec.notes and before is None and not needs_proxy:
+
+        def notes_before(job: Job) -> list[str] | None:
+            for line in spec.notes:
+                job.note("INFO", line)
+            return None
+
+        before = notes_before
     if needs_proxy and before is None:
 
         def proxy_before(job: Job) -> list[str] | None:
             # a Vision or dialogue role on a subscription needs the proxy (#832); the step
             # is skipped with its usual warning when it does not start
+            for line in spec.notes:
+                job.note("INFO", line)
             if why := proxy_error(app, logged_in_only=True):
                 job.note("WARNING", why)
             return None

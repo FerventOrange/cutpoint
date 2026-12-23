@@ -13,6 +13,7 @@ Writes JPEG grids to ``<project>/visual_check/``:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ def contact_sheet(
     cols: int = 4,
     width: int = 480,
     title: str | None = None,
+    save: Callable[[Path, bytes], None] | None = None,
 ) -> Path | None:
     """Tile frames with captions and optional boxes into one JPEG.
 
@@ -57,6 +59,8 @@ def contact_sheet(
         cols: Tiles per row.
         width: Tile width (px).
         title: A line of text on a black strip above the grid (None: no strip).
+        save: Writes the JPEG bytes to ``out`` (None: the default above); ``360 qa`` passes
+            one that records the sheet (:func:`cutpoint.written.save_recorded`).
     """
     import cv2  # noqa: PLC0415
 
@@ -110,7 +114,10 @@ def contact_sheet(
     # the bytes cv2.imwrite gives, written atomically (held back while `analyze` runs)
     ok, buf = cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if ok:
-        cache.save_bytes(out, buf.tobytes(), parents=True)
+        if save is None:
+            cache.save_bytes(out, buf.tobytes(), parents=True)
+        else:
+            save(out, buf.tobytes())
     return out
 
 

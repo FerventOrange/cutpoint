@@ -1,20 +1,31 @@
 """Delete a project's own files (``cutpoint ui``, Settings > Delete this project).
 
 Only what Cutpoint wrote goes: the result files and folders of a project folder (:data:`OWN_FILES`,
-:data:`OWN_DIRS`, the finals and their subtitles and timelines, the hidden temporary, backup,
-resume and lock names of a run) and, in each clips folder whose ``manifest.json`` Cutpoint wrote,
-the manifest and the clips and ``.srt`` it lists, each only while its size and modification
-time are those the manifest recorded when Cutpoint wrote it; in each ``<clips>_qa`` folder the
-QA report and sheets. A clip or ``.srt`` changed since stays, listed with the reason, and so
-does a whole clips folder whose manifest has no such record (an older version's) or was
-changed. Everything else stays: staged footage copies, clips added by hand, HUD presets
+:data:`OWN_DIRS`, the hidden temporary, backup, resume and lock names of a run); the finals and
+their subtitles and timelines that its record of the files it wrote (``.cutpoint-written.json``,
+:mod:`cutpoint.written`) lists, each only while its size and modification time are those
+recorded, and then that record, last; in each clips folder whose ``manifest.json`` Cutpoint
+wrote, the manifest and the clips and ``.srt`` it lists, each only while its size and
+modification time are those the manifest recorded when Cutpoint wrote it; in each
+``<clips>_qa`` folder the QA report and sheets its record lists, likewise. A final, clip,
+``.srt`` or QA file changed since stays, listed with the reason, and so does a file named like a
+final that no record lists (:data:`NOT_RECORDED`: an older version's, or the user's), a whole
+clips folder whose manifest has no such record (an older version's) or was changed, and a whole
+``<clips>_qa`` folder with no record (:data:`OLD_QA`). Folders and files are looked up in a
+record by their real names as the folder lists them, never by the names the record holds.
+Everything else stays: staged footage copies, clips added by hand, HUD presets
 (``hud_presets``, which a user may have calibrated), unknown files and folders, and anything that
 is, or holds, a source video of a project (:class:`Sources`). A symlink or junction is never
 followed; it stays (and with it the folder that holds it). The project folder itself goes only
 once it is empty.
 
 A file goes only while its size and time are those the plan recorded, so anything added or
-changed since the plan stays (:func:`remove_items`) and is counted in :attr:`Plan.kept`; a clips
+changed since the plan stays (:func:`remove_items`) and is counted in :attr:`Plan.kept`. When
+something of Cutpoint's has to stay (a source of another project, a file in use, with the
+record that lists it), the project stays listed as partly deleted: its ``ui/meta.json`` is left
+as a marker that lists what stayed and the stamp of a ``highlights.json`` that could not be
+removed (:func:`_write_marker`, :func:`highlights_stamp`), so a later delete, planned afresh, can
+remove the rest; files of the user's alone never keep it listed. A clips
 or ``<clips>_qa`` folder goes, file by file, with ``os.rmdir`` once it is empty, also to the
 trash, and Cutpoint's own folders (``ui/`` and the others) go to the trash as one entry while
 they hold only what the plan recorded. Known limit: those own folders are Cutpoint's by name, so
@@ -29,6 +40,7 @@ first, and :func:`remove_items` then raises :class:`NoTrash` instead, so the pag
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import ipaddress
 import os
@@ -37,14 +49,15 @@ import socket
 import stat
 import sys
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
 import send2trash
 
-from cutpoint import cache, config, folders, planning, runstate, winvol
+from cutpoint import cache, config, folders, planning, runstate, winvol, written
 from cutpoint.projectfiles import (
     ACTIVITY,
     CRASHES,
@@ -64,6 +77,7 @@ from cutpoint.projectfiles import (
     TELEMETRY,
     TRANSCRIPT,
     UI_DIR,
+    WRITTEN,
 )
 from cutpoint.utils import VIDEO_EXTS, matches_glob
 
@@ -100,10 +114,21 @@ OWN_DIRS = frozenset(
 )
 # Kept with a reason: discovered presets (``cutpoint events``) that the user is told to edit
 KEPT_DIRS = {"hud_presets": "HUD presets you may have edited"}
-# ``assemble``'s final.* / final_<x>.* and ``edit``'s <name>-final.*, with their subtitles
-# (.srt, .ass) and timelines (.fcpxml, .otio) of the same name
-FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)")
+# The names older versions gave ``assemble``'s final.* / final_<x>.* and ``edit``'s
+# <name>-final.*, with their subtitles (.srt, .ass) and timelines (.fcpxml, .otio): only for the
+# reason a file that no record lists stays (:data:`NOT_RECORDED`), in any case (``Final.mp4``);
+# none goes by its name
+FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)", re.IGNORECASE)
+# of the recorded files that go, those :attr:`Plan.deleted` names
 FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
+# The lock of the record (cutpoint.written: folders.swap_lock) and the temp file a write of it
+# killed hard leaves (cache.atomic_path: <name>.<pid>.<host>.<8 of tempfile's alphabet>.tmp)
+RECORD_OWN = re.compile(
+    re.escape(f".{WRITTEN}.cutpoint-lock")
+    + "|"
+    + re.escape(WRITTEN)
+    + r"\.\d+\.[0-9a-f]{8}\.[a-z0-9_]{8}\.tmp"
+)
 # Hidden names a run leaves in the project folder: .assemble-tmp-<id>, the staging, backup,
 # resume and lock names of folders.py (.<name>.cutpoint-tmp|bak|resume|lock), the save marker of
 # cache.SAVING (.<name>.cutpoint-saving), .<stem>.part.<ext> and the <name>.<8 hex>.bak backups
@@ -119,7 +144,8 @@ KEPT_RANKING = re.compile(
 )
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan
-# What ``360 qa`` writes into ``<clips>_qa`` (cutpoint.pano.qa, qa_compare)
+# What ``360 qa`` writes into ``<clips>_qa`` (cutpoint.pano.qa, qa_compare): only for the reason
+# a file that the folder's record does not list stays (:data:`NOT_RECORDED`)
 QA_FILE = re.compile(r"qa\.json|edge_gap\.json|(?:flagged|overview)_\d+\.jpg")
 
 
@@ -144,8 +170,9 @@ class Plan:
     damaged: list[str] = field(default_factory=list)
     # every file that goes, in ``items`` or inside one of them, with its
     # :func:`~cutpoint.folders.entry_stamp`: the clips, ``.srt`` and manifests as their manifest
-    # recorded them, the QA reports and sheets of a ``<clips>_qa`` folder and the other files as
-    # the plan found them. One changed since stays (:func:`remove_items`)
+    # recorded them, the finals and the QA reports and sheets of a ``<clips>_qa`` folder as
+    # their record (:mod:`cutpoint.written`) has them and the other files as the plan found
+    # them. One changed since stays (:func:`remove_items`)
     own: dict[Path, tuple[int, int, int]] = field(default_factory=dict)
     # the folders that go, in ``items`` or inside one of them: each only once it is empty
     dirs: set[Path] = field(default_factory=set)
@@ -153,12 +180,35 @@ class Plan:
     # trash, and the folder only once it is empty
     stamped: set[Path] = field(default_factory=set)
     kept_paths: list[Path] = field(default_factory=list)  # the path of each of ``kept``
+    # of ``kept_paths``, those of Cutpoint's that stay for a later delete (:func:`_held`)
+    held: set[Path] = field(default_factory=set)
     project: Path | None = None
     moved: bool = False  # set by remove_items: something went to the trash
+    # set by remove_items: the project stays listed as partly deleted (:data:`MARKER`)
+    partly_deleted: bool = False
+    marker_error: str | None = None  # set by remove_items: why the marker could not be written
+    # set with ``marker_error``: the same in one short clause for the page, no path, no advice
+    # (:func:`_marker_failed`)
+    marker_reason_short: str | None = None
+    # set by remove_items when a removal failed: the reason of the plan's own items that were
+    # not reached (:data:`STOPPED_IN_USE`, :data:`STOPPED`), and the paths whose removal failed,
+    # each with its reason (:data:`IN_USE`, :data:`NOT_REMOVED`), when the error names them
+    stopped: str | None = None
+    failed: dict[Path, str] = field(default_factory=dict)
+    marker: Path | None = None  # set by remove_items: the marker it wrote (never in ``kept``)
+    marker_kept: list[str] = field(default_factory=list)  # the ``kept`` the marker lists
+    marker_at: str = ""  # the ``at`` of the marker it wrote: a rewrite checks it is still ours
+    marker_highlights: dict[str, int] | None = None  # the marker's ``highlights`` stamp
 
     @property
     def size(self) -> int:
         return sum(self.sizes)
+
+    @property
+    def will_be_partly_deleted(self) -> bool:
+        """The delete would leave something of Cutpoint's, so the project stays listed as
+        partly deleted. A removal that fails can still make it so when this is False."""
+        return bool(self.held)
 
 
 def _is_link(path: Path) -> bool:
@@ -213,27 +263,126 @@ def _listed(folder: Path) -> list[Path]:
         return []
 
 
-def _only(folder: Path, pattern: re.Pattern[str]):
-    """:func:`_walk` for a folder of which only the files matching ``pattern`` go; the folder
-    goes as one path when nothing else is in it."""
+CHANGED = "changed since Cutpoint wrote it"
+UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+# a file named like a final or a QA file that no record lists (cutpoint.written)
+NOT_RECORDED = "made by an older version of Cutpoint, or not by Cutpoint"
+# a ``<clips>_qa`` folder without a record (an older version's); one whose record cannot be read
+# stays whole with :data:`UNREADABLE_QA`
+OLD_QA = "made by an older version of Cutpoint, or its files were changed"
+# A record file this version cannot read (:func:`cutpoint.written.readable`): damaged, of a
+# newer version. It stays, listed, with the files it may list: nothing Cutpoint cannot read goes
+UNREADABLE_RECORD = "Cutpoint cannot read this record (damaged, or written by a newer version)"
+UNREADABLE_QA = "Cutpoint cannot read its record (damaged, or written by a newer version)"
+# a record kept because an unchanged file it lists stays (a source of another project, say)
+HELD_RECORD = "lists files of Cutpoint's that stay; a later delete needs it"
+# a link, folder or other entry of the record's name: never followed, read or removed
+ODD_RECORD = "not a plain file; Cutpoint does not follow or remove it"
+ODD_QA = "its record is not a plain file; Cutpoint does not follow or remove it"
+# an item of the plan whose removal failed: in use or read-only (a PermissionError, as
+# cache.retry_locked words it), or for another reason
+IN_USE = "could not be removed: in use or read-only"
+NOT_REMOVED = "could not be removed"
+# an item of the plan the delete did not reach: it stopped at an earlier error (in a trash call of
+# several files on Windows, which moves none of them, each of the call's files that the error
+# does not name)
+STOPPED_IN_USE = "not removed: the delete stopped at a file that is in use or read-only"
+STOPPED = "not removed: the delete stopped at an error"
+# Plan.marker_reason_short when no kind of failure is known
+MARKER_FAILED = "the marker file could not be written"
+
+
+def _plain(path: Path) -> bool:
+    """``path`` itself (a link is not followed) is a plain file."""
+    found = folders.entry_stamp(path)
+    return found is not None and stat.S_ISREG(found[0]) and not _is_link(path)
+
+
+def _old_qa_reason(record: Path) -> str:
+    """Why a ``<clips>_qa`` folder whose record lists nothing it can use stays whole."""
+    if not os.path.lexists(record):
+        return OLD_QA
+    return UNREADABLE_QA if _plain(record) else ODD_QA
+
+
+def _unreadable(record: Path) -> bool:
+    """A record file is at ``record`` that this version cannot read (a valid one with no entry
+    goes: it is Cutpoint's own)."""
+    return os.path.lexists(record) and not written.readable(record.parent)
+
+
+def _is_record(path: Path) -> bool:
+    """``path`` is the name of its folder's record (:data:`cutpoint.written.RECORD`)."""
+    return config.path_key(path.name, path.parent) == config.path_key(WRITTEN, path.parent)
+
+
+def _record_keys(folder: Path, children: list[Path], stamps: Collection[str]) -> dict[Path, str]:
+    """The key in ``stamps`` (by :func:`~cutpoint.config.path_key`) of each of ``children``,
+    the entries ``folder`` lists, that has one. HFS+ lists a name decomposed that was recorded
+    composed (#1914); the other form counts only while the recorded one is not there too (then
+    it is a file of its own). Only real names are looked up: a recorded name that no entry has
+    (``x.mp4.``, a short name) finds nothing, so nothing goes for it."""
+    keys = {config.path_key(c.name, folder) for c in children}
+    composed = {_nfc(k): k for k in stamps}
+    found: dict[Path, str] = {}
+    for child in children:
+        key: str | None = config.path_key(child.name, folder)
+        if key not in stamps:
+            key = composed.get(_nfc(key))
+            key = None if key in keys else key
+        if key is not None:
+            found[child] = key
+    return found
+
+
+def _matches(path: Path, recorded: dict[str, int]) -> tuple[int, int, int] | None:
+    """The :func:`~cutpoint.folders.entry_stamp` of ``path`` while it is a plain file with the
+    size and time ``recorded`` (:func:`cutpoint.folders.owns`), else None."""
+    stamp = folders.entry_stamp(path)
+    return stamp if stamp is not None and folders.owns(stamp, recorded) else None
+
+
+def _qa_folder(
+    folder: Path,
+) -> tuple[list[Path], list[tuple[Path, str | None]], dict[Path, tuple[int, int, int]]]:
+    """:func:`_clips_folder` for a ``<clips>_qa`` folder of ``360 qa``: the files its record
+    (:func:`cutpoint.written.recorded`) lists go, each only while it matches its entry, then the
+    record and its lock and a killed write's temp file (:data:`RECORD_OWN`). A file the record
+    does not list stays (:data:`NOT_RECORDED` for a QA file's name), and one changed since
+    (:data:`CHANGED`); a folder whose record lists nothing stays whole (:data:`OLD_QA`, or
+    :data:`UNREADABLE_QA` for a record that cannot be read)."""
+    stamps = written.recorded(folder)
+    if not stamps and not written.readable(folder):  # stays whole, its record with it
+        return (
+            [],
+            [(folder, _old_qa_reason(folder / WRITTEN))],
+            {},
+        )
     try:
         children = sorted(folder.iterdir())
     except OSError:
-        return [], [folder]
+        return [], [(folder, None)], {}
+    keys = _record_keys(folder, children, stamps)
     items: list[Path] = []
-    kept: list[Path] = []
+    kept: list[tuple[Path, str | None]] = []
+    own: dict[Path, tuple[int, int, int]] = {}
     for child in children:
-        if pattern.fullmatch(child.name):
-            i, k = _walk(child)
-            items += i
-            kept += k
+        stamp = folders.entry_stamp(child)
+        if stamp is None:
+            continue  # gone already
+        if not stat.S_ISREG(stamp[0]) or _is_link(child):  # a folder or link: never followed
+            kept.append((child, None))
+        elif _is_record(child) or RECORD_OWN.fullmatch(child.name):
+            items.append(child)  # the record goes last (_remove_all, _clear)
+            own[child] = stamp
+        elif (key := keys.get(child)) is None:
+            kept.append((child, NOT_RECORDED if QA_FILE.fullmatch(child.name) else None))
+        elif mine := _matches(child, stamps[key]):
+            items.append(child)
+            own[child] = mine
         else:
-            kept.append(child)
-    return ([folder] if not kept else items), kept
-
-
-CHANGED = "changed since Cutpoint wrote it"
-UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+            kept.append((child, CHANGED))
+    return ([folder] if not kept else items), kept, own
 
 
 def _clips_folder(
@@ -245,18 +394,13 @@ def _clips_folder(
     while its size and mtime are those the manifest recorded
     (:func:`~cutpoint.folders.recorded_stamps`); one that is not stays (:data:`CHANGED`). A
     manifest without them (an older version's, or changed) keeps the whole folder
-    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
+    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses the files its record lists
+    (:func:`_qa_folder`)."""
     manifest = folder / MANIFEST
-    if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
-        items, left = _only(folder, QA_FILE)
-        # each report and sheet is stamped like a clip: :func:`remove_items` removes only those
-        # (a file added since the plan stays, and with it the folder)
-        own = {
-            c: stamp
-            for c in _listed(folder)
-            if QA_FILE.fullmatch(c.name) and c.is_file() and (stamp := folders.entry_stamp(c))
-        }
-        return items, [(k, None) for k in left], own
+    if folder.name.endswith("_qa") and (
+        (folder / "qa.json").is_file() or os.path.lexists(folder / WRITTEN)
+    ):
+        return _qa_folder(folder)
     if (
         not manifest.is_file()
         or _is_link(manifest)
@@ -269,19 +413,12 @@ def _clips_folder(
         children = sorted(folder.iterdir())
     except OSError:
         return [], [(folder, None)], {}
-    keys = {config.path_key(c.name, folder) for c in children}
-    # HFS+ lists a name decomposed that the manifest recorded composed (#1914); the other form
-    # counts only while the recorded one is not there too (then it is a file of its own)
-    composed = {_nfc(k): k for k in stamps}
+    keys = _record_keys(folder, children, stamps)
     items: list[Path] = []
     kept: list[tuple[Path, str | None]] = []
     own: dict[Path, tuple[int, int, int]] = {}
     for child in children:
-        key: str | None = config.path_key(child.name, folder)
-        if key not in stamps:
-            key = composed.get(_nfc(key))
-            key = None if key in keys else key
-        if key is None:
+        if (key := keys.get(child)) is None:
             kept.append((child, None))
         elif (stamp := folders.entry_stamp(child)) and folders._own(stamp, stamps[key]):
             items.append(child)
@@ -524,12 +661,30 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     its source folder, and every one while the sources of a project are unknown
     (:attr:`Sources.unknown`). Such a listing also finds the previews and temporary videos in
     Cutpoint's own folders (:data:`OWN_DIRS`, :data:`HIDDEN_OWN`) below a ``--recursive``
-    source; those go, or no project under it could be deleted."""
+    source; those go, or no project under it could be deleted.
+
+    The finals, their subtitles and timelines go only as the project folder's record lists
+    them (:func:`cutpoint.written.recorded`), each looked up by the name the folder lists and
+    only while it matches its entry; one changed since stays (:data:`CHANGED`), one named like
+    a final that the record does not list too (:data:`NOT_RECORDED`), and so does every one a
+    record lists that is damaged or of a newer version (it reads as empty): that record stays
+    too (:data:`UNREADABLE_RECORD`). A record, a plain file, goes last, and only when every
+    file it lists that still matches goes: one that stays (a source of another project, say)
+    keeps it, so a later delete still finds that file Cutpoint's. A link or folder of its name
+    stays."""
     plan = Plan(project=project)
     protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
-    for entry in sorted(project.iterdir()):
+    stamps = written.recorded(project)
+    entries = sorted(project.iterdir())
+    keys = _record_keys(project, entries, stamps)
+    finals: dict[Path, tuple[int, int, int]] = {}  # the recorded files that match, as recorded
+    record: Path | None = None
+    for entry in entries:
         if entry.name == RUN_LOCK:
+            continue
+        if _is_record(entry) and not _plain(entry):
+            kept.append((entry, ODD_RECORD))
             continue
         if _is_link(entry):
             items, left = [], [entry]
@@ -546,22 +701,54 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
                 left = []
                 if items == [entry]:
                     plan.stamped.add(entry)
+        elif _is_record(entry):
+            record = entry  # placed last
+            continue
         elif (
             entry.name in OWN_FILES
-            or FINAL_FILE.fullmatch(entry.name)
             or KEPT_RANKING.fullmatch(entry.name)
             or HIDDEN_OWN.fullmatch(entry.name)
+            or RECORD_OWN.fullmatch(entry.name)
         ):
             items, left = _walk(entry)
+        elif (key := keys.get(entry)) is None:
+            kept.append((entry, NOT_RECORDED if FINAL_FILE.fullmatch(entry.name) else None))
+            continue
+        elif mine := _matches(entry, stamps[key]):
+            items, left = [entry], []
+            finals[entry] = mine
         else:
-            items, left = [], [entry]
+            kept.append((entry, CHANGED))
+            continue
         kept += [(k, None) for k in left]
         listed = entry.name not in OWN_DIRS and not HIDDEN_OWN.fullmatch(entry.name)
         for item in items:
             if why := _why_kept(item, protected, listed=listed):
                 kept.append((item, why))
+                plan.held.add(item)
             else:
                 plan.items.append(item)
+                if item in finals:
+                    plan.own[item] = finals[item]  # as recorded: checked again just before it goes
+    # A record goes only when every file it lists that still matches goes: the folders where a
+    # recorded, unchanged file stays (_why_kept) keep theirs, for a later delete
+    held = {path.parent for path, _ in kept if path in finals or path in plan.own}
+    for item in [i for i in plan.items if _is_record(i) and i.parent in held]:  # a <clips>_qa one
+        plan.items.remove(item)
+        plan.own.pop(item, None)
+        kept.append((item, HELD_RECORD))
+        plan.held.add(item)
+    if record is not None:
+        if why := _why_kept(record, protected, listed=True):
+            kept.append((record, why))
+            plan.held.add(record)
+        elif _unreadable(record):
+            kept.append((record, UNREADABLE_RECORD))
+        elif project in held:
+            kept.append((record, HELD_RECORD))
+            plan.held.add(record)
+        else:
+            plan.items.append(record)  # last: a delete that stops part-way leaves it
     for item in plan.items:
         if item in plan.stamped:
             plan.dirs.add(item)
@@ -570,7 +757,7 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         files, size = _measure(item)
         plan.files += files
         plan.sizes.append(size)
-        if item.parent == project and FINAL_VIDEO.fullmatch(item.name):
+        if item in finals and FINAL_VIDEO.fullmatch(item.name):
             plan.deleted.append(item.name)
     if any(why == MAY_USE for _, why in kept):
         plan.damaged = protected.unknown
@@ -856,16 +1043,18 @@ def _clear(folder: Path, plan: Plan, *, trash: bool = False) -> None:
     (checked just before it goes), or with ``trash`` send them to the trash
     (:func:`_trash_unchanged`: on Windows in one call, all checked just before it); then
     ``folder`` and its recorded folders go, each with ``os.rmdir``: a folder with anything else
-    in it, added since the plan say, stays."""
+    in it, added since the plan say, stays. The folder's record (:mod:`cutpoint.written`) goes
+    last, by itself: a removal that stops part-way leaves it for the next try."""
     files: list[Path] = []
-    for child in _listed(folder):
+    for child in sorted(_listed(folder), key=_is_record):
         if _real_dir(child, plan):
             _clear(child, plan, trash=trash)
         elif not trash:
             _unlink(child, plan)
         else:
             files.append(child)
-    _trash_unchanged(files, plan)
+    _trash_unchanged([f for f in files if not _is_record(f)], plan)
+    _trash_unchanged([f for f in files if _is_record(f)], plan)
     with contextlib.suppress(OSError):
         cache.retry_locked(  # Windows may hold a file just deleted in it for a moment (145)
             partial(os.rmdir, folder),
@@ -958,10 +1147,16 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
     other folder of the plan (``ui/``, Cutpoint's other own folders) goes to the trash as one
     entry while it still holds only what the plan recorded, unchanged: it is listed again just
     before (a file added after that goes with it); otherwise only those files go. A link or
-    junction is never followed. The project's ``ui/`` goes last: its ``meta.json`` keeps the
-    project listed, so one that stops part-way can be deleted again. The trash is first checked
-    by :func:`trash_blocker`, for the project folder as spelled first, which sums the sizes per
-    volume. :attr:`Plan.kept` is set also when a removal fails part-way.
+    junction is never followed. A folder's record of the files Cutpoint wrote
+    (:mod:`cutpoint.written`) goes after the files it lists, by itself, so a removal that stops
+    part-way leaves it for the next try. The files that make the folder a project go last,
+    ``ui/`` and then ``highlights.json``, also after a removal that failed (its error is raised
+    then): when something of Cutpoint's stays (:func:`_held`), ``ui/meta.json`` is left as the
+    marker of a partly deleted project, so a later delete can remove the rest; those two go only
+    once the marker is written (:func:`_remove_all`), and none is written when both still stand.
+    The trash is first checked by :func:`trash_blocker`, for the project folder as spelled
+    first, which sums the sizes per volume. :attr:`Plan.kept` is set also when a removal fails
+    part-way.
 
     Known limits: a file replaced by one of the same size with its modification time set back
     counts as unchanged (the stamp is kind, size and time); on Windows the files of a folder go
@@ -983,54 +1178,380 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
         there = zip(plan.items, plan.sizes, strict=True)
         if why := trash_blocker([(p, s) for p, s in there if os.path.lexists(p)]):
             raise NoTrash(why)
+    # read before ui/ goes: the marker keeps some of its keys (KEEP_META_KEYS)
+    meta = cache.load_json(plan.project / UI_DIR / META) if plan.project else None
     try:
-        _remove_all(plan, permanent=permanent)
+        _remove_all(plan, permanent=permanent, meta=meta)
     except NoTrash as err:
         err.moved = plan.moved  # the trash refused part-way: what went before is gone here
         raise
     finally:
         _count_left(plan)
+        _settle_marker(plan, meta)
 
 
-def _remove_all(plan: Plan, *, permanent: bool) -> None:
+def _remove(items: list[Path], plan: Plan, *, permanent: bool) -> None:
+    """Remove ``items``; an error is noted (:func:`_note_failure`) and raised."""
     files: list[Path] = []  # files at the top of the plan: one trash call for those in a row
-    ui = plan.project / UI_DIR if plan.project else None
+    try:
+        for item in sorted(items, key=_is_record):  # each record after what it lists
+            if _is_record(item) and item not in plan.dirs:
+                _trash_unchanged(files, plan)  # by itself, after the files it lists
+                files = []
+            if _real_dir(item, plan):
+                _trash_unchanged(files, plan)
+                files = []
+                if permanent or item in plan.stamped:
+                    _clear(item, plan, trash=not permanent)
+                else:
+                    parts, _ = _parts(item, plan)
+                    _trash(parts, plan)
+            elif item not in plan.dirs:
+                if permanent:
+                    _unlink(item, plan)
+                else:
+                    files.append(item)
+        _trash_unchanged(files, plan)
+    except OSError as err:
+        _note_failure(plan, err)
+        raise
 
-    def last(item: Path) -> bool:  # ui/meta.json keeps the project listed, to delete it again
-        return ui is not None and (item == ui or ui in item.parents)
 
-    for item in sorted(plan.items, key=last):
-        if _real_dir(item, plan):
-            _trash_unchanged(files, plan)
-            files = []
-            if permanent or item in plan.stamped:
-                _clear(item, plan, trash=not permanent)
-            else:
-                parts, _ = _parts(item, plan)
-                _trash(parts, plan)
-        elif item not in plan.dirs:
-            if permanent:
-                _unlink(item, plan)
-            else:
-                files.append(item)
-    _trash_unchanged(files, plan)
+def _note_failure(plan: Plan, err: OSError) -> None:
+    """Note why a removal failed, for the lines of what is left (:func:`_why_left`): the first
+    error sets :attr:`Plan.stopped`; the path an error names, when it names exactly one still
+    there, goes into :attr:`Plan.failed`. A trash call of several paths (send2trash on Windows)
+    names them all: while more than one is there, which one failed is not known."""
+    in_use = isinstance(err, PermissionError)
+    if plan.stopped is None:
+        plan.stopped = STOPPED_IN_USE if in_use else STOPPED
+    f = err.filename
+    if isinstance(f, (list, tuple)):
+        there = [x for x in f if isinstance(x, (str, os.PathLike)) and os.path.lexists(x)]
+        f = there[0] if len(there) == 1 else None
+    if isinstance(f, (str, os.PathLike)) and f:
+        plan.failed.setdefault(Path(f), IN_USE if in_use else NOT_REMOVED)
+
+
+def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
+    """Remove the plan's items: first all but ``ui/`` and ``highlights.json``, which make the
+    folder a project; then ``ui/``, then ``highlights.json``, also when a removal before failed.
+    When something of Cutpoint's stays (:func:`_held`), those two go only once the marker
+    (:func:`_write_marker`) is safely written: for good, over ``ui/meta.json`` (the marker is not the
+    file the plan recorded, so it stays); to the trash, first into ``.ui.cutpoint-tmp/``
+    (:data:`STAGING`), moved to ``ui/`` once the old one went whole. A marker that cannot be
+    written, or moved in, keeps both as they are (:attr:`Plan.marker_error`); a ``ui/meta.json``
+    changed since the plan is never written over: it stays as any changed file does, and keeps
+    the folder listed. So at any moment the old project or the marked one is there, but for a
+    project without ``highlights.json``, to the trash, between the move of ``ui/`` and that of
+    the marker.
+
+    Raises:
+        OSError: The first removal that failed, once the rest ran (a :class:`NoTrash` before
+            ``ui/`` stops at once: nothing else is moved).
+    """
+    if plan.project is None:  # no project folder: nothing to mark
+        _remove(plan.items, plan, permanent=permanent)
+        return
+    ui = plan.project / UI_DIR
+    top = plan.project / HIGHLIGHTS
+    in_ui = [i for i in plan.items if i == ui or ui in i.parents]
+    last = [i for i in plan.items if i == top]
+    identity = {*in_ui, *last}
+    failed: OSError | None = None
+    try:
+        _remove([i for i in plan.items if i not in identity], plan, permanent=permanent)
+    except NoTrash:
+        raise
+    except OSError as err:
+        failed = err  # ui/ and highlights.json still go: the project is left marked
+    try:
+        held = _held(plan, skip=identity)
+        if held and os.path.lexists(ui / META) and not _unchanged(ui / META, plan):
+            plain = not _is_link(ui) and _plain(ui / META)
+            why = "changed since the delete was planned" if plain else "is not a plain file"
+            _marker_failed(plan, f"{UI_DIR}/{META} {why}")
+            held = False  # left as it is, as any changed file: it keeps the folder listed
+        kept = [k for p, k in _what_is_left(plan) if p not in identity] if held else []
+        if held and permanent:
+            if not (at := _write_marker(plan, meta, kept, ui / META)):
+                plan.stopped = plan.stopped or STOPPED
+                return  # ui/ and highlights.json stay: the folder stays the project it was
+            _marked(plan, ui / META, kept, at)
+        elif held:
+            staging = plan.project / STAGING
+            if not (at := _write_marker(plan, meta, kept, staging / META, new_folder=True)):
+                plan.stopped = plan.stopped or STOPPED
+                return
+            try:
+                _remove(in_ui, plan, permanent=permanent)
+            except OSError:
+                _drop(staging)  # highlights.json stays; _settle_marker marks what is left
+                raise
+            try:
+                _move_in(staging, ui)
+            except OSError as err:
+                _drop(staging)
+                short = (
+                    f"{UI_DIR}/{META} is there already"
+                    if isinstance(err, FileExistsError)
+                    else _short_reason(err, f"{UI_DIR}/{META}")
+                )
+                _marker_failed(plan, str(err.strerror or err), short)
+                plan.stopped = plan.stopped or STOPPED
+                return  # highlights.json stays: the folder stays a project
+            _marked(plan, ui / META, kept, at)
+            _remove(last, plan, permanent=permanent)
+            return
+        _remove(in_ui, plan, permanent=permanent)
+        _remove(last, plan, permanent=permanent)
+    except OSError:
+        if failed is None:
+            raise
+    finally:
+        if failed is not None:
+            raise failed  # the first error: the one the page names
+
+
+# The keys of the old ``ui/meta.json`` the marker keeps, when it has them: what the project list
+# shows of a partly deleted project
+KEEP_META_KEYS = ("name", "kind")
+META = "meta.json"  # in UI_DIR: the marker of a partly deleted project
+# where the marker is written to the trash before ``ui/`` goes (a HIDDEN_OWN name: one a killed
+# delete left goes with the next)
+STAGING = f".{UI_DIR}.cutpoint-tmp"
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _held(plan: Plan, skip: Collection[Path] = ()) -> bool:
+    """Something of Cutpoint's is still there (after the removals) that a later delete needs the
+    project listed for: a file or folder kept for a source of another project or with a record
+    that lists one (:data:`HELD_RECORD`), as :attr:`Plan.held` has them, or one of the plan's own
+    files, unchanged, or own folders, emptied, that could not be removed. Not: a file changed
+    since (:data:`CHANGED`), one no record lists, an unreadable record, a file added since the
+    plan, the marker itself. Items in ``skip`` do not count."""
+    if any(p not in skip and os.path.lexists(p) for p in plan.held):
+        return True
+    return any(
+        p != plan.marker and (_unchanged(p, plan) or _real_dir(p, plan))
+        for item in plan.items
+        if item not in skip
+        for p in _left(item, plan)
+    )
+
+
+def _write_marker(
+    plan: Plan,
+    meta: object,
+    kept: list[str],
+    path: Path,
+    *,
+    new_folder: bool = False,
+    highlights: dict[str, int] | None = None,
+) -> str | None:
+    """Write the marker of a partly deleted project to ``path`` (``ui/meta.json``, or the one in
+    :data:`STAGING`): ``{"name": ..., "kind": ..., "partly_deleted": {"at": <UTC ISO time>,
+    "kept": [...], "highlights": {"size": ..., "mtime_ns": ...}}}``, ``name`` and ``kind``
+    (:data:`KEEP_META_KEYS`) only when the old ``meta`` has them, ``highlights`` only when it is
+    given (:func:`highlights_stamp`: a ``highlights.json`` the delete could not remove). Atomic and flushed to disk; its folder is made when it is not there. With
+    ``new_folder`` the folder must be one this call makes (:data:`STAGING`): one there already,
+    made after the plan say, is not the delete's and is not touched. False when it failed
+    (:attr:`Plan.marker_error`), with nothing left of it; else its ``at``."""
+    old = meta if isinstance(meta, dict) else {}
+    data: dict[str, object] = {k: old[k] for k in KEEP_META_KEYS if k in old}
+    at = _now()
+    data["partly_deleted"] = {"at": at, "kept": list(kept)} | (
+        {"highlights": highlights} if highlights is not None else {}
+    )
+    folder = path.parent
+    made = False
+    in_the_way = f"a folder named {folder.name} is in the way"
+    if new_folder and os.path.lexists(folder):
+        _marker_failed(plan, in_the_way)
+        return None
+    try:
+        if _is_link(folder) or (os.path.lexists(path) and not _plain(path)):
+            raise NotADirectoryError(f"{UI_DIR}/{META} is not a plain file in a folder")
+        if new_folder:
+            try:
+                os.mkdir(folder)  # noqa: PTH102 - fails when it is there: never one of the user's
+            except FileExistsError:
+                _marker_failed(plan, in_the_way)
+                return None
+            made = True
+        else:
+            made = not os.path.lexists(folder)
+            folder.mkdir(exist_ok=True)
+        cache.save_json(path, data, durable=True)
+    except OSError as err:
+        if made:  # the delete leaves what it would without the marker
+            with contextlib.suppress(OSError):
+                folder.rmdir()
+        name = path.relative_to(plan.project).as_posix() if plan.project else path.name
+        if folder.name == STAGING:  # gone again by the time anyone reads this: not named
+            name = "the marker file"
+        _marker_failed(plan, str(err.strerror or err), _short_reason(err, name))
+        return None
+    return at
+
+
+def _marker_failed(plan: Plan, error: str, short: str | None = None) -> None:
+    """The marker could not be written: :attr:`Plan.marker_error` is ``error`` (for the log),
+    :attr:`Plan.marker_reason_short` ``short`` (for the page; ``error`` itself when not given:
+    then it is short already)."""
+    plan.marker_error = error
+    plan.marker_reason_short = short or error
+
+
+def _short_reason(err: OSError, name: str) -> str:
+    """Why writing the file ``name`` (relative to the project) failed, in one short clause by
+    the kind of ``err``: no path, no advice."""
+    if isinstance(err, PermissionError):  # also cache.retry_locked's, which names the program
+        return f"{name} is in use or read-only"
+    if isinstance(err, NotADirectoryError):
+        return f"{name} is not a plain file in a folder"
+    if err.errno == errno.ENOSPC:
+        return "the disk is full"
+    if err.errno == errno.EROFS:
+        return "the disk is read-only"
+    return MARKER_FAILED
+
+
+def _marked(
+    plan: Plan, path: Path, kept: list[str], at: str, highlights: dict[str, int] | None = None
+) -> None:
+    """The marker is at ``path``, written ``at``, listing ``kept`` (and ``highlights``)."""
+    plan.own.pop(path, None)  # not the file the plan recorded: it stays
+    plan.marker = path
+    plan.marker_kept = list(kept)
+    plan.marker_at = at
+    plan.marker_highlights = highlights
+    plan.marker_error = None
+    plan.marker_reason_short = None
+    plan.partly_deleted = True
+
+
+def _move_in(staging: Path, ui: Path) -> None:
+    """Move the marker written in ``staging`` to ``ui/meta.json``: the folder itself when no
+    ``ui/`` is left, else its file into a ``ui/`` that has no ``meta.json`` (something else of
+    it stayed).
+
+    Raises:
+        OSError: It could not be moved (``staging`` is still there then).
+    """
+    if not os.path.lexists(ui):
+        os.rename(staging, ui)  # noqa: PTH104
+        return
+    if _is_link(ui) or os.path.lexists(ui / META):
+        raise FileExistsError(f"{UI_DIR}/{META} is there already")
+    os.replace(staging / META, ui / META)  # noqa: PTH105
+    _drop(staging)
+
+
+def _drop(staging: Path) -> None:
+    """Remove :data:`STAGING` and the marker in it, if they are there."""
+    with contextlib.suppress(OSError):
+        (staging / META).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        staging.rmdir()
+
+
+def highlights_stamp(project: Path) -> dict[str, int] | None:
+    """``{"size", "mtime_ns"}`` of the project's ``highlights.json`` while it is a plain file
+    (``lstat``: a link is not followed; the time as the disk reports it, not rounded), else
+    None. A partly deleted project's marker has it (``partly_deleted.highlights``) when the delete
+    could not remove that file: a ``highlights.json`` with another stamp is a new analysis."""
+    stamp = folders.entry_stamp(project / HIGHLIGHTS)
+    if stamp is None or not stat.S_ISREG(stamp[0]):
+        return None
+    return {"size": stamp[1], "mtime_ns": stamp[2]}
+
+
+def _ours(path: Path, at: str) -> bool:
+    """``path`` is still the marker this delete wrote ``at``."""
+    data = cache.load_json(path) if _plain(path) else None
+    mark = data.get("partly_deleted") if isinstance(data, dict) else None
+    return isinstance(mark, dict) and mark.get("at") == at
+
+
+def _settle_marker(plan: Plan, meta: object) -> None:
+    """After the removals and the count: the marker lists what :attr:`Plan.kept` has now, and
+    the stamp of a ``highlights.json`` that stayed (:func:`highlights_stamp`); it is written
+    again when either differs (a removal of ``ui/`` or ``highlights.json`` failed), only while it
+    is still the marker this delete wrote (else :attr:`Plan.marker_error`). One is written when
+    something of Cutpoint's stays, this delete removed ``ui/meta.json`` or ``highlights.json``,
+    and no ``ui/meta.json`` is there (``ui/`` failed part-way). None when both still stand (the
+    trash refused, say): the folder is still the project it was."""
+    if plan.project is None or not _held(plan):
+        return
+    path = plan.project / UI_DIR / META
+    stamp = highlights_stamp(plan.project)
+    if plan.marker is not None:
+        if plan.marker_kept == plan.kept and plan.marker_highlights == stamp:
+            return
+        if not _ours(path, plan.marker_at):
+            _marker_failed(plan, f"{UI_DIR}/{META} is no longer the marker this delete wrote")
+            return
+        if at := _write_marker(plan, meta, plan.kept, path, highlights=stamp):
+            _marked(plan, path, plan.kept, at, stamp)
+        return
+    removed = any(
+        p in plan.own and not os.path.lexists(p) for p in (path, plan.project / HIGHLIGHTS)
+    )
+    if (
+        removed
+        and not os.path.lexists(path)
+        and (at := _write_marker(plan, meta, plan.kept, path, highlights=stamp))
+    ):
+        _marked(plan, path, plan.kept, at, stamp)
+
+
+def _what_is_left(plan: Plan) -> list[tuple[Path, str]]:
+    """What is left of the plan's items and of what it kept, each with its line in
+    :attr:`Plan.kept` (the marker is not)."""
+    left = [(p, k) for p, k in zip(plan.kept_paths, plan.kept, strict=True) if os.path.lexists(p)]
+    for item in plan.items:
+        left += [
+            (p, _kept_name(p, _why_left(p, plan), plan.project))
+            for p in _left(item, plan)
+            if p != plan.marker
+        ]
+    return left
+
+
+def _why_left(path: Path, plan: Plan) -> str | None:
+    """Why ``path``, left of the plan's items, is still there: :data:`CHANGED` since the plan;
+    else, for a file or folder the plan meant to remove, :data:`IN_USE` or :data:`NOT_REMOVED`
+    when its own removal failed (:attr:`Plan.failed`), :data:`HELD_RECORD` for a record that
+    lists a file of Cutpoint's that stays, unchanged, or :attr:`Plan.stopped` when the delete
+    stopped before it. None for one added since the plan, which is not Cutpoint's."""
+    if path in plan.own and not _unchanged(path, plan):
+        return CHANGED
+    if path not in plan.own and not _real_dir(path, plan):
+        return None
+    if why := plan.failed.get(path):
+        return why
+    if _is_record(path) and _lists_left(path, plan):
+        return HELD_RECORD
+    return plan.stopped
+
+
+def _lists_left(record: Path, plan: Plan) -> bool:
+    """The record ``record`` lists a file of its folder that the plan meant to remove and that
+    is still there, unchanged (a later delete needs the record to find it Cutpoint's)."""
+    folder = record.parent
+    keys = _record_keys(folder, _listed(folder), written.recorded(folder))
+    return any(p != record and p in plan.own and _unchanged(p, plan) for p in keys)
 
 
 def _count_left(plan: Plan) -> None:
     """Set :attr:`Plan.kept` to what is left of the plan's items and of what it kept. A folder
     that stays empty (``os.rmdir`` refused it) counts as one: the page's "N file(s) stayed"
     then counts it as a file."""
-    left = [(p, k) for p, k in zip(plan.kept_paths, plan.kept, strict=True) if os.path.lexists(p)]
-    for item in plan.items:
-        left += [
-            (
-                p,
-                _kept_name(
-                    p, CHANGED if p in plan.own and not _unchanged(p, plan) else None, plan.project
-                ),
-            )
-            for p in _left(item, plan)
-        ]
+    left = _what_is_left(plan)
     plan.kept_paths = [p for p, _ in left]
     plan.kept = [k for _, k in left]
 

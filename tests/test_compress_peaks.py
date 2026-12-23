@@ -165,8 +165,7 @@ def _clip_audio(monkeypatch, peaks: str, streams: int = 1) -> str:
     fmt = encode.OutputFormat(64, 48, 25)
     encode._encode(VideoEncoder("cpu"), info.path, info, 10.0, 11.5, Path("o.mp4"), fmt,
                    False, None, 0.25, peaks)  # fmt: skip
-    graph = calls[0][calls[0].index("-filter_complex") + 1]
-    return graph.split(";", 1)[1]
+    return calls[0][calls[0].index("-filter_complex") + 3]  # the sound's own graph
 
 
 @pytest.mark.parametrize("streams", [0, 1, 2])

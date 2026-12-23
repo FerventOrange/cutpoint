@@ -394,6 +394,9 @@ def _record(stamp: tuple[int, int, int]) -> dict[str, int]:
     return {"size": stamp[1], "mtime_ns": stamp[2]}
 
 
+owns = _own  # public name, for cutpoint.written and its readers
+
+
 def recorded_stamps(folder: Path) -> dict[str, Any]:
     """The stamps Cutpoint recorded in ``folder``'s manifest.json (:func:`save_manifest`), by
     :func:`~cutpoint.config.path_key` of the name: its clips, their ``.srt`` and the manifest
@@ -950,6 +953,11 @@ def entry_stamp(path: Path) -> tuple[int, int, int] | None:
     return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
 
 
+# The step :func:`set_stamp` (and :func:`save_manifest`) round a recorded time down to: a whole,
+# even second, which FAT keeps. Two files recorded within it can share a time.
+STAMP_ROUNDING_S = 2.0
+
+
 def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
     """Set the mtime of the file ``path`` to ``mtime_ns`` (default: its own, rounded down to a
     whole, even second, which FAT's 2 s steps keep exactly), flush it to disk and return its
@@ -1014,8 +1022,18 @@ def _not_ours_error(dst: Path, taken: list[str]) -> FileExistsError:
             "folder was copied, synced or made by an older version, or its manifest.json was "
             "changed). Nothing was changed. Rename the folder, or use --out with a new one."
         )
+    try:  # named as spelled on disk where the folder found it in another case or Unicode form
+        disk = [p.name for p in dst.iterdir()]
+    except OSError:  # must not replace the real error
+        disk = []
+
+    def spelled(n: str) -> str:
+        found = [d for d in disk if _fold(d) == _fold(n)]
+        return found[0] if n not in disk and len(found) == 1 else n
+
     return FileExistsError(
-        f"Cannot replace {', '.join(taken)} in {dst}: not as Cutpoint wrote it (added, changed "
+        f"Cannot replace {', '.join(spelled(n) for n in taken)} in {dst}: not as Cutpoint "
+        "wrote it (added, changed "
         "or renamed since?), so it is yours. Nothing was changed. Move or rename it, then run "
         "again."
     )

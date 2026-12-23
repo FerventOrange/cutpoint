@@ -29,6 +29,7 @@ MANIFEST = "manifest.json"  # in a clips folder: its clips, sources and times
 FINAL_VIDEO = "final.mp4"  # the assembled video
 FINAL_VERTICAL = "final_vertical.mp4"  # the assembled vertical video
 UI_DIR = "ui"  # per-project state folder of cutpoint ui
+WRITTEN = ".cutpoint-written.json"  # in a folder: the finals and QA files Cutpoint wrote there
 REWRITE_HINT = "; re-run `cutpoint analyze` to rewrite it"
 
 

@@ -13,7 +13,8 @@ import pytest
 
 import cutpoint.analyze
 from conftest import envelope, remap, set_config
-from cutpoint import cli, edit, progress, styles
+from cutpoint import cli, edit, progress, styles, written
+from cutpoint.config import path_key
 
 
 def test_kind_overrides_replace_the_kind_defaults():
@@ -89,6 +90,7 @@ def test_edit_runs_the_steps_in_order_and_names_the_final(pipeline, home):
     named = project / "My Clip-final.mp4"
     assert named.read_bytes() == b"final video"
     assert named.with_suffix(".srt").read_text(encoding="utf-8").endswith("hi\n\n")
+    assert _on_disk(named) and _on_disk(named.with_suffix(".srt"))
     # nothing next to the source, and the source itself untouched
     assert sorted(p.name for p in video.parent.iterdir()) == ["My Clip.mp4"]
     assert (video.read_bytes(), video.stat().st_mtime_ns) == before
@@ -333,12 +335,12 @@ def test_edit_style_auto_probes_before_the_events_preflight(
     assert request.emphasis == emphasis
 
 
-@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision"], False)])
+@pytest.mark.parametrize(("flag", "shared"), [([], True), (["--no-vision-detect"], False)])
 def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
     pipeline, monkeypatch, flag, shared
 ):
     """The events preflight and analyze detect with one client (a failed request is not asked
-    twice); --no-vision hands none on and asks nothing."""
+    twice); --no-vision-detect hands none on and asks nothing."""
     from cutpoint import category  # noqa: PLC0415
     from cutpoint.events import cli as events_cli  # noqa: PLC0415
     from cutpoint.events import pipeline as events_pipeline  # noqa: PLC0415
@@ -361,10 +363,11 @@ def test_edit_style_auto_shares_one_vision_client_with_its_analysis(
 
 @pytest.mark.parametrize(
     ("flag", "every"),
-    [([], False), (["--vision-detect-all"], True), (["--vision-detect-all", "--no-vision"], None)],
+    [([], False), (["--vision-detect-all"], True), (["--no-vision-detect"], None)],
 )
 def test_edit_hands_vision_detect_all_to_the_shared_vision_client(pipeline, flag, every):
-    """The client both detections share asks about every source; none with --no-vision."""
+    """The client both detections share asks about every source; none with
+    --no-vision-detect."""
     argv = ["edit", str(pipeline.video), "--style", "auto", *flag]
     assert cli.main(argv) == 0
     footage = pipeline.calls[0][2]["footage"]
@@ -391,7 +394,7 @@ def test_analyze_hands_vision_and_ollama_options_to_the_detection(tmp_path, monk
             video,
             styles.AutoRequest("hype"),
             tmp_path / "p",
-            vision=False,
+            vision_detect=False,
             ollama_url="http://h:1",
             ollama_model="m",
         )
@@ -560,8 +563,8 @@ def test_edit_no_keep_clips_assembles_temporary_clips_and_leaves_none(pipeline, 
     assert assemble_call[1] == (tmp, project / "final.mp4")
     assert not tmp.exists()
     assert sorted(p.name for p in project.iterdir()) == [
-        "My Clip-final.mp4", "My Clip-final.srt", "clips", "final.mp4", "final.srt",
-        "highlights.json",
+        ".cutpoint-written.json", "My Clip-final.mp4", "My Clip-final.srt", "clips",
+        "final.mp4", "final.srt", "highlights.json",
     ]  # fmt: skip
     assert old.read_bytes() == b"old" and list(old.parent.iterdir()) == [old]
     assert [w["code"] for w in doc["warnings"]] == ["temporary_clips"]
@@ -630,3 +633,52 @@ def test_edit_context_reaches_the_shared_vision_client_and_the_analysis(pipeline
     assert (
         pipeline.calls[0][2]["context"] is None and pipeline.calls[0][2]["footage"].context is None
     )
+
+
+def test_edit_player_reaches_the_analysis_and_the_events_step(pipeline, monkeypatch):
+    """`edit --player` is analyze's, and the plain events run of `--events` credits the same names
+    (it would read with none and replace what the analysis recorded)."""
+    from cutpoint.events import cli as events_cli  # noqa: PLC0415
+    from cutpoint.events import pipeline as events_pipeline  # noqa: PLC0415
+
+    monkeypatch.setattr(events_pipeline, "preflight", lambda layers: None)
+    monkeypatch.setattr(cutpoint.analyze, "report_highlights", lambda *a: None)
+    ran: list = []
+    monkeypatch.setattr(events_cli, "run_args", lambda args, **kw: ran.append(args.player))
+    argv = ["edit", str(pipeline.video), "--style", "gaming", "--events"]
+    assert cli.main([*argv, "--player", "Ash", "--player=-Bo"]) == 0
+    assert pipeline.calls[0][2]["player"] == ["Ash", "-Bo"] and ran == [["Ash", "-Bo"]]
+    pipeline.calls.clear()
+    ran.clear()
+    assert cli.main([*argv, "--force"]) == 0
+    assert pipeline.calls[0][2]["player"] == [] and ran == [[]]  # nothing without the flag
+
+
+def _on_disk(path: Path) -> bool:
+    """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
+    the size and time it has on disk."""
+    st = path.stat()
+    stamp = written.recorded(path.parent).get(path_key(path.name, path.parent))
+    return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+@pytest.mark.parametrize("link", [True, False])
+def test_the_final_and_its_named_copy_both_match_their_records(tmp_path, monkeypatch, link):
+    """A hard link shares the final's time and a copy keeps it, so stamping the named copy
+    moves neither: both records match their files."""
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "highlights.json").write_text("{}", encoding="utf-8")
+    final = project / "final.mp4"
+    with written.recorded_output(final, by="assemble") as part:  # as assemble writes it
+        part.write_bytes(b"final video")
+    if not link:  # FAT/exFAT, some network shares
+
+        def no_link(_src, _dst):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(edit.os, "link", no_link)
+    named = project / "My Clip-final.mp4"
+    edit._link_or_copy(final, named)
+    assert final.samefile(named) is link
+    assert _on_disk(final) and _on_disk(named)

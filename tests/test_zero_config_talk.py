@@ -12,7 +12,9 @@ import pytest
 import zero_config_fixtures as fx
 from conftest import needs_ffmpeg
 
-TALK = (fx.talk_recording, "talk", "commentary", False, ["speech"], [])
+# sure talk by its speech, but unsure without it and no vision model answered: a "gameplay"
+# answer would make it gameplay, so vision_check_missing
+TALK = (fx.talk_recording, "talk", "commentary", False, ["speech"], ["vision_check_missing"])
 
 
 @pytest.fixture(autouse=True)

@@ -15,12 +15,12 @@ import argparse
 import logging
 import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from cutpoint import cache, category, folders, jsonout, progress, runstate, tsrepair
+from cutpoint import category, folders, jsonout, progress, runstate, tsrepair
 from cutpoint.assemble import JoinOptions, assemble, temporary_clips
 from cutpoint.clips import ExportOptions, Selection, export_clips
 from cutpoint.config import remap_source
@@ -30,6 +30,7 @@ from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO, HIGHLIGHTS
 from cutpoint.styles import ACTION_CAM, AUTO, AutoRequest, Style, get_style
 from cutpoint.telemetry import has_telemetry
 from cutpoint.utils import file_stamp, input_name
+from cutpoint.written import recorded_output, save_recorded
 
 logger = logging.getLogger(__name__)
 
@@ -53,17 +54,23 @@ def edit_name(target: Path) -> str:
 
 
 def _events_namespace(
-    project: Path, layers: tuple[str, ...] | None, ocr_det_skip: bool = False
+    project: Path,
+    layers: tuple[str, ...] | None,
+    ocr_det_skip: bool = False,
+    player: Sequence[str] = (),
 ) -> argparse.Namespace:
     """``cutpoint events <project>`` arguments with every default, as the CLI parses them;
     ``layers`` (not None) is its ``--layers``, ``ocr_det_skip`` its ``--ocr-det-skip`` (the
-    analysis's, so the OCR layer reuses its read)."""
+    analysis's, so the OCR layer reuses its read), ``player`` its ``--player`` (the analysis's)."""
     from cutpoint.events.cli import add_arguments  # noqa: PLC0415
 
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     det_skip = "--ocr-det-skip" if ocr_det_skip else "--no-ocr-det-skip"
-    return parser.parse_args([str(project), *(["--layers", *layers] if layers else []), det_skip])
+    names = [f"--player={name}" for name in player]  # one argument, also with a leading dash
+    return parser.parse_args(
+        [str(project), *(["--layers", *layers] if layers else []), det_skip, *names]
+    )
 
 
 def _action_cam(
@@ -86,8 +93,10 @@ def _action_cam(
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
-    """Make ``dst`` a hard link to ``src`` (a copy where links are not possible), atomically."""
-    with folders.atomic_output(dst) as part:
+    """Make ``dst`` a hard link to ``src`` (a copy where links are not possible), atomically,
+    and record it (:func:`cutpoint.written.recorded_output`). ``src`` is a final, stamped
+    already, so stamping the part changes no time: a link shares its time, a copy keeps it."""
+    with recorded_output(dst, by="edit") as part:
         part.unlink(missing_ok=True)  # left by a hard-killed run
         try:
             os.link(src, part)
@@ -104,6 +113,7 @@ def run_edit(
     force: bool = False,
     events: bool = False,
     vision: bool | None = None,
+    vision_detect: bool | None = None,
     vision_top: int | None = None,
     ollama_url: str | None = None,
     ollama_model: str | None = None,
@@ -114,25 +124,29 @@ def run_edit(
     keep_clips: bool = True,
     output_format: str = "mp4",
     context: str | None = None,
+    player: Sequence[str] = (),
 ) -> Path:
     """Analyze ``inputs`` into ``project``, export clips and assemble them as ``kind`` says.
 
     Analysis is cached as with ``cutpoint analyze``. ``force`` has ``clips --force``
     semantics. ``events`` runs ``cutpoint events`` (default options) before the clips; its
     VLM layer reports as the ``keyframes`` step again. ``vision`` is ``analyze --vision``
-    (opt-in: None or False rates nothing with Ollama); ``vision_top``, ``ollama_url``,
+    (opt-in: None or False rates nothing with Ollama); ``vision_detect`` is ``analyze
+    --vision-detect`` (None or True: on; False sends no new frames for the footage check, the
+    HUD map, the feed labels and the overlays); ``vision_top``, ``ollama_url``,
     ``ollama_model`` and ``skip`` are analyze's options of those names (the Ollama ones also
     for the events VLM layer; ``skip`` also leaves its steps' layers out of ``events``,
     :data:`~cutpoint.analyze.LAYER_STEP`); ``visual_index`` is ``analyze --visual-index``
     (opt-in: None or False writes the frame embeddings only for the styles that always do);
     ``ocr_det_skip`` is ``analyze --ocr-det-skip`` (None or False: off), also for ``events``;
-    ``vision_detect_all`` is ``analyze --vision-detect-all`` (off with ``vision`` False).
+    ``vision_detect_all`` is ``analyze --vision-detect-all`` (off with ``vision_detect`` False).
     ``export``: the clips' export options (:class:`~cutpoint.clips.ExportOptions`; None: the
     defaults), such as ``vertical``, ``lut`` and ``color``; its ``compress_peaks``
     (``clips``/``assemble --compress-peaks``) is baked into the clips, so the final keeps it
     without compressing twice, and the final keeps the grade.
     ``context`` is analyze's (``--context``, #1068; also the hint of this run's footage
     question).
+    ``player`` is analyze's (``--player``), also for ``events``.
 
     ``keep_clips`` False exports the clips into a temporary folder in ``project``, removed
     after the join (also on a failure or Ctrl+C), and leaves the clips folder alone.
@@ -167,9 +181,13 @@ def run_edit(
         # joined MPEG-TS/PS recordings: their stream copies before the detection probes them (#1052)
         tsrepair.prepare_sources(to.videos)
         # one client of the vision model for both detections (here and in analyze): a failed
-        # request is not tried again; None with --no-vision / "vision": false
+        # request is not tried again; None with --no-vision-detect / "vision_detect": false
         with category.footage_vision(
-            vision, ollama_url, ollama_model, context, vision_detect_all
+            category.footage_choice(vision, vision_detect),
+            ollama_url,
+            ollama_model,
+            context,
+            vision_detect_all,
         ) as footage:
             if events:
                 event_layers = _event_layers(style, to.videos, footage, skip)
@@ -180,6 +198,7 @@ def run_edit(
                 style,
                 project,
                 vision=vision,
+                vision_detect=vision_detect,
                 vision_top=vision_top,
                 ollama_url=ollama_url,
                 ollama_model=ollama_model,
@@ -189,9 +208,12 @@ def run_edit(
                 ocr_det_skip=bool(ocr_det_skip),
                 footage=footage,
                 context=context,
+                player=player,
             )
         if events:
-            _run_events(project, steps, event_layers, ollama_url, ollama_model, ocr_det_skip)
+            _run_events(
+                project, steps, event_layers, ollama_url, ollama_model, ocr_det_skip, player
+            )
         srt = (project / to.final_name).with_suffix(".srt")
         before = file_stamp(srt)  # an earlier run's final.srt is not this run's subtitles
         final = _export_and_join(
@@ -295,6 +317,7 @@ def _run_events(
     ollama_url: str | None,
     ollama_model: str | None,
     ocr_det_skip: bool | None,
+    player: Sequence[str] = (),
 ) -> None:
     """``cutpoint events`` on ``project`` (``layers``: see :func:`_events_namespace`), as the
     ``keyframes`` step, and the report of the re-ranked highlights."""
@@ -303,7 +326,7 @@ def _run_events(
 
     with steps.step("keyframes", detail="describing moments with the VLM"):
         run_args(
-            _events_namespace(project, layers, bool(ocr_det_skip)),
+            _events_namespace(project, layers, bool(ocr_det_skip), player),
             ollama_url=ollama_url,
             ollama_model=ollama_model,
         )
@@ -371,7 +394,7 @@ def _publish(
     _link_or_copy(final, named)
     written = (now := file_stamp(srt)) is not None and now != before
     if written:
-        cache.save_bytes(named_srt, srt.read_bytes())
+        save_recorded(named_srt, srt.read_bytes(), by="edit")
     elif named_srt.exists():
         message = f"{named_srt} is from an earlier run and does not match {named.name}"
         jsonout.log_warn("stale_srt", message, [named_srt], logger=logger)

@@ -44,16 +44,20 @@ Trust boundaries:
   child process without a shell, one at a time; the server never lists folders itself. With no
   dialog (no display, Docker) the page hides those buttons and the path is typed or pasted.
 * Settings (``GET``/``PUT /api/settings``) change only ``projects_dir``, ``vision``,
-  ``visual_index`` and the assistant's ``provider``, ``model`` and ``url`` in ``config.json``. The projects folder never changes while a job runs or when
+  ``vision_detect``, ``visual_index`` and the assistant's ``provider``, ``model`` and ``url`` in ``config.json``. The projects folder never changes while a job runs or when
   ``CUTPOINT_PROJECTS_DIR`` sets it; existing projects are not moved. Every analysis the page
-  starts (first or again) passes ``--vision`` or ``--no-vision`` as ``vision`` says when it
-  starts (neither while ``config.json`` has no ``vision`` key: the CLI default asks the vision
-  model about unsure sources and camera-tagged sources without telemetry), unless the Analyze dialog's "Look closer with vision", which starts as ``vision``
+  starts (first or again) passes ``--vision`` or ``--no-vision`` (the rating) as ``vision`` says
+  when it starts (neither while ``config.json`` has no ``vision`` key: no rating), unless the
+  Analyze dialog's "Look closer with vision", which starts as ``vision``
   says, was changed for that run; the description typed there goes along as ``--context`` and is
-  kept in ``ui/meta.json``. The same goes for
+  kept in ``ui/meta.json``. The same goes for ``--vision-detect`` or ``--no-vision-detect`` as
+  ``vision_detect`` says (neither without the key: on), and for
   ``--visual-index`` or ``--no-visual-index`` as ``visual_index`` says. The vision box rates
   frames only: ``vision: false`` in a PUT removes the key (the default) and never writes false;
-  a hand-set ``"vision": false`` stays until then.
+  a hand-set ``"vision": false`` stays until then. The detection box is its opposite:
+  ``vision_detect: true`` removes the key (the default, on), false writes false.
+  One-Click Edit instead passes both as the project's last analysis recorded them (#1903), when
+  it recorded them, and logs that.
   While ``config.json`` is unreadable or holds a value Cutpoint rejects, the project routes answer
   409 naming the file and the error; session, pick and settings keep working.
 * The assistant (``/api/projects/<id>/assistant/...``) takes the token header only, never

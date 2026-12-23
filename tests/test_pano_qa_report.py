@@ -10,6 +10,8 @@ import cv2
 import numpy as np
 import pytest
 
+from cutpoint import written
+from cutpoint.config import path_key
 from cutpoint.events import sheets
 from cutpoint.pano import qa
 
@@ -27,7 +29,7 @@ def cut(monkeypatch):
     """Capture what ``write_sheets`` hands to the contact-sheet writer (no video, no JPEG)."""
     calls: list[dict[str, Any]] = []
 
-    def contact_sheet(items, out, cols=4, width=480):
+    def contact_sheet(items, out, cols=4, width=480, save=None):
         calls.append({"items": items, "out": out, "cols": cols, "width": width})
         return out
 
@@ -116,6 +118,7 @@ def test_the_real_sheet_is_a_jpeg_of_the_tiles(tmp_path: Path, monkeypatch) -> N
     overview = cv2.imread(str(out / "overview_01.jpg"))
     assert overview.shape == (90, 8 * 240, 3)  # two tiles (every 2 s) padded to 8 columns
     assert [p.name for p in written] == ["flagged_01.jpg", "overview_01.jpg"]
+    assert all(_on_disk(p) for p in written)  # recorded as written, for project delete
 
 
 def report(**over: Any) -> dict[str, Any]:
@@ -186,3 +189,40 @@ def test_the_vl_line_appears_only_when_clips_were_checked(caplog) -> None:
     with caplog.at_level(logging.INFO, logger=qa.logger.name):
         qa.log_report(rep)
     assert "vl check: 4 bad frame(s) in 2 checked clip(s); a clip fails above 3" in caplog.messages
+
+
+def _on_disk(path: Path) -> bool:
+    """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
+    the size and time it has on disk."""
+    st = path.stat()
+    stamp = written.recorded(path.parent).get(path_key(path.name, path.parent))
+    return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+@pytest.mark.parametrize(
+    ("recorded", "edited", "kept"),
+    [
+        (True, False, False),  # as 360 qa wrote it: replaced by the new run
+        (True, True, True),  # edited since (in Paint): the user's
+        (False, False, True),  # never in the folder's record: the user's
+    ],
+)
+def test_an_old_sheet_goes_only_while_it_is_as_360_qa_wrote_it(
+    tmp_path: Path, caplog, recorded, edited, kept
+) -> None:
+    out = tmp_path / "preview_qa"
+    out.mkdir()
+    written.save_recorded(out / "qa.json", b"{}", always=True)  # a folder with a record
+    sheet = out / "flagged_01.jpg"
+    if recorded:
+        qa._save_sheet(sheet, b"jpeg")
+    else:
+        sheet.write_bytes(b"jpeg")
+    if edited:
+        sheet.write_bytes(b"edited in Paint")
+    qa._clear_sheets(out)
+    assert sheet.exists() is kept
+    assert ("Kept flagged_01.jpg" in caplog.text) is kept
+    assert qa._free_sheet(out, "flagged_01").name == (
+        "flagged_01-2.jpg" if kept else "flagged_01.jpg"
+    )

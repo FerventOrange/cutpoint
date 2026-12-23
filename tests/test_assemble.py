@@ -372,7 +372,7 @@ def _export_graph(monkeypatch, info: MediaInfo, start: float, end: float) -> str
     fmt = encode.OutputFormat(64, 48, 25)
     encode._encode(VideoEncoder("cpu"), info.path, info, start, end, Path("o.mp4"), fmt,
                    False, None, 0.25)  # fmt: skip
-    return calls[0][calls[0].index("-filter_complex") + 1]
+    return calls[0][calls[0].index("-filter_complex") + 3]  # the sound's own graph
 
 
 @pytest.mark.parametrize(
@@ -515,28 +515,51 @@ def test_concat_copy_keeps_the_audio_of_clips_that_start_after_zero(tmp_path):
     assert _db(pcm, 2.1, 3.9) > -25.0
 
 
-def _captioned_assemble(monkeypatch, clips_dir: Path, loudnorm: bool) -> jsonout.Result:
+def _captioned_assemble(
+    monkeypatch, clips_dir: Path, loudnorm: bool, fail: bool = False
+) -> tuple[jsonout.Result, Path, str]:
     """``assemble --captions`` of ``clips_dir`` with ffmpeg replaced; a transcription fails
-    the test."""
+    the test. Returns the result, the ASS file ffmpeg was given (``ass=`` in ``-vf``, relative
+    to its ``cwd``) and its text, read during the encode. ``fail``: that encode raises
+    :class:`FFmpegError`, which the assemble passes on."""
+    burned: list[tuple[Path, str]] = []
 
     def join(files, infos, clips_dir, out, *a, **_kw):
         out.write_bytes(b"joined")
         return 0.0
 
+    def run(args, cwd=None, **_kw):
+        if "-vf" in args:
+            value = re.search(r"ass=((?:\\.|[^\\,;])+)", args[args.index("-vf") + 1])
+            assert value and cwd is not None, args
+            # undo filter_path: the filtergraph escaping, then the option value's
+            name = re.sub(r"\\(.)", r"\1", re.sub(r"\\(.)", r"\1", value[1]))
+            ass = Path(cwd) / name
+            burned.append((ass, ass.read_text(encoding="utf-8")))
+            if fail:
+                raise FFmpegError("encode failed")
+        Path(args[-1]).write_bytes(b"v")
+
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")  # no encoder probe
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 3.0))
     monkeypatch.setattr(assemble, "peak_filters", lambda _d, files, *_a: [""] * len(files))
     monkeypatch.setattr(assemble, "_join", join)
-    monkeypatch.setattr(assemble, "run", lambda args, **_: Path(args[-1]).write_bytes(b"v"))
+    monkeypatch.setattr(assemble, "run", run)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda stage: "volume=0dB")
     monkeypatch.setattr(assemble, "measure_loudness", lambda path: (-14.0, -2.0))
     monkeypatch.setattr(assemble, "caption_font", lambda: "Sans")
     monkeypatch.setattr(
         "cutpoint.transcribe.Transcriber.transcribe", lambda *a, **k: pytest.fail("transcribed")
     )
-    with jsonout.run("assemble") as res:
-        assemble.assemble(clips_dir, join=assemble.JoinOptions(captions=True, loudnorm=loudnorm))
-    return res
+    options = assemble.JoinOptions(captions=True, loudnorm=loudnorm)
+    if fail:
+        with pytest.raises(FFmpegError, match="encode failed"), jsonout.run("assemble") as res:
+            assemble.assemble(clips_dir, join=options)
+    else:
+        with jsonout.run("assemble") as res:
+            assemble.assemble(clips_dir, join=options)
+    assert len(burned) == 1, burned  # one encode burns the captions in
+    return res, *burned[0]
 
 
 @pytest.mark.parametrize("loudnorm", [False, True], ids=["plain", "loudnorm"])
@@ -550,8 +573,7 @@ def test_burned_in_captions_come_from_the_clips_subtitles_without_transcribing(
         (clips_dir / f"{name}.srt").write_text(
             f"1\n00:00:00,500 --> 00:00:01,500\n{text}\n", encoding="utf-8"
         )
-    res = _captioned_assemble(monkeypatch, clips_dir, loudnorm)
-    ass = (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    res, _, ass = _captioned_assemble(monkeypatch, clips_dir, loudnorm)
     assert "HELLO THERE" in ass and "GOOD BYE" in ass  # write_ass upper-cases
     assert "0:00:03.50" in ass  # the second clip's cue, after the first clip's 3 s
     assert res.warnings == []
@@ -572,6 +594,29 @@ def test_the_staged_join_never_takes_a_name_that_is_in_use(tmp_path, monkeypatch
     assert [p.name for p in mine.parent.glob(".final*")] == [mine.name]  # its own one is gone
 
 
+@pytest.mark.parametrize("fail", [False, True], ids=["encoded", "encode-fails"])
+@pytest.mark.parametrize("loudnorm", [False, True], ids=["plain", "loudnorm"])
+def test_burning_in_captions_never_touches_a_users_ass_file(tmp_path, monkeypatch, loudnorm, fail):
+    """``assemble --captions`` overwrote a user's ``<out>.ass``: it wrote the captions to
+    ``final.ass`` next to the video. They go to a temporary file of its own, removed after the
+    encode, also when it fails."""
+    proj = tmp_path / "proj"
+    clips_dir = proj / "clips"
+    clips_dir.mkdir(parents=True)
+    (clips_dir / "001_a.mp4").write_bytes(b"x")
+    (clips_dir / "001_a.srt").write_text("1\n00:00:00,500 --> 00:00:01,500\nhi\n", "utf-8")
+    users = {proj / "final.ass": b"MY subtitles", proj / ".final.ass": b"MY hidden ones"}
+    for path, data in users.items():
+        path.write_bytes(data)
+    _, burned, ass = _captioned_assemble(monkeypatch, clips_dir, loudnorm, fail)
+    assert "HI" in ass and burned.parent == proj and burned not in users
+    assert {p: p.read_bytes() for p in users} == users
+    assert sorted(p.name for p in proj.iterdir() if p.suffix == ".ass") == [
+        ".final.ass",
+        "final.ass",
+    ]
+
+
 def test_a_clip_without_subtitles_gets_no_captions_and_one_warning(tmp_path, monkeypatch):
     clips_dir = tmp_path / "proj" / "clips"
     clips_dir.mkdir(parents=True)
@@ -580,8 +625,8 @@ def test_a_clip_without_subtitles_gets_no_captions_and_one_warning(tmp_path, mon
     (clips_dir / "002_b.srt").write_text(
         "1\n00:00:00,500 --> 00:00:01,500\nhello there\n", encoding="utf-8"
     )
-    res = _captioned_assemble(monkeypatch, clips_dir, False)
-    assert "HELLO THERE" in (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    res, _, ass = _captioned_assemble(monkeypatch, clips_dir, False)
+    assert "HELLO THERE" in ass
     assert [(w["code"], w["files"]) for w in res.warnings] == [
         (
             "clips_without_captions",
@@ -602,8 +647,8 @@ def test_a_clip_whose_source_has_no_cached_transcript_is_captioned_from_its_own_
     )
     entry = {"file": "001_a.mp4", "source": str(tmp_path / "gone.mp4"), "start": 0.0, "end": 3.0}
     (clips_dir / "manifest.json").write_text(json.dumps({"clips": [entry]}), encoding="utf-8")
-    res = _captioned_assemble(monkeypatch, clips_dir, False)
-    assert "HELLO THERE" in (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    res, _, ass = _captioned_assemble(monkeypatch, clips_dir, False)
+    assert "HELLO THERE" in ass
     assert res.warnings == []
 
 
@@ -615,8 +660,7 @@ def test_a_clips_own_long_subtitle_is_burned_in_as_short_captions(tmp_path, monk
         "1\n00:00:00,500 --> 00:00:02,500\none two three four five six seven eight\n",
         encoding="utf-8",
     )
-    _captioned_assemble(monkeypatch, clips_dir, False)
-    ass = (tmp_path / "proj" / "final.ass").read_text(encoding="utf-8")
+    _, _, ass = _captioned_assemble(monkeypatch, clips_dir, False)
     lines = [x.rsplit(",", 1)[1] for x in ass.splitlines() if x.startswith("Dialogue:")]
     assert lines == ["ONE TWO THREE FOUR", "FIVE SIX SEVEN EIGHT"]
     assert "0:00:00.50,0:00:01.50" in ass and "0:00:01.50,0:00:02.50" in ass

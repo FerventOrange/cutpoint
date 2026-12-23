@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, jsonout, sources
+from cutpoint import cache, jsonout, sources, written
 from cutpoint.config import path_key, remap_source, source_path
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.planning import manifest_parts, manifest_project
@@ -351,6 +351,7 @@ def write_final_srt(
         return None
     if missing:
         skipped_info(f"{', '.join(missing)} in {video.name}", missing_sources)
-    write_srt(srt, cues)
+    # a final's subtitles are recorded with it (clips' .srt belong to their manifest)
+    written.save_recorded(srt, format_srt(cues).encode("utf-8"), by="assemble")
     logger.info("Wrote %s (%d subtitles)", srt, len(cues))
     return srt

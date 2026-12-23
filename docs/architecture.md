@@ -41,6 +41,7 @@ a detailed diagram of each analyze step, the background OCR and the `edit --kind
 | `errors.py` | Shared exceptions: `FFmpegError`, `FFmpegNotFoundError`, `EncoderUnavailableError`, `FolderBusyError` |
 | `procs.py` | Child processes: isolated start, low priority, soft stop and tree kill, Windows job object so children end with Cutpoint, liveness check |
 | `folders.py` | Output folders: temporary part files, atomic outputs, staged swap of a clips folder with recovery, source safety checks, folder locks |
+| `written.py` | `.cutpoint-written.json`: the record of the finals and QA files Cutpoint wrote into a folder, each with its stamp, so a file is provably Cutpoint's only while unchanged |
 | `paths.py`, `config.py` | `CUTPOINT_HOME` and every data location; `config.json`, projects folder, source remap |
 | `projectfiles.py` | Names of the files Cutpoint writes into a project folder, and the `highlights.json` loader; stdlib only at import |
 | `projectdelete.py` | The own files and folders of a project, for Settings > Delete this project in `cutpoint ui`; nothing the user added is removed |

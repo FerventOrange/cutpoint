@@ -28,7 +28,7 @@ it: it is the full reference.
 
 Style (`--style` on `cutpoint edit` and `cutpoint analyze`): `--style auto` is the default, so
 give none and it picks from the footage. `cutpoint detect <video> --json` shows its pick (`outputs.styles`); a
-`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision` or `"vision": false` in config.json skips it, also when it only meant to skip the rating: do not pass it unless the user asks); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user asks for one:
+`style_ambiguous` warning means it could not tell and used `gaming` (best guess gameplay) or `action`; the warning names the style, and `detect` shows `decided_by`. Unsure footage, and camera footage without telemetry, is shown to the vision model first (`--no-vision-detect` or `"vision_detect": false` in config.json skips it; `--no-vision` skips only the rating: do not pass `--no-vision-detect` unless the user asks for no frames; a `vision_check_missing` warning means no answer came: tell the user); `--vision-detect-all` shows it every source (about one vision call each), only when the user asks for a closer footage check. Name a style only when the user asks for one:
 `funny`, `gaming`, `action`, `sport`, `commentary` (long talk) or
 `action-cam` (action-cam footage with GoPro or Insta360 X3 telemetry). Without any telemetry
 `action-cam` runs as `action` (also when no telemetry could be read from any source) with an `action_cam_no_telemetry` warning: tell the user.
@@ -53,7 +53,8 @@ removes the clips after the join when the user wants only the final video.
 by default; the Vision role in the `cutpoint ui` Models tab can route it to a hosted
 provider). It is off by default: slower and uses several GB of GPU memory, so pass it only when the
 user asks for it. If the user's `config.json` has `"vision": true`, it is on by default and
-`--no-vision` skips it.
+`--no-vision` skips it. `--no-vision-detect` sends no new frames for the footage check, the
+HUD map and the feed labels; pass it only when the user wants no frames sent.
 
 Choosing the moments yourself:
 

@@ -19,9 +19,9 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import needs_ffmpeg, patch_ui
-from cutpoint import cache, cli, folders, procs, runstate, ui
+from cutpoint import cache, cli, folders, jsonout, procs, runstate, ui
 from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEXT
-from cutpoint.ui.jobs import busy_text
+from cutpoint.ui.jobs import MAX_WARNING_CHARS, MAX_WARNING_FILES, MAX_WARNINGS, busy_text
 from ui_helpers import (
     PROC_WAIT_S,
     JobSpy,
@@ -164,6 +164,102 @@ def test_jobs_list_sends_the_log_of_the_running_and_the_newest_job_only(
         assert running.view()["logs"] == got[2]["logs"]  # cancel and start still send it
     finally:
         running.status = "cancelled"
+
+
+def _finished(warnings: object, *, error: str | None = None) -> ui.Job:
+    """A job whose command printed its ``--json`` envelope with ``warnings`` (and ``error``)."""
+    job = ui.Job("p", "clips")
+    envelope = {"schema": jsonout.SCHEMA, "ok": error is None, "command": "clips", "outputs": {}}
+    envelope |= {"warnings": warnings, "error": error and {"code": "x", "message": error}}
+    job.add_output(json.dumps(envelope))  # as the CLI writes it: a lone surrogate as \udcXX
+    job.status = "completed" if error is None else "failed"
+    return job
+
+
+_W = {"code": "sound_unreadable", "message": "Clip 1 is silent", "files": ["D:/v/a.mp4"]}
+_MANY = [{"code": "c", "message": f"warning {i}", "files": []} for i in range(MAX_WARNINGS + 5)]
+_CAFE = "caf\udce9.mp4"  # a file name that is not valid UTF-8 (Linux, macOS), as Python reads it
+_SHOWN_CAFE = "caf\ufffd.mp4"
+
+
+@pytest.mark.parametrize(
+    ("warnings", "shown", "more"),
+    [
+        ([], None, None),
+        ([_W, _W], [_W], None),  # a repeated warning once
+        (_MANY, _MANY[:MAX_WARNINGS], 5),  # the first ones and the count of the rest
+        # a message past the cap ends in "…"; malformed entries are left out or cleaned
+        (
+            [
+                {"code": "c", "message": "x" * 5000, "files": [1, "a.mp4"]},
+                "not a dict",
+                {"code": "c"},
+                {"code": "c", "message": 7},
+                {"code": 3, "message": "no code", "files": "a.mp4"},
+            ],
+            [
+                {"code": "c", "message": "x" * (MAX_WARNING_CHARS - 1) + "…", "files": ["a.mp4"]},
+                {"code": "", "message": "no code", "files": []},
+            ],
+            None,
+        ),
+        # a repeat naming other files adds them to the first, without repeating one
+        (
+            [_W, {**_W, "files": ["D:/v/b.mp4", "D:/v/a.mp4"]}],
+            [{**_W, "files": ["D:/v/a.mp4", "D:/v/b.mp4"]}],
+            None,
+        ),
+        # F1: a lone surrogate is U+FFFD on the page, not a 500 for the whole jobs list
+        (
+            [{"code": "c", "message": f"{_CAFE} is silent", "files": [_CAFE, "\U0001f3ac.mp4"]}],
+            [
+                {
+                    "code": "c",
+                    "message": f"{_SHOWN_CAFE} is silent",
+                    "files": [_SHOWN_CAFE, "\U0001f3ac.mp4"],
+                }
+            ],
+            None,
+        ),
+    ],
+    ids=["none", "one", "over-the-cap", "long-and-malformed", "repeat-adds-files", "not-utf8-name"],
+)
+def test_a_finished_job_carries_the_cli_warnings_capped(
+    client: TestClient, warnings: list[object], shown: list[object] | None, more: int | None
+) -> None:
+    """The page shows a finished job's warnings (the CLI's ``--json`` envelope), not only the
+    log: the newest job carries them, capped, and an odd envelope is never a 500."""
+    job = _finished(warnings)
+    client.app.state.jobs.jobs[job.id] = job
+    reply = client.get("/api/jobs")
+    assert reply.status_code == 200
+    got = reply.json()["jobs"][-1]
+    assert (got.get("warnings"), got.get("warnings_more")) == (shown, more)
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"), [("boom", "boom"), (f"cannot read {_CAFE}", f"cannot read {_SHOWN_CAFE}")]
+)
+def test_a_failed_job_keeps_its_error_and_carries_its_warnings(
+    client: TestClient, message: str, shown: str
+) -> None:
+    """F1 for the error too: the envelope's ``error.message`` (and a server note of the CLI's
+    text in the log) with a name that is not valid UTF-8 no longer fails the jobs list."""
+    many = {"code": "kept_clips", "message": "Kept clips", "files": [f"{i}.mp4" for i in range(12)]}
+    job = _finished([_W, many], error=message)
+    job.error = ui.Jobs._error_text(job, 0)  # as the watcher sets it when the command failed
+    job.note("WARNING", message)
+    client.app.state.jobs.jobs[job.id] = job
+    reply = client.get("/api/jobs")
+    assert reply.status_code == 200
+    view = reply.json()["jobs"][-1]
+    assert (view["status"], view["error"]) == ("failed", shown)
+    assert view["logs"][-1].endswith(f"WARNING {shown}")
+    assert view["warnings"] == [
+        _W,
+        {**many, "files": many["files"][:MAX_WARNING_FILES], "files_more": 12 - MAX_WARNING_FILES},
+    ]
+    assert "warnings" not in job.view(logs=False)  # an older job of the list: as its log
 
 
 @pytest.mark.parametrize(
@@ -348,11 +444,12 @@ def test_export_keeps_saved_order_and_each_assembly_is_kept(
     first_dir = project["clips"]["dir"]
     assert project["outputs"] == []
 
-    taken = ui.project_dir(pid) / f"final{first_dir[5:]}.ass"  # a caption file already there
+    # A caption file of an earlier version (or the user's): kept, and no output name of assemble's
+    taken = ui.project_dir(pid) / f"final{first_dir[5:]}.ass"
     taken.write_text("keep me", encoding="utf-8")
     first = run({"action": "assemble"})["outputs"]
     assert taken.read_text(encoding="utf-8") == "keep me"
-    assert first[0]["name"] != f"{taken.stem}.mp4"
+    assert first[0]["name"] == f"{taken.stem}.mp4"
     second = run({"action": "assemble", "transition": "cut"})["outputs"]
     assert first[0]["name"].endswith(".mp4") and first[0]["name"] != second[0]["name"]
     new = [o["name"] for o in second if o["name"] not in {x["name"] for x in first}]

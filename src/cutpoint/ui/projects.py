@@ -72,6 +72,7 @@ from cutpoint.ui.common import (
     SOURCES_CACHE_MAX,
     SOURCES_CACHE_S,
     UI_DIR,
+    PartlyDeleted,
     bad,
     cutpoint_cmd,
     finite_number,
@@ -88,6 +89,7 @@ from cutpoint.ui.files import (
     _typed_path,
     _ui_folder,
     _values,
+    partly_deleted,
     picked_filters,
     picked_inputs,
     read_meta,
@@ -106,9 +108,10 @@ from cutpoint.utils import (
 )
 
 
-def project_dir(pid: str) -> Path:
+def project_dir(pid: str, *, partly: bool = False) -> Path:
     """The project folder ``pid`` (a direct child of the projects folder), else 404; 409 while
-    it is being deleted."""
+    it is being deleted, and 409 (:func:`refuse_partly_deleted`) for a partly deleted one unless
+    ``partly`` (the list, its delete plan, Delete and Show folder take one)."""
     root = projects_dir()
     if not pid or pid.startswith(".") or any(c in pid for c in "/\\\0") or pid != pid.strip():
         raise bad("unknown project", 404)
@@ -139,7 +142,17 @@ def project_dir(pid: str) -> Path:
         ok = False
     if not ok or not _is_project(p):
         raise bad("unknown project", 404)
+    if not partly:
+        refuse_partly_deleted(p)
     return p
+
+
+def refuse_partly_deleted(p: Path) -> None:
+    """409 when ``p`` is a partly deleted project (:func:`~cutpoint.ui.files.partly_deleted`):
+    nothing but its delete may read or change it, so no job starts in it and its ``ui/meta.json``
+    (the marker) is never written over."""
+    if partly_deleted(p) is not None:
+        raise PartlyDeleted
 
 
 DELETING: set[Path] = set()  # projects being deleted now (under ``Jobs.lock``): see project_dir
@@ -1224,10 +1237,11 @@ def _skip_after(argv: list[str]) -> list[str]:
     return [s for s in progress.SKIPPABLE if s in steps]
 
 
-def unrecorded_options(argv: list[str]) -> tuple[list[str], bool]:
+def unrecorded_options(argv: list[str], detect_all: bool = False) -> tuple[list[str], bool]:
     """The options of an ``analyze`` or ``edit`` command line its analysis does not record: the
-    ``--skip`` steps, and whether ``--no-vision`` turned a ``--vision-detect-all`` off."""
-    return _skip_after(argv), "--no-vision" in argv and "--vision-detect-all" in argv
+    ``--skip`` steps, and ``detect_all``: whether the UI left a ``--vision-detect-all`` out for
+    its ``--no-vision-detect`` (:func:`~cutpoint.ui.analysis.detect_all_left_out`)."""
+    return _skip_after(argv), detect_all
 
 
 def analyzed(p: Path, options: tuple[list[str], bool]) -> None:
@@ -1309,6 +1323,26 @@ def current_export(p: Path) -> dict[str, Any] | None:
     )
 
 
+def _newest_key(mtime_ns: int, name: str) -> tuple[int, tuple[tuple[int, int, str], ...], str]:
+    """Sort key of a final, newest last: its modification time, then, for finals of one time
+    (finals are stamped to an even second, :func:`cutpoint.folders.set_stamp`), its name in
+    natural order: ``final.mp4`` < ``final-2.mp4`` < ``final-10.mp4``, as Cutpoint numbers a
+    name taken (:func:`fresh_name`), so a higher number is newer and a name without one the
+    oldest of its stem; other names of one time keep a fixed order by name.
+
+    Never raises for any name: a run of decimal digits (``\\d``, any script) is compared by its
+    value without :func:`int` (no limit on its length), as its digits' values with the leading
+    zeros dropped, shorter first; anything else (``²``, ``①``) is text."""
+    parts: list[tuple[int, int, str]] = []
+    for c in re.split(r"(\d+)", Path(name).stem):
+        if c and c.isdecimal():  # what \d matched: each has a decimal value
+            digits = "".join(str(unicodedata.decimal(d)) for d in c).lstrip("0")
+            parts.append((0, len(digits), digits))
+        elif c:
+            parts.append((1, 0, c))
+    return mtime_ns, tuple(parts), name
+
+
 def _final_names(p: Path) -> list[str]:
     """Finals in the project folder: the current export's first, then the newest first."""
     exp = current_export(p)
@@ -1323,7 +1357,7 @@ def _final_names(p: Path) -> list[str]:
             ):
                 with contextlib.suppress(OSError):
                     found.append((e.stat().st_mtime_ns, e.name))
-    found.sort(reverse=True)
+    found.sort(key=lambda f: _newest_key(*f), reverse=True)
     names = dict.fromkeys([*first, *(n for _, n in found)])  # in order, no duplicates
     return [n for n in names if (p / n).is_file() and _inside(p, n)]
 

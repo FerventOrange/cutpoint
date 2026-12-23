@@ -451,3 +451,29 @@ def test_one_lookup_per_new_name_that_is_not_listed(tmp_path, monkeypatch):
     names = ["001_a.mp4", "001_a.srt", "002_b.mp4", "002_b.srt", "manifest.json"]
     assert sorted(set(asked)) == names  # no probing of other spellings
     assert len(asked) <= 4 * len(names)
+
+
+NFC = unicodedata.normalize("NFC", "001_café.mp4")
+NFD = unicodedata.normalize("NFD", NFC)
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "asked", "named"),
+    [
+        (["001_A.mp4"], "001_a.mp4", "001_A.mp4"),  # found in another case: as on disk
+        (["001_A.mp4", "001_a.MP4"], "001_a.mp4", "001_a.mp4"),  # two could be meant: as asked
+        ([NFD], NFC, NFD),  # another Unicode form: as on disk
+        (["001_a.mp4"], "001_a.mp4", "001_a.mp4"),
+    ],
+    ids=["other-case", "two-spellings", "nfd", "same"],
+)
+def test_a_refused_file_is_named_as_spelled_on_disk(tmp_path, blind, on_disk, asked, named):
+    folder = tmp_path / "clips"
+    for n in on_disk:
+        write(folder / n, "mine")
+    blind(folder, lambda n: unicodedata.normalize("NFC", n).casefold())
+    message = str(folders._not_ours_error(folder, [asked]))
+    assert message == (
+        f"Cannot replace {named} in {folder}: not as Cutpoint wrote it (added, changed or "
+        "renamed since?), so it is yours. Nothing was changed. Move or rename it, then run again."
+    )

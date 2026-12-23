@@ -77,7 +77,12 @@ A file with only `reference` ranges (and empty `keep` and `skip`) is fine: it is
 `ref_*` metrics only. The metrics are those of `moment_eval.py` (its docstring explains them):
 `keep_top10`/`keep_top20` and `skip_top10`/`skip_top20` (labels hit by the 10 or 20 best
 candidates), `keep_15`/`keep_30` and `ref_15`/`ref_30` (labels hit when the best candidates fill
-15% or 30% of the video), each against a random control ("beats noise").
+15% or 30% of the video), each against a random control ("beats noise"; "cannot be judged" when
+even hitting every label would not beat the control's 95th percentile, as with one or two
+labels). `refsec_15`/`refsec_30` (the share of the reference seconds covered) are kept in each
+source's result, but the bench neither sums nor gates them. Each source's result also has
+`auc_keep_skip`, the keep-vs-skip AUC of the ranking (see [Paired test](#paired-test)), and
+`candidate_mean_s`, the mean length of the ranked candidates.
 
 ### Making keep/skip labels
 
@@ -99,17 +104,47 @@ are examples; every option without a default must be given.
    end and where it came from (project and rank, or random). An existing pool file is not
    overwritten.
 
+   `--max-moments N` (optional; no cap without it) caps the pool, so one long source does
+   not take most of the grading. When the pool has more than N moments, `round(N ×
+   --random-share)` random windows (at most as many as were made) and the rest of N in
+   candidate moments (at most as many as there are; random windows then fill up to N) are
+   kept. Each kind is thinned by one rule: of its `n` moments in time order, those at index
+   `(j × n + o) // k` for `j` = 0 to k − 1 are kept, with the offset `o` (0 to n − 1) drawn
+   by `--seed`. The kept candidates are so spread evenly over the source's candidate moments
+   in time order, whatever their variant or rank, and the pieces of one split moment keep
+   their share (k × pieces / n, rounded down or up). Ids are numbered in time order over the
+   moments kept, and the pool file records `"cap": {"max_moments": N, "dropped": D}`.
+
    ```powershell
-   uv run --offline python scripts/label_pool.py --video race-night.mp4 --project runs/base/race-night --project runs/novis/race-night --top 30 --max-moment 30 --random-share 0.25 --seed 7 --out pool.json
+   uv run --offline python scripts/label_pool.py --video race-night.mp4 --project runs/base/race-night --project runs/novis/race-night --top 30 --max-moment 30 --random-share 0.25 --seed 7 --max-moments 20 --out pool.json
    ```
 
 2. `scripts/label_review.py` serves a review page on `127.0.0.1` (a free port; it prints the
    address) until Ctrl+C. The page plays each moment with `--pad` seconds before and after
-   (ffmpeg cuts 720p clips into a temporary folder, removed at the end; the source is only
-   read) in a random order set by `--seed`, and shows no origin, rank, score or time in the
-   source. Keys: K keep, S skip, U unsure, B back, R play again, Space play or pause; a held
-   key answers once. A cut that takes longer than 120 s (or 20 times the clip's length, if
-   more) is stopped and shown as an error. Each answer is saved at once to
+   (ffmpeg cuts 720p clips into a temporary folder; the source is only read) in a random
+   order set by `--seed`, and shows no origin, rank, score or time in the source. Without
+   `--precut` the clips are cut as the page needs them, the current one and the next
+   `--ahead` (default 3); a clip not cut yet can take a while on a large source. With
+   `--precut` every clip is cut first, with a progress line per clip (n of N, time so far, an
+   estimate of the rest) and the folder's size at the end, and only then is the address
+   printed. Ctrl+C, SIGTERM, Ctrl+Break or an error stop a running ffmpeg (asked first,
+   killed after 3 s) and remove the folder, also during the pre-cut. After a hard kill of the
+   script, or closing the console on Windows, ffmpeg is ended by a job object on Windows; on
+   Linux and macOS the cut running then finishes its one clip on its own. The folder is left
+   behind and removed at the next start, which
+   removes only `cutpoint-label-review-*` folders in the system temp folder whose owner
+   process is gone (a running session keeps its folder however long it is open) or, without
+   an owner file, that are older than a day, and says so. Keys: K keep, S skip, U unsure,
+   B back, R play again, Space play or pause; a held key answers once. The clips carry no
+   camera tags (no timecode, no GPS location, no chapters). One measurement, on one machine
+   with one 4K HEVC source: about 18 MB and 15 s per clip with `--precut` (20 moments: about
+   360 MB and 5 minutes); yours will differ. On Windows, a session started with Ctrl+C
+   disabled (for example in a new process group) inherits that and ignores Ctrl+C; Ctrl+Break
+   still stops it. An answer is taken only
+   for a moment the page has been given (the current one or one reached before); one for a
+   moment further on is refused and nothing is skipped. A cut that takes longer than 120 s
+   (or 20 times the clip's length, if more) is stopped and shown as an error. Each answer is
+   saved at once to
    `--out`, a label file of the format above with `keep` and `skip` ranges, plus `unsure`
    ranges, `labelled_by` (with `--labelled-by`) and the review state (`review`), which the
    bench ignores. Run the same command again to go on where you stopped. A file at `--out`
@@ -118,7 +153,7 @@ are examples; every option without a default must be given.
    by the bench or `label_agree.py` until it has one keep or skip.
 
    ```powershell
-   uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-night.mp4 --out labels/race-night.json --seed 7 --pad 2 --labelled-by owner
+   uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-night.mp4 --out labels/race-night.json --seed 7 --pad 2 --labelled-by owner --precut
    ```
 
 3. `scripts/label_agree.py` compares two label files of one pool, such as a draft against the
@@ -274,18 +309,20 @@ quotes off a quoted token (`"C:\My Tools\cutpoint.exe"`). Give them in the manif
 `variants` or as `--variant NAME:ARGS` flags (which replace the manifest's):
 
 ```powershell
-uv run --offline python scripts/bench.py manifest.json --variant base: --variant novis:--no-vision
+uv run --offline python scripts/bench.py manifest.json --variant base: --variant "novis:--no-vision-detect --no-vision"
 ```
+
+A baseline made with the old `--no-vision` variant is still a no-vision run; new runs need the options above.
 
 ```json
 "variants": [
   {"name": "base", "args": []},
-  {"name": "novis", "args": ["--no-vision"]}
+  {"name": "novis", "args": ["--no-vision-detect", "--no-vision"]}
 ]
 ```
 
 Caches: Cutpoint's cache keys on the source and on cache versions, not on the code. A shared
-cache is right when variants differ only in options (`--no-vision`); to compare two code
+cache is right when variants differ only in options (`--no-vision-detect --no-vision`); to compare two code
 versions, give each variant its own `cache`, so the second one does not read what the first
 one computed:
 
@@ -324,8 +361,13 @@ and prints the comparison (it writes no file); a file that is not a bench result
 error (exit 2). It warns when the editions, schema, overlap rule, seed or number of control runs
 differ. Each results file records per source its category, its `also` list (only when given),
 bucket, holdout flag and the sha256 of its label and menu label files: a source where these differ between the two runs was labelled differently,
-so it is named in a warning and left out of the comparison and the gate. The holdout is
-compared only with `--holdout` (and when both runs viewed it).
+so it is named in a warning and left out of the comparison and the gate. A tune source that A
+scored and that was labelled differently also fails the gate, one line per source, unless
+`--accept-relabel` is given: relabelling is allowed, but it has to be deliberate. A source whose
+holdout flag differs between the runs refuses the gate ("a source's holdout flag differs between
+the runs", deltas only), without naming the source. A holdout source (in either run) is named in
+a warning only with `--holdout`. The holdout is compared only with `--holdout` (and when both
+runs viewed it).
 
 ## The report
 
@@ -339,12 +381,20 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   listed.
 - Per variant, ranking per bucket: `keep_top10`, `keep_top20`, `skip_top10`, `skip_top20`,
   `keep_15`, `keep_30`, `ref_30`, each summed over the labelled videos as hits/labels, and how
-  many videos' `keep_30` beats noise.
+  many videos' `keep_30` beats noise (with how many cannot be judged). This count is not gated.
+- Per variant, the default edit (clips) / highlights (180 s) per bucket: over the labelled
+  videos, how many keeps, skips and references the default edit contains (what plain `clips`
+  exports; moment_eval's `edit`) and the same for the 180 s highlights edit (`edit_highlights`),
+  of how many, with their clips and seconds. A video whose results file has no edits is left out
+  and counted as `+N?` (all `?` when none has them), with a note to re-run the bench.
 - Per variant, with menu labels, menu time per source and per bucket (menu, tp, fp and fn
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
-  sums and the menu seconds as A -> B), the sources that changed, and the gate verdict.
+  sums, the default and highlights edits, the menu seconds and the short menu labels missed as
+  A -> B), the sources that changed, the [paired test](#paired-test) and the gate verdict. A
+  results file from before the short menu label count shows it as `?`, and one from before
+  `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
@@ -352,24 +402,113 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 
 A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
 makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
-verdict and exits 0 either way. A comparison that is refused (different editions, schema or
-overlap rule) gives deltas only, no gate, and exits 0. The gate checks the tune split only; the
-holdout is checked by hand at release. B fails when, over the sources both runs scored:
+verdict and exits 0 whatever it is, a refused comparison included. A comparison that is refused
+(different editions, schema or overlap rule, or a holdout flag that differs) gives deltas only,
+no gate, and exits 4. The gate checks the tune split only; the holdout is checked by hand at
+release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |
 |---|---|
 | A source that A scored failed, has no result in B or is missing from B | - |
 | A source is sure-wrong in B and was not in A | - |
 | A bucket's ambiguous rate rose more than the limit | `--gate-ambiguous-pp` (5 points) |
-| A bucket's summed `keep_top20` or `keep_30` fell by more than the larger of N ranges and a share of A's sum | `--gate-keep-drop` (1), `--gate-keep-drop-share` (0.10) |
+| A tune source A scored was labelled differently in B (see [Variants](#variants-a-vs-b)) | `--accept-relabel` (off) |
+| A bucket's summed `keep_top20`, `keep_30` or `ref_30` fell by more than the larger of N ranges and a share of A's sum | `--gate-keep-drop` (1), `--gate-keep-drop-share` (0.10) |
 | A bucket's summed `skip_top20` rose by more than N | `--gate-skip-rise` (1) |
+| The same two rules on the sums over all buckets (`all`), with limits of their own | `--gate-all-keep-drop` (1), `--gate-all-keep-drop-share` (0.10), `--gate-all-skip-rise` (1) |
+| One source's `keep_30` or `ref_30` fell by more than the larger of N ranges and a share of A's value | `--gate-source-drop` (2), `--gate-source-drop-share` (0.25) |
+| What a bucket's (or `all`'s) default edit contains, the edit plain `clips` exports: the keeps (`edit_keep`) fell by more than the larger of N and a share of A's count, or the skips (`edit_skip`) rose by more than N | `--gate-edit-keep-drop` (1), `--gate-edit-keep-drop-share` (0.10), `--gate-edit-skip-rise` (1) |
 | A bucket's summed `menu_fp_s` rose by more than the larger of N seconds and a share of A's sum | `--gate-menu-fp-rise` (5), `--gate-menu-fp-rise-share` (0.10) |
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
-| Fewer of a bucket's videos beat noise on `keep_30` | - |
+| More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
+| The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (32) |
+| With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05), `--gate-paired-category-videos` (3) |
 
-`keep_top10`, `keep_15` and `skip_top10` have the same limits as the metrics above, but only give a
-warning with the value of both runs. They never fail the gate: the baseline may have been the
+Each failed limit is one line naming the bucket or source, the metric, the change and what was
+allowed. The short menu label rule needs the count in both files: a results file from before it
+has none, so it shows `?` for that rule and passes it; re-run old baselines before trusting it.
+The edit rules read the edits each results file already stores per labelled video, so older
+files are gated without a re-run; a video whose edits are missing in either file is left out of
+them (shown as `?`). The edits' references are reported, not gated.
+
+The 180 s highlights edit (`edit_highlights_keep`, `edit_highlights_skip`) has the same limits
+as the default edit but only gives a warning: what users get by default is the `clips` edit.
+
+`keep_top10`, `keep_15`, `ref_15` and `skip_top10` have the same limits as the bucket metrics
+above, but only give a warning with the value of both runs. They never fail the gate: the baseline may have been the
 weak or lucky one, so look at both values.
 
 No gate is given (only deltas, with a warning) when the runs are of different editions (lite
-against full), schemas or overlap rules.
+against full), schemas or overlap rules, or when a source's holdout flag differs between them.
+
+### Paired test
+
+The paired test compares the order of variant A's and variant B's moments on the same labelled
+videos, rather than each against random placement:
+
+- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney) of the 20 best candidates,
+  the same top 20 as `keep_top20`, in both runs. Each keep and skip range is placed at the rank
+  of the best-ranked of those 20 that hits it (the overlap rule); a range none of them hits is
+  below every rank, even when a candidate below rank 20 hits it. A (keep, skip) pair scores 1
+  when the keep is placed higher, 0.5 when one candidate is the best to hit both, and 0
+  otherwise, including when neither is hit. So returning fewer candidates can never raise the
+  AUC, candidates after rank 20 never change it, and dropping a candidate that hits a skip
+  still raises it. 1 puts every keep above every skip; 0.5 is chance when every range is hit.
+  Two limits remain. A list can gain by bringing more labelled ranges into its top 20, even in
+  random order; each skip brought in raises `skip_top20`, which is gated. And one long candidate
+  in the top 20 that hits a keep and a skip ties them at 0.5: the mean candidate length line
+  shows it; `skip_top20` rises only if the skip was not already in the top 20; no rule gates it.
+- A video takes part when both runs ranked it and it has at least 3 keep and 3 skip ranges
+  (`--gate-paired-min-keeps`, `--gate-paired-min-skips`). Its difference is d = B's AUC minus
+  A's.
+- The report prints `Paired (n=11 videos, 214 graded): mean delta AUC +0.031 [-0.004, +0.066],
+  p=0.09`: the mean of d, its 95% interval (2000 bootstrap resamples of the videos, seeded with
+  the runs' `--seed`) and the two-sided p of a paired sign-flip test (exact up to 16 videos,
+  10,000 random flips above). Below it come the per-video change in the `keep_30` share (hits /
+  keeps), which is reported only and never gated, the mean d per category with its number of
+  videos, and the mean candidate length of each variant. Grades can favour long moments, so a
+  gain that comes with much longer candidates may be a length effect.
+- **No-harm**, in every comparison: B has to show that it is not worse by more than 0.03
+  (`--gate-paired-harm-margin`): the interval's low end must not be below -0.03. This is a
+  non-inferiority test, so a wide interval counts against B as well as a clear regression. A
+  change that leaves every video's AUC as it was always shows no harm.
+  - From 32 qualifying videos on (`--gate-paired-block-videos`), a violation fails the gate.
+  - With 6 to 31, the numbers are printed and a violation is a warning only, for example
+    `WARNING: no harm not shown (lower end -0.120 < -0.030); a warning while fewer than 32
+    videos are graded, ...`. The other gate rules decide and the exit code does not change. The
+    reason: with fewer videos the interval is so wide that most changes with no real effect
+    could not show no harm either (see the table below).
+- **Claimed gain**, only with `--claim-gain` (for example a ranking change or a default that is
+  meant to help), judged in full from 6 videos on, whatever the no-harm size. The gate fails
+  unless the observed mean is at least 0.05 (`--gate-paired-gain`), p is below 0.05
+  (`--gate-paired-alpha`) and no category with at least 3 qualifying videos
+  (`--gate-paired-category-videos`) has a mean below -0.03. A smaller category is listed with its
+  number of videos and marked "too few to judge". Without `--claim-gain`, a category below -0.03
+  is a warning only.
+- **Not enough labels to judge**: fewer than 6 such videos (`--gate-paired-min-videos`). The
+  report says so. Without `--claim-gain` this is advisory and the other gate rules decide; with
+  it, the gate fails. A results file from before `auc_keep_skip` is treated the same way, with
+  "not in this results file; re-run the bench".
+
+How much the test can see. These shares are simulated with the bench's own code (2000 trials
+per row, per-video differences drawn from a normal distribution with a spread of 0.07 AUC around
+the true mean); they are not measured on real grades:
+
+| qualifying videos | the interval contains the true mean | a change with no real effect shows no harm | a true +0.05 passes a claimed gain | a true +0.08 passes | a change with no real effect wrongly passes a claim | no-harm |
+|---|---|---|---|---|---|---|
+| 6 | 0.86 | 0.29 | 0.18 | 0.43 | 0.011 | warning |
+| 10 | 0.90 | 0.34 | 0.45 | 0.87 | 0.010 | warning |
+| 15 | 0.91 | 0.43 | 0.51 | 0.95 | 0.004 | warning |
+| 32 | 0.93 | 0.69 | 0.50 | 0.99 | 0.000 | blocks |
+
+- A true gain of exactly 0.05 passes a claimed gain about half the time at any number of videos,
+  because the rule needs the observed mean to reach 0.05. Only a larger true gain passes
+  reliably.
+- With 6 videos only six positive differences can pass: one unchanged video already gives
+  p = 0.0625 (five videos are never enough).
+- At small numbers the 95% interval covers the true mean less often than 95% of the time (86% at
+  6 videos, 90% at 10). That makes no-harm slightly easier to pass there.
+- So with few videos the test can catch a large loss and confirm a large gain, but it cannot
+  tell a small loss from no change: "no harm not shown" below 32 videos usually means "too few
+  labels", not "worse". Today only a few labelled sources have 3 keeps and 3 skips, so the
+  paired test usually reports "not enough labels to judge".

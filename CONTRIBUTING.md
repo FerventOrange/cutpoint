@@ -10,25 +10,30 @@ tests.
 ```powershell
 git clone https://github.com/FerventOrange/cutpoint.git
 cd cutpoint
-uv sync
+uv sync --locked --no-group full --group ocr-test
 ```
 
-The dev tools (pytest with pytest-xdist and pytest-timeout, ruff, pre-commit) are a default dependency group, so no flag is needed.
-A plain `uv sync` also installs the `full` group (events and gpu extras: torch and CUDA, about
-7 GB or more). For a lighter, CI-like environment use `uv sync --no-group full`; add
-`--extra events` when working on that module. CI runs this way. See
+This is the light environment CI runs: no torch. `--locked` fails if `uv.lock` is out of date,
+and `--group ocr-test` adds CPU OCR for the slow discovery end-to-end test (leave it out if you
+do not run that test). The dev tools (pytest with pytest-xdist and pytest-timeout, ruff,
+pre-commit) are a default dependency group, so no flag is needed. Set `UV_NO_GROUP=full` to make
+every `uv run` skip the `full` group too.
+
+For work on events, vision or GPU code, install everything with a plain `uv sync`. It also
+installs the `full` group (events and gpu extras: torch and CUDA, about 7 GB or more); with the
+light setup, add `--extra events` when working on the events module only. See
 [Optional extras](docs/getting-started.md#optional-extras).
 
 ## Check your change
 
 ```powershell
-uv run pytest
+uv run --no-group full pytest
 uvx ruff@0.17.1 check src tests scripts
 uvx ruff@0.17.1 format --check src tests scripts
 ```
 
-`uv run pytest` is the full suite as CI runs it, but it also syncs the `full` group; for a
-CI-like run without torch use `uv run --no-group full pytest` (or set `UV_NO_GROUP=full`).
+`uv run --no-group full pytest` is the full suite in the same environment as CI, without
+torch (or set `UV_NO_GROUP=full`). A plain `uv run pytest` also syncs the `full` group.
 Tests run in parallel by default (pytest-xdist, `-n auto --dist loadfile` in `pyproject.toml`:
 one worker per CPU, each test file on one worker). Use `-n 0` to run serially, which you need for
 `pdb` / `--pdb` and for readable output while debugging, or `-n 4` to cap the workers. Tests must
@@ -58,9 +63,12 @@ A `-m` on the command line replaces the default one. Markers (declared in `pypro
 - `script`: tests a development script in `scripts/` (in `tests/scripts/`, marked with
   `pytestmark`); `-m "not hardware and not script"` runs the product suite alone.
 
-CI runs the same lint and format checks, and the tests on Windows and Linux. Optionally install
-the hooks with `uv run pre-commit install`; they run ruff on commit. Ruff settings
-(line length 100, rule set) are in `pyproject.toml`.
+CI runs the same lint and format checks. Optionally install the hooks with
+`uv run pre-commit install`; they run ruff on commit. Ruff settings (line length 100, rule set)
+are in `pyproject.toml`.
+
+CI runs the tests on Windows and Linux. A change must pass on both: a test of platform-specific
+behaviour needs a skip marker with its reason.
 
 When you change `src/cutpoint/web/*.js`, also run `npm ci && npm test` (Node 22 or newer; the
 harness is in `tests/js`). Older Node, such as 20, is not supported, even where the suite passes.

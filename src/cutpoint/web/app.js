@@ -1,5 +1,5 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
-import { api, startSession, whenExpired } from './api.js';
+import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
 import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
@@ -374,6 +374,16 @@ const banner = (msg) => {
 const fail = (e) => banner(e.message || String(e));
 const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`); // one final period, never two
 
+// A project was partly deleted elsewhere (another tab, #2067): its routes answer 409 with code
+// partly_deleted. The open one closes; either way the banner says so and the list is read again,
+// so its entry offers only Delete.
+whenPartlyDeleted((path, e) => {
+  const base = S.id ? `/api/projects/${encodeURIComponent(S.id)}` : null;
+  if (base && (path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`))) closeProject();
+  banner(e.message);
+  loadProjects().catch(() => {});
+});
+
 // A restarted server issues a new token: say so once and stop every timer, so the page neither
 // hammers the server nor waits on "Loading video…" forever.
 whenExpired((e) => {
@@ -419,6 +429,9 @@ const setEmpty = (el, ...kids) => {
 
 // ---------- projects ----------
 
+/** The listed projects that open: not a partly deleted one (#2067), which offers only Delete. */
+const openable = () => S.projects.filter((p) => !p.partly_deleted);
+
 async function loadProjects() {
   try {
     S.projects = (await api('/api/projects')).projects;
@@ -458,14 +471,14 @@ function renderProjectMenu() {
   const busy = !!S.active || held;
   const why = S.active ? 'Another job is running.' : BUSY_TEXT;
   const facts = hl ? projectFacts(S.project) : [];
-  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps]), !!hl, busy, why, S.canReveal, facts]);
+  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps, p.partly_deleted]), !!hl, busy, why, S.canReveal, facts]);
   if (pop.dataset.sig === sig) return; // nothing to change: leave the menu (and a click under way) alone
   pop.dataset.sig = sig;
   pop.replaceChildren(
-    ...S.projects.map((p) => h('button', {
+    ...S.projects.map((p, i) => (p.partly_deleted ? partlyCard(p, i) : h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${listEnd(p)})` : p.name }))),
+    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${listEnd(p)})` : p.name })))),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),
@@ -484,6 +497,34 @@ function renderProjectMenu() {
     const back = had.dataset.id ? pop.querySelector(`[data-id="${CSS.escape(had.dataset.id)}"]`) : had.id && pop.querySelector(`#${CSS.escape(had.id)}`);
     (back ?? $('#newProjectItem')).focus();
   }
+}
+
+/**
+ * The project menu's entry of a partly deleted project (#2067): its name, "Partly deleted" and how
+ * many files are left, what is left with the reasons (cut as the delete dialog cuts it), and Delete,
+ * its one item, which reads a fresh plan. The entry itself opens nothing.
+ */
+function partlyCard(p, i) {
+  const mark = p.partly_deleted;
+  const total = mark.kept_total ?? mark.kept?.length ?? 0;
+  const head = `partlyHead${i}`;
+  const kept = `partlyKept${i}`;
+  return h('div', { class: 'proj-card', role: 'none', 'data-partly': p.id },
+    h('div', { class: 'proj-card-head', id: head },
+      h('span', { class: 'proj-card-name', text: p.name }),
+      h('span', { class: 'proj-card-badge', text: 'Partly deleted' }),
+      h('span', { class: 'proj-card-left', text: `${total} file${total === 1 ? '' : 's'} left` })),
+    h('div', { class: 'proj-card-kept', id: kept }, ...cutList(mark.kept ?? [], total).map((line) => h('div', { text: line }))),
+    h('button', {
+      type: 'button', role: 'menuitem', class: 'proj-item', tabindex: '-1', 'aria-haspopup': 'dialog', 'data-delete': p.id,
+      'aria-label': `Delete ${p.name}, partly deleted`, 'aria-describedby': `${head} ${kept}`,
+      onclick: () => pickDeletePartly(p.id),
+    }, h('span', { text: 'Delete…' })));
+}
+
+function pickDeletePartly(id) {
+  closeProjectMenu(true); // focus is on the name first, so the dialog returns it there
+  deletePartly(id);
 }
 
 /** The lines under the project menu's actions: the moment count and style, and the analysis' length and time when known. */
@@ -2710,6 +2751,8 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#analyzeOpts').hidden = p.kind === '360';
   $('#anModel').value = o.model ?? '';
   $('#anLanguage').value = o.language ?? '';
+  $('#anPlayer').value = o.player ?? '';
+  $('#anPlayer').dataset.shown = o.player ?? ''; // what the job compares the field with
   $('#anMaxCandidates').value = o.max_candidates ?? '';
   $('#anCrash').value = o.must_include_crash ?? '';
   $('#anCrash').placeholder = crashDefault == null ? '' : `Style (${crashDefault})`;
@@ -2719,7 +2762,8 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#anVisionDetectAll').checked = !!o.vision_detect_all;
   $('#anVisionDetectAll').disabled = style !== 'auto';
   for (const box of document.querySelectorAll('input[name=anSkip]')) box.checked = !!o.skip?.includes(box.value);
-  $('#analyzeOpts').open = Object.values(analyzeOptions(style)).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
+  // the name is not in the disclosure (it sits with the description), so it does not open it
+  $('#analyzeOpts').open = Object.entries(analyzeOptions(style)).some(([k, v]) => k !== 'player' && k !== 'player_shown' && (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
 }
 
 /** The Analyze options as the analyze job in ``style`` takes them: every key, blank as null (no flag). */
@@ -2729,6 +2773,8 @@ function analyzeOptions(style) {
   return {
     model: text('#anModel'),
     language: text('#anLanguage'),
+    player: text('#anPlayer'),
+    player_shown: $('#anPlayer').dataset.shown || null, // the field as filled: only a change sends --player
     max_candidates: num('#anMaxCandidates'),
     must_include_crash: num('#anCrash'),
     no_scenes: $('#anNoScenes').checked,
@@ -2741,10 +2787,11 @@ function analyzeOptions(style) {
 }
 
 // What "Look closer with vision during the analysis" does to this run. Unticked, config.json decides: with a
-// "vision" key the run gets --no-vision, without one no flag, and the other uses of the model stay.
+// "vision" key the run gets --no-vision, without one no flag; either way only the rating is off. The other uses of
+// the model follow "Recognize footage with vision model" in the Models tab (``vision_detect``).
 const VISION_ON = 'A vision model rates frames of the strongest moments, which takes longer.';
 const VISION_UNRATED = 'No moment is rated by a vision model. The analysis can still ask one to recognize unsure footage (Auto style), read a game\'s HUD or find the activity for crash detection.';
-const VISION_OFF = 'No vision model is used to rate moments, recognize the footage (Auto style) or read a game\'s HUD, so "Show every video to the vision model" is off in this run too; your choice for it is kept. Only crash detection can still ask one, to find the activity.';
+const VISION_NO_DETECT = 'No moment is rated by a vision model, and "Recognize footage with vision model" is off in the Models tab: no frames go to one to recognize the footage (Auto style) or read a game\'s HUD, so "Show every video to the vision model" is off in this run too; your choice for it is kept. Only crash detection can still ask one, to find the activity.';
 
 const AFTER_ANALYSIS = 'Available after the first analysis';
 
@@ -2763,14 +2810,14 @@ function fillRefine(p, style = p.style) {
   const text = $('#anDescribe');
   const apply = $('#anDescribeBtn');
   const why = (id, msg) => { $(id).textContent = msg; };
-  for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox')]) el.hidden = pano; // only the note stays
+  for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox'), $('#playerBox')]) el.hidden = pano; // only the note stays
   text.value = unsentText(p) ?? r.context ?? '';
   const box = $('#anVision');
   box.checked = r.vision === true;
   box.onchange = () => {
-    const none = !box.checked && typeof r.vision === 'boolean'; // --no-vision
-    why('#anVisionRun', box.checked ? VISION_ON : none ? VISION_OFF : VISION_UNRATED);
-    $('#anVisionDetectAll').disabled = style !== 'auto' || none;
+    const noDetect = r.vision_detect === false; // --no-vision-detect
+    why('#anVisionRun', box.checked ? VISION_ON : noDetect ? VISION_NO_DETECT : VISION_UNRATED);
+    $('#anVisionDetectAll').disabled = style !== 'auto' || noDetect;
   };
   box.onchange();
   why('#anDescribeWhen', pano ? "Describe the footage doesn't apply to 360 footage." : analyzed ? 'A changed description takes effect when you analyze again.' : '');
@@ -5000,10 +5047,40 @@ function jobLine(j) {
   return `${n} failed${on}${j.error ? `: ${j.error}` : ''}`;
 }
 
+/** The number of warnings of a finished job ``j`` (its envelope's, as the server keeps them); 0 while it runs. */
+const jobWarningCount = (j) => (j && !live(j.status) ? (j.warnings?.length ?? 0) + (j.warnings_more ?? 0) : 0);
+const warningsText = (n) => `${n} warning${n === 1 ? '' : 's'}`;
+
+/** A warning as the job log notes it: the CLI's message, then its files (as the CLI gives them) that the message does not name. */
+function warningLine(w) {
+  const files = (w.files ?? []).filter((f) => !w.message.includes(f) && !w.message.includes(baseName(f)));
+  const more = w.files_more ? [`${w.files_more} more`] : [];
+  return files.length || more.length ? `${w.message} (${[...files, ...more].join(', ')})` : w.message;
+}
+
+/** The finished job's warnings under the status line: a details whose summary counts them; rebuilt only when they change, so an open list stays open while the page polls. */
+function renderJobWarnings(j) {
+  const box = $('#jobWarnings');
+  const n = jobWarningCount(j);
+  const sig = n ? JSON.stringify([j.id, j.warnings, j.warnings_more]) : '';
+  box.hidden = !n;
+  if (box.dataset.key === sig) return;
+  if (box.dataset.jobId !== j?.id) box.open = false; // another job's warnings start closed
+  box.dataset.key = sig;
+  box.dataset.jobId = j?.id ?? '';
+  $('#jobWarningsCount').textContent = n ? warningsText(n) : '';
+  const more = j?.warnings_more ? [h('li', { text: `${j.warnings_more} more not listed here.` })] : [];
+  $('#jobWarningsList').replaceChildren(...(n ? j.warnings.map((w) => h('li', { text: warningLine(w) })) : []), ...more);
+}
+
 function renderJobs() {
   const j = S.active ?? S.jobs[S.jobs.length - 1];
   const st = $('#jobStatus');
-  st.textContent = j ? jobLine(j) : 'No job has run yet';
+  const warned = jobWarningCount(j);
+  // the status line is the live region: it says the count, the list under it the messages
+  const line = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
+  if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
+  renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;
   const cancel = $('#cancelBtn');
@@ -5172,38 +5249,70 @@ async function saveSettings() {
     S.unsent.clear(); // the same id is another project in another folder
     banner('');
     await loadProjects();
-    const next = S.projects.find((p) => p.id === was) ?? S.projects[0];
+    const next = openable().find((p) => p.id === was) ?? openable()[0];
     if (next) await openProject(next.id);
   } catch (e) {
     fail(e);
   }
 }
 
-const LIST_SHOWN = 8; // names listed in the delete dialog
+const LIST_SHOWN = 8; // names listed in the delete dialog and on a partly deleted project's entry
 
-/** Delete the open project (Settings): confirm with its size and what stays, move it to the Recycle Bin / Trash, or, when there is none, ask again before deleting for good. */
-async function deleteProject() {
-  const id = S.id;
+/** The first ``LIST_SHOWN`` of ``names``, then "and N more" when ``count`` (all there are) is more. */
+const cutList = (names, count) => [
+  ...names.slice(0, LIST_SHOWN),
+  ...(count > Math.min(names.length, LIST_SHOWN) ? [`and ${count - Math.min(names.length, LIST_SHOWN)} more`] : []),
+];
+
+/** What the page says once project ``name`` is deleted: the delete's reply ``out`` tells whether it stays listed as partly deleted (#2067) or could not be marked. */
+function deletedText(name, out) {
+  const n = out?.kept ?? 0;
+  const files = `${n} file${n === 1 ? '' : 's'}`;
+  if (out?.partly_deleted) return `Deleted most of ${name}. ${files} stayed and the project is still listed: delete it again once nothing holds ${n === 1 ? 'it' : 'them'}.`;
+  // the marker failed: highlights.json stayed as it was, so the project is listed as a normal one and a delete finishes it
+  if (out?.marker === 'failed') return `Could not finish deleting ${name}: ${files} stayed and Cutpoint could not mark the project (${out.marker_reason_short || out.marker_reason}). It is still listed: delete it again to remove the rest.`;
+  return `Deleted project ${name}.${n ? ` ${files} stayed in its folder.` : ''}`;
+}
+
+/** What the page says when a delete failed part-way and left project ``name`` partly deleted (``e.body.partly_deleted``), else null. */
+function failedPartlyText(name, e) {
+  if (!e.body?.partly_deleted) return null;
+  // the server's detail already says what to do ("close it and try again"): no second instruction
+  return `${sentence(e.message)} Most of ${name} was deleted; it stays in the project list as partly deleted.`;
+}
+
+/** Delete a partly deleted project from its entry in the project menu (#2067). */
+const deletePartly = oneAtATime((id) => deleteProject(id, { fromMenu: true }));
+
+/**
+ * Delete the open project (Settings), or with ``id`` a partly deleted one from the project menu: confirm
+ * with its size and what stays (a fresh plan), move it to the Recycle Bin / Trash, or, when there is
+ * none, ask again before deleting for good. From the menu, errors show in the banner and the open
+ * project, if any, stays open.
+ */
+async function deleteProject(id = S.id, { fromMenu = false } = {}) {
   if (!id) return;
   const url = `/api/projects/${encodeURIComponent(id)}`;
-  const err = $('#settingsError');
-  err.textContent = '';
+  const say = (text) => {
+    if (fromMenu) banner(text);
+    else $('#settingsError').textContent = text;
+  };
+  say('');
   let plan;
   try {
     plan = await api(`${url}/delete-plan`);
   } catch (e) {
-    err.textContent = e.message;
+    say(e.message);
     return;
   }
   const kept = plan.kept ?? [];
   const gone = plan.deleted ?? [];
-  const list = (names, count) => [
-    ...names.slice(0, LIST_SHOWN).map((n) => `  ${n}`),
-    ...(count > Math.min(names.length, LIST_SHOWN) ? [`  and ${count - Math.min(names.length, LIST_SHOWN)} more`] : []),
-  ];
+  const list = (names, count) => cutList(names, count).map((n) => `  ${n}`);
   const damaged = plan.damaged_count ?? 0; // other projects that keep the videos of this one
+  // name only what the plan really deletes: a project of an older version has no record, so no final goes
+  const goes = [plan.deleted_count ? 'the final videos' : '', plan.deleted_clips ? 'exported clips' : ''].filter(Boolean);
   const lines = [
-    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${damaged ? '' : ', including the final videos and exported clips,'} to the Recycle Bin or Trash. Your source videos are not touched.`,
+    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${goes.length ? `, including ${goes.join(' and ')},` : ''} to the Recycle Bin or Trash. Your source videos are not touched.`,
   ];
   if (plan.deleted_count) lines.push('Final videos and timelines that go:', ...list(gone, plan.deleted_count));
   if (damaged) {
@@ -5211,22 +5320,26 @@ async function deleteProject() {
     lines.push("Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.");
   }
   if (plan.kept_count) lines.push('These stay in the project folder:', ...list(kept, plan.kept_count));
+  // the reason text comes from the server, so the page keeps no second copy of it
+  if (plan.kept_unrecorded) lines.push(`Files marked "${plan.kept_unrecorded}" are not removed: delete them yourself if you do not want them.`);
   if (!(await confirmAction(`Delete project ${plan.name} (${fmtBytes(plan.size)})?`, lines.join('\n'), 'Delete project'))) return;
-  const btn = $('#setDelete');
+  const btn = fromMenu ? h('button') : $('#setDelete'); // the menu is closed: no button to show it on
   const label = btn.textContent;
   btn.disabled = true; // one request at a time
   btn.setAttribute('aria-busy', 'true');
   btn.textContent = 'Deleting…';
   let permanent = false;
-  let out;
+  let done = null;
   try {
     for (;;) {
       try {
-        out = await api(url, { method: 'DELETE', body: { permanent } });
+        done = deletedText(plan.name, await api(url, { method: 'DELETE', body: { permanent } }));
         break;
       } catch (e) {
+        done = failedPartlyText(plan.name, e); // it stays listed, and no longer opens
+        if (done) break;
         if (e.code !== 'no_trash' || permanent) {
-          err.textContent = e.message;
+          say(e.message);
           return;
         }
         const text = `${e.message}\nDelete the files permanently instead? They cannot be restored.`;
@@ -5239,11 +5352,9 @@ async function deleteProject() {
     btn.removeAttribute('aria-busy');
     btn.textContent = label;
   }
-  $('#settingsCancel').click(); // closes the dialog and undoes any change not saved
-  const stayed = out?.kept ?? 0;
-  const done = `Deleted project ${plan.name}.${stayed ? ` ${stayed} file${stayed === 1 ? '' : 's'} stayed in its folder.` : ''}`;
+  if (!fromMenu) $('#settingsCancel').click(); // closes the dialog and undoes any change not saved
   try {
-    closeProject();
+    if (!fromMenu) closeProject();
     S.unsent.delete(id); // a new project may get the same id
     banner(done);
     await loadProjects();
@@ -5261,7 +5372,7 @@ function bindSettings() {
   $('#modelsDownload').addEventListener('click', oneAtATime(downloadModels));
   $('#modelsDismiss').addEventListener('click', dismissModels);
   $('#setTheme').addEventListener('change', (e) => setTheme(e.target.value));
-  $('#setDelete').addEventListener('click', oneAtATime(deleteProject));
+  $('#setDelete').addEventListener('click', oneAtATime(() => deleteProject()));
   const undo = () => {
     NERD.set(S.nerdStatsWas);
     // a field revealed for an out-of-range value (showAdvExport(true)) stays unless the box changed
@@ -5829,7 +5940,7 @@ async function main() {
   } catch {
     // a malformed hash such as #% names no project: open the first one
   }
-  const first = S.projects.find((p) => p.id === wanted) ?? S.projects[0];
+  const first = openable().find((p) => p.id === wanted) ?? openable()[0];
   if (first) await openProject(first.id);
   else renderAll(true);
   pollJobs();

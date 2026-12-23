@@ -55,6 +55,8 @@ from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.styles import get_style
 from events_fakes import stub_run_events
 
+_REAL_RUN_EVENTS = pipeline.run_events  # the `run` fixture replaces it by a fake
+
 REAL_CUDA = analyze._cuda
 
 
@@ -942,6 +944,134 @@ def test_ocr_options_of_the_last_events_run_are_reused(home, run, caplog, config
     assert kw["ocr"].player_tags == tags
     assert kw["ocr"].game == "somegame"
     assert "PlayerOne" not in caplog.text  # the names themselves are not logged
+
+
+@pytest.mark.parametrize(
+    ("given", "configured", "recorded", "want"),
+    [
+        (["Ash"], [], [], ("Ash",)),
+        (["Ash", "Bo"], ["Cfg"], ["Old"], ("Ash", "Bo")),  # --player replaces config and record
+        ([], ["Cfg"], ["Old"], ("Cfg",)),  # without it, as before: config.json first
+        ([], [], ["Old"], ("Old",)),  # then the last events run's
+    ],
+)
+def test_analyze_player_reaches_the_events_step_as_events_player_does(
+    home, run, given, configured, recorded, want
+):
+    """`analyze --player` gives the OCR layer the tags `events --player` would, and the OCR
+    prefetch reads with the same ones."""
+    set_config(home, player_tags=configured)
+    if recorded:
+        settings = {"ocr": {"tags": recorded, "game": "auto"}}
+        write(run.proj / "events.json", json.dumps({"events": [], "settings": settings}))
+    assert analyze._ocr_options(run.proj, given, log=False)[0] == want  # what the prefetch reads
+    run.plan = plan(keyframes=("ocr",))
+    run.go(player=tuple(given))
+    ((_, _, kw),) = run.events_calls
+    assert kw["ocr"].player_tags == want
+
+
+@pytest.mark.parametrize(
+    ("configured", "recorded", "given", "want"),
+    [
+        ([], ["Old"], [], ("Old",)),  # the analysis's name stays for a plain events run
+        (["Cfg"], ["Old"], [], ("Cfg",)),  # config.json first, as for analyze
+        ([], ["Old"], ["Ash"], ("Ash",)),
+        ([], [], [], ()),
+    ],
+)
+def test_events_without_player_reads_the_last_runs_tags(
+    home, run, monkeypatch, configured, recorded, given, want
+):
+    """After `analyze --player X` a plain `cutpoint events` credits the same name (it used to
+    read with no tags and write that into events.json)."""
+    import argparse  # noqa: PLC0415
+
+    set_config(home, player_tags=configured)
+    if recorded:
+        write(run.proj / "events.json", json.dumps({"settings": {"ocr": {"tags": recorded}}}))
+    seen: list = []
+
+    def run_events(project, **kw):
+        seen.append(kw["ocr"].player_tags)
+        raise _Ran
+
+    monkeypatch.setattr("cutpoint.events.pipeline.run_events", run_events)
+    parser = argparse.ArgumentParser()
+    events_cli.add_arguments(parser)
+    argv = [str(run.proj), *(a for name in given for a in ("--player", name))]
+    with pytest.raises(_Ran):
+        events_cli.run_args(parser.parse_args(argv))
+    assert seen == [want]
+
+
+@pytest.mark.parametrize("command", ["analyze", "events"])
+@pytest.mark.parametrize("configured", [[], ["Cfg"]])
+@pytest.mark.parametrize("record", [[], ["Old"]])
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [(None, "record"), ("", "none"), ("Ash", "Ash")],
+    ids=["absent", "empty", "name"],
+)
+def test_player_absent_empty_or_a_name_with_and_without_a_record(
+    home, run, monkeypatch, command, configured, record, given, name
+):
+    """Absent: the record is reused; `--player ""`: it is not (config.json's still apply) and the
+    run writes none; a name replaces it. Config.json's player_tags come before the record."""
+    import argparse  # noqa: PLC0415
+
+    set_config(home, player_tags=configured)
+    if record:
+        write(run.proj / "events.json", json.dumps({"settings": {"ocr": {"tags": record}}}))
+    want = {"record": tuple(configured or record), "none": tuple(configured), "Ash": ("Ash",)}[name]
+    flag = [] if given is None else [given]
+    if command == "analyze":
+        run.plan = plan(keyframes=("ocr",))
+        run.go(player=tuple(flag))
+        ((_, _, kw),) = run.events_calls
+        seen = kw["ocr"].player_tags
+    else:
+        got: list = []
+
+        def run_events(project, **kw):
+            got.append(kw["ocr"].player_tags)
+            raise _Ran
+
+        monkeypatch.setattr("cutpoint.events.pipeline.run_events", run_events)
+        parser = argparse.ArgumentParser()
+        events_cli.add_arguments(parser)
+        argv = [str(run.proj), *(["--player", given] if given is not None else [])]
+        with pytest.raises(_Ran):
+            events_cli.run_args(parser.parse_args(argv))
+        seen = got[0]
+    assert seen == want  # what the OCR read, which run_events writes as settings.ocr.tags
+
+
+@pytest.mark.parametrize("command", ["analyze", "events"])
+@pytest.mark.parametrize(
+    ("flag", "want"),
+    [([], ["Old"]), (["Ash"], ["Ash"]), ([""], [])],
+    ids=["absent", "name", "empty"],
+)
+def test_events_json_records_the_names_the_run_used(home, run, monkeypatch, command, flag, want):
+    """What events.json holds after the run: the flag's names, the earlier record when the flag
+    is left out, none after an explicit empty value (written as `--player=`)."""
+    run.go()  # a project to read
+    write(run.proj / "events.json", json.dumps({"settings": {"ocr": {"tags": ["Old"]}}}))
+    monkeypatch.setattr(pipeline, "run_events", _REAL_RUN_EVENTS)
+    src = SimpleNamespace(
+        path=run.video, name=run.video.name, io_path=run.video, duration=10.0,
+        cdir=run.proj / "cache", audio_parts=[],
+    )  # fmt: skip
+    stub_run_events(monkeypatch, [src], read_highlights=True)
+    if command == "analyze":
+        run.plan = plan(reactions=("audio",))
+        run.go(player=tuple(flag))
+    else:
+        argv = ["events", str(run.proj), "--layers", "audio", "--no-rescore"]
+        assert cli.main([*argv, *(f"--player={n}" for n in flag)]) == 0
+    doc = json.loads((run.proj / "events.json").read_text(encoding="utf-8"))
+    assert doc["settings"]["ocr"]["tags"] == want
 
 
 def test_ocr_options_default_without_an_earlier_events_run(run):
@@ -3000,7 +3130,7 @@ def test_vision_detect_all_reaches_the_probes_of_the_detection(probed, monkeypat
     assert asked == [False]
 
 
-def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, monkeypatch):
+def test_vision_detect_all_off_with_the_detections_vision_off_asks_as_today(probed, monkeypatch):
     asked = []
     monkeypatch.setattr(
         category,
@@ -3009,10 +3139,52 @@ def test_vision_detect_all_off_with_the_vision_model_off_asks_as_today(probed, m
             asked.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
         ),
     )
-    probed.go(analyze.AutoRequest("hype"), vision=False, vision_detect_all=True)
+    probed.go(analyze.AutoRequest("hype"), vision_detect=False, vision_detect_all=True)
     assert asked == [None]  # no vision client at all
     assert "vision_detect_all" not in _hl(probed)["detection"]
-    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision guard
+    assert "vision_detect_all" not in _hl(probed)["settings"]  # the --no-vision-detect guard
+
+
+@pytest.mark.parametrize(
+    ("cfg", "argv", "rated", "footage", "frames"),
+    [
+        ({}, [], False, True, True),  # the defaults: no rating, the detection's vision on
+        ({}, ["--vision"], True, True, True),
+        ({}, ["--no-vision"], False, True, True),  # the breaking change: the detection stays on
+        ({}, ["--vision", "--no-vision-detect"], True, False, False),  # the rating unaffected
+        ({"vision": False}, [], False, True, True),  # an old config.json: the rating only
+        ({"vision_detect": False}, ["--vision-detect"], False, True, True),  # the flag wins
+    ],
+)
+def test_the_rating_and_the_detections_vision_are_two_switches(
+    probed, home, capsys, monkeypatch, cfg, argv, rated, footage, frames
+):
+    """--vision / --no-vision / "vision" turn only the per-moment rating on or off;
+    --vision-detect / --no-vision-detect / "vision_detect" (default on) decide whether new
+    frames go to a vision model for the detection: the footage check of --style auto
+    (``footage``), and the HUD map, its top-up, the feed labels and the overlay reads
+    (``frames``, in this run and in the later ``events`` / ``resume`` that follow the record).
+    Breaking change: --no-vision (and "vision": false) no longer turns the detection's off."""
+    set_config(home, **cfg)
+    probed.plan = analyze.LayerPlan(layers={"keyframes": ("ocr",)}, game=True)
+    clients = []
+    monkeypatch.setattr(
+        category,
+        "probe_source",
+        lambda src, vision=None: (
+            clients.append(vision) or category.SourceProbe(str(src), 60.0, False, **GAME_PROBE)
+        ),
+    )
+    argv = ["analyze", str(probed.video), "--style", "auto", "--out", "s", *argv]
+    code, doc = run_json(capsys, argv)
+    assert code == 0, doc["error"]
+    hl = json.loads(Path(doc["outputs"]["highlights"]).read_text(encoding="utf-8"))
+    assert (probed.rated > 0) is rated
+    assert [c is not None for c in clients] == [footage]
+    [(_, _, kw)] = probed.events_calls
+    now = not pipeline.vision_detect_off(kw["vision_detect"], hl)
+    later = not pipeline.vision_detect_off(None, hl)
+    assert (now, later) == (frames, frames)
 
 
 def test_reanalyze_keeps_vision_detect_all_and_never_probes_again(probed, monkeypatch):

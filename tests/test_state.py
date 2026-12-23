@@ -23,6 +23,7 @@ from conftest import write
 from cutpoint import (
     backends,
     config,
+    encode,
     features,
     ffmpeg_build,
     ffmpeg_utils,
@@ -109,6 +110,11 @@ def _fill_script_option(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     ffmpeg_utils._script_option()
 
 
+def _fill_empty_sound_fails(tmp: Path, mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(ffmpeg_utils, "run", lambda *a, **k: "")
+    encode._empty_sound_fails()
+
+
 def _fill_hstack_check(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     from cutpoint.pano import render  # noqa: PLC0415
 
@@ -164,6 +170,7 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.ffmpeg_utils.has_soxr": _fill_soxr,
     "cutpoint.ffmpeg_utils.ffmpeg_filters": _fill_filters,
     "cutpoint.ffmpeg_utils._script_option": _fill_script_option,
+    "cutpoint.encode._empty_sound_fails": _fill_empty_sound_fails,
     "cutpoint.pano.render.hstack_cuts_last_frame": _fill_hstack_check,
     "cutpoint.events.visual._aesthetic_layers": _fill_aesthetic,
     "cutpoint.events.paths._TORCH_HOME_SET": _fill_torch_home,

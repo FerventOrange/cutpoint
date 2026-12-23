@@ -244,12 +244,16 @@ def test_save_is_refused_over_a_review_file_that_cannot_be_read(
 @pytest.mark.parametrize(
     ("windows", "says"),
     [
-        (False, "ui/review.json cannot be read: locked. Fix or delete"),
         (
-            True,
+            False,
+            "ui/review.json cannot be read: locked. Fix or delete ui/review.json (it keeps the "
+            "sequence's target length and joins), then save again; the sequence was not saved",
+        ),
+        (
+            True,  # retry_locked's own instruction alone, in the page's words (not "re-run")
             "Cannot read ui/review.json (locked): it is open in another program (a player, an "
             "editor or a virus scanner), or you have no permission to it. Close it, or check "
-            "its permissions, and re-run. Fix or delete",
+            "its permissions, and save again; the sequence was not saved",
         ),
     ],
     ids=["posix", "windows"],
@@ -257,6 +261,9 @@ def test_save_is_refused_over_a_review_file_that_cannot_be_read(
 def test_save_is_refused_while_review_json_stays_locked(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool, says: str
 ) -> None:
+    """The Windows reply gave two instructions in a row (retry_locked's "Close it ... and
+    re-run." and the route's "Fix or delete ui/review.json ..."): it now gives one, in the
+    page's words."""
     p, seg = cli_project(tmp_path)
     file = p / "ui" / "review.json"
     good = '{"segments": [], "target": 120.0}'
@@ -277,7 +284,9 @@ def test_save_is_refused_while_review_json_stays_locked(
     res = client.put("/api/projects/cli/review", json={"segments": [seg]})
     monkeypatch.undo()
     assert res.status_code == 409, res.text
-    assert res.json()["detail"].startswith(says)
+    detail = res.json()["detail"]
+    assert detail == says  # one instruction, then that the sequence was not saved
+    assert detail.count("save again") == 1 and "re-run" not in detail
     assert len(tries) == cache.REPLACE_ATTEMPTS  # waited it out first
     assert file.read_text(encoding="utf-8") == good
 
