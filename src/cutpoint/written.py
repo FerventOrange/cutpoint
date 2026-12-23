@@ -80,13 +80,17 @@ def _stamp(raw: Any) -> dict[str, int] | None:
 
 
 def _bare(name: Any) -> bool:
-    """Whether ``name`` is a bare file name that an entry may have: also one the file system
-    can take (no NUL, no lone surrogate), so no path operation on it raises ValueError."""
+    """Whether ``name`` is a bare file name that an entry may have: also valid UTF-8 (no lone
+    surrogate, on every system alike, so a record reads the same everywhere) that this file
+    system can take (no NUL), so no path operation on it raises ValueError. A name Cutpoint
+    wrote with a lone surrogate (not valid UTF-8 on Linux, hardly typeable on Windows) is
+    never recorded, so it stays the user's: the safe side."""
     if not isinstance(name, str) or name in ("", ".", "..", RECORD) or "\0" in name:
         return False
     try:
-        os.fsencode(name)
-    except ValueError:  # UnicodeEncodeError: a lone surrogate
+        name.encode("utf-8")  # strict: Windows would take a lone surrogate (surrogatepass)
+        os.fsencode(name)  # POSIX with a file-system encoding other than UTF-8
+    except UnicodeEncodeError:
         return False
     return name == Path(name).name
 
