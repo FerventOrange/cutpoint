@@ -46,25 +46,29 @@ def make_recording(
     off: float = 0.0,
     channels: int = 1,
     rate: int = 16000,
+    codec: str = "mp2",
+    quiet: float = 0.0,
 ) -> Path:
     """A recording of ``video_s`` seconds of picture and one sound track per ``(start, end)``,
-    each a sine of its own pitch (440 Hz times its number from 1) with ``channels`` at ``rate``;
-    its container is the suffix of ``out``; ``off`` shifts its timestamps. A track ``(start,
-    None)`` lasts to the end of the picture; ``(0, 0)`` has the whole length with a pause from
-    1 s to 13 s (no packets there)."""
+    each a sine of its own pitch (440 Hz times its number from 1) with ``channels`` at ``rate``
+    in ``codec``; its container is the suffix of ``out``; ``off`` shifts its timestamps. A track
+    ``(start, None)`` lasts to the end of the picture; ``(0, 0)`` has the whole length with a
+    pause from 1 s to 13 s (no packets there). ``quiet``: each track is silent for its first
+    seconds (packets of silence, the sine starts after them)."""
     mpg = out.suffix == ".mpg"
     cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
            f"testsrc=size=128x96:rate=10:duration={video_s}"]  # fmt: skip
     graph = []
     for i, (start, end) in enumerate(tracks):
         pause = "" if end != 0 else "aselect='lt(t,1)+gte(t,13)',"
+        pause += f"volume=0:enable='lt(t,{quiet})'," if quiet else ""
         sine = f"sine=frequency={440 * (i + 1)}:sample_rate={rate}"
         cmd += ["-f", "lavfi", "-i", f"{sine}:duration={(end or video_s) - start}"]
         graph.append(f"[{i + 1}:a]{pause}asetpts=PTS+{start}/TB[a{i}]")
     if graph:
         cmd += ["-filter_complex", ";".join(graph)]
     cmd += ["-map", "0:v", *[a for i in range(len(graph)) for a in ("-map", f"[a{i}]")]]
-    cmd += ["-c:v", "mpeg2video" if mpg else "libx264", "-pix_fmt", "yuv420p", "-c:a", "mp2"]
+    cmd += ["-c:v", "mpeg2video" if mpg else "libx264", "-pix_fmt", "yuv420p", "-c:a", codec]
     cmd += ["-ac", str(channels)] if graph else []
     cmd += ["-output_ts_offset", str(off), str(out)]
     subprocess.run(cmd, check=True)

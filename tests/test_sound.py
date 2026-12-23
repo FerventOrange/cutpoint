@@ -1,5 +1,5 @@
-"""One sound file per audio track on the recording's clock (#1978, step 2): made only with
-``CUTPOINT_SOUND_FILES=1``, nothing reads them yet.
+"""One sound file per audio track on the recording's clock (#1978, step 2): made unless
+``CUTPOINT_SOUND_FILES=0``. What reads them is tested in ``test_sound_readers.py``.
 
 The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pitch, so a track
 is known by its pitch.
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+import wave
 from pathlib import Path
 
 import av
@@ -186,7 +187,7 @@ def test_the_space_asked_for_is_the_played_length_not_the_jumped_clock(tmp_path,
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
     timing.read(src)
-    need = sound.FREE_FACTOR * 8 * 16000 * 1 * 4
+    need = sound.FREE_FACTOR * 8 * 16000 * 1 * 4 + sound._reserve(8)  # and the analysis after
     free = [0.97 * need]
     monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": free[0]})())
 
@@ -311,20 +312,23 @@ def test_a_track_without_packets_is_flagged_empty(tmp_path):
     assert [t.flag for t in files.tracks] == [None, "empty"]
 
 
-def test_the_switch_reads_only_1(monkeypatch):
-    assert not sound.enabled()
+def test_the_switch_is_on_unless_0(monkeypatch):
+    """#1978 step 3: on by default; ``0`` turns it off (any other value leaves it on)."""
+    assert sound.enabled()
     monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
     assert not sound.enabled()
     monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
     assert sound.enabled()
 
 
-def test_analyze_makes_the_files_only_when_asked_and_its_output_stays(tmp_path, home, monkeypatch):
+def test_analyze_makes_the_files_unless_off_and_its_output_stays(tmp_path, home, monkeypatch):
+    """#1978 step 3: with the switch on (the default) the analysis WAV is made from the files;
+    for a plain mono recording it is ffmpeg's sound at its level, the candidates the same."""
     monkeypatch.setattr(analyze, "Transcriber", StubTranscriber)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     src = make_recording(tmp_path / "a.mkv", 6, [(0, None), (2, None)])
 
-    def run(name: str) -> tuple[bytes, list]:
+    def run(name: str) -> tuple[np.ndarray, list]:
         proj = tmp_path / name
         analyze.analyze(
             src, get_style("funny"), proj, vision=False, use_scenes=False,
@@ -332,17 +336,31 @@ def test_analyze_makes_the_files_only_when_asked_and_its_output_stays(tmp_path, 
         )  # fmt: skip
         hl = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))
         wav = cache.source_dir(src) / "audio16k.wav"
-        return wav.read_bytes(), hl["candidates"]
+        with wave.open(str(wav), "rb") as w:  # ffmpeg's header is longer than 44 bytes
+            pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(int)
+        return pcm, hl["candidates"]
 
-    unset = run("off")
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    off = run("off")
     assert not _folder(src).exists()
     shutil.rmtree(cache.source_dir(src))
-    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
     on = run("on")
 
     assert (_folder(src) / sound.SIDECAR).is_file()
     assert sorted(p.name for p in _folder(src).glob("*.wav")) == ["track-0.wav", "track-1.wav"]
-    assert on == unset
+    record = json.loads((cache.source_dir(src) / analyze.CLOCK_FILE).read_text(encoding="utf-8"))
+    assert record["sound"] == sound.VERSION
+    assert abs(len(on[0]) - len(off[0])) <= 0.03 * 16000  # where the last frame ends
+    n = min(len(on[0]), len(off[0]))
+    a, b = on[0][:n].astype(float), off[0][:n].astype(float)
+    # the same loudness on the 0.1 s grid of the scores (an MKV's millisecond timestamps put
+    # the sound a fraction of a ms elsewhere than ffmpeg does, which a sample compare would see)
+    blocks = n // 1600 * 1600
+    loud_a = np.sqrt(np.mean(a[:blocks].reshape(-1, 1600) ** 2, axis=1))
+    loud_b = np.sqrt(np.mean(b[:blocks].reshape(-1, 1600) ** 2, axis=1))
+    assert np.abs(loud_a - loud_b).max() < 0.03 * loud_b.max()
+    assert on[1] == off[1]
 
 
 def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
@@ -350,7 +368,6 @@ def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
 ):
     monkeypatch.setattr(analyze, "Transcriber", StubTranscriber)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
     src = make_recording(tmp_path / "a.mkv", 6, [(0, None)])
 
     def broken(*_a):

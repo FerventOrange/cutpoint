@@ -1,5 +1,6 @@
-"""Development tool for #1978 step 2: compare a recording's sound files (:mod:`cutpoint.sound`)
-with what the current readers make of its sound. Not part of the package.
+"""Development tool for #1978: compare a recording's sound files (:mod:`cutpoint.sound`) with
+what ffmpeg's readers make of its sound, and with the analysis WAV made from them. Not part of
+the package.
 
 Usage::
 
@@ -12,12 +13,15 @@ runs on its own, each step in a fresh Python process, so its wall time and peak 
 
 - ``extract_tracks``: each track as a 16 kHz mono WAV, whole;
 - ``extract_audio``: the analysis WAV, every track mixed (compared with the sum of the files);
+- ``analysis``: the analysis WAV as ``analyze`` makes it from the sound files
+  (:func:`cutpoint.sound.write_mix` of every track; compared with the sum of the files);
 - ``decode_pcm`` (each track) and ``read_pcm_window`` (the mix) of :data:`WINDOW_S` at the
   seek points (on a 10 ms grid): just after the start, just after each track's end, and at 1/4,
   1/2 and 3/4;
 - ``decode_tracks`` of every track at just after the start, just after the earliest end and
   the middle.
 
+The ffmpeg readers run with ``CUTPOINT_SOUND_FILES=0``, as they read the sound files otherwise.
 All at 16 kHz mono, on ffmpeg's clock (``-ss`` counts from the container's start,
 ffprobe's ``start_time``; the files' clock counts from the earliest start in the timing map:
 ``origin_vs_fstart_ms`` is the difference, taken out before comparing). Per comparison:
@@ -79,6 +83,10 @@ def _peak_mb() -> dict[str, float | None]:
 def _do_step(name: str, src: Path, out: Path, args: dict[str, Any]) -> dict[str, Any]:
     """Run step ``name`` on ``src``; its samples (16 kHz mono int16, rows per track) go to
     ``out`` (``.npy``)."""
+    import os  # noqa: PLC0415
+
+    if name not in ("sound", "analysis"):
+        os.environ["CUTPOINT_SOUND_FILES"] = "0"  # ffmpeg's readers, not the files
     from cutpoint import sound  # noqa: PLC0415
     from cutpoint.config import remap_source  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import (  # noqa: PLC0415
@@ -104,6 +112,13 @@ def _do_step(name: str, src: Path, out: Path, args: dict[str, Any]) -> dict[str,
     elif name == "extract_audio":
         wav = out.with_suffix(".wav")
         extract_audio(io, wav, info, tracks=list(range(info.audio_streams)))
+        result["wavs"] = {"mix": str(wav)}
+    elif name == "analysis":
+        clocked = sound.usable(src, info)
+        if clocked is None:
+            raise ValueError("the sound files cannot be read (see the log)")
+        wav = out.with_suffix(".wav")
+        sound.write_mix(clocked, range(info.audio_streams), wav)
         result["wavs"] = {"mix": str(wav)}
     elif name == "decode_pcm":
         pcm = decode_pcm(io, sr=SR, start=args["t0"], duration=WINDOW_S, tracks=[args["track"]],
@@ -425,6 +440,10 @@ def _rows(src: Path, files: Any, shift: float, duration: float, tmp: Path) -> li
     wav = Path(rec.get("wavs", {}).get("mix", tmp / "missing.wav"))
     cmp = {"ours": ours(numbers), "theirs": _wav_reader(wav)} if wav.is_file() else {}
     add("extract_audio", rec, "mix", 0.0, duration, **cmp)
+    rec = run_step("analysis", src, tmp / "analysis.npy")
+    wav = Path(rec.get("wavs", {}).get("mix", tmp / "missing.wav"))
+    cmp = {"ours": ours(numbers), "theirs": _wav_reader(wav)} if wav.is_file() else {}
+    add("analysis", rec, "mix", 0.0, duration, **cmp)
 
     ends = sorted({t.end + shift for t in files.tracks if t.file is not None})
     points = {0.5, *(e + 0.5 for e in ends), duration / 4, duration / 2, 3 * duration / 4}

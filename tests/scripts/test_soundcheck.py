@@ -72,8 +72,10 @@ def test_the_report_of_a_recording_with_one_whole_track(tmp_path, ext, capsys):
     assert report["sound"]["error"] is None
     assert report["plays_vs_probed_s"] == pytest.approx(0, abs=0.1)
     steps = {r["step"] for r in report["rows"]}
-    assert steps == {"extract_tracks", "extract_audio", "decode_pcm", "read_pcm_window",
-                     "decode_tracks"}  # fmt: skip
+    assert steps == {"extract_tracks", "extract_audio", "analysis", "decode_pcm",
+                     "read_pcm_window", "decode_tracks"}  # fmt: skip
+    (made,) = [r for r in report["rows"] if r["step"] == "analysis"]
+    assert made["residual_db"] <= soundcheck.RESIDUAL_OK_DB  # #1978: the WAV is the files' sum
     assert all(r["error"] is None and r["wall_s"] > 0 for r in report["rows"])
     (whole,) = [r for r in report["rows"] if r["step"] == "extract_tracks"]
     assert whole["offset_ms"] == pytest.approx(0, abs=1)

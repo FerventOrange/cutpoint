@@ -187,8 +187,11 @@ MIX_FILE = "audio16k-tracks.json"
 # MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
 # Version 5: a WAV mixing several tracks keeps the first one's sound after another one ended
 # (#1917); version 4 was never released, but runs of the main branch marked WAVs with it
-CLOCK_FILE = "audio16k-clock.json"
+# A WAV made from the sound files (#1978) also has ``"sound"`` (sound.VERSION) and ``"read"``
+# (what they were read from), ``"sound_failed"`` one that ffmpeg made as that failed
+CLOCK_FILE = sound.MIX_RECORD
 CLOCK_VERSION = 5
+SOUND_SHARE = 0.5  # the sound files' share of the audio extract's pct when they are made
 # A TS/PS WAV of an older version is extracted again when its audio starts this much (s) or more
 # after the video: it starts that much early (#1064)
 CLOCK_DELAY_S = 0.1
@@ -510,9 +513,20 @@ def _purge_audio(src: Path, cdir: Path, why: str, extra: tuple[str, ...] = ()) -
 
 
 def _audio_clock(
-    src: Path, info: MediaInfo, offset: float, cdir: Path, tracks: Sequence[int] | None = None
+    src: Path,
+    info: MediaInfo,
+    offset: float,
+    cdir: Path,
+    tracks: Sequence[int] | None = None,
+    clocked: sound.Clocked | None = None,
 ) -> None:
     """Make the cached analysis WAV in ``cdir`` one read on the container's clock (#1056, #1064).
+
+    With ``clocked`` (the sound files it is to be made from, :func:`_mix_files`), a WAV not
+    made from them is removed with every cache made from it and the read-error record, so it is
+    made again once from them (#1978), unless making it from them failed before
+    (``sound_failed``). Without, a WAV made from sound files is kept as it is (the switch is
+    off, or they cannot be read now): it is on the clock. The rest is of the WAVs of ffmpeg.
 
     A WAV made before :data:`CLOCK_FILE` existed left out the stretch where a forward jump in
     the timestamps (under tsrepair's limit) was: it is shorter than the source, its read-error
@@ -538,6 +552,14 @@ def _audio_clock(
         return
     mark = cdir / CLOCK_FILE
     record = (cache.load_json(mark) or {}) if mark.exists() else None
+    if clocked is not None:
+        failed = isinstance(record, dict) and record.get("sound_failed") == sound.VERSION
+        if not (failed or sound.made_from(record, clocked.files)):
+            why = "was not made from the sound files"
+            _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
+        return
+    if isinstance(record, dict) and "sound" in record:
+        return
     version = record.get("version") if isinstance(record, dict) else None
     if version == CLOCK_VERSION:
         return
@@ -631,9 +653,67 @@ def _starts_apart(starts: Sequence[float], offset: float, tracks: Sequence[int] 
     return lost if lost >= CLOCK_DELAY_S else 0.0
 
 
-def _write_clock(cdir: Path) -> None:
-    """Record that the WAV in ``cdir`` was read on the container's clock."""
-    cache.save_json(cdir / CLOCK_FILE, {"version": CLOCK_VERSION})
+def _write_clock(
+    cdir: Path, files: sound.SoundFiles | None = None, *, failed: bool = False
+) -> None:
+    """Record that the WAV in ``cdir`` was read on the container's clock: made from the sound
+    ``files`` when given; ``failed``: by ffmpeg, as making it from them failed."""
+    record: dict[str, Any] = {"version": CLOCK_VERSION}
+    if files is not None:
+        record |= {"sound": sound.VERSION, "read": files.read}
+    if failed:
+        record["sound_failed"] = sound.VERSION
+    cache.save_json(cdir / CLOCK_FILE, record)
+
+
+def _mix_cached(cdir: Path, wav: Path, tr: Any) -> bool:
+    """Whether the analysis WAV ``wav`` in ``cdir`` is cached with its transcript and was made
+    from the sound files or as they failed: then they are not made again (#1978). Pruned by a
+    cache cap, the source is read with ffmpeg meanwhile, without decoding it all again."""
+    record = cache.load_json(cdir / CLOCK_FILE)
+    of_files = isinstance(record, dict) and ("sound" in record or "sound_failed" in record)
+    return of_files and wav.exists() and cached_transcript(tr, cdir) is not None
+
+
+def _mix_files(
+    src: Path, info: MediaInfo, offset: float, tracks: Sequence[int]
+) -> sound.Clocked | None:
+    """The sound files the analysis WAV of ``src`` from ``offset`` is made from: those of
+    :func:`cutpoint.sound.usable` when it is read from 0 (a recovered part is read with
+    ffmpeg) and one of its ``tracks`` has a file; else None (ffmpeg makes it)."""
+    if offset:
+        return None
+    clocked = sound.usable(src, info)
+    return clocked if clocked is not None and clocked.live(tracks) else None
+
+
+def _extract(
+    src: Path,
+    io: Path,
+    wav: Path,
+    info: MediaInfo,
+    offset: float,
+    tracks: Sequence[int],
+    clocked: sound.Clocked | None,
+) -> tuple[ProgressResult, sound.Clocked | None]:
+    """Make the analysis WAV ``wav`` of ``src`` (read as ``io``): from the sound files
+    ``clocked`` (the tracks of them that have a file), else with ffmpeg; and the files it was
+    made from. Making it from the files may fail unexpectedly: a WARNING, and ffmpeg makes it."""
+    if clocked is not None:
+        try:
+            got = sound.write_mix(clocked, clocked.live(tracks), wav)
+        except Exception as err:  # the analysis goes on with ffmpeg
+            logger.warning(
+                "%s: the analysis audio could not be made from the sound files (%s: %s); "
+                "extracting it with ffmpeg",
+                src.name,
+                type(err).__name__,
+                err,
+            )
+            logger.debug("analysis audio of %s", src, exc_info=True)
+        else:
+            return ProgressResult("", got), clocked
+    return extract_audio(io, wav, info, start=offset, tracks=tracks), None
 
 
 SOURCE_STAGES = ("probe_s", "audio_extract_s", "loudness_s", "transcribe_s", "scenes_s")
@@ -1218,12 +1298,12 @@ def find_resume_point(src: Path, fail_t: float, duration: float) -> tuple[float,
     )
 
 
-def _sound_files(src: Path) -> None:
-    """Make the sound files of ``src`` (experimental, ``CUTPOINT_SOUND_FILES=1``; nothing reads
-    them yet, #1978). A failure is a WARNING: the analysis goes on as without the setting."""
+def _sound_files(src: Path, progress: Callable[[float], None] | None = None) -> None:
+    """Make the sound files of ``src`` (on unless ``CUTPOINT_SOUND_FILES=0``, #1978); ``progress``
+    gets the share made. A failure is a WARNING: the analysis reads the sound with ffmpeg."""
     try:
-        sound.ensure(src)
-    except Exception as err:  # an experiment never stops the analysis
+        sound.ensure(src, progress)
+    except Exception as err:  # never stops the analysis
         logger.warning("%s: no sound files made (%s: %s)", src.name, type(err).__name__, err)
         logger.debug("sound files of %s", src, exc_info=True)
 
@@ -1281,8 +1361,6 @@ def analyze_source(
     t0 = time.perf_counter()
     info = probe(io)
     stages["probe_s"] = round(time.perf_counter() - t0, 2)
-    if offset == 0 and info.audio_streams and sound.enabled():
-        _sound_files(src)
     cdir = cache.source_dir(src, offset)
     span = info.duration - offset
     read_error: dict[str, Any] | None = None
@@ -1306,15 +1384,28 @@ def analyze_source(
             if report is not None:
                 report(EXTRACT_SHARE + (1 - EXTRACT_SHARE) * at(frac))
 
+        # the sound files first (#1978): the track comparison and the WAV are read from them
+        share = SOUND_SHARE if offset == 0 and sound.enabled() else 0.0
+        if share and _mix_cached(cdir, wav, tr):
+            share = 0.0  # not made again for a cached WAV of theirs (a cache cap may prune them)
+        if share:
+            _sound_files(src, (lambda frac: extracted(share * frac)) if report else None)
+
+        def extracting(frac: float) -> None:
+            extracted(share + (1 - share) * frac)
+
         tracks = _analysis_tracks(src, io, info, cdir)
-        _audio_clock(src, info, offset, cdir, tracks)
+        clocked = _mix_files(src, info, offset, tracks)
+        _audio_clock(src, info, offset, cdir, tracks, clocked)
         made = not wav.exists() or cached_transcript(tr, cdir) is None
         if not wav.exists():
-            with _watch_extract(wav, span, extracted if report else None):
-                res = extract_audio(io, wav, info, start=offset, tracks=tracks)
-            _write_clock(cdir)
+            with _watch_extract(wav, span, extracting if report else None):
+                res, used = _extract(src, io, wav, info, offset, tracks, clocked)
+            failed = clocked is not None and used is None
+            _write_clock(cdir, None if used is None else used.files, failed=failed)
         tick("audio_extract_s", t0)
-        read_error = check_read(src, info, offset, wav, cdir, res, tracks)
+        mixed = tracks if clocked is None else clocked.live(tracks)  # an empty track is not
+        read_error = check_read(src, info, offset, wav, cdir, res, mixed)
         if offset > 0 and wav_duration(wav) < MIN_PART_AUDIO_S:
             logger.warning(
                 "%s: nothing readable from %s; recovered part skipped", src.name, clock(offset)

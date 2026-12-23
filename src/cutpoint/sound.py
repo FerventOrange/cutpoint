@@ -1,8 +1,11 @@
-"""One sound file per audio track of a recording, on the recording's clock (#1978, step 2).
+"""One sound file per audio track of a recording, on the recording's clock (#1978).
 
-Off unless ``CUTPOINT_SOUND_FILES=1``; nothing reads the files yet. They are made in one PyAV
-pass over the packets (:func:`cutpoint.timing.walk`), which also writes the timing map when it
-is missing, and cached in the source's cache folder::
+On unless ``CUTPOINT_SOUND_FILES=0``: ``analyze`` makes the files of each source and its readers
+use them (#1978, step 3): the analysis WAV (:func:`write_mix`), the per-track WAVs of the audio
+events and the short windows of the track comparison and the smart tails (:func:`read_window`),
+through :func:`usable`, which says when a source's sound is read with ffmpeg instead. They are
+made in one PyAV pass over the packets (:func:`cutpoint.timing.walk`), which also writes the
+timing map when it is missing, and cached in the source's cache folder::
 
     sound/track-<N>.wav   one per audio track N (ffmpeg's 0:a:N): 32-bit float WAV, RF64 when
                           over 4 GB, at the track's own rate and channel layout
@@ -15,19 +18,28 @@ late has no leading silence: its first sample is at ``start_sample`` (in the sid
 track has no sound (a pause, or packets that could not be decoded) the file has silence; a frame
 more than :data:`HARD_S` off its place is moved there (silence added, or samples dropped), less
 runs on, as ffmpeg's ``aresample=async=1:min_hard_comp=0.02`` does (``AUDIO_CLOCK``). A track
-without packets, or none that decode, gets no file; the sidecar says why.
+without packets, or none that decode, gets no file; the sidecar says why. So does a track that
+would write more than the space asked for (``too_long``, a placement bug: never written past it).
+
+The readers stay on ffmpeg's clock, which ``-ss`` seeks on and the scene cuts, the OCR and the
+exports still use: its time ``T`` counts from the container's start time (ffprobe's
+``start_time``), so it is ``T - shift`` on the files' clock, ``shift = origin - start_time``
+(:class:`Clocked`). The two differ by the AAC priming packet of an MP4 (about 23 ms: the files
+count from its timestamp, ffmpeg from the first sample it keeps).
 """
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import shutil
 import struct
 import time
+import wave
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
@@ -36,26 +48,47 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 import numpy as np
 
-from cutpoint import cache, folders, paths, stage, timing
+from cutpoint import cache, folders, paths, stage, state, timing
 from cutpoint.config import remap_source
-from cutpoint.errors import FolderBusyError
-from cutpoint.ffmpeg_utils import unique_tmp
+from cutpoint.errors import FFmpegError, FolderBusyError
+from cutpoint.ffmpeg_utils import probe, sweep_tmp, ts_clock, unique_tmp
 
 if TYPE_CHECKING:
     from av.audio.frame import AudioFrame
+    from av.audio.resampler import AudioResampler
     from av.audio.stream import AudioStream
     from av.packet import Packet
 
+    from cutpoint.ffmpeg_utils import MediaInfo
+
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+# Version 2: a track longer than the recording plays gets no file (:data:`TOO_LONG`); files of
+# version 1 (step 2, opt-in) are made again before the readers use them
+VERSION = 2
 FOLDER = "sound"  # in the source's cache folder (offset 0)
 SIDECAR = "sound.json"
 HARD_S = 0.02  # a frame this far off its place is moved there (AUDIO_CLOCK's min_hard_comp)
 FREE_FACTOR = 1.05  # free space the files need, times their expected size
+# Free space left after the files for the rest of a source's analysis: the analysis WAV (16 kHz
+# 16-bit mono, 32 kB/s), the scene cut proxy (up to about 0.6 MB a second, its temp file has no
+# check of its own), and a fixed part for transcripts, caches and the system (F1 of #1978)
+RESERVE_PER_S = 0.6e6 + 32e3
+RESERVE_BYTES = 1e9
 LOCK_WAIT_S = 3600.0  # how long to wait for another run making the same files
 LISTED = 1000  # gaps and errors listed per track at most (all are counted)
+TOO_LONG = "too_long"  # the flag of a track that would write more than the space asked for
+PROGRESS_CALL_S = 0.5  # how often :func:`ensure` calls its ``progress`` at most
 _RECENT = 32  # packets remembered to give a decoded frame its packet's clock jump
+MIX_RATE = 16000  # Hz of the analysis WAV (``audio16k.wav``) and the audio events' track WAVs
+# analyze.CLOCK_FILE, the analysis WAV's record: ``"sound": VERSION`` and the ``read`` of the
+# files when it was made from them (:func:`made_from`)
+MIX_RECORD = "audio16k-clock.json"
+# The files' clock and ffmpeg's further apart than this (s, beyond an AAC priming packet): a
+# container whose start ffprobe and the packets do not agree on; its sound is read with ffmpeg
+MAX_SHIFT_S = 0.5
+BLOCK_S = 10.0  # :func:`write_mix` writes this much at a time (bounded memory)
+LEAD_S = 0.01  # a read starts its resampler this much early, so its filter has run in
 
 # WAVE_FORMAT_EXTENSIBLE, 32-bit IEEE float; a JUNK chunk keeps room for RF64's ds64
 _FLOAT_GUID = bytes.fromhex("0300000000001000800000aa00389b71")
@@ -66,8 +99,8 @@ _SCALE = {"s16": 2.0**15, "s32": 2.0**31, "s64": 2.0**63}
 
 
 def enabled() -> bool:
-    """Whether ``CUTPOINT_SOUND_FILES=1`` asks for the sound files."""
-    return paths.env("SOUND_FILES") == "1"
+    """Whether analysis makes and reads the sound files: on unless ``CUTPOINT_SOUND_FILES=0``."""
+    return paths.env("SOUND_FILES") != "0"
 
 
 @dataclass(frozen=True)
@@ -207,9 +240,10 @@ def load(src: Path) -> SoundFiles | None:
     return found
 
 
-def ensure(src: Path) -> SoundFiles | None:
+def ensure(src: Path, progress: Callable[[float], None] | None = None) -> SoundFiles | None:
     """The sound files of ``src`` (offset 0 only), made when missing or out of date; None when
     they cannot be made (a WARNING says why: the file cannot be read, too little free space).
+    ``progress`` gets the share of the file read so far (0-1) while they are made.
 
     One run at a time makes them (a lock beside the folder); another waits and uses its files.
     """
@@ -223,7 +257,9 @@ def ensure(src: Path) -> SoundFiles | None:
     try:
         with _lock(cdir, src):
             found = load(src)  # made by the run this one waited for
-            return found if found is not None else _make(src, cdir, av.library_versions)
+            if found is not None:
+                return found
+            return _make(src, cdir, av.library_versions, progress)
     except (AVError, OSError, FolderBusyError) as err:
         logger.warning("%s: no sound files made (%s)", src.name, err)
         return None
@@ -250,7 +286,12 @@ def _lock(cdir: Path, src: Path) -> Iterator[None]:
         yield
 
 
-def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundFiles | None:
+def _make(
+    src: Path,
+    cdir: Path,
+    versions: dict[str, tuple[int, ...]],
+    progress: Callable[[float], None] | None = None,
+) -> SoundFiles | None:
     """:func:`ensure` holding the lock: read every packet once and write the files."""
     import av  # noqa: PLC0415
 
@@ -265,11 +306,15 @@ def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundF
         try:
             with av.open(str(path)) as media:
                 seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
-                if not _room(src, folder, media.streams.audio, seconds):
+                needs = _needs(media.streams.audio, seconds)
+                if not _room(src, folder, sum(needs) + _reserve(seconds)):
                     return None
                 for n, stream in enumerate(media.streams.audio):
-                    writers[stream.index] = _Writer(n, stream, folder)
-                found = _pass(src, path, media, writers)
+                    # the cap only when the length is known (a container's duration can be an
+                    # estimate, as of an MPEG-TS)
+                    cap = needs[n] if known is not None and seconds > 0 else None
+                    writers[stream.index] = _Writer(n, stream, folder, cap)
+                found = _pass(src, path, media, writers, progress)
                 for w in writers.values():
                     w.close()
             origin = min((s.start for s in found.streams), default=0.0)
@@ -288,14 +333,28 @@ def _make(src: Path, cdir: Path, versions: dict[str, tuple[int, ...]]) -> SoundF
     return files
 
 
-def _room(src: Path, folder: Path, streams: Any, seconds: float) -> bool:
-    """Whether ``folder`` has room for the files of ``streams`` (``seconds``: how long the
-    recording plays); a WARNING when not."""
-    rate = sum(
-        4 * (s.codec_context.sample_rate or 48000) * (s.codec_context.channels or 2)
+def _needs(streams: Any, seconds: float) -> list[int]:
+    """The space (bytes) the file of each of ``streams`` asks for: ``seconds`` (how long the
+    recording plays) of float samples, :data:`FREE_FACTOR` times."""
+    return [
+        round(
+            FREE_FACTOR
+            * 4
+            * (s.codec_context.sample_rate or 48000)
+            * (s.codec_context.channels or 2)
+            * seconds
+        )
         for s in streams
-    )
-    need = round(FREE_FACTOR * rate * seconds)
+    ]
+
+
+def _reserve(seconds: float) -> int:
+    """What :func:`_room` keeps free after the files, for the rest of the analysis."""
+    return round(RESERVE_PER_S * max(seconds, 0.0) + RESERVE_BYTES)
+
+
+def _room(src: Path, folder: Path, need: int) -> bool:
+    """Whether ``folder`` has ``need`` bytes free; a WARNING when not."""
     free = shutil.disk_usage(folder).free
     if free >= need:
         return True
@@ -309,12 +368,18 @@ def _room(src: Path, folder: Path, streams: Any, seconds: float) -> bool:
     return False
 
 
-def _pass(src: Path, path: Path, media: Any, writers: dict[int, _Writer]) -> timing.TimingMap:
+def _pass(
+    src: Path,
+    path: Path,
+    media: Any,
+    writers: dict[int, _Writer],
+    progress: Callable[[float], None] | None = None,
+) -> timing.TimingMap:
     """Read every packet of ``media`` (at ``path``) once, feed the sound ones to ``writers``
-    and return the timing map."""
+    and return the timing map; ``progress`` gets the share of the file read."""
     size = max(path.stat().st_size, 1)
     pos = 0
-    t0 = logged = time.monotonic()
+    t0 = logged = called = time.monotonic()
     packets = timing.walk(media)
     while True:
         try:
@@ -327,15 +392,22 @@ def _pass(src: Path, path: Path, media: Any, writers: dict[int, _Writer]) -> tim
                 logged = now
                 pct = int(pos / size * 100)
                 logger.info("  sound files of %s: %d%% (%.0fs elapsed)", src.name, pct, now - t0)
+            if progress is not None and now - called >= PROGRESS_CALL_S:
+                called = now
+                progress(min(1.0, pos / size))
         writer = writers.get(packet.stream_index)
         if writer is not None and packet.size:
             writer.feed(packet, offset)
 
 
 class _Writer:
-    """Decodes one audio track and writes its samples, in place, to a temp WAV."""
+    """Decodes one audio track and writes its samples, in place, to a temp WAV; at most ``cap``
+    bytes of them (None: no limit): a track that would write more stops there, flagged
+    :data:`TOO_LONG`, and gets no file."""
 
-    def __init__(self, number: int, stream: AudioStream, folder: Path) -> None:
+    def __init__(self, number: int, stream: AudioStream, folder: Path, cap: int | None = None):
+        self.cap = cap
+        self.too_long = False
         self.number = number
         self.index = stream.index
         self.codec = stream.codec_context
@@ -392,6 +464,8 @@ class _Writer:
     def finish(self, origin: float) -> SoundTrack:
         """Move the temp file into place; the track as the sidecar lists it."""
         flag = "empty" if not self.packets else None if self.first is not None else "undecodable"
+        if self.too_long:
+            flag = TOO_LONG
         file = None
         if self.tmp is not None and flag is None:
             cache.retry_locked(partial(os.replace, self.tmp, self.dst), self.dst, "replace")
@@ -483,9 +557,13 @@ class _Writer:
             n -= k
 
     def _write(self, data: np.ndarray) -> None:
-        if len(data) and self.out is not None:
-            self.out.write(np.ascontiguousarray(data, "<f4").tobytes())
-            self.samples += len(data)
+        if not len(data) or self.out is None or self.too_long:
+            return
+        if self.cap is not None and 4 * self.channels * (self.samples + len(data)) > self.cap:
+            self.too_long = True
+            return
+        self.out.write(np.ascontiguousarray(data, "<f4").tobytes())
+        self.samples += len(data)
 
 
 def _samples(frame: AudioFrame) -> np.ndarray:
@@ -576,3 +654,321 @@ def _resample(data: np.ndarray, rate: int, to: int, n: int) -> np.ndarray:
     out = np.zeros((n, channels), np.float32)
     out[: min(n, len(got))] = got[:n]
     return out
+
+
+# --------------------------------------------------------------------------- the readers (step 3)
+@dataclass(frozen=True)
+class Clocked:
+    """The sound files of a recording as the readers use them, on ffmpeg's clock: its time ``T``
+    (``-ss``, from the container's start time) is ``T - shift`` on the files' clock."""
+
+    files: SoundFiles
+    shift: float  # origin - ffprobe's start_time (s)
+
+    def live(self, numbers: Iterable[int]) -> tuple[int, ...]:
+        """Those of the tracks ``numbers`` that have a file (an empty track has none)."""
+        return tuple(i for i in numbers if self.files.tracks[i].file is not None)
+
+
+# (source, why) of the INFO and WARNING lines :func:`usable` logged: once per process
+_TOLD: set[tuple[str, str]] = state.register_container(__name__, "_TOLD", set())
+
+
+def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
+    """The sound files of ``src`` for its readers (``info``: the probe of the file read, probed
+    when needed); None when they are off (:func:`enabled`), not made, or must not be used: then
+    every reader of the source reads it with ffmpeg, so the two are never mixed in one WAV.
+
+    Not used (an INFO line, a WARNING for what looks like a fault): a track whose packets did
+    not all decode (a WARNING when none did), one :data:`TOO_LONG`, another number of tracks
+    than ffprobe sees, a start more than :data:`MAX_SHIFT_S` from ffmpeg's, or a recording read
+    as it is whose timestamps jump in a container ffmpeg does not take jumps out of (MKV, MP4:
+    the files have them out, ffmpeg's clock not). A track without any frame that decodes but
+    no error either is left out of every read, with a WARNING."""
+    if not enabled():
+        return None
+    try:
+        files = load(src)
+        if files is None:
+            return None
+        info = info if info is not None else probe(src)
+    except (OSError, FFmpegError):
+        return None
+    why, loud = _unusable(files, info)
+    if why is not None:
+        _tell(src, why, loud)
+        return None
+    for t in files.tracks:
+        if t.flag == "undecodable":
+            _tell(src, f"audio track {t.number + 1} has no sound that decodes; left out", True)
+    return Clocked(files, files.origin - info.fstart)
+
+
+def _tell(src: Path, why: str, loud: bool) -> None:
+    if (str(src), why) in _TOLD:
+        return
+    _TOLD.add((str(src), why))
+    if loud:
+        logger.warning("%s: %s; its sound is read with ffmpeg", src.name, why)
+    elif why.endswith("left out"):
+        logger.warning("%s: %s", src.name, why)
+    else:
+        logger.info("%s: %s; its sound is read with ffmpeg", src.name, why)
+
+
+def _unusable(files: SoundFiles, info: MediaInfo) -> tuple[str | None, bool]:
+    """Why the readers must not use ``files`` (None: they may) and whether that looks like a
+    fault (a WARNING, not an INFO line)."""
+    if len(files.tracks) != info.audio_streams:
+        return f"PyAV reads {len(files.tracks)} audio tracks, ffprobe {info.audio_streams}", False
+    for t in files.tracks:
+        if t.flag == TOO_LONG:
+            return f"audio track {t.number + 1} came out longer than the recording", True
+        if t.error_count:
+            if t.flag == "undecodable":
+                return f"audio track {t.number + 1} could not be decoded", True
+            return f"{t.error_count} packet(s) of audio track {t.number + 1} did not decode", False
+    shift = files.origin - info.fstart
+    if abs(shift) > MAX_SHIFT_S:
+        return f"its sound starts {shift:+.3f} s off the container's start time", False
+    if not files.read.get("timeline") and not ts_clock(info):
+        found = timing.TimingMap.from_json(cache.load_json(files.folder.parent / timing.MAP_FILE))
+        if found is None:
+            return "its timing map is missing", False
+        if any(s.jumps for s in found.streams):
+            return "its timestamps jump, which ffmpeg keeps in this container", False
+    return None, False
+
+
+def made_from(record: Any, files: SoundFiles) -> bool:
+    """Whether the analysis WAV's record (:data:`MIX_RECORD`) says it was made from ``files``:
+    of this :data:`VERSION`, read from the same file (the stream copy or not, its size)."""
+    return (
+        isinstance(record, dict)
+        and record.get("sound") == VERSION
+        and record.get("read") == files.read
+    )
+
+
+def mix_made(clocked: Clocked) -> bool:
+    """Whether the analysis WAV of the source of ``clocked`` was made from its files."""
+    return made_from(cache.load_json(clocked.files.folder.parent / MIX_RECORD), clocked.files)
+
+
+def for_windows(src: Path, info: MediaInfo | None = None) -> Clocked | None:
+    """:func:`usable`, for the short windows and the track comparison: only when the analysis
+    WAV of ``src`` was made from the files, or is not made yet (``analyze`` makes it from them
+    next), so a source's windows and its WAV always come from one reader."""
+    clocked = usable(src, info)
+    if clocked is None:
+        return None
+    wav = clocked.files.folder.parent / "audio16k.wav"
+    return clocked if not wav.exists() or mix_made(clocked) else None
+
+
+def pcm16(x: np.ndarray) -> np.ndarray:
+    """Float samples as 16-bit PCM, rounded and clipped as ffmpeg converts them."""
+    return np.clip(np.rint(x * 32768.0), -32768, 32767).astype("<i2")
+
+
+def write_mix(
+    clocked: Clocked,
+    numbers: Sequence[int],
+    dst: Path,
+    *,
+    duration: float | None = None,
+    rate: int = MIX_RATE,
+) -> float:
+    """Write the sum of the tracks ``numbers`` of ``clocked`` to ``dst``: a 16-bit mono WAV at
+    ``rate`` on ffmpeg's clock, from its 0 to the end of the last of them (at most
+    ``duration``), with silence where a track has no sound, as
+    :func:`cutpoint.ffmpeg_utils.extract_audio` makes it. Each track is made mono and resampled by
+    one resampler for the whole file (:class:`_Mono`), and the sum clipped, a block of
+    :data:`BLOCK_S` at a time. Written to a temp file
+    (:func:`~cutpoint.ffmpeg_utils.unique_tmp`, its growth can be watched) moved in place once
+    complete. Returns the length written (s)."""
+    live = [clocked.files.tracks[i] for i in clocked.live(numbers)]
+    end = max((t.end + clocked.shift for t in live), default=0.0)
+    if duration is not None:
+        end = min(end, duration)
+    n = max(round(end * rate), 0)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    sweep_tmp(dst)
+    tmp = unique_tmp(dst)
+    monos = [_Mono(t, clocked.shift, rate, 0.0) for t in live]
+    try:
+        with wave.open(str(tmp), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            step = round(BLOCK_S * rate)
+            for lo in range(0, n, step):
+                hi = min(lo + step, n)
+                mix = np.zeros(hi - lo, np.float32)
+                for m in monos:
+                    mix += m.take(lo, hi)
+                w.writeframes(pcm16(mix).tobytes())
+        tmp.replace(dst)
+    except BaseException:
+        with contextlib.suppress(OSError):  # still open (Windows, right after Ctrl+C)
+            tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        for m in monos:
+            m.close()
+    return n / rate
+
+
+def read_window(
+    clocked: Clocked, numbers: Sequence[int], t0: float, duration: float, rate: int
+) -> np.ndarray:
+    """``duration`` s of each of the tracks ``numbers`` of ``clocked`` from ``t0`` on ffmpeg's
+    clock, mono at ``rate`` as :func:`write_mix` makes them: float32 ``(tracks, samples)``, 0
+    before a track's start, after its end and for a track without a file. Reads only the
+    samples of the window (a window after a track's end reads nothing of it)."""
+    n = max(round(duration * rate), 0)
+    rows = np.zeros((len(numbers), n), np.float32)
+    for row, i in enumerate(numbers):
+        t = clocked.files.tracks[i]
+        if t.file is None:
+            continue
+        mono = _Mono(t, clocked.shift, rate, t0)
+        try:
+            rows[row] = mono.take(0, n)
+        finally:
+            mono.close()
+    return rows
+
+
+# (layout, rate) -> what the resampler's mono downmix of that layout multiplies a sound in all
+# channels by, before ffmpeg's scaling for 16-bit output
+_DOWNMIX: dict[tuple[str, int], float] = state.register_container(__name__, "_DOWNMIX", {})
+
+
+def _downmix_sum(layout: str, rate: int) -> float:
+    """The sum of the coefficients of the resampler's downmix of ``layout`` to mono: 1.414 for
+    stereo, 3.414 for 5.1. ffmpeg divides its downmix by that sum when it is over 1 and the
+    output is 16-bit, as the analysis WAV is (``-ac 1``: a stereo track's mean); the resampler
+    here works in float, which ffmpeg does not scale, so :class:`_Mono` divides by it."""
+    key = (layout, rate)
+    if key not in _DOWNMIX:
+        import av  # noqa: PLC0415
+
+        channels = av.AudioLayout(layout).nb_channels
+        ones = av.AudioFrame.from_ndarray(
+            np.ones((1, 4096 * channels), np.float32), format="flt", layout=layout
+        )
+        ones.sample_rate = rate
+        out = av.AudioResampler(format="flt", layout="mono", rate=rate).resample(ones)
+        got = np.concatenate([f.to_ndarray().reshape(-1) for f in out])
+        _DOWNMIX[key] = float(got[len(got) // 2]) if len(got) else 1.0
+    return _DOWNMIX[key]
+
+
+class _Mono:
+    """Track ``track`` as mono samples at ``rate`` on ffmpeg's clock, its sample 0 at ``t0``
+    (s): :meth:`take` hands them out in order. It reads the track's file from shortly before
+    its sound starts (or ``t0``) to its end, and nothing else; one resampler makes the mono
+    downmix and the rate for the whole read. A sample ``k`` is the file's at time
+    ``t0 + k / rate - shift``, to half an input sample."""
+
+    def __init__(self, track: SoundTrack, shift: float, rate: int, t0: float) -> None:
+        assert track.file is not None
+        self.track = track
+        self.rate = rate
+        self.f: BinaryIO | None = None
+        self.resampler: AudioResampler | None = None
+        self.layout = "mono"
+        self.gain = 1.0
+        # the first output sample made, LEAD_S before its sound or the read
+        self.at = math.floor((max(track.start + shift, t0) - t0 - LEAD_S) * rate)
+        x = (t0 + self.at / rate - shift) * track.rate - track.start_sample
+        self.next = round(x)  # the next sample of the file to read (negative: before it)
+        self.buf = np.zeros(0, np.float32)  # made, not handed out: the first at ``self.at``
+        self.flushed = not track.samples
+
+    def take(self, lo: int, hi: int) -> np.ndarray:
+        """Samples ``lo`` to ``hi`` (``lo`` at least the ``hi`` of the call before)."""
+        out = np.zeros(max(hi - lo, 0), np.float32)
+        while not self.flushed and self.at + len(self.buf) < hi:
+            self._feed(hi - self.at - len(self.buf))
+        a, b = max(lo, self.at), min(hi, self.at + len(self.buf))
+        if b > a:
+            out[a - lo : b - lo] = self.buf[a - self.at : b - self.at]
+        done = min(max(hi - self.at, 0), len(self.buf))
+        self.buf, self.at = self.buf[done:], self.at + done
+        return out
+
+    def close(self) -> None:
+        if self.f is not None:
+            self.f.close()
+            self.f = None
+
+    def _feed(self, want: int) -> None:
+        """Read and convert enough of the file for about ``want`` more samples."""
+        t = self.track
+        if self.next >= t.samples:
+            self._push(None)
+            return
+        m = math.ceil(want * t.rate / self.rate) + 64
+        m = max(1, min(m, round(BLOCK_S * t.rate), t.samples - self.next))
+        self._push(self._read(self.next, m))
+        self.next += m
+
+    def _read(self, lo: int, m: int) -> np.ndarray:
+        """Samples ``lo`` to ``lo + m`` of the file, ``(m, channels)``; 0 before its first."""
+        t = self.track
+        channels = max(t.channels, 1)
+        out = np.zeros((m, channels), np.float32)
+        a, b = max(lo, 0), min(lo + m, t.samples)
+        if b > a:
+            if self.f is None:
+                assert t.file is not None
+                self.f = t.file.open("rb")
+            self.f.seek(_HEADER + 4 * channels * a)
+            got = np.fromfile(self.f, "<f4", (b - a) * channels)
+            out[a - lo : a - lo + len(got) // channels] = got.reshape(-1, channels)
+        return out
+
+    def _push(self, data: np.ndarray | None) -> None:
+        """Convert ``data`` (None: the end, what the resampler holds) and keep it."""
+        t = self.track
+        if data is not None and data.shape[1] == 1 and t.rate == self.rate:
+            self.buf = np.concatenate([self.buf, data[:, 0]])
+            return
+        if data is None and self.resampler is None:
+            self.flushed = True
+            return
+        import av  # noqa: PLC0415
+
+        if self.resampler is None:
+            self._start()
+        assert self.resampler is not None
+        frame = None
+        if data is not None:
+            if self.layout == "mono" and data.shape[1] > 1:
+                data = data.mean(axis=1, keepdims=True)  # a layout PyAV has no name for
+            frame = av.AudioFrame.from_ndarray(
+                np.ascontiguousarray(data, np.float32).reshape(1, -1), "flt", self.layout
+            )
+            frame.sample_rate = t.rate
+        else:
+            self.flushed = True
+        made = [f.to_ndarray().reshape(-1) for f in self.resampler.resample(frame)]
+        if made:
+            self.buf = np.concatenate([self.buf, np.concatenate(made) * np.float32(self.gain)])
+
+    def _start(self) -> None:
+        """Make the resampler, for the layout of the track's file."""
+        import av  # noqa: PLC0415
+
+        t = self.track
+        if t.channels > 1:
+            try:
+                if av.AudioLayout(t.layout).nb_channels == t.channels:
+                    self.layout = t.layout
+            except (ValueError, TypeError):
+                pass
+        if self.layout != "mono":
+            self.gain = 1.0 / max(_downmix_sum(self.layout, t.rate), 1.0)
+        self.resampler = av.AudioResampler(format="flt", layout="mono", rate=self.rate)
