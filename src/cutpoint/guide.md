@@ -169,7 +169,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    `cutpoint detect`) and, when it cannot tell, uses `gaming` if its best guess is gameplay, else `action` (a
    `style_ambiguous` warning names the style used). Unsure footage, and camera footage without
    telemetry, is shown to the vision model first (on by default; Ollama, or the hosted Vision model the user allowed; `--no-vision-detect` skips
-   it). `funny-moments` detects the footage too, to choose its analysis steps, and always uses
+   it; a `vision_check_missing` warning means it decided without that check: tell the user). `funny-moments` detects the footage too, to choose its analysis steps, and always uses
    the `funny` style. Name a style only when
    the user asks for one: `funny`, `gaming`, `action`, `sport`, `commentary`
    (long talk), `action-cam` (helmet-, chest- or bike-mounted action-cam footage with
