@@ -26,7 +26,7 @@ Requirements: Python 3.13 (a uv-managed one), uv, ffmpeg. A GPU is not needed fo
 
 ```powershell
 uv sync --locked --no-group full --group ocr-test   # light setup as CI runs it, no torch
-uv run --no-group full pytest            # full suite as CI runs it; parallel by default (-n auto)
+uv run --no-group full pytest            # full suite in CI's environment; parallel by default (-n auto)
 uv sync                                  # everything, including torch (events, vision, GPU work)
 uv run pytest -m "not slow and not ffmpeg"   # quicker local run
 uv run pytest -n 0 path/to/test_file.py  # serial, needed for pdb

@@ -32,8 +32,8 @@ uvx ruff@0.17.1 check src tests scripts
 uvx ruff@0.17.1 format --check src tests scripts
 ```
 
-`uv run --no-group full pytest` is the full suite as CI runs it, without torch (or set
-`UV_NO_GROUP=full`). A plain `uv run pytest` also syncs the `full` group.
+`uv run --no-group full pytest` is the full suite in the same environment as CI, without
+torch (or set `UV_NO_GROUP=full`). A plain `uv run pytest` also syncs the `full` group.
 Tests run in parallel by default (pytest-xdist, `-n auto --dist loadfile` in `pyproject.toml`:
 one worker per CPU, each test file on one worker). Use `-n 0` to run serially, which you need for
 `pdb` / `--pdb` and for readable output while debugging, or `-n 4` to cap the workers. Tests must
