@@ -2329,7 +2329,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
 - `--captions` burns in bold lower-third captions in 2-4 word chunks, made from the same
   subtitles as `final.srt` (the clips' cached transcripts or their `.srt` files); nothing is
   transcribed again. A clip without subtitles gets no captions and one WARNING
-  (`clips_without_captions`) names it. The ASS file is kept next to the output.
+  (`clips_without_captions`) names it. The captions are only burned into the video; no
+  subtitle file is kept for them, and `final.srt` holds their text.
 - `--json` writes the result as one [JSON envelope](#json-output) on stdout.
 - Default output: `<project>\final.mp4`; `final_vertical.mp4` for `clips_vertical`;
   `final_<name>.mp4` for other folders.
