@@ -281,9 +281,9 @@ def _run_graph(graph: str, out: Path, args: list[str]) -> None:
     graph read from a hidden script file next to ``out``, removed afterwards, also on failure.
     A join's graph has a chain per clip: inline, about 100 clips took the command past the
     32,767 characters Windows allows (#1480)."""
-    script = out.with_name(f".{out.stem.lstrip('.')}.graph.txt")
-    script.write_text(graph, encoding="utf-8")
+    script = folders.new_temp(out.parent, f".{out.stem.lstrip('.')}", ".graph.txt")
     try:
+        script.write_text(graph, encoding="utf-8")
         run(["ffmpeg", "-y", "-v", "error", *filter_script_args(script), *args])
     finally:
         script.unlink(missing_ok=True)
@@ -334,9 +334,7 @@ def concat_copy(
     clip's video at 0, as it is in the clip. The audio is read inside the filter graph
     (:func:`_movie`), so the command has one input however many clips there are (#1480).
     """
-    listing = out.with_name(f".{out.stem}.concat.txt")
     lines = ["file '" + f.resolve().as_posix().replace("'", "'\\''") + "'" for f in files]
-    listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
     fades = fades or [0.0] * len(files)
     peaks = peaks or [""] * len(files)
     ends = cut_audio_ends(infos)
@@ -344,9 +342,11 @@ def concat_copy(
         _audio_chain(i, info, fades[i], peaks=peaks[i], end=ends[i]) for i, info in enumerate(infos)
     ]
     graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(files)))
+    listing = folders.new_temp(out.parent, f".{out.stem}", ".concat.txt")
     args = ["-copyts", "-f", "concat", "-safe", "0", "-i", str(listing)]
     args += ["-map", "0:V:0", "-map", "[a]", "-c:v", "copy", *AUDIO_OUT]
     try:
+        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
         _run_graph(
             f"{graph}concat=n={len(files)}:v=0:a=1[a]",
             out,
@@ -1069,36 +1069,22 @@ def post_process(
     limit: bool = False,
     gain: str | None = None,
     video_from: Path | None = None,
-) -> Path | None:
+) -> None:
     """Apply loudness normalisation (+ true-peak limiter) and/or burned-in captions.
 
     ``limit`` without ``loudnorm`` runs the limiter alone (compressed peaks, see
     :func:`peak_filters`). ``captions`` are the cues burned in (none: no captions), timed to
-    ``stage``. ffmpeg writes ``dst`` (default ``out``); the caption files are named after
-    ``out``. ``gain`` is the :func:`loudnorm_filter` of ``stage`` when already measured.
+    ``stage``. ffmpeg writes ``dst`` (default ``out``). The captions are burned in from
+    ``ass`` if given (left as it is), else from a hidden temporary ASS file next to ``out``
+    (:func:`~cutpoint.folders.new_temp`: never a file of the user's), removed afterwards, also
+    on failure. ``gain`` is the :func:`loudnorm_filter` of ``stage`` when already measured.
     ``video_from`` is an earlier result of this function whose video (captions burned in) is
     stream-copied, so only the audio is processed again from ``stage``; ``captions`` is then
     ignored.
-
-    Returns:
-        The caption ASS file (reuse it via ``ass`` when re-running), if any.
     """
     args = ["ffmpeg", "-y", "-v", "error", "-i", str(stage.resolve())]
-    cwd, vf, tags = None, None, []
+    cwd, vf, tags, own_ass = None, None, [], None
     info = probe(stage)
-    if video_from is not None:
-        args += ["-i", str(video_from.resolve()), "-map", "1:v:0", "-map", "0:a:0"]
-    elif captions:
-        if ass is None:
-            ass = out.with_suffix(".ass")
-            write_ass(captions, info.width, info.height, ass)
-            logger.info("Captions: %d chunks from the clips' subtitles", len(captions))
-        cwd = ass.parent  # relative path avoids Windows drive-colon escaping in filters
-        vf = f"ass={filter_path(PurePath(ass.name))}"
-        # A BT.709 join (re-encoded, see _encode_with) keeps its tags; a stream-copied join of
-        # HDR, BT.601 or full-range clips is not BT.709, so it keeps the tags ffmpeg carries.
-        if not color_kind(info) and not bt601_matrix(info) and info.color_range != "pc":
-            tags = ["-color_range", "tv", *BT709_TAGS]
     if loudnorm or limit:
         # loudnorm and the limiter's resampling can run the audio on past its input (about
         # 0.1 s seen, #473): it is trimmed back to where the video it was joined to ends.
@@ -1110,14 +1096,34 @@ def post_process(
     else:
         a_args = ["-c:a", "copy"]
     tail = [*a_args, "-movflags", "+faststart", str((dst or out).resolve())]
-    if vf is None:
-        run([*args, "-c:v", "copy", *tail])
-    else:
-        encode_with_fallback(
-            lambda enc: run([*args, "-vf", enc.chain(vf), *enc.args(), *tags, *tail], cwd=cwd),
-            out.name,
-        )
-    return ass
+    if video_from is not None:
+        args += ["-i", str(video_from.resolve()), "-map", "1:v:0", "-map", "0:a:0"]
+    elif captions:
+        if ass is None:  # written and removed in the try below
+            ass = own_ass = folders.new_temp(out.parent, f".{out.stem}", ".ass")
+        cwd = ass.parent  # relative path avoids Windows drive-colon escaping in filters
+        vf = f"ass={filter_path(PurePath(ass.name))}"
+        # A BT.709 join (re-encoded, see _encode_with) keeps its tags; a stream-copied join of
+        # HDR, BT.601 or full-range clips is not BT.709, so it keeps the tags ffmpeg carries.
+        if not color_kind(info) and not bt601_matrix(info) and info.color_range != "pc":
+            tags = ["-color_range", "tv", *BT709_TAGS]
+    try:
+        if own_ass is not None and captions:
+            write_ass(captions, info.width, info.height, own_ass)
+            logger.info("Captions: %d chunks from the clips' subtitles", len(captions))
+        if vf is None:
+            run([*args, "-c:v", "copy", *tail])
+        else:
+            encode_with_fallback(
+                lambda enc: run([*args, "-vf", enc.chain(vf), *enc.args(), *tags, *tail], cwd=cwd),
+                out.name,
+            )
+    finally:
+        if own_ass is not None:
+            # A held file (a virus scanner) must not fail a finished encode or hide its error:
+            # a leftover is hidden and never reused, the next run takes another name.
+            with contextlib.suppress(OSError):
+                own_ass.unlink(missing_ok=True)
 
 
 def normalize_with_ceiling(
@@ -1135,13 +1141,13 @@ def normalize_with_ceiling(
     Returns:
         Measured (integrated LUFS, true peak dBTP) of the final file.
     """
-    limit_db, ass = LIMIT_START_DB, None
+    limit_db = LIMIT_START_DB
     final = dst or out
     gain = loudnorm_filter(stage) if loudnorm else None  # measured once for every pass
     for attempt in range(1, LIMIT_PASSES + 1):
         if attempt > 1 and captions:
             # The captions are burned in already: keep that video and redo only the audio.
-            redo = final.with_name(f".{final.stem}.relimit{final.suffix}")
+            redo = folders.new_temp(final.parent, f".{final.stem}", f".relimit{final.suffix}")
             try:
                 post_process(
                     stage,
@@ -1158,14 +1164,13 @@ def normalize_with_ceiling(
             finally:
                 redo.unlink(missing_ok=True)
         else:
-            ass = post_process(
+            post_process(
                 stage,
                 out,
                 loudnorm,
                 captions,
                 limit_db,
-                ass,
-                dst,
+                dst=dst,
                 limit=not loudnorm,
                 gain=gain,
             )
