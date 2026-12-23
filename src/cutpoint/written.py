@@ -1,0 +1,241 @@
+"""The record of the files Cutpoint wrote into a folder: ``.cutpoint-written.json``.
+
+Finals (the assembled video, its ``.srt`` and timelines) and the files of ``360 qa`` are
+written through :func:`recorded_output` or :func:`save_recorded`. Each stamps the file
+(:func:`cutpoint.folders.set_stamp`) before it is renamed onto its name, checks after the
+rename that the name holds that stamp, and only then records it (:func:`record`). A file is
+Cutpoint's only while it matches its entry exactly (:func:`cutpoint.folders.owns`); any other
+is the user's.
+
+Every failure leaves a file looking like the user's, never the reverse: a run stopped between
+the rename and the record leaves no entry that matches the new file; a record that is missing,
+damaged or of a newer version reads as empty (:func:`recorded`); when the record's lock stays
+busy, or the record cannot be written, nothing is recorded.
+
+Format::
+
+    {"version": 1, "files": [{"name": "final.mp4",
+                              "stamp": {"size": 123, "mtime_ns": 1766448000000000000},
+                              "by": "assemble"}]}
+
+``name`` is a bare file name in the record's folder (any other entry is ignored); ``by`` is
+for people and ignored by readers.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import stat
+import time
+import unicodedata
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from typing import Any
+
+from cutpoint import cache, folders
+from cutpoint.config import path_key
+from cutpoint.errors import FolderBusyError
+from cutpoint.projectfiles import HIGHLIGHTS, PANO, UI_DIR, WRITTEN
+
+logger = logging.getLogger(__name__)
+
+RECORD = WRITTEN
+VERSION = 1
+LOCK_WAIT_S = 5.0  # how long record() waits for another run's lock on the record
+_LOCK_POLL_S = 0.05
+
+
+def records_here(folder: Path) -> bool:
+    """Whether a file written into ``folder`` is recorded without ``always``: the folder is a
+    project's (it holds ``highlights.json``, ``pano.json`` or ``ui/``) or has a record already.
+    Elsewhere (``--out`` into a folder of the user's) nothing is added."""
+    return (
+        (folder / HIGHLIGHTS).is_file()
+        or (folder / PANO).is_file()
+        or (folder / UI_DIR).is_dir()
+        or (folder / RECORD).is_file()
+    )
+
+
+def _stamp(raw: Any) -> dict[str, int] | None:
+    """``raw`` as a stamp (``{"size", "mtime_ns"}``, both integers), or None."""
+    if not isinstance(raw, dict):
+        return None
+    size, mtime = raw.get("size"), raw.get("mtime_ns")
+    if not isinstance(size, int) or not isinstance(mtime, int):
+        return None
+    if isinstance(size, bool) or isinstance(mtime, bool):
+        return None
+    return {"size": size, "mtime_ns": mtime}
+
+
+def _bare(name: Any) -> bool:
+    """Whether ``name`` is a bare file name that an entry may have."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..", RECORD)
+        and "\0" not in name
+        and name == Path(name).name
+    )
+
+
+def _key(name: str, folder: Path) -> str:
+    """Key of ``name`` that the writer keeps one entry per: :func:`~cutpoint.config.path_key`
+    with accents composed, so a name in either Unicode form (HFS+) is one entry."""
+    return unicodedata.normalize("NFC", path_key(name, folder))
+
+
+class _Untouchable(Exception):
+    """The record is of a newer version, not a plain file or cannot be read: it is read as
+    empty and never written over."""
+
+
+def _entries(folder: Path) -> list[dict[str, Any]]:
+    """The valid entries of ``folder``'s record, in order: none when it is missing or damaged.
+
+    Raises:
+        _Untouchable: If it is of a newer version, or is there but cannot be read, or is not a
+            plain file (then it is not written over either).
+    """
+    path = folder / RECORD
+    found = folders.entry_stamp(path)
+    if found is None:
+        return []
+    if not stat.S_ISREG(found[0]):  # a folder, a link: never read through or written over
+        raise _Untouchable("not a plain file")
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError as err:
+        raise _Untouchable(str(err)) from None
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:  # JSONDecodeError, UnicodeDecodeError: damaged
+        return []
+    version = data.get("version") if isinstance(data, dict) else None
+    if isinstance(version, int) and not isinstance(version, bool) and version > VERSION:
+        raise _Untouchable(f"version {version}")
+    files = data.get("files") if isinstance(data, dict) else None
+    if version != VERSION or not isinstance(files, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for e in files:
+        name = e.get("name") if isinstance(e, dict) else None
+        stamp = _stamp(e.get("stamp")) if isinstance(e, dict) else None
+        if _bare(name) and stamp is not None:
+            out.append({"name": name, "stamp": stamp, "by": e.get("by")})
+    return out
+
+
+def recorded(folder: Path) -> dict[str, dict[str, int]]:
+    """The stamps of ``folder``'s record by :func:`~cutpoint.config.path_key` of the name
+    (``{"size", "mtime_ns"}``, compare with :func:`cutpoint.folders.owns`). Empty when the
+    record is missing, damaged, of a newer version or not a plain file. Takes no lock: the
+    record is replaced atomically."""
+    try:
+        entries = _entries(folder)
+    except _Untouchable:
+        return {}
+    return {path_key(e["name"], folder): e["stamp"] for e in entries}
+
+
+def _write(path: Path, stamp: dict[str, int], by: str) -> None:
+    """Add ``path`` with ``stamp`` to its folder's record, under the record's lock."""
+    folder, name = path.parent, path.name
+    try:
+        entries = _entries(folder)
+    except _Untouchable as why:
+        logger.info("Not recording %s: %s is not ours to write (%s)", name, folder / RECORD, why)
+        return
+    if not folders.owns(folders.entry_stamp(path), stamp):  # replaced meanwhile: not ours
+        logger.debug("Not recording %s: it changed before it was recorded", path)
+        return
+    key = _key(name, folder)
+    kept = [
+        e
+        for e in entries
+        if _key(e["name"], folder) != key
+        and folders.owns(folders.entry_stamp(folder / e["name"]), e["stamp"])
+    ]
+    kept.append({"name": name, "stamp": stamp, "by": by})
+    data = {"version": VERSION, "files": kept}
+    cache.save_bytes(folder / RECORD, cache.json_bytes(data), durable=True)
+
+
+def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
+    """Record the file ``path`` with ``stamp`` (:func:`cutpoint.folders.set_stamp`) in the
+    record of its folder, made by ``by`` (``"assemble"``, ``"360 qa"``).
+
+    The entry replaces any of the same name (:func:`~cutpoint.config.path_key`, either
+    Unicode form); entries whose file is missing or no longer matches are dropped. Nothing is
+    recorded when ``stamp`` is None, when ``path`` no longer matches it, when the record is
+    of a newer version or not a plain file, when another run holds the record's lock
+    (:func:`cutpoint.folders.swap_lock`) for :data:`LOCK_WAIT_S`, or when the record cannot
+    be written: each is logged at INFO (DEBUG for a changed file) and the run goes on. A file
+    left out of the record is the user's, never the reverse. A damaged record is written over.
+    """
+    if stamp is None:
+        logger.debug("Not recording %s: its stamp could not be read", path)
+        return
+    lock_target = path.parent / RECORD
+    if lock_target.is_symlink():  # never lock or write through a link
+        logger.info("Not recording %s: %s is not a plain file", path.name, lock_target)
+        return
+    deadline = time.monotonic() + LOCK_WAIT_S
+    try:
+        with ExitStack() as held:
+            while True:
+                try:
+                    held.enter_context(folders.swap_lock(lock_target))
+                    break
+                except FolderBusyError:
+                    if time.monotonic() >= deadline:
+                        logger.info("Not recording %s: %s stayed busy", path.name, lock_target)
+                        return
+                    time.sleep(_LOCK_POLL_S)
+            _write(path, stamp, by)
+    except OSError as err:
+        logger.info("Not recording %s in %s: %s", path.name, lock_target, err)
+
+
+def _settle(out: Path, stamp: dict[str, int] | None, by: str, always: bool) -> None:
+    """Record ``out`` after its rename, only if it still holds ``stamp`` (the stamp taken
+    before the rename) and its folder takes a record (``always`` or :func:`records_here`)."""
+    if not (always or records_here(out.parent)):
+        return
+    if not folders.owns(folders.entry_stamp(out), stamp):
+        logger.debug("Not recording %s: it is not as stamped before the rename", out)
+        return
+    record(out, stamp, by)
+
+
+@contextmanager
+def recorded_output(out: Path, *, always: bool = False, by: str = "cutpoint") -> Iterator[Path]:
+    """:func:`cutpoint.folders.atomic_output` that records ``out``: yield the part file to
+    write; after the block it is stamped (:func:`cutpoint.folders.set_stamp`), renamed onto
+    ``out`` and, if ``out`` then holds that stamp, recorded (:func:`record`) when ``always``
+    or :func:`records_here`. On failure in the block, nothing is renamed or recorded.
+
+    Raises:
+        FileExistsError: See :func:`cutpoint.folders.check_direct`.
+    """
+    with folders.atomic_output(out) as part:
+        yield part
+        stamp = folders.set_stamp(part)
+    _settle(out, stamp, by, always)
+
+
+def save_recorded(path: Path, data: bytes, *, always: bool = False, by: str = "cutpoint") -> None:
+    """Write ``data`` to ``path`` atomically (:func:`cutpoint.cache.atomic_path`, flushed to
+    disk by :func:`cutpoint.folders.set_stamp`) and record it as :func:`recorded_output` does.
+
+    Raises:
+        PermissionError: If ``path`` stays locked (:func:`cutpoint.cache.retry_locked`).
+    """
+    with cache.atomic_path(path) as tmp:
+        tmp.write_bytes(data)
+        stamp = folders.set_stamp(tmp)
+    _settle(path, stamp, by, always)
