@@ -38,7 +38,7 @@ limit is fixed.
 
 ## Clips and project folders
 
-None listed.
+- Deleting a project keeps the finals, their subtitles and timelines, and the `<clips>_qa` folders that a version of Cutpoint before the record of written files (`.cutpoint-written.json`) made: they are listed as made by an older version, and you remove them by hand. (#2058)
 
 ## 360
 
