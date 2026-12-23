@@ -109,8 +109,9 @@ OWN_DIRS = frozenset(
 KEPT_DIRS = {"hud_presets": "HUD presets you may have edited"}
 # The names older versions gave ``assemble``'s final.* / final_<x>.* and ``edit``'s
 # <name>-final.*, with their subtitles (.srt, .ass) and timelines (.fcpxml, .otio): only for the
-# reason a file that no record lists stays (:data:`NOT_RECORDED`); none goes by its name
-FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)")
+# reason a file that no record lists stays (:data:`NOT_RECORDED`), in any case (``Final.mp4``);
+# none goes by its name
+FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)", re.IGNORECASE)
 # of the recorded files that go, those :attr:`Plan.deleted` names
 FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
 # The lock of the record (cutpoint.written: folders.swap_lock) and the temp file a write of it
@@ -236,9 +237,19 @@ CHANGED = "changed since Cutpoint wrote it"
 UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
 # a file named like a final or a QA file that no record lists (cutpoint.written)
 NOT_RECORDED = "made by an older version of Cutpoint, or not by Cutpoint"
-# a ``<clips>_qa`` folder whose record lists nothing: missing (an older version's), damaged, of
-# a newer version, or every file it listed changed
+# a ``<clips>_qa`` folder without a record (an older version's); one whose record cannot be read
+# stays whole with :data:`UNREADABLE_QA`
 OLD_QA = "made by an older version of Cutpoint, or its files were changed"
+# A record file this version cannot read (:func:`cutpoint.written.readable`): damaged, of a
+# newer version. It stays, listed, with the files it may list: nothing Cutpoint cannot read goes
+UNREADABLE_RECORD = "Cutpoint cannot read this record (damaged, or written by a newer version)"
+UNREADABLE_QA = "Cutpoint cannot read its record (damaged, or written by a newer version)"
+
+
+def _unreadable(record: Path) -> bool:
+    """A record file is at ``record`` that this version cannot read (a valid one with no entry
+    goes: it is Cutpoint's own)."""
+    return os.path.lexists(record) and not written.readable(record.parent)
 
 
 def _is_record(path: Path) -> bool:
@@ -279,9 +290,15 @@ def _qa_folder(
     (:func:`cutpoint.written.recorded`) lists go, each only while it matches its entry, then the
     record and its lock and a killed write's temp file (:data:`RECORD_OWN`). A file the record
     does not list stays (:data:`NOT_RECORDED` for a QA file's name), and one changed since
-    (:data:`CHANGED`); a folder whose record lists nothing stays whole (:data:`OLD_QA`)."""
-    if not (stamps := written.recorded(folder)):
-        return [], [(folder, OLD_QA)], {}
+    (:data:`CHANGED`); a folder whose record lists nothing stays whole (:data:`OLD_QA`, or
+    :data:`UNREADABLE_QA` for a record that cannot be read)."""
+    stamps = written.recorded(folder)
+    if not stamps and not written.readable(folder):  # stays whole, its record with it
+        return (
+            [],
+            [(folder, UNREADABLE_QA if _unreadable(folder / WRITTEN) else OLD_QA)],
+            {},
+        )
     try:
         children = sorted(folder.iterdir())
     except OSError:
@@ -591,16 +608,18 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     them (:func:`cutpoint.written.recorded`), each looked up by the name the folder lists and
     only while it matches its entry; one changed since stays (:data:`CHANGED`), one named like
     a final that the record does not list too (:data:`NOT_RECORDED`), and so does every one a
-    record lists that is damaged or of a newer version (it reads as empty). The record itself,
-    a plain file, goes last (Cutpoint's own: removing it only makes files look like the
-    user's); a link or folder of its name stays."""
+    record lists that is damaged or of a newer version (it reads as empty): that record stays
+    too (:data:`UNREADABLE_RECORD`). A record, a plain file, goes last, and only when every
+    file it lists that still matches goes: one that stays (a source of another project, say)
+    keeps it, so a later delete still finds that file Cutpoint's. A link or folder of its name
+    stays."""
     plan = Plan(project=project)
     protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
     stamps = written.recorded(project)
     entries = sorted(project.iterdir())
     keys = _record_keys(project, entries, stamps)
-    finals: dict[Path, tuple[int, int, int]] = {}  # the recorded files that go, as recorded
+    finals: dict[Path, tuple[int, int, int]] = {}  # the recorded files that match, as recorded
     record: Path | None = None
     for entry in entries:
         if entry.name == RUN_LOCK:
@@ -648,9 +667,20 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
                 plan.items.append(item)
                 if item in finals:
                     plan.own[item] = finals[item]  # as recorded: checked again just before it goes
+    # A record goes only when every file it lists that still matches goes: the folders where a
+    # recorded, unchanged file stays (_why_kept) keep theirs, for a later delete
+    held = {path.parent for path, _ in kept if path in finals or path in plan.own}
+    for item in [i for i in plan.items if _is_record(i) and i.parent in held]:  # a <clips>_qa one
+        plan.items.remove(item)
+        plan.own.pop(item, None)
+        kept.append((item, None))
     if record is not None:
         if why := _why_kept(record, protected, listed=True):
             kept.append((record, why))
+        elif _unreadable(record):
+            kept.append((record, UNREADABLE_RECORD))
+        elif project in held:
+            kept.append((record, None))
         else:
             plan.items.append(record)  # last: a delete that stops part-way leaves it
     for item in plan.items:

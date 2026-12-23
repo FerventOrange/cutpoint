@@ -395,16 +395,16 @@ size of what will be deleted, lists the files that stay, and has Cancel focused.
 Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`, `events.*`,
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders; the finals, their `.srt` and timelines that Cutpoint recorded
-when it wrote them (in `.cutpoint-written.json`, which goes last); in each clips folder the clips its `manifest.json` lists
+when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while a final it lists stays; a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)"); in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest; and in each `<clips>_qa` and `<clips>_paths_qa` folder the
-files `360 qa` recorded there (`qa.json`, the sheets, `edge_gap.json`) and its record. Each goes only while its size and modification time are the ones
+files `360 qa` recorded there (`qa.json`, the sheets, `edge_gap.json`) and its record. Each final, clip, `.srt`, timeline and QA file goes only while its size and modification time are the ones
 Cutpoint recorded when it wrote it. A final, clip, `.srt` or QA file you changed since (trimmed, re-encoded,
 saved again, edited) stays, listed as "changed since Cutpoint wrote it". A file named like a final
 that no record lists (made by an older version of Cutpoint, or yours, such as `wedding-final.mp4`)
 stays, listed as "made by an older version of Cutpoint, or not by Cutpoint". A clips folder whose
 `manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
 whole, with that reason, and so does a `<clips>_qa` folder without a record ("made by an older
-version of Cutpoint, or its files were changed"). Everything else stays: staged footage copies, clips you added
+version of Cutpoint, or its files were changed"), as does one whose record Cutpoint cannot read, with that record. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
 is or holds a source video of any project. On Windows, a source another project names through a share of
 this computer (`\\localhost`, `\\127.0.0.1`, its name) is compared as the file it is; one named
