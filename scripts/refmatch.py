@@ -13,9 +13,10 @@ Usage::
 ``<CUTPOINT_HOME>/styles/<name>.json``. ``fit`` fits one preset on several projects that
 already have ``refmatch.json`` (run ``match --no-fit`` on each first), cross-validated by
 ride (``--ride PROJECT=RIDE`` puts projects of the same ride, e.g. two cameras, in one fold; a
-project is otherwise its own ride), and writes ``<first project>/fit_report.json``;
-``--ablate`` refits on feature subsets, ``--no-save`` only reports. Projects are named as on the ``cutpoint`` command
-line (bare name = projects folder). The project must have been analysed with ``--style action-cam``.
+project is otherwise its own ride, and projects sharing a source file are one), and writes
+``<first project>/fit_report.json``; ``--ablate`` refits on feature subsets, ``--no-save``
+only reports. Projects are named as on the ``cutpoint`` command line (bare name = projects
+folder). The project must have been analysed with ``--style action-cam``.
 
 How it works:
 
@@ -805,6 +806,66 @@ def mask_modes(thresholds: tuple[float, ...]) -> tuple[bool, ...]:
     return tuple(dict.fromkeys(t > 0 for t in thresholds))
 
 
+class RideConflictError(ValueError):
+    """Two projects named as different rides share a source file."""
+
+
+def _ride_groups(
+    datasets: list[FitData], rides: list[str | None] | None
+) -> tuple[list[int], dict[int, str]]:
+    """The ride of each dataset (an index) and the ride names.
+
+    Projects with the same ``rides`` name are one ride; so are projects sharing a source file
+    (two reference edits of one ride: the same path, compared as :func:`path_key`), which
+    would otherwise put identical bins in training and test. A copy of the footage under
+    another path is not detected: map it with ``rides``.
+
+    Raises:
+        RideConflictError: If two differently named rides share a source file.
+    """
+    parent = list(range(len(datasets)))
+    named: dict[int, str] = {}  # root -> ride name
+    first: dict[str, int] = {}
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(a: int, b: int) -> None:
+        ra, rb = sorted((root(a), root(b)))
+        if ra != rb:
+            parent[rb] = ra
+            if rb in named:
+                named.setdefault(ra, named.pop(rb))
+
+    for di in range(len(datasets)):
+        r = rides[di] if rides else None
+        if r:
+            named[di] = r
+            join(first.setdefault(r, di), di)
+    owner: dict[str, int] = {}  # source key -> first dataset holding it
+    for di, ds in enumerate(datasets):
+        for k in dict.fromkeys(path_key(d["source"]) for d in ds.feats):
+            other = owner.setdefault(k, di)
+            if root(other) == root(di):
+                continue
+            ra, rb = named.get(root(other)), named.get(root(di))
+            if ra and rb:
+                raise RideConflictError(
+                    f"{datasets[other].name} (ride {ra}) and {datasets[di].name} (ride {rb}) "
+                    f"share footage {k}: they cannot be different rides"
+                )
+            logger.info("%s and %s share footage (%s): one ride", datasets[other].name, ds.name, k)
+            join(other, di)
+    gid: dict[int, int] = {}
+    ride_of = [gid.setdefault(root(di), len(gid)) for di in range(len(datasets))]
+    # a named member names the ride, else its first project
+    ride_names = {g: named.get(r, datasets[r].name) for r, g in gid.items()}
+    return ride_of, ride_names
+
+
 def fit_weights(
     project: Path | list[FitData],
     result: dict[str, Any] | None = None,
@@ -842,10 +903,14 @@ def fit_weights(
         save: Write the preset (False for ablations).
         cross: Run the cross-project evaluation.
         rides: Ride id per dataset (same order); None, or a None entry, makes that project
-            its own ride. Projects with the same id (e.g. two cameras) are held out together.
+            its own ride. Projects with the same id (e.g. two cameras) are held out together,
+            and so are projects sharing a source file (see :func:`_ride_groups`).
 
     Returns:
         The fit report (also written into the preset JSON).
+
+    Raises:
+        RideConflictError: If two differently named rides share a source file.
     """
     from cutpoint.styles import get_style  # noqa: PLC0415
 
@@ -857,13 +922,8 @@ def fit_weights(
     modes = mask_modes(thresholds)
     fmap: dict[Key, dict[str, Any]] = {}
     groups: dict[Key, int] = {}  # key -> ride
-    gid: dict[tuple[str, str | int], int] = {}
-    ride_names: dict[int, str] = {}
-    ride_of: list[int] = []
+    ride_of, ride_names = _ride_groups(datasets, rides)
     for di, ds in enumerate(datasets):
-        r = rides[di] if rides else None
-        ride_of.append(gid.setdefault(("ride", r) if r else ("project", di), len(gid)))
-        ride_names.setdefault(ride_of[di], r or ds.name)
         for fi, d in enumerate(ds.feats):
             fmap[(di, fi)] = d
             groups[(di, fi)] = ride_of[di]
@@ -1412,14 +1472,17 @@ def main(argv: list[str] | None = None) -> int:
                 f.error(f"--ride {spec!r}: {proj} is not one of the projects to fit")
             if rides.setdefault(path, ride) != ride:
                 f.error(f"--ride {spec!r}: {proj} is already ride {rides[path]!r}")
-        run_fit(
-            projects,
-            name=a.name,
-            base=a.base,
-            do_ablate=a.ablate,
-            save=not a.no_save,
-            rides=rides,
-        )
+        try:
+            run_fit(
+                projects,
+                name=a.name,
+                base=a.base,
+                do_ablate=a.ablate,
+                save=not a.no_save,
+                rides=rides,
+            )
+        except RideConflictError as err:
+            f.error(str(err))
     return 0
 
 
