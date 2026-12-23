@@ -1235,7 +1235,7 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
             _marked(plan, ui / META, kept)
         elif held:
             staging = plan.project / STAGING
-            if not _write_marker(plan, meta, kept, staging / META):
+            if not _write_marker(plan, meta, kept, staging / META, new_folder=True):
                 return
             try:
                 _remove(in_ui, plan, permanent=permanent)
@@ -1291,22 +1291,38 @@ def _held(plan: Plan, skip: Collection[Path] = ()) -> bool:
     )
 
 
-def _write_marker(plan: Plan, meta: object, kept: list[str], path: Path) -> bool:
+def _write_marker(
+    plan: Plan, meta: object, kept: list[str], path: Path, *, new_folder: bool = False
+) -> bool:
     """Write the marker of a partly deleted project to ``path`` (``ui/meta.json``, or the one in
     :data:`STAGING`): ``{"name": ..., "kind": ..., "partly_deleted": {"at": <UTC ISO time>,
     "kept": [...]}}``, ``name`` and ``kind`` (:data:`KEEP_META_KEYS`) only when the old ``meta``
-    has them. Atomic and flushed to disk; its folder is made when it is not there. False when it
-    failed (:attr:`Plan.marker_error`), with nothing left of it."""
+    has them. Atomic and flushed to disk; its folder is made when it is not there. With
+    ``new_folder`` the folder must be one this call makes (:data:`STAGING`): one there already,
+    made after the plan say, is not the delete's and is not touched. False when it failed
+    (:attr:`Plan.marker_error`), with nothing left of it."""
     old = meta if isinstance(meta, dict) else {}
     data: dict[str, object] = {k: old[k] for k in KEEP_META_KEYS if k in old}
     data["partly_deleted"] = {"at": _now(), "kept": list(kept)}
     folder = path.parent
     made = False
+    in_the_way = f"a folder named {folder.name} is in the way"
+    if new_folder and os.path.lexists(folder):
+        plan.marker_error = in_the_way
+        return False
     try:
         if _is_link(folder) or (os.path.lexists(path) and not _plain(path)):
             raise NotADirectoryError(f"{UI_DIR}/{META} is not a plain file in a folder")
-        made = not os.path.lexists(folder)
-        folder.mkdir(exist_ok=True)
+        if new_folder:
+            try:
+                os.mkdir(folder)  # noqa: PTH102 - fails when it is there: never one of the user's
+            except FileExistsError:
+                plan.marker_error = in_the_way
+                return False
+            made = True
+        else:
+            made = not os.path.lexists(folder)
+            folder.mkdir(exist_ok=True)
         cache.save_json(path, data, durable=True)
     except OSError as err:
         if made:  # the delete leaves what it would without the marker

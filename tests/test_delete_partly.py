@@ -392,3 +392,44 @@ def test_the_marker_folder_a_killed_delete_left_goes_with_the_next(tmp_path: Pat
     write(p / projectdelete.STAGING / "meta.json", "{}")
     plan = delete(p, permanent=False)
     assert plan.kept == [] and not p.exists()
+
+
+@MODES
+def test_a_folder_named_like_the_staging_one_made_after_the_plan_is_never_touched(
+    tmp_path: Path, bin_dir: Path, permanent: bool
+) -> None:
+    """Review of #2068: to the trash the marker was staged in a ``.ui.cutpoint-tmp/`` made after
+    the plan: its ``meta.json`` was written over and its other files moved into ``ui/``. It is
+    not the delete's: it stays as it is, and so do ``ui/`` and ``highlights.json``."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    plan = projectdelete.make_plan(p, used(final))
+    staging = p / projectdelete.STAGING
+    write(staging / "meta.json", '{"mine": true}')
+    write(staging / "my.txt", "mine")
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert names(staging) == ["meta.json", "my.txt"]
+    assert (staging / "meta.json").read_text(encoding="utf-8") == '{"mine": true}'
+    assert (staging / "my.txt").read_text(encoding="utf-8") == "mine"
+    if permanent:  # no staging for good: the marker goes over ui/meta.json
+        assert plan.partly_deleted and names(p / "ui") == ["meta.json"]
+    else:
+        assert plan.marker_error == f"a folder named {projectdelete.STAGING} is in the way"
+        assert not plan.partly_deleted and (p / "highlights.json").is_file()
+        assert names(p / "ui") == ["meta.json", "proxy"] and marker(p) == OLD_META
+        assert not any("my.txt" in f.name or f.name.endswith("tmp") for f in bin_dir.iterdir())
+
+
+def test_a_link_named_like_the_staging_folder_is_not_followed(tmp_path: Path) -> None:
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    plan = projectdelete.make_plan(p, used(final))
+    try:
+        (p / projectdelete.STAGING).symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    projectdelete.remove_items(plan, permanent=False)
+    assert names(elsewhere) == [] and (p / projectdelete.STAGING).is_symlink()
+    assert plan.marker_error and not plan.partly_deleted and (p / "highlights.json").is_file()
