@@ -472,8 +472,8 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
                     broken = broken or f"{runstate.FILE} {why}"
         folder = plain_text(d.name)
         who = plain_text(str(meta.get("name") or d.name))
+        shown = who if who == folder else f"{who} (folder {folder})"
         if broken and d != deleting:
-            shown = who if who == folder else f"{who} (folder {folder})"
             found.unknown.append(f"project {shown}: its {broken}")
         st = hl.get("settings")
         st = st if isinstance(st, dict) else {}
@@ -503,10 +503,16 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             rule = None
             if filters and not own:
                 rule = projectdelete.SourceFolder(who, filters[1], tuple(filters[0]), exts)
-            with contextlib.suppress(OSError, ValueError):
+            try:
                 if rule and rule.exclude:
                     rule = dataclasses.replace(rule, root=projectdelete.source_key(path))
                 add(path, who, rule)
+            except OSError:  # what this source protects is not known: as a damaged project
+                if not broken and d != deleting:
+                    broken = "sources cannot be checked"
+                    found.unknown.append(f"project {shown}: its {broken}")
+            except ValueError:
+                pass
     return found
 
 

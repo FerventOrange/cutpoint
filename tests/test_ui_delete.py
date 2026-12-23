@@ -186,6 +186,47 @@ def test_a_project_made_again_under_the_same_name_keeps_nothing_of_the_deleted_o
     assert len(turns.of(str(other))) == 1
 
 
+@pytest.mark.parametrize(
+    ("error", "status", "forgotten"),
+    [
+        (OSError(5, "I/O error"), 500, True),
+        (PermissionError(13, "Access is denied", "final.mp4"), 409, True),
+        (projectdelete.NoTrash("the trash refused final.mp4"), 409, False),
+        (None, 200, True),
+    ],
+    ids=["os-error", "file-in-use", "no-trash", "deleted"],
+)
+def test_a_delete_that_fails_half_way_forgets_the_project(
+    ui_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError | None,
+    status: int,
+    forgotten: bool,
+) -> None:
+    """A delete that failed after removing files kept this run's state of the project, so a
+    project made again under the name saw the deleted one's; a refused trash removed nothing."""
+    p = make()
+    app = ui_client.app
+    app.state.planners[p] = object()
+    app.state.sources.kept[str(p)] = (0.0, [], [], None, [{"path": "x.mp4"}])
+    real = projectdelete.remove_items
+
+    def fail(plan: projectdelete.Plan, *, permanent: bool) -> None:
+        if error is None:
+            real(plan, permanent=permanent)
+            return
+        if not isinstance(error, projectdelete.NoTrash):  # raised before any file goes
+            (p / "final.mp4").unlink()
+        raise error
+
+    monkeypatch.setattr(projectdelete, "remove_items", fail)
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == status, res.text
+    assert (p not in app.state.planners) is forgotten
+    assert (str(p) not in app.state.sources.kept) is forgotten
+    assert not ui.DELETING
+
+
 def test_a_chat_request_running_during_delete_leaves_no_planner(ui_client: TestClient) -> None:
     make()
     app = ui_client.app
@@ -1585,6 +1626,26 @@ def test_many_locked_files_share_one_wait(monkeypatch: pytest.MonkeyPatch) -> No
     assert tries[root / "other19" / "ui" / "meta.json"] == 1
     # its meta.json is unreadable already: no wait for the next file
     assert {tries[root / f"other{n:02}" / "highlights.json"] for n in range(20)} == {1}
+
+
+def test_a_source_that_cannot_be_checked_keeps_the_videos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An OSError on one source of another project dropped its protection without a word, so
+    the plan removed the finals that project reads."""
+    p = make()
+    reads("other", p, exclude=["trip-*"])
+    real = projectdelete.source_key
+    mine = os.path.normcase(os.path.abspath(p))  # noqa: PTH100
+
+    def unreadable(path: str) -> str:
+        if os.path.normcase(os.path.abspath(path)) == mine:  # noqa: PTH100
+            raise OSError(5, "I/O error")
+        return real(path)
+
+    monkeypatch.setattr(projectdelete, "source_key", unreadable)
+    plan = plan_of(p)
+    assert plan.kept == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)]
+    assert plan.damaged == ["project Other (folder other): its sources cannot be checked"]
+    assert not {p / f for f in FINALS} & gone(plan)
 
 
 def test_no_damage_is_reported_when_it_keeps_nothing() -> None:
