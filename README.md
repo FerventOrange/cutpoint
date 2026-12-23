@@ -103,6 +103,7 @@ irm https://github.com/FerventOrange/cutpoint/releases/latest/download/install.p
 - [Configuration](https://github.com/FerventOrange/cutpoint/blob/main/docs/configuration.md)
 - [Troubleshooting](https://github.com/FerventOrange/cutpoint/blob/main/docs/troubleshooting/README.md)
 - [FAQ](https://github.com/FerventOrange/cutpoint/blob/main/docs/faq.md)
+- [Known limits](https://github.com/FerventOrange/cutpoint/blob/main/docs/known-limits.md): rare cases Cutpoint does not handle yet
 - [Architecture](https://github.com/FerventOrange/cutpoint/blob/main/docs/architecture.md), [Contributing](https://github.com/FerventOrange/cutpoint/blob/main/CONTRIBUTING.md), [Security](https://github.com/FerventOrange/cutpoint/blob/main/SECURITY.md)
 - [Pipeline](https://github.com/FerventOrange/cutpoint/blob/main/docs/pipeline.md): diagrams of the analyze, clips and assemble flow
 - [Insta360 SDK](https://github.com/FerventOrange/cutpoint/blob/main/docs/insta360-sdk.md): optional, for high-quality 360 stitching
