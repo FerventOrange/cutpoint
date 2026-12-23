@@ -26,7 +26,10 @@ The manifest (keep it and the label files out of the repository; paths are relat
   ``transcript-*.json``, ``fallback-transcript-*.json`` (``transcript``) and ``dialogue-*.json``
   (``dialogue``) of that source are copied into the variant's own ``cache``, so Whisper and the
   dialogue reader do not run again with another result (#1084). The hashes of the copied files
-  are part of the variant's reuse stamp. Needs a ``cache`` of its own for the variant.
+  are part of the variant's reuse stamp. Needs a ``cache`` of its own for the variant. Each
+  results file records per source the hashes of the transcript and dialogue the run used
+  (:func:`transcript_record`); a comparison says where they differ and warns when a labelled
+  source's transcript does (never a gate failure).
 - ``category``: the true footage category (``cutpoint.category.CATEGORIES``); for ``mixed`` the
   category of most of the footage by duration, set by the labeller.
 - ``also`` (optional): further categories a detection may give and still count right, for
@@ -63,6 +66,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -93,6 +97,8 @@ from cutpoint.category import CATEGORIES
 from cutpoint.events.menu_spans import source_menu_spans
 from cutpoint.ffmpeg_utils import FFmpegError, probe
 from cutpoint.intervals import merge
+from cutpoint.sources import MAX_PARTS, READ_ERRORS_FILE
+from cutpoint.sources import _transcript_file as transcript_file
 from cutpoint.utils import find_videos
 
 logger = logging.getLogger(__name__)
@@ -972,6 +978,191 @@ def seed_cache(
     return seeded
 
 
+#: Per source, the transcript and dialogue a run used: canonical content hashes of its cached
+#: files (None: unknown), a hash of the transcript's words alone, its word count and whether
+#: the transcript was seeded from the baseline's cache (``reuse``).
+TRANSCRIPT_KEYS = (
+    "transcript_sha256",
+    "transcript_text_sha256",
+    "dialogue_sha256",
+    "transcript_words",
+    "transcript_reused",
+)
+
+
+def content_sha256(data: Any) -> str:
+    """sha256 of the canonical JSON dump of ``data`` (sorted keys, no whitespace, UTF-8): the
+    same content gives the same hash whatever the key order or layout of the file."""
+    text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _part_folders(source: Source, root: Path, recursive: bool) -> list[list[tuple[float, Path]]]:
+    """Per video of ``source``, the cache folders of its parts under ``root`` in time order,
+    ``(offset, folder)``: the base part, then each part a recovered read resumed at
+    (``read_errors.json`` ``resumed_at``), as :func:`cutpoint.sources.parts` follows them. No
+    folder is made."""
+    videos = find_videos(source.input, recursive=recursive)
+    previous = os.environ.get("CUTPOINT_CACHE_DIR")
+    os.environ["CUTPOINT_CACHE_DIR"] = str(root)
+    try:
+        out = []
+        for v in videos:
+            chain, offset = [], 0.0
+            for _ in range(MAX_PARTS):
+                folder = source_cache.source_folder(v, offset)
+                chain.append((offset, folder))
+                rec = source_cache.load_json(folder / READ_ERRORS_FILE) or {}
+                nxt = rec.get("resumed_at") if isinstance(rec, dict) else None
+                if not nxt or nxt <= offset:
+                    break
+                offset = float(nxt)
+            out.append(chain)
+        return out
+    finally:
+        if previous is None:
+            os.environ.pop("CUTPOINT_CACHE_DIR", None)
+        else:
+            os.environ["CUTPOINT_CACHE_DIR"] = previous
+
+
+def _skips_dialogue(args: Sequence[str]) -> bool:
+    """Whether ``args`` leave out the dialogue step (``--skip ... dialogue ...``)."""
+    skipped, taking = [], False
+    for a in args:
+        if a.startswith("--skip="):
+            skipped.append(a.partition("=")[2])
+        taking = a == "--skip" or (taking and not a.startswith("-"))
+        if taking and a != "--skip":
+            skipped.append(a)
+    return "dialogue" in skipped
+
+
+def _read_dialogue(project: Path) -> bool:
+    """Whether the project's events.json holds stretches the dialogue reader marked."""
+    ev = source_cache.load_json(project / "events.json")
+    events = ev.get("events") if isinstance(ev, dict) else None
+    return any(
+        isinstance(e, dict) and e.get("kind") == "text" and e.get("type") == "dialogue"
+        for e in events or []
+    )
+
+
+def _load(f: Path, notes: list[str]) -> Any:
+    try:
+        return json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as err:
+        notes.append(f"{f}: {err}")
+        return None
+
+
+def transcript_record(
+    variant: Variant,
+    source: Source,
+    project: Path,
+    cache: Path,
+    seeded: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The :data:`TRANSCRIPT_KEYS` of one run, from the files as cached (they hold no creation
+    times). Each hash is None when it is not known, with one debug note.
+
+    - Transcript: per video of ``source`` (in order), every part of it
+      (:func:`_part_folders`), ``[offset, segments]`` of the transcript analyze reads in the
+      part's folder (the model and language its highlights.json records,
+      :func:`cutpoint.sources._transcript_file`). A video of one part without a transcript (no
+      speech) is left out; a part of a recovered video (one of several) without one, or any
+      unreadable one, makes it None.
+      ``transcript_text_sha256`` covers the words' text alone, in order.
+    - Dialogue: which reading the run used is not recorded, so it is hashed (``[name, data]``)
+      only when the run read dialogue (no ``--skip dialogue``, dialogue stretches in its
+      events.json) and the base folder of each video holds at most one finished
+      ``dialogue-*.json`` (``*.pieces.json`` is unfinished), at least one in all; else None.
+    """
+    out: dict[str, Any] = dict.fromkeys(TRANSCRIPT_KEYS)
+    out["transcript_reused"] = any(
+        fnmatch.fnmatch(k.rpartition("/")[2], p)
+        for k in seeded or {}
+        for p in REUSE_KINDS["transcript"]
+    )
+    notes: list[str] = []
+    try:
+        hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+        settings = (hl.get("settings") if isinstance(hl, dict) else None) or {}
+        chains = _part_folders(source, cache, "--recursive" in variant.args)
+    except (OSError, ValueError) as err:
+        logger.debug("%s / %s: transcript not recorded: %s", variant.name, source.id, err)
+        return out
+    language, model = settings.get("language"), settings.get("whisper_model")
+    videos: list[list[Any]] = []
+    known = True
+    for chain in chains:
+        parts = []
+        for offset, folder in chain:
+            found = transcript_file(folder, language, model) if folder.is_dir() else None
+            if found is None:
+                if offset or len(chain) > 1:  # a part of a recovered read has none
+                    notes.append(f"no transcript in the part at {offset:g} s ({folder})")
+                    known = False
+                break
+            data = _load(found, notes)
+            if not isinstance(data, list):
+                known = False
+                break
+            parts.append([offset, data])
+        if parts:
+            videos.append(parts)
+    if known and videos:
+        segs = [seg for parts in videos for _, data in parts for seg in data]
+        words = [w for seg in segs for w in seg.get("words") or []]
+        out["transcript_sha256"] = content_sha256(videos)
+        out["transcript_text_sha256"] = content_sha256([str(w.get("word", "")) for w in words])
+        out["transcript_words"] = len(words)
+    elif known:
+        notes.append("no cached transcript")
+    readings: list[Any] = []
+    if _skips_dialogue(variant.args) or not _read_dialogue(project):
+        notes.append("the run read no dialogue")
+    else:
+        for chain in chains:
+            folder = chain[0][1]
+            names = [
+                f
+                for f in (sorted(folder.glob("dialogue-*.json")) if folder.is_dir() else [])
+                if not f.name.endswith(".pieces.json")
+            ]
+            if len(names) > 1:
+                notes.append(f"{len(names)} dialogue readings in {folder}: which one is not known")
+                readings = []
+                break
+            readings += [[f.name, _load(f, notes)] for f in names]
+        if readings and all(d is not None for _, d in readings):
+            out["dialogue_sha256"] = content_sha256(readings)
+    if notes:
+        logger.debug(
+            "%s / %s: transcript or dialogue hash is null: %s",
+            variant.name,
+            source.id,
+            "; ".join(notes),
+        )
+    return out
+
+
+def recorded_transcript(
+    variant: Variant,
+    source: Source,
+    project: Path,
+    cache: Path,
+    seeded: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """:func:`transcript_record`, never raising: the analysis has finished, so whatever a
+    cache or project file holds, it gives a debug note and the fields as None."""
+    try:
+        return transcript_record(variant, source, project, cache, seeded)
+    except Exception as err:  # noqa: BLE001 - malformed files must not stop the bench
+        logger.debug("%s / %s: transcript not recorded: %r", variant.name, source.id, err)
+        return dict.fromkeys(TRANSCRIPT_KEYS)
+
+
 def job_stamp(
     identity: dict[str, Any],
     variant: Variant,
@@ -1635,7 +1826,74 @@ def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[
         "edit": edit_delta(rank_pairs),
         "sources": rows,
         "lost": lost,
+        "transcripts": transcript_identity(pairs),
     }
+
+
+def _identical(x: dict[str, Any], y: dict[str, Any], key: str) -> str:
+    """``same``, ``different``, ``old`` (a results file from before the key) or ``unknown`` (a
+    run recorded no hash: no file in its cache, an unreadable one, a given folder)."""
+    if key not in x or key not in y:
+        return "old"
+    if x[key] is None or y[key] is None:
+        return "unknown"
+    return "same" if x[key] == y[key] else "different"
+
+
+def transcript_identity(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """Per source in both runs, whether they scored the same transcript and dialogue reading
+    (:func:`_identical`), its word counts and whether each run reused the baseline's."""
+    return {
+        "sources": [
+            {
+                "id": y["id"],
+                "bucket": y["bucket"],
+                "ranked": bool(x.get("ranking") and y.get("ranking")),
+                "transcript": _identical(x, y, "transcript_sha256"),
+                "words_text": _identical(x, y, "transcript_text_sha256"),
+                "dialogue": _identical(x, y, "dialogue_sha256"),
+                "words": [x.get("transcript_words"), y.get("transcript_words")],
+                "reused": [x.get("transcript_reused"), y.get("transcript_reused")],
+            }
+            for x, y in pairs
+        ]
+    }
+
+
+NOISE_FIX = 'compare with `reuse: ["transcript", "dialogue"]` to remove it'
+
+
+def transcript_notes(identity: dict[str, Any]) -> list[str]:
+    """The note printed under a failed gate when labelled tune sources scored different
+    transcripts (kept out of the gate's own record)."""
+    ids = [r["id"] for r in identity["sources"] if r["ranked"] and r["transcript"] == "different"]
+    if not ids:
+        return []
+    return [
+        f"{len(ids)} labelled source(s) scored different transcripts ({', '.join(ids)}); these "
+        'failures may be transcription noise; compare with reuse: ["transcript", "dialogue"]'
+    ]
+
+
+def transcript_warnings(identity: dict[str, Any], what: str, named: bool) -> list[str]:
+    """The comparison's warnings for the ranked sources whose transcript (or, with the same
+    transcript, dialogue reading) differs between the runs; ``named``: list their ids (never
+    for a holdout that was not viewed). Never a gate failure."""
+    ranked = [r for r in identity["sources"] if r["ranked"]]
+    out = []
+    tx = [r["id"] for r in ranked if r["transcript"] == "different"]
+    dlg = [r["id"] for r in ranked if r["transcript"] == "same" and r["dialogue"] == "different"]
+    for ids, text, noise in (
+        (tx, "scored different transcripts of", "transcription noise"),
+        (dlg, "used different dialogue readings, with the same transcript, of", "dialogue noise"),
+    ):
+        if ids:
+            names = f" ({', '.join(ids)})" if named else ""
+            out.append(
+                f"the two runs {text} {len(ids)} labelled {what}source(s){names}: ranking "
+                f"differences on them include {noise}; {NOISE_FIX}"
+            )
+    return out
 
 
 def _det_text(d: dict[str, Any] | None) -> str:
@@ -1981,9 +2239,14 @@ def compare_results(
         "tune": tune,
         "paired": paired_summary(pairs, rules, (b.get("settings") or {}).get("seed")),
     }
+    warnings += transcript_warnings(tune["transcripts"], "", True)
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
+        warnings += transcript_warnings(out["holdout"]["transcripts"], "holdout ", True)
+    else:  # counted only: no holdout id is named
+        held_ids = transcript_identity(_split_pairs(a, b, True, list(skip)))
+        warnings += transcript_warnings(held_ids, "holdout ", False)
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
@@ -1992,6 +2255,7 @@ def compare_results(
         fails += paired_gate(out["paired"], rules)
         if fails:
             out["gate"] = {"verdict": "fail", "failures": fails}
+            out["transcript_notes"] = transcript_notes(tune["transcripts"])
         elif not _covered(tune):
             out["gate"] = {
                 "verdict": "no_coverage",
@@ -2227,6 +2491,54 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
         parts += [f"{n} {d:+g}" for n, d in row.get("ranking", {}).items()]
         parts += [f"{n} {d:+g}" for n, d in row.get("menus", {}).items()]
         lines.append(f"- {row['id']} ({row['bucket']}): " + ", ".join(parts))
+    return lines + _transcript_lines(delta["transcripts"])
+
+
+IDENTICAL = {"same": "yes", "different": "no", "unknown": "unknown", "old": "unknown"}
+TRANSCRIPT_OLD = "unknown: not in this results file; re-run the bench"
+TRANSCRIPT_NONE = (
+    "unknown: a run recorded no hash (no such file in its cache, such as no speech or no "
+    "dialogue step, an unreadable one, or a --reuse ID=DIR folder)"
+)
+
+
+def _yes_no(v: bool | None) -> str:
+    return "?" if v is None else "yes" if v else "no"
+
+
+def _transcript_lines(identity: dict[str, Any]) -> list[str]:
+    """Whether the two runs scored the same transcripts and dialogue readings: the counts, the
+    sources where they differ, and the statement that the ranking is free of transcription
+    noise when every ranked source had the same transcript."""
+    rows = identity["sources"]
+    if not rows:
+        return []
+    lines = ["", "Transcripts (sources in both runs):", ""]
+    for key, name in (("transcript", "transcripts"), ("dialogue", "dialogue readings")):
+        same = sum(r[key] == "same" for r in rows)
+        unknown = sum(r[key] in ("old", "unknown") for r in rows)
+        lines.append(f"- {name} identical on {same} of {len(rows)} sources ({unknown} unknown)")
+    ranked = [r for r in rows if r["ranked"]]
+    if ranked and all(r["transcript"] == "same" for r in ranked):
+        lines.append(
+            "- transcripts identical on every labelled source scored in both runs: ranking "
+            "differences are not transcription noise"
+        )
+    for r in rows:
+        if "different" in (r["transcript"], r["dialogue"]):
+            words = " -> ".join("?" if w is None else str(w) for w in r["words"])
+            text = {"same": " (same words)", "different": " (different words)"}
+            how = text.get(r.get("words_text", ""), "") if r["transcript"] == "different" else ""
+            lines.append(
+                f"- {r['id']} ({r['bucket']}): transcript identical: "
+                f"{IDENTICAL[r['transcript']]}{how}, dialogue identical: "
+                f"{IDENTICAL[r['dialogue']]}, "
+                f"words {words}, reused {' -> '.join(_yes_no(v) for v in r['reused'])}"
+            )
+    states = {r[k] for r in rows for k in ("transcript", "dialogue")}
+    for state, text in (("old", TRANSCRIPT_OLD), ("unknown", TRANSCRIPT_NONE)):
+        if state in states:
+            lines.append(f"- {text}")
     return lines
 
 
@@ -2341,6 +2653,7 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
     }
     lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
+    lines += [f"- note: {n}" for n in cmp.get("transcript_notes") or []]
     return lines
 
 
@@ -2452,12 +2765,12 @@ def run_bench(
         identity = identify(variant, {**os.environ, "CUTPOINT_CACHE_DIR": str(vcache)})
         entries = []
         for source in chosen:
+            seeded = None
             if source.id in reuse:
                 project = reuse[source.id]
                 run = {"status": "given", "project": str(project), "samples": None}
             else:
                 project = bench / "runs" / variant.name / source.id
-                seeded = None
                 failed = None
                 if variant.reuse and vcache.resolve() != base_cache.resolve():
                     try:
@@ -2497,6 +2810,10 @@ def run_bench(
                 entry |= {"detection": None, "ranking": None, "errors": [err]}
             else:
                 entry |= score_source(source, project, runs, seed, min_overlap)
+            if run["status"] in ("ok", "reused"):  # a given folder's cache is not known
+                entry |= recorded_transcript(variant, source, project, vcache, seeded)
+            else:
+                entry |= dict.fromkeys(TRANSCRIPT_KEYS)
             entries.append(entry)
         out.append(
             {

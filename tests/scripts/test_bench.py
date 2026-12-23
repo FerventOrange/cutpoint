@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -1841,3 +1842,317 @@ def test_paired_flags_reach_the_rules(tmp_path, capsys):
     )
     assert bench.main(["--compare", str(a), str(b), "--gate-paired-min-videos", "7"]) == 0
     assert "not enough labels to judge: 6 videos with" in capsys.readouterr().out
+
+
+# -- whether two compared runs scored the same transcript --------------------------------------
+
+SEGMENTS = [
+    {
+        "start": 0.0,
+        "end": 2.0,
+        "text": "nice shot",
+        "words": [
+            {"start": 0.0, "end": 1.0, "word": "nice", "probability": 0.9},
+            {"start": 1.0, "end": 2.0, "word": "shot", "probability": 0.8},
+        ],
+    }
+]
+
+
+def record_of(
+    tmp_path, files: dict[str, str], parts: dict | None = None, dialogue=True, args=(), call=None
+) -> dict:
+    """``transcript_record`` of one source whose base cache folder holds ``files`` (name:
+    text) and whose recovered parts (``parts``: offset -> files) follow it through
+    ``read_errors.json``; ``dialogue``: the project's events.json has a dialogue stretch."""
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    src = bench.Source("a", tmp_path / "a.mp4", "gameplay", "gameplay-kills", False)
+    root = tmp_path / "cache"
+    if root.exists():
+        shutil.rmtree(root)
+    offsets = [0.0, *(parts or {})]
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("CUTPOINT_CACHE_DIR", str(root))
+    try:
+        for i, offset in enumerate(offsets):
+            folder = bench.source_cache.source_folder(src.input, offset)
+            folder.mkdir(parents=True, exist_ok=True)
+            for name, text in (files if not offset else parts[offset]).items():
+                (folder / name).write_text(text, encoding="utf-8")
+            if i + 1 < len(offsets):
+                resumed = json.dumps({"resumed_at": offsets[i + 1]})
+                (folder / "read_errors.json").write_text(resumed, encoding="utf-8")
+    finally:
+        monkey.undo()
+    write_highlights(tmp_path / "project")
+    talk = [{"kind": "text", "type": "dialogue", "start": 1.0}] if dialogue else []
+    events = json.dumps({"events": talk})
+    (tmp_path / "project" / "events.json").write_text(events, encoding="utf-8")
+    return (call or bench.transcript_record)(
+        bench.Variant("base", list(args)), src, tmp_path / "project", root
+    )
+
+
+def test_the_transcript_hash_ignores_key_order_and_layout_and_sees_one_word(tmp_path):
+    flat = record_of(tmp_path, {"transcript-medium.json": json.dumps(SEGMENTS)})
+    shuffled = [{k: s[k] for k in reversed(list(s))} for s in SEGMENTS]
+    pretty = record_of(
+        tmp_path, {"transcript-medium.json": json.dumps(shuffled, indent=4, sort_keys=True)}
+    )
+    assert flat["transcript_sha256"] and flat["transcript_sha256"] == pretty["transcript_sha256"]
+    assert flat["transcript_words"] == 2 and flat["transcript_reused"] is False
+    assert flat["dialogue_sha256"] is None  # no dialogue file: null
+    changed = json.loads(json.dumps(SEGMENTS))
+    changed[0]["words"][1]["word"] = "shots"
+    other = record_of(tmp_path, {"transcript-medium.json": json.dumps(changed)})
+    assert other["transcript_sha256"] != flat["transcript_sha256"]
+    assert other["transcript_text_sha256"] != flat["transcript_text_sha256"]
+    moved = json.loads(json.dumps(SEGMENTS))
+    moved[0]["words"][1]["start"] = 1.1  # same words, another time
+    timed = record_of(tmp_path, {"transcript-medium.json": json.dumps(moved)})
+    assert timed["transcript_sha256"] != flat["transcript_sha256"]
+    assert timed["transcript_text_sha256"] == flat["transcript_text_sha256"]
+
+
+def test_every_recovered_part_of_a_source_is_in_its_transcript_hash(tmp_path):
+    """Regression (review of #2080): only the first part folder was hashed, so two caches with
+    the same first part and another part at 600 s gave the same hash and too few words."""
+    first = {"transcript-medium.json": json.dumps(SEGMENTS)}
+    changed = json.loads(json.dumps(SEGMENTS))
+    changed[0]["words"][1]["word"] = "shots"
+    same = record_of(tmp_path, first, {600.0: {"transcript-medium.json": json.dumps(SEGMENTS)}})
+    again = record_of(tmp_path, first, {600.0: {"transcript-medium.json": json.dumps(SEGMENTS)}})
+    other = record_of(tmp_path, first, {600.0: {"transcript-medium.json": json.dumps(changed)}})
+    alone = record_of(tmp_path, first)
+    assert same["transcript_sha256"] == again["transcript_sha256"] is not None
+    assert same["transcript_words"] == 4  # both parts, as the product reads them
+    assert other["transcript_sha256"] != same["transcript_sha256"]
+    assert alone["transcript_sha256"] != same["transcript_sha256"]
+    missing = record_of(tmp_path, first, {600.0: {}})  # the chain names a part without one
+    assert missing["transcript_sha256"] is None and missing["transcript_words"] is None
+
+
+def test_the_dialogue_hash_is_only_given_for_the_one_reading_the_run_can_have_used(tmp_path):
+    """Regression (review of #2080): every dialogue-*.json in the folder was hashed, also for a
+    run without the dialogue step and when the cache held several readings."""
+    tx = {"transcript-medium.json": json.dumps(SEGMENTS)}
+    dlg = {"version": 1, "model": "m", "stretches": [[1, 2]]}
+    one = record_of(tmp_path, {**tx, "dialogue-k1.json": json.dumps(dlg)})
+    unfinished = {"dialogue-k2.pieces.json": "{}"}  # an unfinished reading does not count
+    pretty = record_of(
+        tmp_path, {**tx, "dialogue-k1.json": json.dumps(dlg, indent=1), **unfinished}
+    )
+    assert one["dialogue_sha256"] == pretty["dialogue_sha256"] is not None
+    two = record_of(tmp_path, {**tx, "dialogue-k1.json": "{}", "dialogue-k2.json": "{}"})
+    assert two["dialogue_sha256"] is None
+    off = record_of(tmp_path, {**tx, "dialogue-k1.json": "{}"}, args=["--skip", "dialogue"])
+    assert off["dialogue_sha256"] is None
+    unread = record_of(tmp_path, {**tx, "dialogue-k1.json": "{}"}, dialogue=False)
+    assert unread["dialogue_sha256"] is None
+    assert bench._skips_dialogue(["--skip", "keyframes", "dialogue", "--model", "x"])
+    assert bench._skips_dialogue(["--skip=dialogue"])
+    assert not bench._skips_dialogue(["--skip", "keyframes", "--model", "dialogue"])
+
+
+def test_a_missing_or_unreadable_cache_file_is_null_and_never_fails_the_run(tmp_path, caplog):
+    with caplog.at_level("DEBUG", logger=bench.logger.name):
+        missing = record_of(tmp_path, {})
+        broken = record_of(
+            tmp_path, {"transcript-medium.json": "{not json", "dialogue-k.json": "["}
+        )
+    for rec in (missing, broken):
+        assert rec == dict.fromkeys(bench.TRANSCRIPT_KEYS) | {"transcript_reused": False}
+    notes = [r for r in caplog.records if "hash is null" in r.getMessage()]
+    assert len(notes) == 2 and all(r.levelname == "DEBUG" for r in notes)  # one per source
+
+
+def test_malformed_files_never_stop_the_bench_after_the_analysis(tmp_path):
+    """Regression (review of #2080): valid JSON of another shape raised out of run_bench."""
+    odd = {"transcript-medium.json": json.dumps([{"words": 5}, 3])}
+    assert record_of(tmp_path, odd, call=bench.recorded_transcript) == dict.fromkeys(
+        bench.TRANSCRIPT_KEYS
+    )
+    with pytest.raises(TypeError):
+        record_of(tmp_path, odd)  # what the call site now catches
+
+    def bad_settings(variant, src, project, cache):
+        (project / "highlights.json").write_text('{"settings": "x"}', encoding="utf-8")
+        return bench.recorded_transcript(variant, src, project, cache)
+
+    tx = {"transcript-medium.json": json.dumps(SEGMENTS)}
+    assert record_of(tmp_path, tx, call=bad_settings) == dict.fromkeys(bench.TRANSCRIPT_KEYS)
+
+
+def test_a_variant_that_reuses_records_the_baselines_transcript(tmp_path, fake_run):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(manifest, ["dialogue-k1.json"])  # unreadable: null
+    (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    assert bench.main([str(manifest), *ARGV]) == 0
+    runs = {r["variant"]["name"]: r["sources"][0] for r in results_files(manifest).values()}
+    base, branch = runs["base"], runs["branch"]
+    assert branch["run"]["status"] == "ok" and base["run"]["status"] == "ok"
+    assert base["transcript_reused"] is False and branch["transcript_reused"] is True
+    assert branch["transcript_sha256"] == base["transcript_sha256"] is not None
+    assert branch["transcript_words"] == 2
+    assert base["dialogue_sha256"] is None and branch["dialogue_sha256"] is None
+
+
+def heard(sources, tx=None, **over):
+    """``sources`` with transcript fields: hash ``h-<id>`` unless ``tx`` maps the id to another."""
+    out = []
+    for s in sources:
+        h = (tx or {}).get(s["id"], f"h-{s['id']}")
+        rec = {"transcript_sha256": h, "dialogue_sha256": f"d-{s['id']}", "transcript_words": 100}
+        out.append({**s, **rec, "transcript_reused": False, **over.get(s["id"], {})})
+    return out
+
+
+NOISE = "scored different transcripts of"
+
+
+def test_identical_transcripts_say_the_ranking_is_not_transcription_noise():
+    cmp = bench.compare_results(
+        run_result("A", heard(BASE)), run_result("B", heard(BASE)), bench.GateRules()
+    )
+    text = "\n".join(bench.compare_lines(cmp))
+    assert "- transcripts identical on 7 of 7 sources (0 unknown)" in text
+    assert "ranking differences are not transcription noise" in text
+    assert NOISE not in text and bench.TRANSCRIPT_OLD not in text
+
+
+def test_a_labelled_source_with_another_transcript_warns_and_keeps_the_exit_code():
+    a = run_result("A", heard(BASE))
+    plain = bench.compare_results(a, run_result("B", heard(BASE)), bench.GateRules())
+    b = run_result("B", heard(BASE, {"g1": "other"}, g1={"transcript_words": 90}))
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    warned = [w for w in cmp["warnings"] if NOISE in w]
+    assert warned == [
+        "the two runs scored different transcripts of 1 labelled source(s) (g1): ranking "
+        "differences on them include transcription noise; compare with "
+        '`reuse: ["transcript", "dialogue"]` to remove it'
+    ]
+    assert cmp["gate"] == plain["gate"]  # a warning, never a failure
+    assert bench.gate_exit([cmp["gate"]["verdict"]], False) == bench.gate_exit(
+        [plain["gate"]["verdict"]], False
+    )
+    text = "\n".join(bench.compare_lines(cmp))
+    assert "- transcripts identical on 6 of 7 sources (0 unknown)" in text
+    assert (
+        "- g1 (gameplay-kills): transcript identical: no, dialogue identical: yes, "
+        "words 100 -> 90, reused no -> no"
+    ) in text
+    assert "not transcription noise" not in text
+
+
+def test_an_unlabelled_source_with_another_transcript_is_reported_without_a_warning():
+    unlabelled = {**entry("u0"), "ranking": None}
+    a = run_result("A", heard([*BASE, unlabelled]))
+    b = run_result("B", heard([*BASE, unlabelled], {"u0": "other"}))
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert not [w for w in cmp["warnings"] if NOISE in w]
+    text = "\n".join(bench.compare_lines(cmp))
+    assert "- u0 (gameplay-kills): transcript identical: no" in text
+    assert "ranking differences are not transcription noise" in text  # every ranked one same
+
+
+def test_a_holdout_source_with_another_transcript_is_counted_without_its_id():
+    held = entry("secret-h", holdout=True)
+    a = run_result("A", heard([*BASE, held]), holdout=True)
+    b = run_result("B", heard([*BASE, held], {"secret-h": "other"}), holdout=True)
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    warned = [w for w in cmp["warnings"] if NOISE in w]
+    assert len(warned) == 1 and "1 labelled holdout source(s):" in warned[0]
+    assert "secret-h" not in "\n".join(bench.compare_lines(cmp))
+    viewed = bench.compare_results(a, b, bench.GateRules(), holdout=True)
+    assert any("holdout source(s) (secret-h)" in w for w in viewed["warnings"])
+
+
+def test_old_results_files_are_unknown_without_a_warning():
+    a = run_result("A", BASE)  # from before the fields
+    cmp = bench.compare_results(a, run_result("B", heard(BASE, {"g1": "x"})), bench.GateRules())
+    assert not [w for w in cmp["warnings"] if NOISE in w or "dialogue" in w]
+    text = "\n".join(bench.compare_lines(cmp))
+    assert "- transcripts identical on 0 of 7 sources (7 unknown)" in text
+    assert "- unknown: not in this results file; re-run the bench" in text
+    assert "not transcription noise" not in text
+    assert cmp["gate"] == bench.compare_results(a, run_result("B", BASE), bench.GateRules())["gate"]
+
+
+def test_a_failed_gate_notes_labelled_sources_with_other_transcripts_outside_the_gate():
+    """Review of #2080: the note stands next to the failures, not in the gate's record."""
+    a = run_result("A", heard(BASE))
+    worse = same(BASE, g0={"keep20": 0, "keep30": 0}, g1={"keep20": 0})
+    plain = bench.compare_results(a, run_result("B", heard(worse)), bench.GateRules())
+    noisy = bench.compare_results(
+        a, run_result("B", heard(worse, {"g0": "x", "u": "y"})), bench.GateRules()
+    )
+    assert plain["gate"]["verdict"] == "fail"
+    assert noisy["gate"] == plain["gate"]  # the gate's record is the same
+    assert bench.gate_exit([noisy["gate"]["verdict"]], False) == bench.gate_exit(
+        [plain["gate"]["verdict"]], False
+    )
+    note = (
+        "- note: 1 labelled source(s) scored different transcripts (g0); these failures may be "
+        'transcription noise; compare with reuse: ["transcript", "dialogue"]'
+    )
+    lines = bench.compare_lines(noisy)
+    assert note in lines and lines.index(note) > lines.index(f"- {plain['gate']['failures'][-1]}")
+    assert "- note:" not in "\n".join(bench.compare_lines(plain))  # identical transcripts
+    old = bench.compare_results(run_result("A", BASE), run_result("B", worse), bench.GateRules())
+    assert old["gate"]["verdict"] == "fail" and not old.get("transcript_notes")  # unknown
+    passing = bench.compare_results(a, run_result("B", heard(BASE, {"g0": "x"})), bench.GateRules())
+    assert passing["gate"]["verdict"] == "pass" and "transcript_notes" not in passing
+
+
+def test_a_different_transcript_says_whether_its_words_are_the_same():
+    a = run_result("A", heard(BASE, g0={"transcript_text_sha256": "w"}))
+    b = run_result("B", heard(BASE, {"g0": "x"}, g0={"transcript_text_sha256": "w"}))
+    text = "\n".join(bench.compare_lines(bench.compare_results(a, b, bench.GateRules())))
+    assert "- g0 (gameplay-kills): transcript identical: no (same words), dialogue" in text
+    b = run_result("B", heard(BASE, {"g0": "x"}, g0={"transcript_text_sha256": "v"}))
+    text = "\n".join(bench.compare_lines(bench.compare_results(a, b, bench.GateRules())))
+    assert "transcript identical: no (different words)," in text
+
+
+def two_video_record(tmp_path, second: dict[float, dict[str, str]]) -> dict:
+    """``transcript_record`` of a folder of two videos: ``a.mp4`` with a transcript, ``b.mp4``
+    with ``second`` (offset -> files; each part links the next by ``read_errors.json``)."""
+    folder = tmp_path / "two"
+    folder.mkdir(parents=True)
+    for name in ("a.mp4", "b.mp4"):
+        (folder / name).write_bytes(b"x")
+    src = bench.Source("two", folder, "gameplay", "gameplay-kills", False)
+    root = tmp_path / "cache"
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("CUTPOINT_CACHE_DIR", str(root))
+    try:
+        base = bench.source_cache.source_folder(folder / "a.mp4")
+        base.mkdir(parents=True)
+        (base / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+        offsets = list(second)
+        for i, offset in enumerate(offsets):
+            part = bench.source_cache.source_folder(folder / "b.mp4", offset)
+            part.mkdir(parents=True)
+            for name, text in second[offset].items():
+                (part / name).write_text(text, encoding="utf-8")
+            if i + 1 < len(offsets):
+                link = json.dumps({"resumed_at": offsets[i + 1]})
+                (part / "read_errors.json").write_text(link, encoding="utf-8")
+    finally:
+        monkey.undo()
+    write_highlights(tmp_path / "project")
+    return bench.transcript_record(bench.Variant("base"), src, tmp_path / "project", root)
+
+
+def test_a_recovered_video_without_a_first_part_transcript_makes_the_record_unknown(tmp_path):
+    """Regression (review of #2080): a video whose first part had no transcript was left out
+    though its later parts have one (the product reads them), so the other videos' hash could
+    read as identical."""
+    later = {0.0: {}, 600.0: {"transcript-medium.json": json.dumps(SEGMENTS)}}
+    rec = two_video_record(tmp_path / "later", later)
+    assert rec["transcript_sha256"] is None and rec["transcript_words"] is None
+    silent = two_video_record(tmp_path / "silent", {0.0: {}})  # one part, no speech
+    (tmp_path / "alone").mkdir()
+    alone = record_of(tmp_path / "alone", {"transcript-medium.json": json.dumps(SEGMENTS)})
+    assert silent["transcript_sha256"] == alone["transcript_sha256"] is not None
+    assert silent["transcript_words"] == 2
