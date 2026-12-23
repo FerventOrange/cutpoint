@@ -845,11 +845,6 @@ class ReplacePlan:
     had_manifest: bool  # whether the old manifest.json was readable
     protected_srts: set[str]  # path_key of the .srt names no subtitles are written under
     renamed: dict[str, str]  # the exported name of each kept clip renamed during review
-    # folders.entry_stamp of each file in replace
-    stamps: dict[str, tuple[int, int, int] | None] = field(default_factory=dict)
-    # names an earlier run listed, and manifest.json, that are not there: a file that takes one
-    # while the run exports is the user's
-    absent: list[str] = field(default_factory=lambda: [MANIFEST])
     changed: list[str] = field(default_factory=list)  # kept: listed, but not as recorded
 
 
@@ -962,8 +957,6 @@ def replace_plan(
         listed is not None,
         protected,
         {n: e["file"] for n, e in entries.items() if e["file"] != n} | cased,
-        {n: folders.entry_stamp(out_dir / n) for n in replace},
-        [n for n in (*(listed or []), MANIFEST) if folders.entry_stamp(out_dir / n) is None],
         changed,
     )
 

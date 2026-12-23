@@ -169,11 +169,12 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    `cutpoint detect`) and, when it cannot tell, uses `gaming` if its best guess is gameplay, else `action` (a
    `style_ambiguous` warning names the style used). Unsure footage, and camera footage without
    telemetry, is shown to the vision model first (on by default; Ollama, or the hosted Vision model the user allowed; `--no-vision-detect` skips
-   it; `funny-moments` gets `funny` either way). Name a style only when
+   it). `funny-moments` detects the footage too, to choose its analysis steps, and always uses
+   the `funny` style. Name a style only when
    the user asks for one: `funny`, `gaming`, `action`, `sport`, `commentary`
    (long talk), `action-cam` (helmet-, chest- or bike-mounted action-cam footage with
    GoPro or Insta360 X3 telemetry; `ski` is not a style). An explicit `--style NAME` wins.
-   `edit --kind funny-moments` uses `funny`. `clips`, `events` and `assemble` use the style recorded in `highlights.json`. Running `analyze` or `edit` again without `--style` detects the footage again; pass `--style NAME` to keep a project's earlier style.
+   `clips`, `events` and `assemble` use the style recorded in `highlights.json`. Running `analyze` or `edit` again without `--style` detects the footage again; pass `--style NAME` to keep a project's earlier style.
 2. **Analyze.**
 
    ```powershell

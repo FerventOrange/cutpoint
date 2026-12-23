@@ -454,6 +454,35 @@ def test_write_private_replaces_the_file_whole_after_syncing_it(
     assert _entries(tmp_path) == ["credentials-runtime.json"]
 
 
+def test_write_private_retries_a_replace_another_program_holds_briefly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1941: on Windows a program holding the file open (a virus scanner) makes the replace
+    fail for a moment; the write retries it instead of failing, and still checks the result."""
+    target = tmp_path / "credentials-runtime.json"
+    write_private(target, "old")
+    real_replace = Path.replace
+    calls: list[str] = []
+    checked: list[str] = []
+
+    def replace(source: Path, dest: Path) -> Path:
+        calls.append(Path(dest).name)
+        if len(calls) == 1:
+            raise PermissionError(13, "The process cannot access the file", str(dest))
+        return real_replace(source, dest)
+
+    def check(path: Path) -> os.stat_result:
+        checked.append(Path(path).name)
+        return private_file(path)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    write_private(target, "new", file=check)
+    assert calls == ["credentials-runtime.json"] * 2
+    assert checked[-1] == "credentials-runtime.json"  # the owner-only check ran on the result
+    assert target.read_text(encoding="utf-8") == "new"
+    assert _entries(tmp_path) == ["credentials-runtime.json"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
 def test_write_private_refuses_a_symlinked_target(tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere.json"

@@ -16,7 +16,8 @@ class Kind:
         style: Analysis style (``--style`` overrides it); :data:`~cutpoint.styles.AUTO`:
             the style is detected from the footage; an ambiguous detection uses its best
             guess's style if that is gameplay, else the General style
-            (:func:`~cutpoint.styles.auto_fallback`).
+            (:func:`~cutpoint.styles.auto_fallback`). With ``emphasis`` ``funny`` the style is
+            ``funny`` either way, and the detection plans the analysis layers.
         top: Clip the N best moments (``clips --top``); None = no count limit.
         max_total: Cap the clips' total length in seconds (``clips --max-total``).
         order: Clip numbering and playback order (``clips --order``).
@@ -41,7 +42,8 @@ KINDS: dict[str, Kind] = {
     "highlights": Kind(AUTO, max_total=180, order="chronological", transition="fade"),
     "montage": Kind(AUTO, max_total=60, order="score", transition="fade"),
     "clips": Kind(AUTO, top=10, order="score", transition="cut"),
+    # detected, so the footage plans the layers; the style is funny for every category
     "funny-moments": Kind(
-        "funny", top=8, order="chronological", transition="cut", captions=True, emphasis=FUNNY
+        AUTO, top=8, order="chronological", transition="cut", captions=True, emphasis=FUNNY
     ),
 }

@@ -685,7 +685,7 @@ def _resume_job(r: _JobRequest) -> JobSpec:
 
     roles = None
     if run["command"] in ("analyze", "edit"):  # the roles of the command it replays
-        # no --style: auto (edit: its kind's default, funny for funny-moments)
+        # no --style: auto (edit: its kind's default; funny-moments always picks funny)
         kind_arg = next(iter(_values(argv, "--kind")), "highlights")
         default = KINDS[kind_arg].style if run["command"] == "edit" and kind_arg in KINDS else AUTO
         roles = (argv, next(iter(_values(argv, "--style")), default))

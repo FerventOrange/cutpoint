@@ -2081,8 +2081,6 @@ def export_clips(
             ),
             no_srt=no_srt,
         )
-        if work != out_dir and not temporary:
-            folders.record_plan(work, replaced.stamps, replaced.absent)
         _level_and_grade(planned, setup, options, out_dir, force)
         results = _render_export(
             planned,
