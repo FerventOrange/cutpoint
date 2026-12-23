@@ -161,7 +161,7 @@ So do these combinations:
 | `vl_check_unavailable` | `360 director` | `--vl-check` could not run or stopped answering |
 | `stitch_skipped` | `clips`, `assemble <project>` | A 360 export could not stitch its recordings first (an invalid `pano.auto_stitch`, the SDK missing or not running, no NVIDIA GPU, the free space unknown or short): it exports from the 360 preview (see [360 video](workflows/360.md#auto-stitch-on-export)) |
 | `stitch_failed` | `360 stitch`, `clips`, `assemble <project>` | A clip's stitch failed; `files` names its log. A `clips` or `assemble <project>` export of it goes on from the 360 preview |
-| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force` |
+| `stitch_unverified` | `360 stitch`, `clips`, `assemble <project>` | A stitched file has another frame count than the clip or is not 2:1; it is kept and used for renders (`verify` in its record names the problem); `files` names it. Restitch it with `--force`. A stitched file in which ffprobe finds no video twice, 5 s apart, is a failed stitch instead (`stitch_failed`): it is removed and the export uses the 360 preview. When ffprobe cannot run or times out, the file is kept (`verify` says it was not checked) |
 | `qa_clips_skipped` | `360 qa` | Clips that could not be checked |
 | `qa_clips_unmatched` | `360 qa --compare` | Clips in only one of the two `qa.json` files |
 | `qa_source_mismatch` | `360 qa --compare` | A `qa.json` was written for another folder than `<dir>` |
