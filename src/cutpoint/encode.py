@@ -11,12 +11,13 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path, PurePath
 from typing import Any, Protocol
 
 import numpy as np
 
-from cutpoint import folders, jsonout, state
+from cutpoint import ffmpeg_utils, folders, jsonout, state
 from cutpoint.audio_tracks import export_tracks
 from cutpoint.config import LUT_SUFFIXES
 from cutpoint.crop import Crop
@@ -514,11 +515,27 @@ def audio_fade_filter(
 
 
 # ffmpeg 7 and later fail when a clip has no sound in its range; 6.1 leaves the stream out (#1955).
+# With picture and sound in graphs of their own 9.0.2 may leave it out too (#2057).
 # Any failure before the first packet ends with these lines too, e.g. a GPU encoder's. Every
 # version also fails when it can decode none of the packets there.
 _EMPTY_STREAM_RE = re.compile(
     r"Could not open encoder before EOF|received no packets|Decode error rate \S+ exceeds"
 )
+
+_NO_SOUND_WRITTEN = "its audio stream received no packets"
+
+
+@state.register_cache
+@cache
+def _empty_sound_fails() -> bool:
+    """Whether this ffmpeg fails on a clip without sound in its range: 7 and later, a git build
+    or an unreadable version too."""
+    try:
+        version = ffmpeg_utils.run(["ffmpeg", "-hide_banner", "-version"], timeout=30)
+    except FFmpegError:
+        return True
+    major = ffmpeg_utils.ffmpeg_major(version)
+    return major is None or major >= 7
 
 
 @dataclass
@@ -958,6 +975,10 @@ def _export(
 
     text = encode_with_fallback(encode, name)
     if not sound.silent and probe(out).audio_streams == 0:
+        # ffmpeg 7+ may write no sound instead of failing when it has its own graph (#2057):
+        # then as when it fails (ClipSound.run)
+        if _empty_sound_fails() and _heard(src, info, start, end, audio_fade, peaks):
+            raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
         sound.silent = True
         text += encode_with_fallback(encode, name)
     return text
@@ -1116,10 +1137,8 @@ def _encode(
     color = bt709_filter(info)
     chain = ",".join(f for f in (color, grade.filter() if grade else "") if f)
     vf = f"[0:V:0]{place}{enc.chain(fmt.video_filter(vertical, crop, chain))}[v]"
-    graphs = ["-filter_complex", f"{vf};{af}"]
-    if "-copyts" in inputs:
-        # ffmpeg 9.0.2 may never end with it when the picture and the sound share a graph (#1968)
-        graphs = ["-filter_complex", vf, "-filter_complex", af]
+    # ffmpeg 9.0.2 may never end when the picture and the sound share a graph (#1968, #2057)
+    graphs = ["-filter_complex", vf, "-filter_complex", af]
     args = [
         "ffmpeg",
         "-y",

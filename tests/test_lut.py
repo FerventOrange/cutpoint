@@ -113,7 +113,7 @@ def test_the_lut_follows_the_bt709_conversion_and_precedes_the_8_bit_format(
     lut = Lut(Path("/l/a.cube"), 1.0)
     plain = _export_args(monkeypatch, media_info(**tags))
     graded = _export_args(monkeypatch, media_info(**tags), lut)
-    assert f"{before}{lut.filter()},format=yuv420p[v];" in _graph(graded)
+    assert _graph(graded).endswith(f"{before}{lut.filter()},format=yuv420p[v]")
     assert _graph(graded) == _graph(plain).replace(
         "format=yuv420p[v]", f"{lut.filter()},format=yuv420p[v]"
     )
