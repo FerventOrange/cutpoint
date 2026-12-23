@@ -1038,15 +1038,27 @@ CUT_1_OP = {"op": "cut_range", "edit_from": 60.0, "edit_to": 90.0}
 TRIM_K2 = {"op": "trim", "id": "m2", "start_delta": 10, "end_delta": -10}
 
 
-@pytest.mark.parametrize("ops_", [[TRIM_K2], [{"op": "remove", "id": "m2"}]])
+@pytest.mark.parametrize(
+    ("ops_", "code", "seconds"),
+    [
+        ([TRIM_K2], [CUT_1_OP], 570.0),
+        ([{"op": "remove", "id": "m2"}], [CUT_1_OP], 570.0),
+        # the remove of a clip outside the range is asked too: it stays (k12 is 550-600 s)
+        (
+            [TRIM_K2, {"op": "remove", "id": "m12"}],
+            [CUT_1_OP, {"op": "remove", "id": "k12"}],
+            520.0,
+        ),
+    ],
+)
 def test_a_trim_or_remove_for_a_range_cut_gets_code_s_cut_range_first(
-    ops_: list[dict[str, Any]],
+    ops_: list[dict[str, Any]], code: list[dict[str, Any]], seconds: float
 ) -> None:
     """#1462: "cut out 1:00 to 1:30" answered with a trim or a remove of the clip went through,
     so the edit lost the wrong part (or all of the clip)."""
     fake, turn = _part_turn("cut out 1:00 to 1:30", CUT_1, _proposed(*ops_), _proposed(*ops_))
-    proposal = _code_first(fake, turn, [CUT_1_OP], ops_, proposing.CUT_LINE)
-    assert proposal["length"] == pytest.approx(570.0, abs=0.1)
+    proposal = _code_first(fake, turn, code, ops_, proposing.CUT_LINE)
+    assert proposal["length"] == pytest.approx(seconds, abs=0.1)
 
 
 def test_a_trim_for_time_taken_off_inside_the_range_goes_through() -> None:
@@ -1058,14 +1070,18 @@ def test_a_trim_for_time_taken_off_inside_the_range_goes_through() -> None:
     assert turn.view()["events"][0]["ops"] == _real([TRIM_K2])
 
 
-@pytest.mark.parametrize("advice", [False, True])
-def test_a_text_turn_for_a_range_cut_ends_with_code_s_cut_unless_advice(advice: bool) -> None:
+@pytest.mark.parametrize(("advice", "off"), [(False, False), (True, False), (False, True)])
+def test_a_text_turn_for_a_range_cut_ends_with_code_s_cut_unless_advice_or_off(
+    advice: bool, off: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     text = Reply("That part has the jump.", [], {"role": "assistant"})
     reading = replace(CUT_1, advice=advice)
+    if off:  # the eval's switch: the offer is code's built_cut
+        monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"built_cut"}))
     _fake, turn = _part_turn("cut out 1:00 to 1:30", reading, text, text, text)
     assert turn.status == "done", turn.error
     proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
-    if advice:
+    if advice or off:
         assert proposals == []
         return
     [proposal] = proposals
