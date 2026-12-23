@@ -273,7 +273,7 @@ def kept_dialogue(
     events.json and keeps them, except those read from a file since replaced (another size or
     modification time than the ``fingerprint`` they carry) and those read from other transcript
     lines than the source has now in ``transcript`` (the parsed transcript.txt; their
-    ``transcript_stamp``, :func:`transcript_stamp`): INFO names how many were dropped for that.
+    ``transcript_stamp``, :func:`transcript_stamp`): a WARNING names how many were dropped for that.
     One without a stamp (from before events recorded it) is kept while no cached transcript of
     its source is newer than events.json (:func:`~cutpoint.crash.unstamped_ok`); the rewrite
     stamps it then (:func:`write_outputs`)."""
@@ -308,9 +308,9 @@ def kept_dialogue(
         )
     ]
     if len(out) < len(kept):
-        logger.info(
+        logger.warning(
             "%d dialogue event(s) of events.json dropped: read from another transcript than "
-            "the one now; the next dialogue step reads it again",
+            "the one now; `cutpoint analyze` (without `--skip dialogue`) reads it again",
             len(kept) - len(out),
         )
     return out
