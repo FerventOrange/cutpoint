@@ -138,9 +138,9 @@ are examples; every option without a default must be given.
    B back, R play again, Space play or pause; a held key answers once. The clips carry no
    camera tags (no timecode, no GPS location, no chapters). One measurement, on one machine
    with one 4K HEVC source: about 18 MB and 15 s per clip with `--precut` (20 moments: about
-   360 MB and 5 minutes); yours will differ. If you script a session, note that a shell that
-   starts its children with Ctrl+C ignored passes that on, and the session then ignores
-   Ctrl+C. An answer is taken only
+   360 MB and 5 minutes); yours will differ. On Windows, a session started with Ctrl+C
+   disabled (for example in a new process group) inherits that and ignores Ctrl+C; Ctrl+Break
+   still stops it. An answer is taken only
    for a moment the page has been given (the current one or one reached before); one for a
    moment further on is refused and nothing is skipped. A cut that takes longer than 120 s
    (or 20 times the clip's length, if more) is stopped and shown as an error. Each answer is

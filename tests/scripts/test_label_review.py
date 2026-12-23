@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -267,7 +268,9 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
         [ffmpeg_utils.find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
          "testsrc=size=160x120:rate=10:duration=20", "-f", "lavfi", "-i",
          "sine=frequency=440:duration=20", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-shortest", str(src)],
+         "-c:a", "aac", "-shortest",
+         "-metadata", "location=+10.0000+020.0000/", "-metadata", "title=x",
+         "-timecode", "01:02:03:04", str(src)],
         check=True,
     )  # fmt: skip
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
@@ -277,17 +280,17 @@ def test_ffmpeg_clips_leave_the_source_and_no_temp_files(tmp_path: Path) -> None
         assert abs(ffmpeg_utils.probe(clip).duration - 6.0) < 0.5
         tags = subprocess.run(
             [ffmpeg_utils.find_tool("ffprobe"), "-v", "error", "-show_entries",
-             "format_tags:stream_tags", "-of", "json", str(clip)],
+             "format_tags:stream_tags:stream=codec_type", "-of", "json", str(clip)],
             check=True, capture_output=True, text=True,
         ).stdout.lower()  # fmt: skip
         assert not any(tag in tags for tag in ("location", "title", "timecode"))
+        assert '"codec_type": "data"' not in tags
     finally:
         clips.close()
     assert not clips.folder.exists()
     assert hashlib.sha256(src.read_bytes()).hexdigest() == digest
 
 
-@pytest.mark.slow
 def test_the_cut_argv_drops_global_tags_and_chapters(monkeypatch) -> None:
     """The clips carry no camera tags: the argv asks for no global metadata and no chapters,
     before the output file, and maps one video and the audio only."""
@@ -303,23 +306,51 @@ def test_the_cut_argv_drops_global_tags_and_chapters(monkeypatch) -> None:
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "-map"] == ["0:V:0", "0:a:0?"]
 
 
-@pytest.mark.parametrize("stop", [True, False])
-def test_a_cut_ended_while_stopping_is_a_stop_not_a_failure(monkeypatch, stop: bool) -> None:
-    """Ctrl+Break reaches ffmpeg too (exit 255): with a stop requested that is "stopping";
-    without one it is still "ffmpeg failed"."""
-    stopping = threading.Event()
-    if stop:
-        stopping.set()
-    monkeypatch.setattr(lr, "_STOPPING", stopping)
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("code", "when", "stopping"),
+    [
+        (255, "before", True),  # the flag is already set
+        (255, "later", True),  # the main thread sets it a moment after the exit
+        (255, "never", False),  # a real failure
+        (1, "later", False),  # not Ctrl+Break's exit: no waiting, a failure
+    ],
+)
+def test_a_cut_ended_while_stopping_is_a_stop_not_a_failure(
+    monkeypatch, code: int, when: str, stopping: bool
+) -> None:
+    """Ctrl+Break reaches ffmpeg too (exit 255), maybe before the stop flag is set: with a stop
+    requested that is "stopping"; without one (or with another exit code) "ffmpeg failed"."""
+    flag = threading.Event()
+    monkeypatch.setattr(lr, "_STOPPING", flag)
+    monkeypatch.setattr(lr, "STOP_FLAG_WAIT_S", 0.5)
+    if when == "before":
+        flag.set()
+    elif when == "later":
+        threading.Timer(0.2, flag.set).start()
     cutter = lr.ChildCutter(
-        lambda *_: [sys.executable, "-c", "import sys; sys.stderr.write('x'); sys.exit(255)"]
+        lambda *_: [sys.executable, "-c", f"import sys; sys.stderr.write('x'); sys.exit({code})"]
     )
+    t0 = time.monotonic()
     with pytest.raises(lr.CutError) as err:
         cutter(Path("a.mp4"), 1.0, 2.0, Path("out.mp4"))
-    assert ("stopping" in str(err.value)) is stop
-    assert ("ffmpeg failed (exit 255)" in str(err.value)) is not stop
+    assert ("stopping" in str(err.value)) is stopping
+    assert (f"ffmpeg failed (exit {code})" in str(err.value)) is not stopping
+    if code != 255:
+        assert time.monotonic() - t0 < 0.45 + 5  # no wait for the flag (child start only)
 
 
+def test_an_interrupt_sets_the_stop_flag_once(monkeypatch) -> None:
+    """The first signal marks the session as stopping and raises; later ones do nothing."""
+    flag = threading.Event()
+    monkeypatch.setattr(lr, "_STOPPING", flag)
+    with pytest.raises(KeyboardInterrupt):
+        lr._interrupt(signal.SIGINT, None)
+    assert flag.is_set()
+    assert lr._interrupt(signal.SIGINT, None) is None
+
+
+@pytest.mark.slow
 def test_close_stops_a_running_cut_and_removes_the_folder(tmp_path: Path) -> None:
     """The pilot (#1392, Windows): a stopped server left its clip folder and a running ffmpeg
     behind, and a SIGTERM waited for the running cut. close() stops the child (a stand-in
