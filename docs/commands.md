@@ -697,7 +697,12 @@ through sequence edits: add, remove, reorder, rename, trim (a run of nudges to o
 second is one step), reset, and applied AI Chat changes. They keep the last 50 steps and are
 cleared when another project opens. In a text field the keys edit the text instead.
 
-Jobs run one at a time with logs and cancellation. Results remain the usual Cutpoint files;
+Jobs run one at a time with logs and cancellation. A finished or failed job whose command warned
+(the `warnings` of its `--json` envelope) adds "(N warnings)" to the Jobs status line and a
+"N warnings" list under it with each message as the CLI wrote it, once, plus the files the message
+does not name; `GET /api/jobs` returns the first 20 (`warnings`, each `code`, `message`, `files`)
+and the count of the rest (`warnings_more`) with the newest job, kept in memory as the job is.
+Results remain the usual Cutpoint files;
 review choices live under `<project>/ui/`. Exports use fresh `clips_ui_*` folders and finals use
 fresh `final_ui_*` names, so earlier exports are not overwritten (a final name is also skipped
 when its `.srt` exists). The outputs panel lists every final video, or timeline assembled without a

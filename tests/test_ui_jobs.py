@@ -19,9 +19,9 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import needs_ffmpeg, patch_ui
-from cutpoint import cache, cli, folders, procs, runstate, ui
+from cutpoint import cache, cli, folders, jsonout, procs, runstate, ui
 from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEXT
-from cutpoint.ui.jobs import busy_text
+from cutpoint.ui.jobs import MAX_WARNING_CHARS, MAX_WARNING_FILES, MAX_WARNINGS, busy_text
 from ui_helpers import (
     PROC_WAIT_S,
     JobSpy,
@@ -164,6 +164,68 @@ def test_jobs_list_sends_the_log_of_the_running_and_the_newest_job_only(
         assert running.view()["logs"] == got[2]["logs"]  # cancel and start still send it
     finally:
         running.status = "cancelled"
+
+
+def _finished(warnings: object, *, ok: bool = True) -> ui.Job:
+    """A job whose command printed its ``--json`` envelope with ``warnings``."""
+    job = ui.Job("p", "clips")
+    envelope = {"schema": jsonout.SCHEMA, "ok": ok, "command": "clips", "outputs": {}}
+    envelope |= {"warnings": warnings, "error": None if ok else {"code": "x", "message": "boom"}}
+    job.add_output(json.dumps(envelope))
+    job.status = "completed" if ok else "failed"
+    return job
+
+
+_W = {"code": "sound_unreadable", "message": "Clip 1 is silent", "files": ["D:/v/a.mp4"]}
+_MANY = [{"code": "c", "message": f"warning {i}", "files": []} for i in range(MAX_WARNINGS + 5)]
+
+
+@pytest.mark.parametrize(
+    ("warnings", "shown", "more"),
+    [
+        ([], None, None),
+        ([_W, _W], [_W], None),  # a repeated warning once
+        (_MANY, _MANY[:MAX_WARNINGS], 5),  # the first ones and the count of the rest
+        # a message past the cap ends in "…"; malformed entries are left out or cleaned
+        (
+            [
+                {"code": "c", "message": "x" * 5000, "files": [1, "a.mp4"]},
+                "not a dict",
+                {"code": "c"},
+                {"code": "c", "message": 7},
+                {"code": 3, "message": "no code", "files": "a.mp4"},
+            ],
+            [
+                {"code": "c", "message": "x" * (MAX_WARNING_CHARS - 1) + "…", "files": ["a.mp4"]},
+                {"code": "", "message": "no code", "files": []},
+            ],
+            None,
+        ),
+    ],
+    ids=["none", "one", "over-the-cap", "long-and-malformed"],
+)
+def test_a_finished_job_carries_the_cli_warnings_capped(
+    client: TestClient, warnings: list[object], shown: list[object] | None, more: int | None
+) -> None:
+    """The page shows a finished job's warnings (the CLI's ``--json`` envelope), not only the
+    log: the newest job carries them, capped, and an odd envelope is never a 500."""
+    job = _finished(warnings)
+    client.app.state.jobs.jobs[job.id] = job
+    got = client.get("/api/jobs").json()["jobs"][-1]
+    assert (got.get("warnings"), got.get("warnings_more")) == (shown, more)
+
+
+def test_a_failed_job_keeps_its_error_and_carries_its_warnings() -> None:
+    many = {"code": "kept_clips", "message": "Kept clips", "files": [f"{i}.mp4" for i in range(12)]}
+    job = _finished([_W, many], ok=False)
+    job.error = "boom"
+    view = job.view()
+    assert (view["status"], view["error"]) == ("failed", "boom")
+    assert view["warnings"] == [
+        _W,
+        {**many, "files": many["files"][:MAX_WARNING_FILES], "files_more": 12 - MAX_WARNING_FILES},
+    ]
+    assert "warnings" not in job.view(logs=False)  # an older job of the list: as its log
 
 
 @pytest.mark.parametrize(

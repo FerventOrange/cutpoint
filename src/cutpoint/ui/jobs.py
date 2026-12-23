@@ -93,6 +93,45 @@ def parse_result(line: str) -> dict[str, Any] | None:
     return raw
 
 
+MAX_WARNINGS = 20  # a run can warn per clip: the page gets the first ones and the count of the rest
+MAX_WARNING_CHARS = 1000  # a message's length the page gets; a longer one ends in "…"
+MAX_WARNING_FILES = 10  # files per warning the page gets, and the count of the rest
+
+
+def result_warnings(result: dict[str, Any] | None) -> tuple[list[dict[str, Any]], int]:
+    """The envelope's warnings as the page shows them, in the CLI's order: each ``{code,
+    message, files}`` once (a repeated one is left out), its message as the CLI wrote it
+    (shortened past :data:`MAX_WARNING_CHARS`), at most :data:`MAX_WARNING_FILES` files plus
+    ``files_more`` when there were more; at most :data:`MAX_WARNINGS`, with the count of the
+    rest. An entry that is not a dict or has no text message is left out; a code or file that
+    is not text is dropped."""
+    seen: set[tuple[str, str]] = set()
+    kept: list[dict[str, Any]] = []
+    raw = (result or {}).get("warnings")
+    for w in raw if isinstance(raw, list) else []:
+        msg = w.get("message") if isinstance(w, dict) else None
+        if not isinstance(msg, str) or not msg.strip():
+            continue
+        code = w.get("code")
+        code = code if isinstance(code, str) else ""
+        files = w.get("files")
+        files = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+        if (code, msg) in seen:
+            continue
+        seen.add((code, msg))
+        if len(msg) > MAX_WARNING_CHARS:
+            msg = msg[: MAX_WARNING_CHARS - 1] + "…"
+        item: dict[str, Any] = {
+            "code": code,
+            "message": msg,
+            "files": [f[:MAX_WARNING_CHARS] for f in files[:MAX_WARNING_FILES]],
+        }
+        if len(files) > MAX_WARNING_FILES:
+            item["files_more"] = len(files) - MAX_WARNING_FILES
+        kept.append(item)
+    return kept[:MAX_WARNINGS], max(0, len(kept) - MAX_WARNINGS)
+
+
 _LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")  # folders.lock_path: .<name>.cutpoint-lock
 _ANALYSIS_COMMANDS = frozenset({"analyze", "edit", "events", "crashes", "profile", "360 analyze"})
 _FOLDER_ONLY = frozenset({"assemble", "extend"})  # jobs whose commands hold no project run lock
@@ -218,6 +257,12 @@ class Job:
         taken = number_in(taken, 1, integer=True)
         if taken is not None:
             out["taken_over"] = taken
+        # with the log (only the jobs the page shows): the CLI's warnings, which it shows the user
+        warnings, more = result_warnings(self.result) if logs else ([], 0)
+        if warnings:
+            out["warnings"] = warnings
+            if more:
+                out["warnings_more"] = more
         return out
 
 

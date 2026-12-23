@@ -687,6 +687,11 @@
       <button type="button" id="cancelBtn" class="btn" hidden>Cancel job</button>
       <button type="button" id="logToggle" class="btn" aria-expanded="false" aria-controls="log">Show log</button>
     </div>
+    <!-- the finished job's warnings (its --json envelope's): the CLI's messages, as an agent gets them -->
+    <details id="jobWarnings" class="job-warnings" hidden>
+      <summary id="jobWarningsCount"></summary>
+      <ul id="jobWarningsList"></ul>
+    </details>
     <div class="indeterminate" id="running" hidden></div>
     <textarea id="log" class="log" rows="8" readonly aria-label="Job log" hidden></textarea>
   </section>
