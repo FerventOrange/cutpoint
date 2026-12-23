@@ -23,7 +23,7 @@ A file goes only while its size and time are those the plan recorded, so anythin
 changed since the plan stays (:func:`remove_items`) and is counted in :attr:`Plan.kept`. When
 something of Cutpoint's has to stay (a source of another project, a file in use, with the
 record that lists it), the project stays listed as partly deleted: its ``ui/meta.json`` is left
-as a marker that lists what stayed (:func:`_mark`), so a later delete, planned afresh, can
+as a marker that lists what stayed (:func:`_write_marker`), so a later delete, planned afresh, can
 remove the rest; files of the user's alone never keep it listed. A clips
 or ``<clips>_qa`` folder goes, file by file, with ``os.rmdir`` once it is empty, also to the
 trash, and Cutpoint's own folders (``ui/`` and the others) go to the trash as one entry while
@@ -1129,7 +1129,8 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
     part-way leaves it for the next try. The files that make the folder a project go last,
     ``ui/`` and then ``highlights.json``, also after a removal that failed (its error is raised
     then): when something of Cutpoint's stays (:func:`_held`), ``ui/meta.json`` is left as the
-    marker of a partly deleted project (:func:`_mark`), so a later delete can remove the rest.
+    marker of a partly deleted project, so a later delete can remove the rest; those two go only
+    once the marker is written (:func:`_remove_all`), and none is written when both still stand.
     The trash is first checked by :func:`trash_blocker`, for the project folder as spelled
     first, which sums the sizes per volume. :attr:`Plan.kept` is set also when a removal fails
     part-way.
@@ -1191,19 +1192,26 @@ def _remove(items: list[Path], plan: Plan, *, permanent: bool) -> None:
 def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
     """Remove the plan's items: first all but ``ui/`` and ``highlights.json``, which make the
     folder a project; then ``ui/``, then ``highlights.json``, also when a removal before failed.
-    When something of Cutpoint's stays (:func:`_held`), the marker (:func:`_mark`) is written in
-    between: for good, over ``ui/meta.json`` before ``ui/`` goes (the marker is not the file the
-    plan recorded, so it stays); to the trash, into a new ``ui/`` once the old one went whole.
-    Either way one of them makes the folder a project at any moment, as long as it had
-    ``highlights.json`` (one with only ``ui/`` is no project for a moment to the trash).
+    When something of Cutpoint's stays (:func:`_held`), those two go only once the marker
+    (:func:`_write_marker`) is safely written: for good, over ``ui/meta.json`` (the marker is not the
+    file the plan recorded, so it stays); to the trash, first into ``.ui.cutpoint-tmp/``
+    (:data:`STAGING`), moved to ``ui/`` once the old one went whole. A marker that cannot be
+    written, or moved in, keeps both as they are (:attr:`Plan.marker_error`); a ``ui/meta.json``
+    changed since the plan is never written over: it stays as any changed file does, and keeps
+    the folder listed. So at any moment the old project or the marked one is there, but for a
+    project without ``highlights.json``, to the trash, between the move of ``ui/`` and that of
+    the marker.
 
     Raises:
         OSError: The first removal that failed, once the rest ran (a :class:`NoTrash` before
             ``ui/`` stops at once: nothing else is moved).
     """
-    ui = plan.project / UI_DIR if plan.project else None
-    top = plan.project / HIGHLIGHTS if plan.project else None
-    in_ui = [i for i in plan.items if ui is not None and (i == ui or ui in i.parents)]
+    if plan.project is None:  # no project folder: nothing to mark
+        _remove(plan.items, plan, permanent=permanent)
+        return
+    ui = plan.project / UI_DIR
+    top = plan.project / HIGHLIGHTS
+    in_ui = [i for i in plan.items if i == ui or ui in i.parents]
     last = [i for i in plan.items if i == top]
     identity = {*in_ui, *last}
     failed: OSError | None = None
@@ -1214,24 +1222,52 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
     except OSError as err:
         failed = err  # ui/ and highlights.json still go: the project is left marked
     try:
-        held = plan.project is not None and _held(plan, skip=identity)
+        held = _held(plan, skip=identity)
+        if held and os.path.lexists(ui / META) and not _unchanged(ui / META, plan):
+            plain = not _is_link(ui) and _plain(ui / META)
+            why = "changed since the delete was planned" if plain else "is not a plain file"
+            plan.marker_error = f"{UI_DIR}/{META} {why}"
+            held = False  # left as it is, as any changed file: it keeps the folder listed
+        kept = [k for p, k in _what_is_left(plan) if p not in identity] if held else []
         if held and permanent:
-            _mark(plan, meta, [k for p, k in _what_is_left(plan) if p not in identity])
+            if not _write_marker(plan, meta, kept, ui / META):
+                return  # ui/ and highlights.json stay: the folder stays the project it was
+            _marked(plan, ui / META, kept)
+        elif held:
+            staging = plan.project / STAGING
+            if not _write_marker(plan, meta, kept, staging / META):
+                return
+            try:
+                _remove(in_ui, plan, permanent=permanent)
+            except OSError:
+                _drop(staging)  # highlights.json stays; _settle_marker marks what is left
+                raise
+            try:
+                _move_in(staging, ui)
+            except OSError as err:
+                _drop(staging)
+                plan.marker_error = str(err.strerror or err)
+                return  # highlights.json stays: the folder stays a project
+            _marked(plan, ui / META, kept)
+            _remove(last, plan, permanent=permanent)
+            return
         _remove(in_ui, plan, permanent=permanent)
-        if held and not permanent:
-            _mark(plan, meta, [k for p, k in _what_is_left(plan) if p not in identity])
         _remove(last, plan, permanent=permanent)
     except OSError:
         if failed is None:
             raise
-    if failed is not None:
-        raise failed
+    finally:
+        if failed is not None:
+            raise failed  # the first error: the one the page names
 
 
 # The keys of the old ``ui/meta.json`` the marker keeps, when it has them: what the project list
 # shows of a partly deleted project
 KEEP_META_KEYS = ("name", "kind")
 META = "meta.json"  # in UI_DIR: the marker of a partly deleted project
+# where the marker is written to the trash before ``ui/`` goes (a HIDDEN_OWN name: one a killed
+# delete left goes with the next)
+STAGING = f".{UI_DIR}.cutpoint-tmp"
 
 
 def _now() -> str:
@@ -1255,31 +1291,34 @@ def _held(plan: Plan, skip: Collection[Path] = ()) -> bool:
     )
 
 
-def _mark(plan: Plan, meta: object, kept: list[str]) -> None:
-    """Write ``ui/meta.json`` as the marker of a partly deleted project:
-    ``{"name": ..., "kind": ..., "partly_deleted": {"at": <UTC ISO time>, "kept": [...]}}``,
-    ``name`` and ``kind`` (:data:`KEEP_META_KEYS`) only when the old ``meta`` has them. Atomic;
-    ``ui/`` is made when it is not there. One that fails sets :attr:`Plan.marker_error`."""
-    assert plan.project is not None
-    ui = plan.project / UI_DIR
-    path = ui / META
+def _write_marker(plan: Plan, meta: object, kept: list[str], path: Path) -> bool:
+    """Write the marker of a partly deleted project to ``path`` (``ui/meta.json``, or the one in
+    :data:`STAGING`): ``{"name": ..., "kind": ..., "partly_deleted": {"at": <UTC ISO time>,
+    "kept": [...]}}``, ``name`` and ``kind`` (:data:`KEEP_META_KEYS`) only when the old ``meta``
+    has them. Atomic and flushed to disk; its folder is made when it is not there. False when it
+    failed (:attr:`Plan.marker_error`), with nothing left of it."""
     old = meta if isinstance(meta, dict) else {}
     data: dict[str, object] = {k: old[k] for k in KEEP_META_KEYS if k in old}
     data["partly_deleted"] = {"at": _now(), "kept": list(kept)}
+    folder = path.parent
     made = False
     try:
-        if _is_link(ui) or (os.path.lexists(path) and not _plain(path)):
+        if _is_link(folder) or (os.path.lexists(path) and not _plain(path)):
             raise NotADirectoryError(f"{UI_DIR}/{META} is not a plain file in a folder")
-        made = not os.path.lexists(ui)
-        ui.mkdir(exist_ok=True)
-        cache.save_json(path, data)
+        made = not os.path.lexists(folder)
+        folder.mkdir(exist_ok=True)
+        cache.save_json(path, data, durable=True)
     except OSError as err:
         if made:  # the delete leaves what it would without the marker
             with contextlib.suppress(OSError):
-                ui.rmdir()
+                folder.rmdir()
         plan.marker_error = str(err.strerror or err)
-        plan.partly_deleted = False
-        return
+        return False
+    return True
+
+
+def _marked(plan: Plan, path: Path, kept: list[str]) -> None:
+    """The marker is at ``path``, listing ``kept``."""
     plan.own.pop(path, None)  # not the file the plan recorded: it stays
     plan.marker = path
     plan.marker_kept = list(kept)
@@ -1287,18 +1326,49 @@ def _mark(plan: Plan, meta: object, kept: list[str]) -> None:
     plan.partly_deleted = True
 
 
+def _move_in(staging: Path, ui: Path) -> None:
+    """Move the marker written in ``staging`` to ``ui/meta.json``: the folder itself when no
+    ``ui/`` is left, else its file into a ``ui/`` that has no ``meta.json`` (something else of
+    it stayed).
+
+    Raises:
+        OSError: It could not be moved (``staging`` is still there then).
+    """
+    if not os.path.lexists(ui):
+        os.rename(staging, ui)  # noqa: PTH104
+        return
+    if _is_link(ui) or os.path.lexists(ui / META):
+        raise FileExistsError(f"{UI_DIR}/{META} is there already")
+    os.replace(staging / META, ui / META)  # noqa: PTH105
+    _drop(staging)
+
+
+def _drop(staging: Path) -> None:
+    """Remove :data:`STAGING` and the marker in it, if they are there."""
+    with contextlib.suppress(OSError):
+        (staging / META).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        staging.rmdir()
+
+
 def _settle_marker(plan: Plan, meta: object) -> None:
     """After the removals and the count: the marker lists what :attr:`Plan.kept` has now (it is
     written again when that differs: a removal of ``ui/`` or ``highlights.json`` failed), and
-    one is written when something of Cutpoint's stays and neither the marker nor the old
-    ``ui/meta.json`` is there (``ui/`` failed part-way)."""
+    one is written when something of Cutpoint's stays, this delete removed ``ui/meta.json`` or
+    ``highlights.json``, and no ``ui/meta.json`` is there (``ui/`` failed part-way). None when
+    both still stand (the trash refused, say): the folder is still the project it was."""
     if plan.project is None or not _held(plan):
         return
+    path = plan.project / UI_DIR / META
     if plan.marker is not None:
-        if plan.marker_kept != plan.kept:
-            _mark(plan, meta, plan.kept)
-    elif not os.path.lexists(plan.project / UI_DIR / META):
-        _mark(plan, meta, plan.kept)
+        if plan.marker_kept != plan.kept and _write_marker(plan, meta, plan.kept, path):
+            _marked(plan, path, plan.kept)
+        return
+    removed = any(
+        p in plan.own and not os.path.lexists(p) for p in (path, plan.project / HIGHLIGHTS)
+    )
+    if removed and not os.path.lexists(path) and _write_marker(plan, meta, plan.kept, path):
+        _marked(plan, path, plan.kept)
 
 
 def _what_is_left(plan: Plan) -> list[tuple[Path, str]]:

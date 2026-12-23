@@ -246,8 +246,103 @@ def test_a_marker_that_cannot_be_written_changes_nothing_else(
     monkeypatch.setattr(projectdelete.cache, "save_json", read_only)
     plan = delete(p, used(final), permanent=permanent)
     assert plan.marker_error == "Read-only file system" and not plan.partly_deleted
-    assert names(p) == [WRITTEN, "final.mp4"]  # as before #2067
-    assert plan.kept == [f"final.mp4 ({USED})", f"{WRITTEN} ({HELD_RECORD})"]
+    # nothing of the project's identity goes without the marker: it stays the project it was
+    assert names(p) == [WRITTEN, "final.mp4", "highlights.json", "ui"]
+    assert names(p / "ui") == ["meta.json", "proxy"] and _is_project(p)
+    assert json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8")) == OLD_META
+    assert set(plan.kept) == {
+        f"final.mp4 ({USED})",
+        f"{WRITTEN} ({HELD_RECORD})",
+        "highlights.json",
+        "ui/meta.json",
+        "ui/proxy/a.mp4",
+    }
+
+
+@MODES
+def test_a_failed_removal_and_a_marker_that_cannot_be_written_leave_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    """Review of #2068: ``ui/`` and ``highlights.json`` went although the marker failed (a full
+    disk), so only the record and the final in use were left: no project, nothing to delete
+    them from."""
+    p = project(tmp_path)
+    stuck = recorded(p / "final.mp4")
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+
+    def unlink(self: Path, *a, **k) -> None:
+        if self == stuck:
+            raise PermissionError(13, "in use", str(self))
+        real_unlink(self, *a, **k)
+
+    def trash(paths: list[str]) -> None:
+        if str(stuck) in paths:
+            raise PermissionError(13, "in use", str(stuck))
+        real_trash(paths)
+
+    def full(*a, **k) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    monkeypatch.setattr(projectdelete.cache, "save_json", full)
+    plan = projectdelete.make_plan(p)
+    with pytest.raises(PermissionError):
+        projectdelete.remove_items(plan, permanent=permanent)
+    assert plan.marker_error == "No space left on device" and not plan.partly_deleted
+    assert names(p) == [WRITTEN, "final.mp4", "highlights.json", "ui"] and _is_project(p)
+    assert json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8")) == OLD_META
+
+
+@MODES
+def test_a_meta_json_changed_after_the_plan_is_never_written_over(
+    tmp_path: Path, bin_dir: Path, permanent: bool
+) -> None:
+    """Review of #2068: the marker replaced a ``ui/meta.json`` edited after the plan, and to
+    the trash no copy of the edit went to the bin. It stays as any changed file does."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    plan = projectdelete.make_plan(p, used(final))
+    edited = '{"name": "Renamed", "notes": "typed by hand"}'
+    write(p / "ui" / "meta.json", edited)
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert (p / "ui" / "meta.json").read_text(encoding="utf-8") == edited
+    assert plan.marker_error and "changed" in plan.marker_error and not plan.partly_deleted
+    assert names(p) == [WRITTEN, "final.mp4", "ui"] and names(p / "ui") == ["meta.json"]
+    assert not any(f.name.endswith("meta.json") for f in bin_dir.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("refused", "meta"),
+    [("activity.json", None), ("transcript.txt", json.dumps(OLD_META))],
+    ids=["first-item-no-ui", "later-item"],
+)
+def test_a_refused_trash_leaves_no_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: str, meta: str | None
+) -> None:
+    """Review of #2068: a refused trash moves nothing more, and the files that make the folder
+    a project go last, so they still stand: nothing to mark (a project made on the command
+    line gained one that listed its analysis as kept)."""
+    p = project(tmp_path, meta)
+    final = recorded(p / "final.mp4")
+    write(p / "activity.json", "{}")
+    write(p / "transcript.txt", "hello")
+    real_trash = projectdelete.send2trash.send2trash
+
+    def trash(paths: list[str]) -> None:  # on Windows one call: activity.json stays too
+        if any(Path(x).name == refused for x in paths):
+            raise projectdelete.send2trash.TrashPermissionError(paths[0])
+        real_trash(paths)
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    plan = projectdelete.make_plan(p, used(final))
+    with pytest.raises(projectdelete.NoTrash):
+        projectdelete.remove_items(plan, permanent=False)
+    assert not plan.partly_deleted and plan.marker is None
+    assert (p / "highlights.json").is_file() and _is_project(p)
+    assert names(p / "ui") == ([] if meta is None else ["meta.json", "proxy"])
+    if meta is not None:
+        assert json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8")) == OLD_META
 
 
 @MODES
@@ -288,3 +383,12 @@ def test_the_folder_is_a_project_at_every_step_of_the_delete(
     assert plan.partly_deleted and not (p / "highlights.json").exists()
     assert states and [s for s in states if not s[1]] == []
     assert len(states) >= 6  # transcript.txt, ui/ and highlights.json went, each by a call
+
+
+def test_the_marker_folder_a_killed_delete_left_goes_with_the_next(tmp_path: Path) -> None:
+    """To the trash the marker is written into ``.ui.cutpoint-tmp/`` first: one a delete killed
+    before it moved in is Cutpoint's own, and the next delete removes it."""
+    p = project(tmp_path)
+    write(p / projectdelete.STAGING / "meta.json", "{}")
+    plan = delete(p, permanent=False)
+    assert plan.kept == [] and not p.exists()

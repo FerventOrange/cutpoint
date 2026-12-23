@@ -422,8 +422,8 @@ of their own, and the folder is removed once it is empty; `ui/` and Cutpoint's o
 as one item each, only if they hold nothing else just before. If the trash stops part-way, what
 went is in the trash and the rest stays where it is; `ui/` goes last, so the project stays in
 the list and you can delete it again. When something of Cutpoint's has to stay (a final another
-project uses, a file in use, with the record that lists it), the project stays in the list as partly
-deleted, showing what is left, until a later delete removes the rest. Files of yours that stay never
+project uses, a file in use, with the record that lists it), the project stays a project: it is
+listed, and a later delete removes the rest. Files of yours that stay never
 keep it listed. A file you put
 into `ui/` or another of Cutpoint's own folders before you click Delete goes with it: those
 folders are Cutpoint's by name. A file replaced by one of the same size with its time set
