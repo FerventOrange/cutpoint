@@ -68,6 +68,7 @@ from cutpoint.ui.analysis import (
     project_context,
     project_player,
     recorded_context,
+    recorded_vision,
     sent_context,
     sent_players,
     set_style,
@@ -163,6 +164,7 @@ class JobSpec:
     roles: tuple[list[str], str] | None = None
     vision: bool = False
     prune: bool = False  # the resume folders are pruned when the job ends
+    notes: list[str] = field(default_factory=list)  # INFO lines the job's log starts with
 
 
 def _analyze_360_job(r: _JobRequest) -> JobSpec:
@@ -354,8 +356,12 @@ def _edit_job(r: _JobRequest) -> JobSpec:
         args.append("--vertical")
     if force:  # the user confirmed replacing the earlier run's clips
         args.append("--force")
+    # what the last analysis recorded wins over the Models tab (#1903); a new project: the tab
+    recorded = recorded_vision(hl)
     args += (
-        _compress_peaks(body) + _color_args(body) + _vision_args((hl or {}).get("settings") or {})
+        _compress_peaks(body)
+        + _color_args(body)
+        + _vision_args((hl or {}).get("settings") or {}, recorded=recorded)
     )
     if live == AUTO:  # the analysis's --vision-detect-all, so the detection repeats
         args += _vision_detect_all_arg(_vision_detect_all(p, hl))
@@ -390,7 +396,8 @@ def _edit_job(r: _JobRequest) -> JobSpec:
         record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
 
     roles = (args, str(live))
-    return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles)
+    notes = [recorded.line()] if recorded is not None else []
+    return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles, notes=notes)
 
 
 def _clips_job(r: _JobRequest) -> JobSpec:
@@ -783,11 +790,21 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     else:
         needs_proxy = False
     before = spec.before
+    if spec.notes and before is None and not needs_proxy:
+
+        def notes_before(job: Job) -> list[str] | None:
+            for line in spec.notes:
+                job.note("INFO", line)
+            return None
+
+        before = notes_before
     if needs_proxy and before is None:
 
         def proxy_before(job: Job) -> list[str] | None:
             # a Vision or dialogue role on a subscription needs the proxy (#832); the step
             # is skipped with its usual warning when it does not start
+            for line in spec.notes:
+                job.note("INFO", line)
             if why := proxy_error(app, logged_in_only=True):
                 job.note("WARNING", why)
             return None

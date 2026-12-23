@@ -341,7 +341,7 @@ This prints every folder Cutpoint uses. Nothing is created until a command needs
 
 ### Where data is stored: CUTPOINT_HOME
 
-Models, caches, learned styles and (by default) projects live in one folder, `CUTPOINT_HOME`:
+Models, caches, your styles and (by default) projects live in one folder, `CUTPOINT_HOME`:
 
 - Windows: `%LOCALAPPDATA%\cutpoint`
 - Linux and macOS: `$XDG_DATA_HOME/cutpoint`, or `~/.local/share/cutpoint`
