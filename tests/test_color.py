@@ -1661,9 +1661,9 @@ def test_real_clips_color_underwater_records_the_grade_and_extend_redoes_it(
 
     seen = []
 
-    def spy(*args):
+    def spy(*args, **kw):
         seen.append(args[-1])
-        return encode.export_clip_checked(*args)
+        return encode.export_clip_checked(*args, **kw)
 
     def no_measuring(*_a, **_kw):
         raise AssertionError("extend measured the color again")
