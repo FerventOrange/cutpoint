@@ -89,7 +89,7 @@ def test_analyze_json(video, home, capsys):
 
 @needs_ffmpeg
 def test_analyze_style_auto_json_reports_the_detection(video, home, capsys):
-    argv = [*_analyze_argv(video, "--no-vision", *NO_EVENT_STEPS), "--style", "auto"]
+    argv = [*_analyze_argv(video, "--no-vision-detect", *NO_EVENT_STEPS), "--style", "auto"]
     code, doc, _ = _json(capsys, argv)
     assert code == 0 and doc["ok"] is True
     out = doc["outputs"]

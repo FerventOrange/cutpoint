@@ -387,6 +387,7 @@ def _analyze(a: argparse.Namespace, project: Path, steps: progress.Run, kept: li
                 get_style(a.style or default_style()),
                 project,
                 vision=False,
+                vision_detect=False,  # 360 runs send no frames for detection either
                 model=a.model,
                 language=a.language,
                 use_scenes=False,

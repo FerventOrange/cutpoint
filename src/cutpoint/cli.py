@@ -14,6 +14,7 @@ import importlib.util
 import io
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -101,10 +102,28 @@ PROXY_PROVIDERS = ("claude-code", "codex", "antigravity")  # cutpoint.assistant.
 
 
 def _vision(a: argparse.Namespace) -> bool | None:
-    """``--vision`` / ``--no-vision`` as given, else ``vision`` in config.json; None when
-    neither says (rating is then off, the footage detection asks about unsure sources and camera-tagged ones
-    without telemetry)."""
+    """The per-moment rating: ``--vision`` / ``--no-vision`` as given, else ``vision`` in
+    config.json; None when neither says (off)."""
     return get_config().vision if a.vision is None else a.vision
+
+
+def _vision_detect(a: argparse.Namespace) -> bool | None:
+    """The detection's vision (the footage check of ``--style auto``, the gameplay HUD map, the
+    feed labels, the overlay reads): ``--vision-detect`` / ``--no-vision-detect`` as given, else
+    ``vision_detect`` in config.json, unless that is false and ``--vision-detect-all`` is given,
+    which turns it on; None when none says (on, a missing consent stays quiet)."""
+    if a.vision_detect is not None:
+        return a.vision_detect
+    setting = get_config().vision_detect
+    return None if setting is False and a.vision_detect_all is True else setting
+
+
+def _check_vision_detect(parser: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Refuse ``--vision-detect-all`` with ``--no-vision-detect`` (exit 2)."""
+    if a.vision_detect is False and a.vision_detect_all is True:
+        parser.error(
+            "--vision-detect-all needs the detection's vision; --no-vision-detect turns it off"
+        )
 
 
 def _visual_index(a: argparse.Namespace) -> bool:
@@ -121,13 +140,14 @@ def _ocr_det_skip(a: argparse.Namespace) -> bool:
 
 def _vision_detect_all(a: argparse.Namespace) -> bool:
     """``--vision-detect-all`` / ``--no-vision-detect-all`` as given, else
-    ``vision_detect_all`` in config.json (default off). ``--no-vision`` (or ``"vision":
-    false``) wins: then off, with one INFO line."""
+    ``vision_detect_all`` in config.json (default off). The detection's vision off
+    (``--no-vision-detect`` or ``"vision_detect": false``) wins over config.json's: then off,
+    with one INFO line."""
     on = vision_detect_all_default() if a.vision_detect_all is None else a.vision_detect_all
-    if on and _vision(a) is False:
+    if on and _vision_detect(a) is False:
         logger.info(
-            "--vision-detect-all is off: the vision model is off "
-            '(--no-vision or "vision": false in config.json)'
+            "--vision-detect-all is off: the detection's vision is off "
+            '(--no-vision-detect or "vision_detect": false in config.json)'
         )
         return False
     return on
@@ -296,6 +316,7 @@ def _cmd_analyze(a: argparse.Namespace) -> None:
         style,
         out,
         vision=_vision(a),
+        vision_detect=_vision_detect(a),
         model=a.model,
         language=a.language,
         use_scenes=not a.no_scenes,
@@ -319,8 +340,9 @@ def _cmd_analyze(a: argparse.Namespace) -> None:
 def _cmd_detect(a: argparse.Namespace) -> None:
     """``cutpoint detect``: the footage category of the inputs and the style ``--style auto``
     would pick; talk only for sources already transcribed (by an earlier analysis). The
-    vision model is asked about unsure sources and camera-tagged ones without telemetry, as for ``--style auto`` (``--no-vision`` or
-    ``"vision": false`` skips it); with ``--vision-detect-all`` about every source."""
+    vision model is asked about unsure sources and camera-tagged ones without telemetry, as for
+    ``--style auto`` (``--no-vision-detect`` or ``"vision_detect": false`` skips it); with
+    ``--vision-detect-all`` about every source."""
     from cutpoint import category, tsrepair  # noqa: PLC0415
     from cutpoint.analyze import find_sources  # noqa: PLC0415
     from cutpoint.sources import source_segments  # noqa: PLC0415
@@ -328,9 +350,9 @@ def _cmd_detect(a: argparse.Namespace) -> None:
     found = find_sources([Path(t) for t in a.inputs], a.exclude or [], a.recursive)
     tsrepair.prepare_sources(found)  # joined MPEG-TS/PS: probed on the copy's timeline (#1052)
     every = _vision_detect_all(a)
-    with category.footage_vision(
-        _vision(a), a.ollama_url, a.ollama_model, a.context, every
-    ) as vision:
+    # detect rates nothing: config.json's "vision": true only makes a missing consent a WARNING
+    asked = category.footage_choice(get_config().vision, _vision_detect(a))
+    with category.footage_vision(asked, a.ollama_url, a.ollama_model, a.context, every) as vision:
         probes = category.probe_sources(found, vision)
         every = vision is not None and vision.every_source
     speech = {}
@@ -397,6 +419,7 @@ def _cmd_edit(a: argparse.Namespace) -> None:
         force=a.force,
         events=a.events,
         vision=_vision(a),
+        vision_detect=_vision_detect(a),
         vision_top=a.vision_top,
         ollama_url=a.ollama_url,
         ollama_model=a.ollama_model,
@@ -734,12 +757,49 @@ _CRASH_SUMMARY_KEYS = (
 )
 
 
+# the last version whose --no-vision also stopped the detection's vision (#2041)
+_VISION_SPLIT_AFTER = (0, 7, 0)
+
+
+def _recorded_after_the_split(rec: dict[str, Any], argv: list[str]) -> bool:
+    """``rec`` was written by a cutpoint whose ``--no-vision`` is the rating only (#2041): its
+    ``generator`` is a later version than 0.7.0, or its ``options_key`` is that of ``argv`` as
+    parsed now (the options before the split had no ``vision_detect``, so theirs never is)."""
+    found = re.fullmatch(r"cutpoint (\d+)\.(\d+)\.(\d+)\b.*", str(rec.get("generator") or ""))
+    if found and tuple(int(n) for n in found.groups()) > _VISION_SPLIT_AFTER:
+        return True
+    try:
+        parsed = build_parser(quiet=True).parse_args(argv)
+        if (check := getattr(parsed, "usage_check", None)) is not None:
+            check(parsed)  # as _parse: it may complete the options (edit's --style)
+    except (SystemExit, UsageError):  # not a command line of this version: the argv decides
+        return False
+    return runstate.options_key(vars(parsed)) == rec.get("options_key")
+
+
+def replayed_argv(rec: dict[str, Any]) -> list[str]:
+    """The command line ``resume`` replays from ``rec``, a ``progress.json`` record: its ``argv``,
+    except that a record of the time ``--no-vision`` also meant ``--no-vision-detect`` (#2041) gets
+    ``--no-vision-detect`` added and its ``--vision-detect-all`` dropped, so the run sends no more
+    frames than the one it continues. Such a record: not :func:`_recorded_after_the_split`, with a
+    ``--no-vision`` and neither ``--vision-detect`` nor ``--no-vision-detect``."""
+    argv = [str(t) for t in rec.get("argv") or []]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    options = argv[:cut]
+    if "--no-vision" not in options or {"--vision-detect", "--no-vision-detect"} & set(options):
+        return argv
+    if _recorded_after_the_split(rec, argv):
+        return argv
+    kept = [t for t in options if t != "--vision-detect-all"]
+    return [*kept, "--no-vision-detect", *argv[cut:]]
+
+
 def _cmd_resume(a: argparse.Namespace) -> int:
     """Replay the run recorded in ``progress.json`` (#109); see :func:`_resume_command`."""
     project = resolve_project_path(a.project).absolute()  # before the chdir below
     jsonout.set_project(project)
     rec = runstate.resumable(project)
-    argv, status = rec["argv"], rec.get("status")
+    argv, status = replayed_argv(rec), rec.get("status")
     counts = runstate.step_counts(rec)
     jsonout.output("resume", {"argv": argv, "status_before": status, "done_before": counts})
     jsonout.output("resumed", False)
@@ -751,6 +811,13 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     if status == "done":
         logger.info("%s: its last run (%s) finished; nothing to resume", project, rec["command"])
         return 0
+    if argv != [str(t) for t in rec.get("argv") or []]:  # an older --no-vision (#2041)
+        message = (
+            "recorded by cutpoint 0.7.0 or older, whose --no-vision also stopped the detection's "
+            "vision; resuming with --no-vision-detect"
+        )
+        logger.info("%s: %s", project, message)
+        jsonout.warn("resume_vision_detect_off", message, [project / runstate.FILE])
     if missing := runstate.missing_sources(rec):
         message = f"{len(missing)} source(s) of the recorded run are not there now"
         logger.warning("%s: %s", message, ", ".join(missing))
@@ -1317,11 +1384,13 @@ def _check_assemble(parser: argparse.ArgumentParser, a: argparse.Namespace) -> N
 
 
 def _check_edit(parser: argparse.ArgumentParser, a: argparse.Namespace) -> None:
-    """Refuse ``--no-keep-clips`` where the clips are needed or nothing is replaced (exit 2).
+    """Refuse ``--no-keep-clips`` where the clips are needed or nothing is replaced, and
+    ``--vision-detect-all`` with ``--no-vision-detect`` (exit 2).
     Without ``--style``, set the kind's style (auto; funny-moments always picks funny), so
     progress.json records the style the run used."""
     if a.style is None:
         a.style = KINDS[a.kind].style
+    _check_vision_detect(parser, a)
     if a.keep_clips:
         return
     if a.kind == "clips":
@@ -1972,7 +2041,8 @@ def _add_vision_arguments(p: argparse.ArgumentParser, lead: str) -> None:
         "--vision",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help=f"{lead}--no-vision skips it when config.json turns it on "
+        help=f"{lead}--no-vision skips it when config.json turns it on; it changes only the "
+        "rating, see --no-vision-detect for the other vision uses "
         "(default: vision in config.json, else off)",
     )
     p.add_argument(
@@ -2022,9 +2092,25 @@ def _add_vision_detect_all_argument(p: argparse.ArgumentParser) -> None:
         "(about one vision call per source); it settles unsure sources and changes a sure one "
         "only when it is gameplay in which the vision answer and the read HUD text both see no "
         "game (then action, general or talk); never on the vision answer alone. "
-        "--no-vision turns it off; "
+        "It turns --vision-detect on; not with --no-vision-detect. "
         "--no-vision-detect-all turns it off when config.json turns it on "
         "(default: vision_detect_all in config.json, else off)",
+    )
+
+
+def _add_vision_detect_argument(p: argparse.ArgumentParser) -> None:
+    """``--vision-detect`` / ``--no-vision-detect``."""
+    p.add_argument(
+        "--vision-detect",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="the detection's vision: frames to the vision model to recognize unsure footage "
+        "and camera footage without telemetry (--style auto), map a game's HUD and label its "
+        "kill feed, and read overlays (events --layers overlay); on by default. "
+        "--no-vision-detect sends no new frames for them (OCR and pixel rules instead; the "
+        "VLM layer of events and the crash step's activity discovery still use the model); "
+        "--vision-detect also warns when the Vision provider lacks consent "
+        "(default: vision_detect in config.json, else on)",
     )
 
 
@@ -2281,6 +2367,7 @@ def _add_analysis_arguments(p: argparse.ArgumentParser) -> None:
     _add_skip_argument(p)
     _add_visual_index_argument(p)
     _add_ocr_det_skip_argument(p)
+    _add_vision_detect_argument(p)
     _add_vision_detect_all_argument(p)
 
 
@@ -2364,20 +2451,12 @@ def _add_detect_parser(sub: argparse._SubParsersAction) -> None:
     )
     _add_inputs_argument(dt, "input")
     _add_source_filter_arguments(dt)
-    dt.add_argument(
-        "--vision",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="ask the vision model about unsure sources and camera-tagged sources without "
-        "telemetry: on by default; "
-        '--no-vision (or "vision": false in config.json) skips it; --vision (or "vision": true) '
-        "also warns when the Vision provider lacks consent",
-    )
+    _add_vision_detect_argument(dt)
     _add_vision_detect_all_argument(dt)
     _add_ollama_arguments(dt)
     _add_context_argument(dt, "a hint in the vision model's footage question")
     _add_json_argument(dt)
-    dt.set_defaults(func=_cmd_detect)
+    dt.set_defaults(func=_cmd_detect, usage_check=lambda a: _check_vision_detect(dt, a))
 
 
 def _add_analyze_parser(sub: argparse._SubParsersAction) -> None:
@@ -2431,7 +2510,7 @@ def _add_analyze_parser(sub: argparse._SubParsersAction) -> None:
     _add_analysis_arguments(an)
     add_batch_size_argument(an)
     _add_json_argument(an)
-    an.set_defaults(func=_cmd_analyze)
+    an.set_defaults(func=_cmd_analyze, usage_check=lambda a: _check_vision_detect(an, a))
 
 
 def _add_clips_parser(sub: argparse._SubParsersAction) -> None:

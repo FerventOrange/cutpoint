@@ -14,7 +14,7 @@ Cutpoint aims to need nothing but your footage. It is meant to detect what is in
 (the kind of footage, the activity and the moments) and score from that, so you do not have to
 say what you recorded. Settings such as the style are overrides, not requirements. Today
 `analyze` and `edit` detect the footage by default (`--style auto`), and footage the detection is
-unsure about is shown to a vision model (on by default; `--no-vision` skips it). The per-moment
+unsure about is shown to a vision model (on by default; `--no-vision-detect` skips it). The per-moment
 vision rating is opt-in (`--vision`). What you ask for, such as funny moments or a length, steers the scoring.
 
 [Are you an AI agent? Start here](https://github.com/FerventOrange/cutpoint/blob/main/src/cutpoint/guide.md)

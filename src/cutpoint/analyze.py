@@ -2530,7 +2530,7 @@ def _run_layers(
     dialogue: Callable[[dict[str, list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     det_skip: bool = False,
     context: str | None = None,
-    vision: bool | None = None,
+    vision_detect: bool | None = None,
 ) -> bool:
     """Run the planned event layers on the analysis ``hl`` (not written yet) and write
     events.json, as ``cutpoint events`` would (held back with the other
@@ -2542,8 +2542,8 @@ def _run_layers(
     (:func:`~cutpoint.events.pipeline.run_events`); ``dialogue``: the dialogue reader it runs as
     the ``dialogue`` step before it writes events.json (:func:`_dialogue_reader`); ``det_skip``:
     ``--ocr-det-skip`` (``OcrParams.det_skip``); ``context``: ``--context``, for the crash
-    layer's activity profile; ``vision``: ``--vision`` / ``--no-vision`` (False: no HUD map,
-    top-up or overlays, :func:`~cutpoint.events.pipeline.vision_off`)."""
+    layer's activity profile; ``vision_detect``: ``--vision-detect`` / ``--no-vision-detect``
+    (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`)."""
     from cutpoint.crash import no_visual_reason  # noqa: PLC0415
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.common import pending_highlights  # noqa: PLC0415
@@ -2576,7 +2576,7 @@ def _run_layers(
                 batch_size=batch_size,
                 dialogue=dialogue,
                 context=context,
-                vision=vision,
+                vision_detect=vision_detect,
             )
     except Exception as err:
         if steps.current == "ranking" or isinstance(err, LowMemoryError):
@@ -2715,6 +2715,7 @@ def analyze(
     out_dir: Path,
     *,
     vision: bool | None = None,
+    vision_detect: bool | None = None,
     model: str | None = None,
     language: str | None = None,
     use_scenes: bool = True,
@@ -2769,10 +2770,15 @@ def analyze(
             used, ``settings.style_requested`` ``auto`` and the ``detection`` block.
         out_dir: Project directory.
         vision: True = rate the default edit and the moments below its cut (a warning if it is not
-            available); False or None = no rating (opt-in, never automatic). For
-            ``--style auto`` it also steers the footage question to the vision model about
-            unsure sources and camera-tagged sources without telemetry: None asks quietly, True asks and warns of a missing consent,
-            False does not ask.
+            available); False or None = no rating (opt-in, never automatic). True also makes a
+            missing consent of the footage question a warning (:func:`~cutpoint.category.footage_choice`).
+        vision_detect: ``--vision-detect`` / ``--no-vision-detect`` (``"vision_detect"`` in
+            config.json): False = no new frames to a vision model for the footage question of
+            ``--style auto``, the gameplay HUD map, its top-up and feed labels
+            (:func:`~cutpoint.events.pipeline.vision_detect_off`), recorded as
+            ``settings.vision_detect_off``; None = on (the footage question asks quietly about
+            unsure sources and camera-tagged sources without telemetry); True = on, and a
+            missing consent is a warning.
         model: faster-whisper model name (default: medium on CUDA, small on CPU).
         language: Force transcription language (e.g. "en"); None = autodetect.
         use_scenes: Run scene detection.
@@ -2848,7 +2854,7 @@ def analyze(
             (:func:`~cutpoint.reanalyze.reanalyze`), not words the user gave now: the crash step
             keeps the project's activity.json then, as ``crashes`` without ``--context`` does.
         vision_detect_all: ``--vision-detect-all`` (#1069; the caller has turned it off for
-            ``--no-vision``): ``--style auto`` shows every source to the vision model; it only
+            ``--no-vision-detect``): ``--style auto`` shows every source to the vision model; it only
             settles sources (:func:`cutpoint.category.decide`), recorded as
             ``settings.vision_detect_all`` (only when on) for a re-analysis and ``cutpoint
             ui``. With ``footage``, its own ``every_source`` decides.
@@ -2863,6 +2869,7 @@ def analyze(
     with progress.run(ANALYZE_STEPS, use=layers) as steps:
         opts = AnalyzeOptions(
             vision=vision,
+            vision_detect=vision_detect,
             model=model,
             language=language,
             use_scenes=use_scenes,
@@ -2901,10 +2908,11 @@ class AnalyzeOptions:
     :func:`~cutpoint.utils.footage_context`, ``vision_detect_all`` ``footage``'s own
     ``every_source`` when it is given, and ``ids``, ``last_candidate_id`` and ``rerank_backup``
     from the project when :func:`analyze` got no ``ids``. :func:`_analyze` replaces
-    ``vision_detect_all`` (off with ``--no-vision``) and ``use_scenes`` (and the style's own)
+    ``vision_detect_all`` (off with ``--no-vision-detect``) and ``use_scenes`` (and the style's own)
     before the steps read them."""
 
     vision: bool | None
+    vision_detect: bool | None
     model: str | None
     language: str | None
     use_scenes: bool
@@ -2973,8 +2981,8 @@ def _analyze(
     # --style auto: probed before transcription, which needs the style's action-cam context, scene
     # setting and OCR prefetch; talk is told from general once the speech coverage is known.
     auto = style if isinstance(style, AutoRequest) else None
-    if auto is not None and opts.vision is False and opts.footage is None:
-        # --no-vision wins: nothing is shown to the model
+    if auto is not None and opts.vision_detect is False and opts.footage is None:
+        # --no-vision-detect wins: nothing is shown to the model
         opts = replace(opts, vision_detect_all=False)
     start = _start_style(auto, style, sources, opts)
     style = start.style
@@ -3078,7 +3086,7 @@ def _start_style(
     if auto is not None:
         probes, det = category.detect(
             sources,
-            opts.vision,
+            category.footage_choice(opts.vision, opts.vision_detect),
             opts.ollama_url,
             opts.ollama_model,
             shared=opts.footage,
@@ -3298,7 +3306,7 @@ def _final_style(
         det = category.decide(
             start.probes,
             category.source_speech(sources, [(r.source, r.duration, r.segments) for r in results]),
-            every_source=opts.vision_detect_all and opts.vision is not False,
+            every_source=opts.vision_detect_all and opts.vision_detect is not False,
         )
         if start.pending:  # talk or general: this style's transcript signals and candidates
             # (otherwise the speech only adds the commentary hint: the style stays)
@@ -3365,9 +3373,10 @@ def _highlights_record(
             "whisper_device": tr.device,
             "scenes": opts.use_scenes,
             "vision_requested": bool(opts.vision),
-            # --no-vision / "vision": false: no frames to a vision model (HUD map, overlays);
-            # `events`, `rerank --analyze` and `resume` follow it
-            **({"vision_off": True} if opts.vision is False else {}),
+            # --no-vision-detect / "vision_detect": false: no new frames to a vision model for
+            # the detection (HUD map, feed labels, overlays); `events`, `rerank --analyze` and
+            # `resume` follow it (an older file's `vision_off: true` means the same)
+            **({"vision_detect_off": True} if opts.vision_detect is False else {}),
             "vision_used": False,
             "vision": None,
             "vision_top": opts.vision_top,
@@ -3508,7 +3517,7 @@ def _run_event_steps(
             # a recorded context does not replace the project's activity.json (the
             # VLM layer still reads it from settings.context)
             context=None if opts.context_recorded else opts.context,
-            vision=opts.vision,
+            vision_detect=opts.vision_detect,
         )
         timings["events_s"] = round(time.perf_counter() - t0, 2)
         free_models()
