@@ -414,14 +414,17 @@ that computer is this one (an unrelated file may stay, none goes). A final or a 
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
-delete this one; otherwise these videos stay and you must remove them by hand. Previews in `ui/` go, unless a project recorded them as a
+delete this one; otherwise these videos stay until a later delete of this project removes them. Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
 of their own, and the folder is removed once it is empty; `ui/` and Cutpoint's other folders go
 as one item each, only if they hold nothing else just before. If the trash stops part-way, what
 went is in the trash and the rest stays where it is; `ui/` goes last, so the project stays in
-the list and you can delete it again. A file you put
+the list and you can delete it again. When something of Cutpoint's has to stay (a final another
+project uses, a file in use, with the record that lists it), the project stays a project: it is
+listed, and a later delete removes the rest. Files of yours that stay never
+keep it listed. A file you put
 into `ui/` or another of Cutpoint's own folders before you click Delete goes with it: those
 folders are Cutpoint's by name. A file replaced by one of the same size with its time set
 back counts as unchanged. The project folder is removed only once it is empty. A
