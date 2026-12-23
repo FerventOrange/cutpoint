@@ -433,3 +433,93 @@ def test_a_link_named_like_the_staging_folder_is_not_followed(tmp_path: Path) ->
     projectdelete.remove_items(plan, permanent=False)
     assert names(elsewhere) == [] and (p / projectdelete.STAGING).is_symlink()
     assert plan.marker_error and not plan.partly_deleted and (p / "highlights.json").is_file()
+
+
+def stuck(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """``path`` is in use: it can be neither deleted nor sent to the trash."""
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+
+    def unlink(self: Path, *a, **k) -> None:
+        if self == path:
+            raise PermissionError(13, "in use", str(self))
+        real_unlink(self, *a, **k)
+
+    def trash(paths: list[str]) -> None:
+        if str(path) in paths:
+            raise PermissionError(13, "in use", str(path))
+        real_trash(paths)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    monkeypatch.setattr(projectdelete.cache.time, "sleep", lambda s: None)  # no retry waits
+
+
+@MODES
+@pytest.mark.parametrize("held", [True, False], ids=["held-final", "nothing-else-held"])
+def test_a_highlights_json_in_use_is_in_the_marker_with_its_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool, held: bool
+) -> None:
+    """The project list lets a ``highlights.json`` win over the marker (a new analysis): one the
+    delete could not remove is told apart by the stamp the marker records."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+    stuck(monkeypatch, p / "highlights.json")
+    plan = projectdelete.make_plan(p, used(final) if held else None)
+    with pytest.raises(PermissionError):
+        projectdelete.remove_items(plan, permanent=permanent)
+    st = (p / "highlights.json").lstat()
+    stamp = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    assert projectdelete.highlights_stamp(p) == stamp
+    mark = marker(p)["partly_deleted"]
+    assert mark["highlights"] == stamp and mark["kept"] == plan.kept
+    assert "highlights.json" in plan.kept and plan.partly_deleted
+    monkeypatch.setattr(Path, "unlink", real_unlink)  # closed, and the other project is gone
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", real_trash)
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == [] and not p.exists()
+
+
+@MODES
+def test_a_marker_has_no_highlights_stamp_when_highlights_json_went(
+    tmp_path: Path, permanent: bool
+) -> None:
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    delete(p, used(final), permanent=permanent)
+    assert "highlights" not in marker(p)["partly_deleted"]
+    assert projectdelete.highlights_stamp(p) is None
+
+
+@MODES
+def test_a_stale_marker_with_a_highlights_stamp_never_causes_a_deletion(
+    tmp_path: Path, permanent: bool
+) -> None:
+    p = project(tmp_path, None)
+    stale = {"at": "x", "kept": ["mine.mp4"], "highlights": {"size": 1, "mtime_ns": 1}}
+    write(p / "ui" / "meta.json", json.dumps({"partly_deleted": stale}))
+    write(p / "mine.mp4", "mine")
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == ["mine.mp4"] and names(p) == ["mine.mp4"]
+
+
+def test_a_marker_replaced_meanwhile_is_not_written_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rewrite (``highlights.json`` stayed) writes only over the marker this delete wrote."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4")
+    stuck(monkeypatch, p / "highlights.json")
+    real_remove = projectdelete._remove
+
+    def remove(items: list[Path], plan: projectdelete.Plan, **k) -> None:
+        if p / "highlights.json" in items:  # an analysis started meanwhile wrote its own
+            write(p / "ui" / "meta.json", '{"name": "New"}')
+        real_remove(items, plan, **k)
+
+    monkeypatch.setattr(projectdelete, "_remove", remove)
+    plan = projectdelete.make_plan(p, used(final))
+    with pytest.raises(PermissionError):
+        projectdelete.remove_items(plan, permanent=True)
+    assert marker(p) == {"name": "New"}
+    assert plan.marker_error == "ui/meta.json is no longer the marker this delete wrote"
