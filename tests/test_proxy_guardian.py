@@ -490,7 +490,13 @@ def _run_in_process(
     monkeypatch.setattr(guardian, "CredentialStore", lambda root: store)
     monkeypatch.setattr(guardian, "time", type("T", (), {"monotonic": lambda: clock[0]}))
     monkeypatch.setattr(guardian.procs, "kill_with_parent", lambda child: None)
-    monkeypatch.setattr(guardian.subprocess, "Popen", lambda *a, **k: daemon)
+
+    def popen(*args, **kwargs) -> _FakeDaemon:
+        if errors.get("popen") is not None:  # the daemon cannot start
+            raise errors["popen"]
+        return daemon
+
+    monkeypatch.setattr(guardian.subprocess, "Popen", popen)
     monkeypatch.setattr(guardian.sys, "stdin", type("In", (), {"fileno": lambda self: 0})())
     code = guardian.main(["--root", str(tmp_path / "proxy"), "--parent-pid", "1", "--", "x"])
     return code, daemon, store
@@ -586,3 +592,30 @@ def test_prepare_and_finish_still_fail_closed(monkeypatch, tmp_path: Path, capsy
     if step == "prepare":
         assert daemon.returncode is None  # never launched
     assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("step", "make", "line"),
+    [
+        (
+            "prepare",
+            lambda tmp: PermissionError(13, "denied", f"{tmp}/proxy/credentials-runtime.json"),
+            "during credential preparation (file credentials-runtime.json, errno 13)",
+        ),
+        (  # the daemon has no child yet while Popen runs: not a credential failure
+            "popen",
+            lambda tmp: FileNotFoundError(2, "x", f"{tmp}/tools/cli-proxy-api"),
+            "during daemon start (another file, errno 2)",
+        ),
+    ],
+)
+def test_the_error_line_names_the_step_that_failed(
+    monkeypatch, tmp_path: Path, capsys, step, make, line
+) -> None:
+    """#1941: the guardian's error line names the step that was running when it failed."""
+    error = make(tmp_path.as_posix())
+    code, _, _ = _run_in_process(monkeypatch, tmp_path, [], seconds=1, **{step: error})
+    assert code == 1
+    err = capsys.readouterr().err
+    assert line in err, err
+    assert tmp_path.name not in err
