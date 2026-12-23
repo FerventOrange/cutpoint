@@ -40,6 +40,7 @@ first, and :func:`remove_items` then raises :class:`NoTrash` instead, so the pag
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import ipaddress
 import os
@@ -186,6 +187,14 @@ class Plan:
     # set by remove_items: the project stays listed as partly deleted (:data:`MARKER`)
     partly_deleted: bool = False
     marker_error: str | None = None  # set by remove_items: why the marker could not be written
+    # set with ``marker_error``: the same in one short clause for the page, no path, no advice
+    # (:func:`_marker_failed`)
+    marker_reason_short: str | None = None
+    # set by remove_items when a removal failed: the reason of the plan's own items that were
+    # not reached (:data:`STOPPED_IN_USE`, :data:`STOPPED`), and the paths whose removal failed,
+    # each with its reason (:data:`IN_USE`, :data:`NOT_REMOVED`), when the error names them
+    stopped: str | None = None
+    failed: dict[Path, str] = field(default_factory=dict)
     marker: Path | None = None  # set by remove_items: the marker it wrote (never in ``kept``)
     marker_kept: list[str] = field(default_factory=list)  # the ``kept`` the marker lists
     marker_at: str = ""  # the ``at`` of the marker it wrote: a rewrite checks it is still ours
@@ -270,6 +279,17 @@ HELD_RECORD = "lists files of Cutpoint's that stay; a later delete needs it"
 # a link, folder or other entry of the record's name: never followed, read or removed
 ODD_RECORD = "not a plain file; Cutpoint does not follow or remove it"
 ODD_QA = "its record is not a plain file; Cutpoint does not follow or remove it"
+# an item of the plan whose removal failed: in use or read-only (a PermissionError, as
+# cache.retry_locked words it), or for another reason
+IN_USE = "could not be removed: in use or read-only"
+NOT_REMOVED = "could not be removed"
+# an item of the plan the delete did not reach: it stopped at an earlier error (in a trash call of
+# several files on Windows, which moves none of them, each of the call's files that the error
+# does not name)
+STOPPED_IN_USE = "not removed: the delete stopped at a file that is in use or read-only"
+STOPPED = "not removed: the delete stopped at an error"
+# Plan.marker_reason_short when no kind of failure is known
+MARKER_FAILED = "the marker file could not be written"
 
 
 def _plain(path: Path) -> bool:
@@ -1171,25 +1191,46 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
 
 
 def _remove(items: list[Path], plan: Plan, *, permanent: bool) -> None:
+    """Remove ``items``; an error is noted (:func:`_note_failure`) and raised."""
     files: list[Path] = []  # files at the top of the plan: one trash call for those in a row
-    for item in sorted(items, key=_is_record):  # each record after what it lists
-        if _is_record(item) and item not in plan.dirs:
-            _trash_unchanged(files, plan)  # by itself, after the files it lists
-            files = []
-        if _real_dir(item, plan):
-            _trash_unchanged(files, plan)
-            files = []
-            if permanent or item in plan.stamped:
-                _clear(item, plan, trash=not permanent)
-            else:
-                parts, _ = _parts(item, plan)
-                _trash(parts, plan)
-        elif item not in plan.dirs:
-            if permanent:
-                _unlink(item, plan)
-            else:
-                files.append(item)
-    _trash_unchanged(files, plan)
+    try:
+        for item in sorted(items, key=_is_record):  # each record after what it lists
+            if _is_record(item) and item not in plan.dirs:
+                _trash_unchanged(files, plan)  # by itself, after the files it lists
+                files = []
+            if _real_dir(item, plan):
+                _trash_unchanged(files, plan)
+                files = []
+                if permanent or item in plan.stamped:
+                    _clear(item, plan, trash=not permanent)
+                else:
+                    parts, _ = _parts(item, plan)
+                    _trash(parts, plan)
+            elif item not in plan.dirs:
+                if permanent:
+                    _unlink(item, plan)
+                else:
+                    files.append(item)
+        _trash_unchanged(files, plan)
+    except OSError as err:
+        _note_failure(plan, err)
+        raise
+
+
+def _note_failure(plan: Plan, err: OSError) -> None:
+    """Note why a removal failed, for the lines of what is left (:func:`_why_left`): the first
+    error sets :attr:`Plan.stopped`; the path an error names, when it names exactly one still
+    there, goes into :attr:`Plan.failed`. A trash call of several paths (send2trash on Windows)
+    names them all: while more than one is there, which one failed is not known."""
+    in_use = isinstance(err, PermissionError)
+    if plan.stopped is None:
+        plan.stopped = STOPPED_IN_USE if in_use else STOPPED
+    f = err.filename
+    if isinstance(f, (list, tuple)):
+        there = [x for x in f if isinstance(x, (str, os.PathLike)) and os.path.lexists(x)]
+        f = there[0] if len(there) == 1 else None
+    if isinstance(f, (str, os.PathLike)) and f:
+        plan.failed.setdefault(Path(f), IN_USE if in_use else NOT_REMOVED)
 
 
 def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
@@ -1229,16 +1270,18 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
         if held and os.path.lexists(ui / META) and not _unchanged(ui / META, plan):
             plain = not _is_link(ui) and _plain(ui / META)
             why = "changed since the delete was planned" if plain else "is not a plain file"
-            plan.marker_error = f"{UI_DIR}/{META} {why}"
+            _marker_failed(plan, f"{UI_DIR}/{META} {why}")
             held = False  # left as it is, as any changed file: it keeps the folder listed
         kept = [k for p, k in _what_is_left(plan) if p not in identity] if held else []
         if held and permanent:
             if not (at := _write_marker(plan, meta, kept, ui / META)):
+                plan.stopped = plan.stopped or STOPPED
                 return  # ui/ and highlights.json stay: the folder stays the project it was
             _marked(plan, ui / META, kept, at)
         elif held:
             staging = plan.project / STAGING
             if not (at := _write_marker(plan, meta, kept, staging / META, new_folder=True)):
+                plan.stopped = plan.stopped or STOPPED
                 return
             try:
                 _remove(in_ui, plan, permanent=permanent)
@@ -1249,7 +1292,13 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
                 _move_in(staging, ui)
             except OSError as err:
                 _drop(staging)
-                plan.marker_error = str(err.strerror or err)
+                short = (
+                    f"{UI_DIR}/{META} is there already"
+                    if isinstance(err, FileExistsError)
+                    else _short_reason(err, f"{UI_DIR}/{META}")
+                )
+                _marker_failed(plan, str(err.strerror or err), short)
+                plan.stopped = plan.stopped or STOPPED
                 return  # highlights.json stays: the folder stays a project
             _marked(plan, ui / META, kept, at)
             _remove(last, plan, permanent=permanent)
@@ -1321,7 +1370,7 @@ def _write_marker(
     made = False
     in_the_way = f"a folder named {folder.name} is in the way"
     if new_folder and os.path.lexists(folder):
-        plan.marker_error = in_the_way
+        _marker_failed(plan, in_the_way)
         return None
     try:
         if _is_link(folder) or (os.path.lexists(path) and not _plain(path)):
@@ -1330,7 +1379,7 @@ def _write_marker(
             try:
                 os.mkdir(folder)  # noqa: PTH102 - fails when it is there: never one of the user's
             except FileExistsError:
-                plan.marker_error = in_the_way
+                _marker_failed(plan, in_the_way)
                 return None
             made = True
         else:
@@ -1341,9 +1390,34 @@ def _write_marker(
         if made:  # the delete leaves what it would without the marker
             with contextlib.suppress(OSError):
                 folder.rmdir()
-        plan.marker_error = str(err.strerror or err)
+        name = path.relative_to(plan.project).as_posix() if plan.project else path.name
+        if folder.name == STAGING:  # gone again by the time anyone reads this: not named
+            name = "the marker file"
+        _marker_failed(plan, str(err.strerror or err), _short_reason(err, name))
         return None
     return at
+
+
+def _marker_failed(plan: Plan, error: str, short: str | None = None) -> None:
+    """The marker could not be written: :attr:`Plan.marker_error` is ``error`` (for the log),
+    :attr:`Plan.marker_reason_short` ``short`` (for the page; ``error`` itself when not given:
+    then it is short already)."""
+    plan.marker_error = error
+    plan.marker_reason_short = short or error
+
+
+def _short_reason(err: OSError, name: str) -> str:
+    """Why writing the file ``name`` (relative to the project) failed, in one short clause by
+    the kind of ``err``: no path, no advice."""
+    if isinstance(err, PermissionError):  # also cache.retry_locked's, which names the program
+        return f"{name} is in use or read-only"
+    if isinstance(err, NotADirectoryError):
+        return f"{name} is not a plain file in a folder"
+    if err.errno == errno.ENOSPC:
+        return "the disk is full"
+    if err.errno == errno.EROFS:
+        return "the disk is read-only"
+    return MARKER_FAILED
 
 
 def _marked(
@@ -1356,6 +1430,7 @@ def _marked(
     plan.marker_at = at
     plan.marker_highlights = highlights
     plan.marker_error = None
+    plan.marker_reason_short = None
     plan.partly_deleted = True
 
 
@@ -1418,7 +1493,7 @@ def _settle_marker(plan: Plan, meta: object) -> None:
         if plan.marker_kept == plan.kept and plan.marker_highlights == stamp:
             return
         if not _ours(path, plan.marker_at):
-            plan.marker_error = f"{UI_DIR}/{META} is no longer the marker this delete wrote"
+            _marker_failed(plan, f"{UI_DIR}/{META} is no longer the marker this delete wrote")
             return
         if at := _write_marker(plan, meta, plan.kept, path, highlights=stamp):
             _marked(plan, path, plan.kept, at, stamp)
@@ -1440,16 +1515,36 @@ def _what_is_left(plan: Plan) -> list[tuple[Path, str]]:
     left = [(p, k) for p, k in zip(plan.kept_paths, plan.kept, strict=True) if os.path.lexists(p)]
     for item in plan.items:
         left += [
-            (
-                p,
-                _kept_name(
-                    p, CHANGED if p in plan.own and not _unchanged(p, plan) else None, plan.project
-                ),
-            )
+            (p, _kept_name(p, _why_left(p, plan), plan.project))
             for p in _left(item, plan)
             if p != plan.marker
         ]
     return left
+
+
+def _why_left(path: Path, plan: Plan) -> str | None:
+    """Why ``path``, left of the plan's items, is still there: :data:`CHANGED` since the plan;
+    else, for a file or folder the plan meant to remove, :data:`IN_USE` or :data:`NOT_REMOVED`
+    when its own removal failed (:attr:`Plan.failed`), :data:`HELD_RECORD` for a record that
+    lists a file of Cutpoint's that stays, unchanged, or :attr:`Plan.stopped` when the delete
+    stopped before it. None for one added since the plan, which is not Cutpoint's."""
+    if path in plan.own and not _unchanged(path, plan):
+        return CHANGED
+    if path not in plan.own and not _real_dir(path, plan):
+        return None
+    if why := plan.failed.get(path):
+        return why
+    if _is_record(path) and _lists_left(path, plan):
+        return HELD_RECORD
+    return plan.stopped
+
+
+def _lists_left(record: Path, plan: Plan) -> bool:
+    """The record ``record`` lists a file of its folder that the plan meant to remove and that
+    is still there, unchanged (a later delete needs the record to find it Cutpoint's)."""
+    folder = record.parent
+    keys = _record_keys(folder, _listed(folder), written.recorded(folder))
+    return any(p != record and p in plan.own and _unchanged(p, plan) for p in keys)
 
 
 def _count_left(plan: Plan) -> None:
