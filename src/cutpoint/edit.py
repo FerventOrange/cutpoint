@@ -107,6 +107,7 @@ def run_edit(
     force: bool = False,
     events: bool = False,
     vision: bool | None = None,
+    vision_detect: bool | None = None,
     vision_top: int | None = None,
     ollama_url: str | None = None,
     ollama_model: str | None = None,
@@ -123,13 +124,15 @@ def run_edit(
     Analysis is cached as with ``cutpoint analyze``. ``force`` has ``clips --force``
     semantics. ``events`` runs ``cutpoint events`` (default options) before the clips; its
     VLM layer reports as the ``keyframes`` step again. ``vision`` is ``analyze --vision``
-    (opt-in: None or False rates nothing with Ollama); ``vision_top``, ``ollama_url``,
+    (opt-in: None or False rates nothing with Ollama); ``vision_detect`` is ``analyze
+    --vision-detect`` (None or True: on; False sends no new frames for the footage check, the
+    HUD map, the feed labels and the overlays); ``vision_top``, ``ollama_url``,
     ``ollama_model`` and ``skip`` are analyze's options of those names (the Ollama ones also
     for the events VLM layer; ``skip`` also leaves its steps' layers out of ``events``,
     :data:`~cutpoint.analyze.LAYER_STEP`); ``visual_index`` is ``analyze --visual-index``
     (opt-in: None or False writes the frame embeddings only for the styles that always do);
     ``ocr_det_skip`` is ``analyze --ocr-det-skip`` (None or False: off), also for ``events``;
-    ``vision_detect_all`` is ``analyze --vision-detect-all`` (off with ``vision`` False).
+    ``vision_detect_all`` is ``analyze --vision-detect-all`` (off with ``vision_detect`` False).
     ``export``: the clips' export options (:class:`~cutpoint.clips.ExportOptions`; None: the
     defaults), such as ``vertical``, ``lut`` and ``color``; its ``compress_peaks``
     (``clips``/``assemble --compress-peaks``) is baked into the clips, so the final keeps it
@@ -170,9 +173,13 @@ def run_edit(
         # joined MPEG-TS/PS recordings: their stream copies before the detection probes them (#1052)
         tsrepair.prepare_sources(to.videos)
         # one client of the vision model for both detections (here and in analyze): a failed
-        # request is not tried again; None with --no-vision / "vision": false
+        # request is not tried again; None with --no-vision-detect / "vision_detect": false
         with category.footage_vision(
-            vision, ollama_url, ollama_model, context, vision_detect_all
+            category.footage_choice(vision, vision_detect),
+            ollama_url,
+            ollama_model,
+            context,
+            vision_detect_all,
         ) as footage:
             if events:
                 event_layers = _event_layers(style, to.videos, footage, skip)
@@ -183,6 +190,7 @@ def run_edit(
                 style,
                 project,
                 vision=vision,
+                vision_detect=vision_detect,
                 vision_top=vision_top,
                 ollama_url=ollama_url,
                 ollama_model=ollama_model,

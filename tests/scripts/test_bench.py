@@ -572,17 +572,89 @@ def test_gate_rules(change, failure):
     assert any(failure in f for f in cmp["gate"]["failures"]), cmp["gate"]["failures"]
 
 
+def same(sources, **change):
+    """``sources`` again, with the ``entry`` keywords of ``change[id]`` applied."""
+    out = []
+    for s in sources:
+        kw = {"bucket": s["bucket"]}
+        if s["detection"]:
+            kw["det"] = (s["detection"]["category"], s["detection"]["ambiguous"])
+        out.append(entry(s["id"], **kw | change.get(s["id"], {})))
+    return out
+
+
 def test_gate_tolerances_pass():
     a = run_result("A", BASE)
-    # 40 keeps in the bucket: 10% is 4, so a drop of 4 passes; one more skip passes
-    small = [entry(s["id"], s["bucket"], (s["detection"]["category"], False)) for s in BASE]
-    small[0] = entry("g0", keep20=4, keep30=5, skip20=2)
+    # 40 keeps in the bucket: 10% is 4, so a drop of 4 passes; one more skip passes; g0's own
+    # keep_30 may drop by 2 (the larger of 2 and 25% of 8)
+    small = same(BASE, g0={"keep20": 4, "keep30": 6, "skip20": 2})
     cmp = bench.compare_results(a, run_result("B", small), bench.GateRules())
     assert cmp["gate"] == {"verdict": "pass", "failures": []}
     rows = {r["id"]: r for r in cmp["tune"]["sources"]}
-    assert rows["g0"]["ranking"] == {"keep_top20": -4, "keep_30": -3, "skip_top20": 1}
+    assert rows["g0"]["ranking"] == {"keep_top20": -4, "keep_30": -2, "skip_top20": 1}
     tight = bench.GateRules(keep_drop_share=0.05)
     assert bench.compare_results(a, run_result("B", small), tight)["gate"]["verdict"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "failure"),
+    [
+        (8, 6, None),  # 2 of 8: the floor of 2
+        (8, 5, "g0: keep_30 down 3 in this source, from 8 to 5 (allowed 2)"),
+        (12, 9, None),  # 3 of 12: 25%
+        (12, 8, "g0: keep_30 down 4 in this source, from 12 to 8 (allowed 3)"),
+    ],
+)
+def test_one_source_may_not_lose_more_than_two_or_a_quarter_of_its_keeps(before, after, failure):
+    """A bucket's sum hid one source's collapse: g0 may lose max(2, 25%) of its keep_30."""
+    a = run_result("A", same(BASE, g0={"keep30": before}))
+    cmp = bench.compare_results(
+        a, run_result("B", same(BASE, g0={"keep30": after})), bench.GateRules()
+    )
+    assert cmp["gate"]["failures"] == ([failure] if failure else [])
+
+
+def test_a_source_that_collapses_fails_though_its_bucket_holds():
+    """g0 8 -> 0 and g1 8 -> 16: the bucket's keep_30 sum is the same, the gate still fails."""
+    b = same(BASE, g0={"keep30": 0}, g1={"keep30": 16})
+    cmp = bench.compare_results(run_result("A", BASE), run_result("B", b), bench.GateRules())
+    assert cmp["gate"] == {
+        "verdict": "fail",
+        "failures": ["g0: keep_30 down 8 in this source, from 8 to 0 (allowed 2)"],
+    }
+    loose = bench.compare_results(
+        run_result("A", BASE), run_result("B", b), bench.GateRules(source_drop=8)
+    )
+    assert loose["gate"]["verdict"] == "pass"
+
+
+def test_small_drops_in_every_bucket_fail_on_the_sum_over_all_buckets():
+    """Six buckets each lose one keep_30: each is within its limit, the sum of 48 lost 6."""
+    six = [entry(f"s{i}", bucket, det=None) for i, bucket in enumerate(bench.BUCKETS[:6])]
+    worse = [entry(s["id"], s["bucket"], det=None, keep30=7) for s in six]
+    cmp = bench.compare_results(run_result("A", six), run_result("B", worse), bench.GateRules())
+    assert cmp["gate"] == {"verdict": "fail", "failures": ["all: keep_30 down 6 (allowed 4.8)"]}
+    own = bench.GateRules(all_keep_drop_share=0.125)  # its own limit: 6 of 48
+    cmp = bench.compare_results(run_result("A", six), run_result("B", worse), own)
+    assert cmp["gate"]["verdict"] == "pass"
+
+
+def test_a_reference_only_source_that_loses_its_references_fails():
+    def result(run, hits):
+        s = entry("r6", "vlog", det=None)
+        s["ranking"] = {
+            "labels": {"keep": 0, "skip": 0, "reference": 15},
+            "metrics": {"ref_30": {"value": hits, "beats_noise": False}},
+        }
+        return run_result(run, [*BASE, s])
+
+    cmp = bench.compare_results(result("A", 15), result("B", 0), bench.GateRules())
+    assert cmp["gate"]["verdict"] == "fail"
+    fails = cmp["gate"]["failures"]
+    assert "vlog: ref_30 down 15 (allowed 1.5)" in fails
+    assert "r6: ref_30 down 15 in this source, from 15 to 0 (allowed 3.75)" in fails
+    one = bench.compare_results(result("A", 15), result("B", 14), bench.GateRules())
+    assert one["gate"] == {"verdict": "pass", "failures": []}
 
 
 @pytest.mark.parametrize(
@@ -594,7 +666,8 @@ def test_gate_tolerances_pass():
         ("keep_15", 4, None),
         ("skip_top10", 7, "skip_top10 up 2, from 5/10 in A to 7/10 in B (more than 1;"),
         ("skip_top10", 6, None),
-        ("ref_30", 0, None),  # reported only
+        ("ref_15", 3, "ref_15 down 2, from 5/10 in A to 3/10 in B (more than 1;"),
+        ("ref_15", 4, None),
     ],
 )
 def test_worse_best_moments_warn_with_both_values_and_pass(name, value, warning):
@@ -603,7 +676,7 @@ def test_worse_best_moments_warn_with_both_values_and_pass(name, value, warning)
 
     def result(run, n, edition="full"):
         source = entry("g0")
-        source["ranking"]["labels"]["skip"] = 10
+        source["ranking"]["labels"] |= {"skip": 10, "reference": 10}
         source["ranking"]["metrics"][name] = {"value": n, "beats_noise": False}
         return run_result(run, [source], edition)
 
@@ -670,27 +743,44 @@ def test_compare_files_exit_3_on_a_failed_gate_unless_advice(tmp_path, capsys):
     assert bench.main(["--compare", str(a), str(other)]) == 2
 
 
-def test_relabelled_sources_are_left_out_of_the_gate():
+def test_relabelled_sources_are_left_out_and_fail_the_gate_unless_accepted(tmp_path, capsys):
     a = run_result("A", [{**s, "labels_sha256": "aa"} for s in BASE])
     new = [{**s, "labels_sha256": "aa"} for s in BASE]
     new[0] = {**entry("g0", keep20=0, keep30=0), "labels_sha256": "bb"}  # relabelled, worse
     new[1] = {**entry("g1", bucket="gameplay-nokills"), "labels_sha256": "aa"}  # new bucket
-    cmp = bench.compare_results(a, run_result("B", new), bench.GateRules())
-    assert cmp["gate"] == {"verdict": "pass", "failures": []}
+    b = run_result("B", new)
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "fail"
+    assert [f.split(";")[0] for f in cmp["gate"]["failures"]] == [
+        "g0: labels_sha256 differ between the runs",
+        "g1: bucket differ between the runs",
+    ]
     assert any(w.startswith("g0: labels_sha256 differ") for w in cmp["warnings"])
     assert any(w.startswith("g1: bucket differ") for w in cmp["warnings"])
     assert cmp["tune"]["detection"]["b"][bench.ALL]["sources"] == len(BASE) - 2
+    accepted = bench.compare_results(a, b, bench.GateRules(accept_relabel=True))
+    assert accepted["gate"] == {"verdict": "pass", "failures": []}
+    assert accepted["warnings"] == cmp["warnings"]  # still named
+    fa, fb = tmp_path / "a.json", tmp_path / "b.json"
+    fa.write_text(json.dumps(a))
+    fb.write_text(json.dumps(b))
+    assert bench.main(["--compare", str(fa), str(fb)]) == 3
+    assert bench.main(["--compare", str(fa), str(fb), "--accept-relabel"]) == 0
+    assert "WARNING: g0: labels_sha256 differ" in capsys.readouterr().out
 
 
-def test_relabelled_holdout_is_named_only_with_holdout():
+def test_a_holdout_flag_that_differs_refuses_the_gate_without_naming_the_source():
     held = {**entry("h0", holdout=True), "labels_sha256": "aa"}
     a = run_result("A", [*BASE, held], holdout=True)
-    # relabelled, and moved into the tune split: still kept out of the tune deltas
+    # moved into the tune split (and relabelled): kept out of the tune deltas, and no gate
     b = run_result("B", [*BASE, {**entry("h0"), "labels_sha256": "bb"}], holdout=True)
     for flag in (False, True):
         cmp = bench.compare_results(a, b, bench.GateRules(), holdout=flag)
+        assert cmp["gate"] == {"verdict": "refused", "failures": []}
+        assert cmp["refusals"] == ["a source's holdout flag differs between the runs"]
         assert any("h0" in w for w in cmp["warnings"]) is flag
         assert "h0" not in json.dumps(cmp["tune"])
+        assert ("h0" in "\n".join(bench.compare_lines(cmp))) is flag
 
 
 def test_two_variants_report(tmp_path, fake_run):
@@ -1079,11 +1169,14 @@ def test_menu_compare_lines_and_relabelled_menus(tmp_path, capsys):
     assert bench.main(["--compare", str(a), str(b), "--gate-menu-fp-rise", "20"]) == 0
     assert bench.main(["--compare", str(a), str(b)]) == 3
     relabelled = [{**menu_entry("g0", fp=50.0), "menus_sha256": "bb"}, MENU_BASE[1]]
-    cmp = bench.compare_results(
-        run_result("A", MENU_BASE), run_result("B", relabelled), bench.GateRules()
-    )
-    assert cmp["gate"]["verdict"] == "pass"
-    assert any(w.startswith("g0: menus_sha256 differ") for w in cmp["warnings"])
+    for accept, verdict in ((False, "fail"), (True, "pass")):
+        cmp = bench.compare_results(
+            run_result("A", MENU_BASE),
+            run_result("B", relabelled),
+            bench.GateRules(accept_relabel=accept),
+        )
+        assert cmp["gate"]["verdict"] == verdict
+        assert any(w.startswith("g0: menus_sha256 differ") for w in cmp["warnings"])
 
 
 def test_a_source_dropped_from_b_is_lost_and_fails_the_gate():
@@ -1127,6 +1220,40 @@ def test_menu_recall_uses_the_narrowed_base_of_fn():
     # a label as short as the tolerance has no narrowed span: no recall to give
     short = [{"start": 10.0, "end": 11.5, "category": "select", "menu": True}]
     assert bench.score_menus([], short)["menu_recall"] is None
+
+
+def test_a_short_menu_label_found_then_missed_fails_the_gate():
+    """Recall cannot see a label of 2 s or less (no narrowed span): a lost one is counted."""
+    labels = labels_of((10, 12, "lobby"), (40, 60, "select"))
+    found = bench.score_menus([(10.5, 11.0), (40.0, 60.0)], labels)
+    lost = bench.score_menus([(40.0, 60.0)], labels)
+    assert (found["menu_short_missed"], lost["menu_short_missed"]) == (0, 1)
+    assert found["menu_recall"] == lost["menu_recall"] == 1
+
+    def result(run, menus):
+        return run_result(run, [{**entry("g0"), "menus": menus, "menus_sha256": "aa"}])
+
+    cmp = bench.compare_results(result("A", found), result("B", lost), bench.GateRules())
+    assert cmp["gate"]["verdict"] == "fail"
+    assert cmp["gate"]["failures"][0].startswith(
+        "gameplay-kills: menu_short_missed up 1, from 0 to 1 (menu labels of 2 s or less"
+    )
+    assert "| 0 -> 1 |" in "\n".join(bench.compare_lines(cmp))
+    back = bench.compare_results(result("A", lost), result("B", found), bench.GateRules())
+    assert back["gate"]["verdict"] == "pass"
+
+
+def test_results_files_without_the_new_fields_compare(tmp_path, capsys):
+    """A results file from before menu_short_missed and ref_30 gating loads and compares: the
+    unknown count is shown as such and does not fail the gate."""
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(run_result("A", MENU_BASE)))  # no menu_short_missed, no ref_*
+    new = [{**s, "menus": s["menus"] | {"menu_short_missed": 1}} for s in MENU_BASE]
+    b.write_text(json.dumps(run_result("B", new)))
+    assert bench.main(["--compare", str(a), str(b)]) == 0
+    out = capsys.readouterr().out
+    assert "Gate (tune split only): PASS" in out
+    assert "| ? -> 2 |" in out and "not in this results file; re-run the bench" in out
 
 
 def test_git_state_looks_at_scripts_too():
