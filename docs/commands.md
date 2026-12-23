@@ -443,6 +443,17 @@ answers `deleted` (the id) and `kept` (the number of files and folders left), wi
 `{"permanent": true}` for the second case; a trash that cannot take the files answers 409 with
 `"code": "no_trash"`.
 
+A partly deleted project (something of Cutpoint's had to stay) shows in the project menu as
+marked "Partly deleted" with "N files left" and the files that stayed, each with its reason
+(the first 8, then "and N more"). Only Delete is available there: it opens the same dialog with
+a fresh plan, and the project does not open; every other request for it answers 409 "This
+project is partly deleted: only Delete is available". After such a delete the page says that
+most of the project was deleted and that it is still listed. A folder analysed again (a new
+`highlights.json`, not the one a delete could not remove) is a normal project again. The delete
+plan and the delete's reply also answer `partly_deleted`; the reply has `"marker": "failed"` and
+`marker_reason` when the project could not be marked: it then stays listed as a normal project,
+and the page says to delete it again to remove the rest.
+
 Before a project is analyzed, the Moments column offers "Analyze footage" and "Show folder", which
 opens the folder with the project's videos in the system file manager (hidden where that is not
 possible, such as Docker). After analysis, "Analyze again" and "Show folder" are in the project
