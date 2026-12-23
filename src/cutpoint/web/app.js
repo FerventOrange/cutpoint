@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, SOUND_NOTE_TITLE, soundNote, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, soundNote, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -4566,9 +4566,9 @@ function renderExport() {
   // The "Latest export ..." facts are advanced (.adv); warnings and guidance always show
   const latest = (rest) => h('span', { class: 'adv', text: `Latest export (${clips.dir ?? 'folder'}) has ${clips.clips.length} clips${rest}` });
   const say = (text) => (text ? h('span', { text }) : null);
-  // Clips written silent because their sound could not be confirmed: text with the fuller sentence as its title
+  // Clips written silent because their sound could not be confirmed: visible text with the advice
   const silent = clips ? soundNote(clips.clips) : '';
-  const sound = silent ? h('span', { class: 'sound-note', text: ` ${silent}`, title: SOUND_NOTE_TITLE }) : null;
+  const sound = silent ? h('span', { class: 'sound-note', text: ` ${silent}` }) : null;
   const show = (...parts) => st.replaceChildren(...parts.filter(Boolean)); // no 360 or Color note: say() gives null
   if (!p) show();
   else if (picks() === 'auto') {
