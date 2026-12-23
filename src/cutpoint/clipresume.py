@@ -2,8 +2,9 @@
 
 A staged export (:func:`cutpoint.folders.staged_dir`) writes ``resume.json`` into its staging
 folder after each finished clip: per clip file name the :func:`clip_key` of what it rendered,
-its size and stamp (:func:`cutpoint.folders.set_stamp`), its read-error record and, for a 360
-clip, its manifest ``pano`` record. When the run
+its size and stamp (:func:`cutpoint.folders.set_stamp`), its read-error record, its manifest
+``sound`` (null for a clip without one; a flat clip's record without the key, of an earlier
+version, is encoded again) and, for a 360 clip, its manifest ``pano`` record. When the run
 fails, is cancelled or is killed hard, the staging folder is kept as the hidden ``.<folder>.cutpoint-resume`` next to the clips folder
 (:func:`cutpoint.folders.resume_path`). The next export into that folder moves the clips whose
 name and key match its own plan, and whose size and time are as recorded, into its staging
@@ -148,6 +149,7 @@ class ClipResume:
             "clips": {},
         }
         self.taken: dict[str, dict[str, Any] | None] = {}  # clips taken over: read error
+        self.sound: dict[str, str] = {}  # the manifest "sound" of those that have one (#2079)
         self._held: dict[str, dict[str, Any]] = {}  # 360 clips whose key is not compared yet
         self._take_over(dst, work)
 
@@ -171,6 +173,9 @@ class ClipResume:
             read_error = c.get("read_error")
             if read_error and not complete:
                 continue
+            # recorded before the manifest told a clip's sound (#2079); a 360 clip has none
+            if "sound" not in c and name not in self.pano:
+                continue
             # as recorded when it was finished (size and time): else not provably Cutpoint's
             try:
                 if folders._own(folders.entry_stamp(f), c.get("stamp")):
@@ -192,6 +197,8 @@ class ClipResume:
                 self._held[name] = c
             else:
                 self.taken[name] = c.get("read_error")
+                if isinstance(c.get("sound"), str):
+                    self.sound[name] = c["sound"]
         if len(self.data["clips"]) < len(found):
             cache.save_json(self.path, self.data)
         if self.taken:
@@ -256,9 +263,10 @@ class ClipResume:
         name: str,
         read_error: dict[str, Any] | None,
         pano: dict[str, Any] | None = None,
+        sound: str | None = None,
     ) -> None:
         """Record the finished clip ``name`` (no-op for a clip without a key); ``pano``: the
-        manifest record of a 360 clip."""
+        manifest record of a 360 clip; ``sound``: its manifest ``sound``, if it has one."""
         key = self.keys.get(name)
         if key is None:
             return
@@ -271,6 +279,7 @@ class ClipResume:
                 "size": size,
                 "stamp": stamp,
                 "read_error": read_error,
+                "sound": sound,
             }
             if pano is not None:
                 self.data["clips"][name]["pano"] = pano

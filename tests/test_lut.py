@@ -499,9 +499,9 @@ def test_real_clips_record_the_grade_and_extend_redoes_it(
 
     seen = []
 
-    def spy(*args):
+    def spy(*args, **kw):
         seen.append(args[-1])
-        return encode.export_clip_checked(*args)
+        return encode.export_clip_checked(*args, **kw)
 
     monkeypatch.setattr(extend, "export_clip_checked", spy)
     out = extend.extend_clips(clips_dir, Padding(0.5, 0.5), speech=SpeechSettings(enabled=False))

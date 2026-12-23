@@ -1292,6 +1292,8 @@ def export_clip_checked(
     audio_fade: float = 0.0,
     peaks: str = "",
     grade: Grade | None = None,
+    *,
+    sound: ClipSound | None = None,
 ) -> dict[str, Any] | None:
     """Frame-accurate re-encode of [start, end] into ``out`` (:func:`_export`: ``audio_fade``,
     ``peaks`` and ``grade`` as there), guarded against silent truncation by read errors.
@@ -1303,7 +1305,9 @@ def export_clip_checked(
     ends cleanly instead of with mismatched audio/video. A clip with a silent track made for it
     is judged by its video (:func:`video_complete`), and :func:`warn_if_unread` tells when its
     sound could not be read. Every attempt writes to
-    the temporary name; ``out`` only appears with the final result.
+    the temporary name; ``out`` only appears with the final result. ``sound`` (a new
+    :class:`ClipSound`) is told how the export ended: ``unconfirmed`` stays set only for a clip
+    that got the ``sound_unconfirmed`` warning (manifest ``"sound": "unconfirmed"``, #2079).
 
     Returns:
         None if the clip is complete and ffmpeg printed no read error, else a record for
@@ -1311,7 +1315,7 @@ def export_clip_checked(
         ``failure_time`` is None when the clip is complete (``end`` is the requested end);
         otherwise the clip was trimmed to ``end``.
     """
-    sound = ClipSound()
+    sound = ClipSound() if sound is None else sound
     with folders.atomic_output(out) as part:
         rec = _export_checked(
             src, info, start, end, part, fmt, vertical, crop, audio_fade, out, peaks, grade, sound
@@ -1319,7 +1323,9 @@ def export_clip_checked(
     if sound.silent and info.audio_streams:
         end = rec["end"] if rec else end
         tracks = _clip_tracks(src, info, start, end)
-        if not warn_if_unread(out.name, src, info, start, end, tracks) and sound.unconfirmed:
+        if warn_if_unread(out.name, src, info, start, end, tracks):
+            sound.unconfirmed = False  # its packets are there: unreadable, not unconfirmed
+        elif sound.unconfirmed:
             warn_unconfirmed(out.name, src)
     return rec
 
