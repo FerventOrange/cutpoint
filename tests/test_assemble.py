@@ -372,7 +372,7 @@ def _export_graph(monkeypatch, info: MediaInfo, start: float, end: float) -> str
     fmt = encode.OutputFormat(64, 48, 25)
     encode._encode(VideoEncoder("cpu"), info.path, info, start, end, Path("o.mp4"), fmt,
                    False, None, 0.25)  # fmt: skip
-    return calls[0][calls[0].index("-filter_complex") + 1]
+    return calls[0][calls[0].index("-filter_complex") + 3]  # the sound's own graph
 
 
 @pytest.mark.parametrize(

@@ -707,8 +707,7 @@ def _audio_graph(monkeypatch, streams: int, kept: tuple[int, ...] | None = None)
     fmt = encode.OutputFormat(64, 48, 25)
     encode._encode(VideoEncoder("cpu"), info.path, info, 1.0, 2.0, Path("o.mp4"), fmt,
                    False, None, 0.0)  # fmt: skip
-    graph = calls[0][calls[0].index("-filter_complex") + 1]
-    return graph.split(";", 1)[1]
+    return calls[0][calls[0].index("-filter_complex") + 3]  # the sound's own graph
 
 
 def test_clip_export_audio_graph_per_track_selection(monkeypatch):
