@@ -444,15 +444,22 @@ def test_compare_lists_regressions_and_fixes() -> None:
     old = report({"a": "pass", "b": "fail", "c": "pass", "d": "xfail", "gone": "pass"})
     new = report({"a": "flaky", "b": "pass", "c": "pass", "d": "xpass", "new": "fail"})
     assert ce.compare(old, new) == {
-        "ollama:m": {"regressed": ["a", "gone"], "fixed": ["b"], "new": ["new"], "gone": ["gone"]}
+        "ollama:m": {
+            "regressed": ["a"],
+            "fixed": ["b"],
+            "new": ["new"],
+            "gone": ["gone"],
+            "not_in_new": ["gone"],
+        }
     }
     other = {"claude:x": report({"a": "fail"})["ollama:m"]}
     assert ce.compare(old, other) == {
         "ollama:m -> claude:x": {
-            "regressed": ["a", "c", "gone"],
+            "regressed": ["a"],
             "fixed": [],
             "new": [],
             "gone": ["b", "c", "d", "gone"],
+            "not_in_new": ["c", "gone"],
         }
     }
 
@@ -472,7 +479,23 @@ def test_compare_mode_exits_1_when_a_passed_case_is_gone(tmp_path: Path, capsys)
     b.write_text(json.dumps(report({"z": "fail"})), "utf-8")
     assert ce.main(["--compare", str(a), str(b)]) == 1
     out = capsys.readouterr().out
-    assert "regressed: x, y" in out and "gone: x, y" in out
+    assert "  regressed: none\n" in out and "gone: x, y" in out
+    assert "  not in NEW (removed from the suite or not selected with --cases): x, y\n" in out
+
+
+def test_compare_names_a_target_only_one_report_has(tmp_path: Path, capsys) -> None:
+    a, b, c = tmp_path / "a.json", tmp_path / "b.json", tmp_path / "c.json"
+    shared = report({"x": "pass"})["ollama:m"]
+    a.write_text(json.dumps({"ollama:m": shared, "claude:x": shared}), "utf-8")
+    b.write_text(json.dumps({"ollama:m": shared, "codex:y": shared}), "utf-8")
+    assert ce.main(["--compare", str(a), str(b)]) == 1  # claude:x's passed x is not in NEW
+    out = capsys.readouterr().out
+    assert "target claude:x: in OLD, not in NEW\n" in out
+    assert "target codex:y: in NEW, not in OLD\n" in out
+    assert "  not in NEW (removed from the suite or not selected with --cases): x\n" in out
+    c.write_text(json.dumps({"ollama:m": shared}), "utf-8")
+    assert ce.main(["--compare", str(c), str(b)]) == 0  # a target only in NEW does not fail
+    assert "target codex:y: in NEW, not in OLD" in capsys.readouterr().out
 
 
 def test_compare_mode_exits_1_with_no_target_in_common(tmp_path: Path, capsys) -> None:

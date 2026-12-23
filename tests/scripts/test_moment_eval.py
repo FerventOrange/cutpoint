@@ -347,6 +347,20 @@ def test_compare_lists_a_video_missing_from_one_run_and_exits_3(tmp_path, capsys
     assert me.main(["--compare", str(a), str(a)]) == 0
 
 
+def test_compare_counts_a_repeated_video_name(tmp_path, capsys):
+    def video(name: str) -> dict:
+        metric = {"value": 1, "beats_noise": True}
+        return {"video": name, "holdout": False, "metrics": {"keep_top10": metric}}
+
+    run = {"schema": 2, "seed": 7, "runs": 1000, "min_overlap": 0.5}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({**run, "videos": [video("GX010001.MP4"), video("gx010001.mp4")]}))
+    b.write_text(json.dumps({**run, "videos": [video("GX010001.MP4")]}))
+    assert me.main(["--compare", str(a), str(b)]) == 3
+    assert "  video GX010001.MP4: 2 in A, 1 in B\n" in capsys.readouterr().out
+    assert me.main(["--compare", str(a), str(a)]) == 0
+
+
 def test_bad_input_is_an_error_exit(tmp_path):
     project = write_project(tmp_path, grid())
     labels = write_labels(tmp_path, video="nothing.mp4", keep=[[0, 10]])

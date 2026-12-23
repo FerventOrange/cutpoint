@@ -50,8 +50,11 @@ check had found nothing. It is not only that check that changes: ``summary`` fir
 ``fit_to`` send-back, so ``--without fit_to`` stops it too. The same keys name code's repairs
 (``repair_*``) and the proposals code builds from a complete reading in the place of the model's
 (``built_*``: the model's goes through as it gave it when switched off).
-``--compare old.json new.json`` lists the cases that regressed (passed, now fail, flaky or gone)
-and those fixed. It exits 1 on a regression or when the reports have no target in common.
+``--compare old.json new.json`` lists the cases that regressed (passed, now fail or flaky), those
+fixed, and those that passed and are not in NEW (removed from the suite or not selected with
+``--cases``: the report does not say which), and names a target only one report has. It exits 1
+on a regression, a passed case not in NEW (also of a target not in NEW) or when the reports have
+no target in common.
 """
 
 from __future__ import annotations
@@ -1165,24 +1168,28 @@ def print_report(name: str, data: dict[str, Any]) -> None:
 
 
 # -- compare -------------------------------------------------------------------------------------
-def compare(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+def compare(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Per target name in both reports (or the only one of each): the cases that
-    ``regressed`` (passed, now fail, flaky or gone), were ``fixed``, are ``new`` or ``gone``."""
+    ``regressed`` (passed, now fail or flaky), were ``fixed``, are ``new`` or ``gone``, and
+    ``not_in_new``: those that passed and are gone (a report does not record which cases were
+    selected, so removed from the suite and left out with ``--cases`` look the same). When the
+    reports share a target, one only in OLD or only in NEW gets ``only_in`` (``"OLD"`` or
+    ``"NEW"``); the passed cases of a target only in OLD are ``not_in_new``."""
+    good = ("pass", "xpass")
     pairs = [(k, old[k], new[k]) for k in old if k in new]
+    out: dict[str, dict[str, Any]] = {}
+    shared = bool(pairs)
     if not pairs and len(old) == 1 and len(new) == 1:
         (ko, vo), (kn, vn) = next(iter(old.items())), next(iter(new.items()))
         pairs = [(f"{ko} -> {kn}", vo, vn)]
-    out = {}
     for name, a, b in pairs:
         ca, cb = a["cases"], b["cases"]
-        good = ("pass", "xpass")
         out[name] = {
             "regressed": [
                 k
                 for k in cb
                 if k in ca and ca[k]["verdict"] in good and cb[k]["verdict"] in ("fail", "flaky")
-            ]
-            + [k for k in ca if k not in cb and ca[k]["verdict"] in good],
+            ],
             "fixed": [
                 k
                 for k in cb
@@ -1190,17 +1197,51 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, lis
             ],
             "new": [k for k in cb if k not in ca],
             "gone": [k for k in ca if k not in cb],
+            "not_in_new": [k for k in ca if k not in cb and ca[k]["verdict"] in good],
         }
+    if shared:
+        for k in old:
+            if k not in new:
+                ca = old[k]["cases"]
+                passed = [c for c in ca if ca[c]["verdict"] in good]
+                out[k] = {
+                    "regressed": [],
+                    "fixed": [],
+                    "new": [],
+                    "gone": list(ca),
+                    "not_in_new": passed,
+                    "only_in": "OLD",
+                }
+        for k in new:
+            if k not in old:
+                cb = new[k]["cases"]
+                out[k] = {
+                    "regressed": [],
+                    "fixed": [],
+                    "new": list(cb),
+                    "gone": [],
+                    "not_in_new": [],
+                    "only_in": "NEW",
+                }
     return out
 
 
-def print_compare(diff: dict[str, dict[str, list[str]]]) -> None:
+def print_compare(diff: dict[str, dict[str, Any]]) -> None:
     if not diff:
         print("no target in common")
     for name, d in diff.items():
-        print(f"== {name}")
-        for k in ("regressed", "fixed", "new", "gone"):
-            print(f"  {k}: {', '.join(d[k]) or 'none'}")
+        if d.get("only_in"):
+            other = "NEW" if d["only_in"] == "OLD" else "OLD"
+            print(f"target {name}: in {d['only_in']}, not in {other}")
+        else:
+            print(f"== {name}")
+            for k in ("regressed", "fixed", "new", "gone"):
+                print(f"  {k}: {', '.join(d[k]) or 'none'}")
+        if d["not_in_new"]:
+            print(
+                "  not in NEW (removed from the suite or not selected with --cases): "
+                + ", ".join(d["not_in_new"])
+            )
 
 
 # -- main --------------------------------------------------------------------------------------
@@ -1260,7 +1301,8 @@ def main(argv: list[str] | None = None) -> int:
         old, new = (json.loads(p.read_text("utf-8")) for p in args.compare)
         diff = compare(old, new)
         print_compare(diff)
-        return 1 if not diff or any(d["regressed"] for d in diff.values()) else 0
+        bad = any(d["regressed"] or d["not_in_new"] for d in diff.values())
+        return 1 if not diff or bad else 0
     if not (args.local or args.chat):
         ap.error("give --local, --chat or both (or --compare)")
     if args.runs < 1:

@@ -69,9 +69,10 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
 ``--json FILE`` writes the results. ``--compare A.json B.json`` shows, per video and metric, the
 change from A to B, and whether "beats noise" changed, with rows for what the edits contain. It
 warns when the two runs differ in schema, seed, runs or ``--min-overlap``. A video in one run
-and not the other is listed (``video b.mp4: in A, not in B``) and the command exits 3; a metric
-that dropped does not change the exit code (``scripts/bench.py`` is the gate). Exit codes: 0
-done, 1 error (a file it cannot read), 2 bad arguments, 3 a video missing from A or B.
+and not the other is listed (``video b.mp4: in A, not in B``), so is a name one run has more
+often (``video GX010001.MP4: 2 in A, 1 in B``), and the command exits 3; a metric that dropped
+does not change the exit code (``scripts/bench.py`` is the gate). Exit codes: 0 done, 1 error
+(a file it cannot read), 2 bad arguments, 3 a video missing from A or B.
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ import logging
 import math
 import random
 import sys
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
@@ -515,19 +517,24 @@ def compare_warnings(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
 
 
 def missing_videos(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    """The videos of one run that the other lacks (by name, case-insensitive): ``video <name>:
-    in A, not in B`` or the reverse."""
-    names_a = {v["video"].lower() for v in old["videos"]}
-    names_b = {v["video"].lower() for v in new["videos"]}
-    return [
-        f"video {v['video']}: in A, not in B"
-        for v in old["videos"]
-        if v["video"].lower() not in names_b
-    ] + [
-        f"video {v['video']}: in B, not in A"
-        for v in new["videos"]
-        if v["video"].lower() not in names_a
-    ]
+    """The videos one run has more often than the other (by name, case-insensitive, as
+    :func:`compare` matches them): ``video <name>: in A, not in B``, the reverse, or ``video
+    <name>: 2 in A, 1 in B`` when a name repeats (camera names repeat across projects)."""
+    count_a = Counter(v["video"].lower() for v in old["videos"])
+    count_b = Counter(v["video"].lower() for v in new["videos"])
+    shown = {}
+    for v in [*old["videos"], *new["videos"]]:
+        shown.setdefault(v["video"].lower(), v["video"])
+    out = []
+    for key, name in shown.items():
+        na, nb = count_a[key], count_b[key]
+        if not nb:
+            out.append(f"video {name}: in A, not in B")
+        elif not na:
+            out.append(f"video {name}: in B, not in A")
+        elif na != nb:
+            out.append(f"video {name}: {na} in A, {nb} in B")
+    return out
 
 
 def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:

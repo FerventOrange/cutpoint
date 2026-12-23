@@ -2119,7 +2119,7 @@ def main(argv: list[str] | None = None) -> int:
         "--advice",
         action="store_true",
         help="exit 0 whatever the gate says (default: exit 3 on a FAIL or a gate not given "
-        "for lack of coverage)",
+        "for lack of coverage, 4 on a refused comparison)",
     )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
     args = ap.parse_args(argv)
