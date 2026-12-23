@@ -689,7 +689,7 @@ IN_USE_ERROR = PermissionError(
         (
             False,
             _save_fails(IN_USE_ERROR),
-            f"{projectdelete.STAGING}/meta.json is in use or read-only",
+            "the marker file is in use or read-only",
         ),
         (True, _save_fails(OSError(28, "No space left on device")), "the disk is full"),
         (False, _save_fails(OSError(28, "No space left on device")), "the disk is full"),

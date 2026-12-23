@@ -1391,6 +1391,8 @@ def _write_marker(
             with contextlib.suppress(OSError):
                 folder.rmdir()
         name = path.relative_to(plan.project).as_posix() if plan.project else path.name
+        if folder.name == STAGING:  # gone again by the time anyone reads this: not named
+            name = "the marker file"
         _marker_failed(plan, str(err.strerror or err), _short_reason(err, name))
         return None
     return at
