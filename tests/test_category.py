@@ -1468,6 +1468,30 @@ def test_a_second_detection_with_the_same_client_keeps_the_failed_request_asked(
 
 
 @pytest.mark.parametrize(
+    ("same_client", "asked"),
+    [(False, False), (True, True)],
+    ids=["cached-model-down", "same-run"],
+)
+def test_a_cached_answer_is_asked_only_if_its_question_went_out_in_this_run(
+    sources, stub_rater, same_client, asked
+):
+    """An answer read from the cache is recorded as answered, and as asked only when its
+    question went out in this run (``edit``'s second detection); with the model down in a
+    later run it is not asked."""
+    paths = [Path(sources("a", "unsure"))]
+    with category.footage_vision() as fv:
+        category.detect(paths, shared=fv)  # answered and cached
+        if not same_client:
+            stub_rater.kw = {"available": False}
+            with category.footage_vision() as later:
+                _probes, det = category.detect(paths, shared=later)
+        else:
+            _probes, det = category.detect(paths, shared=fv)
+    [src] = det.sources
+    assert src.vision_check == {"asked": asked, "answered": True, "why_not": None}
+
+
+@pytest.mark.parametrize(
     ("kinds", "argv", "whys", "warned"),
     [
         # several unsure sources: one warning naming them all

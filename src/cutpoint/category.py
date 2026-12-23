@@ -208,9 +208,9 @@ VISION_SCHEMA = {
     "required": ["footage"],
 }
 # Why a source's vision check has no answer (``why_not`` of SourceProbe.vision_check): not
-# needed (the rest decided it, or telemetry, no frames, a 360 frame), off (the footage check
-# turned off: vision is None), or why a check that was needed got none (VC_MISSING), with the hint of the
-# vision_check_missing warning
+# needed (the rest decided it, or telemetry, a 360 frame), off (the footage check turned off:
+# vision is None), or why a check that was needed got none (VC_MISSING, a failed frame read
+# included), with the hint of the vision_check_missing warning
 VC_NOT_NEEDED, VC_OFF = "not_needed", "off"
 VC_MISSING = {
     "no_model": "no vision model answered: start Ollama with its vision model, or set up the "
@@ -979,7 +979,7 @@ class FootageVision:
         self.why_not: str | None = None  # a key of VC_MISSING once the model is not asked
         self.missed: str | None = None  # why the last ask gave no answer (VC_MISSING)
         self.sent = False  # the last ask sent its question to the model
-        self.failed: Path | None = None  # the source whose request failed (request_failed)
+        self.asked_io: set[Path] = set()  # the sources whose question went out in this run
 
     def _skip(self, why: str, code: str) -> None:
         self._ready = False
@@ -1043,7 +1043,7 @@ class FootageVision:
         rater = self._rater()
         if rater is None:
             self.missed = self.why_not or "no_model"
-            self.sent = io == self.failed  # its question went out in an earlier detection
+            self.sent = io in self.asked_io  # its question went out in an earlier detection
             return None
         frames = vision_frames(io, duration)
         if len(frames) < 2:
@@ -1062,12 +1062,12 @@ class FootageVision:
             self.missed = "low_memory"
             return None
         self.sent = True
+        self.asked_io.add(io)
         if reply is None:  # logged; a failed request: no more requests in this detection
             self.missed = "no_answer"
             if rater.last_failure != "reply":
                 self._ready = False
                 self.why_not = self.missed = "request_failed"
-                self.failed = io
             return None
         answer = reply.get("footage")
         if answer not in VISION_ANSWERS:
@@ -1155,7 +1155,9 @@ def _with_vision(
         return _checked(found, vision_record(False, "no_frames"))
     if not needs_vision(found, vision.every_source):
         return _checked(found, vision_record(False, VC_NOT_NEEDED))
-    answered = vision_record(True, None)
+    where = io or remap_source(Path(found.path))
+    # a cached answer: asked only if its question went out in this run (edit's first detection)
+    cached = vision_record(where in getattr(vision, "asked_io", ()), None)
     rec = cache.load_json(cdir / VISION_FILE)
     answers = rec.get("answers") if isinstance(rec, dict) else None
     if (
@@ -1172,11 +1174,11 @@ def _with_vision(
         if vision.ready():  # a hosted model's id is known once it is checked: look again
             key = vision.key() or key
         if answers.get(key) in VISION_ANSWERS:
-            return _checked(replace(found, vision=answers[key]), answered)
+            return _checked(replace(found, vision=answers[key]), cached)
         if (shared := _TEXT_OCR.get()) is not None:
             shared.release()  # rebuilt at the next text check; not loaded during the question
         t0 = time.perf_counter()
-        answer = vision.ask(io or remap_source(Path(found.path)), found.duration)
+        answer = vision.ask(where, found.duration)
         if answer is None:
             why = getattr(vision, "missed", None) or "no_answer"
             sent = getattr(vision, "sent", True) is True
@@ -1189,7 +1191,8 @@ def _with_vision(
         )
         answers = {**answers, key: answer}
         cache.save_json(cdir / VISION_FILE, {"version": VISION_VERSION, "answers": answers})
-    return _checked(replace(found, vision=answers[key]), answered)
+        return _checked(replace(found, vision=answer), vision_record(True, None))
+    return _checked(replace(found, vision=answers[key]), cached)
 
 
 def _checked(found: SourceProbe, check: dict[str, Any]) -> SourceProbe:
@@ -1200,8 +1203,9 @@ def _checked(found: SourceProbe, check: dict[str, Any]) -> SourceProbe:
 
 def vision_record(asked: bool, why_not: str | None) -> dict[str, Any]:
     """The ``vision_check`` record of a source: ``asked`` (its question went to the vision
-    model, in this run or a cached one), ``answered`` and ``why_not`` (None when answered;
-    :data:`VC_NOT_NEEDED`, :data:`VC_OFF` or a key of :data:`VC_MISSING`)."""
+    model in this run; False for an answer read from the cache), ``answered`` and ``why_not``
+    (None when answered; :data:`VC_NOT_NEEDED`, :data:`VC_OFF` or a key of
+    :data:`VC_MISSING`)."""
     return {"asked": asked, "answered": why_not is None, "why_not": why_not}
 
 
@@ -1820,7 +1824,8 @@ def warn_vision_missing(det: Detection) -> None:
     message = (
         f"The footage category of {len(missing)} source(s) ({names}) was decided without the "
         f"vision check it needed: {'; '.join(VC_MISSING[w] for w in whys)}. "
-        "Turning the footage check off skips it; --style chooses a style"
+        '--no-vision-detect (or "vision_detect": false in config.json) turns the footage check '
+        "off; --style chooses a style"
     )
     logger.warning("%s", message)
     jsonout.warn("vision_check_missing", message, [s.path for s in missing])
