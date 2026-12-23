@@ -1120,7 +1120,10 @@ def post_process(
             )
     finally:
         if own_ass is not None:
-            own_ass.unlink(missing_ok=True)
+            # A held file (a virus scanner) must not fail a finished encode or hide its error:
+            # a leftover is hidden and never reused, the next run takes another name.
+            with contextlib.suppress(OSError):
+                own_ass.unlink(missing_ok=True)
 
 
 def normalize_with_ceiling(
