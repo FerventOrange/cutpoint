@@ -1151,10 +1151,9 @@ def _with_vision(
     (always set)."""
     if vision is None:
         return _checked(found, vision_record(False, VC_OFF))
-    if not found.telemetry and found.frames < MIN_FRAMES:  # a failed frame read: nothing to send
-        return _checked(found, vision_record(False, "no_frames"))
-    if not needs_vision(found, vision.every_source):
-        return _checked(found, vision_record(False, VC_NOT_NEEDED))
+    if not needs_vision(found, vision.every_source):  # alone decides whether the model is asked
+        unread = not found.telemetry and found.frames < MIN_FRAMES  # a failed frame read
+        return _checked(found, vision_record(False, "no_frames" if unread else VC_NOT_NEEDED))
     where = io or remap_source(Path(found.path))
     # a cached answer: asked only if its question went out in this run (edit's first detection)
     cached = vision_record(where in getattr(vision, "asked_io", ()), None)
