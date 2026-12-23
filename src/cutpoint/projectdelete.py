@@ -23,7 +23,8 @@ A file goes only while its size and time are those the plan recorded, so anythin
 changed since the plan stays (:func:`remove_items`) and is counted in :attr:`Plan.kept`. When
 something of Cutpoint's has to stay (a source of another project, a file in use, with the
 record that lists it), the project stays listed as partly deleted: its ``ui/meta.json`` is left
-as a marker that lists what stayed (:func:`_write_marker`), so a later delete, planned afresh, can
+as a marker that lists what stayed and the stamp of a ``highlights.json`` that could not be
+removed (:func:`_write_marker`, :func:`highlights_stamp`), so a later delete, planned afresh, can
 remove the rest; files of the user's alone never keep it listed. A clips
 or ``<clips>_qa`` folder goes, file by file, with ``os.rmdir`` once it is empty, also to the
 trash, and Cutpoint's own folders (``ui/`` and the others) go to the trash as one entry while
@@ -187,6 +188,8 @@ class Plan:
     marker_error: str | None = None  # set by remove_items: why the marker could not be written
     marker: Path | None = None  # set by remove_items: the marker it wrote (never in ``kept``)
     marker_kept: list[str] = field(default_factory=list)  # the ``kept`` the marker lists
+    marker_at: str = ""  # the ``at`` of the marker it wrote: a rewrite checks it is still ours
+    marker_highlights: dict[str, int] | None = None  # the marker's ``highlights`` stamp
 
     @property
     def size(self) -> int:
@@ -1230,12 +1233,12 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
             held = False  # left as it is, as any changed file: it keeps the folder listed
         kept = [k for p, k in _what_is_left(plan) if p not in identity] if held else []
         if held and permanent:
-            if not _write_marker(plan, meta, kept, ui / META):
+            if not (at := _write_marker(plan, meta, kept, ui / META)):
                 return  # ui/ and highlights.json stay: the folder stays the project it was
-            _marked(plan, ui / META, kept)
+            _marked(plan, ui / META, kept, at)
         elif held:
             staging = plan.project / STAGING
-            if not _write_marker(plan, meta, kept, staging / META, new_folder=True):
+            if not (at := _write_marker(plan, meta, kept, staging / META, new_folder=True)):
                 return
             try:
                 _remove(in_ui, plan, permanent=permanent)
@@ -1248,7 +1251,7 @@ def _remove_all(plan: Plan, *, permanent: bool, meta: object) -> None:
                 _drop(staging)
                 plan.marker_error = str(err.strerror or err)
                 return  # highlights.json stays: the folder stays a project
-            _marked(plan, ui / META, kept)
+            _marked(plan, ui / META, kept, at)
             _remove(last, plan, permanent=permanent)
             return
         _remove(in_ui, plan, permanent=permanent)
@@ -1292,24 +1295,34 @@ def _held(plan: Plan, skip: Collection[Path] = ()) -> bool:
 
 
 def _write_marker(
-    plan: Plan, meta: object, kept: list[str], path: Path, *, new_folder: bool = False
-) -> bool:
+    plan: Plan,
+    meta: object,
+    kept: list[str],
+    path: Path,
+    *,
+    new_folder: bool = False,
+    highlights: dict[str, int] | None = None,
+) -> str | None:
     """Write the marker of a partly deleted project to ``path`` (``ui/meta.json``, or the one in
     :data:`STAGING`): ``{"name": ..., "kind": ..., "partly_deleted": {"at": <UTC ISO time>,
-    "kept": [...]}}``, ``name`` and ``kind`` (:data:`KEEP_META_KEYS`) only when the old ``meta``
-    has them. Atomic and flushed to disk; its folder is made when it is not there. With
+    "kept": [...], "highlights": {"size": ..., "mtime_ns": ...}}}``, ``name`` and ``kind``
+    (:data:`KEEP_META_KEYS`) only when the old ``meta`` has them, ``highlights`` only when it is
+    given (:func:`highlights_stamp`: a ``highlights.json`` the delete could not remove). Atomic and flushed to disk; its folder is made when it is not there. With
     ``new_folder`` the folder must be one this call makes (:data:`STAGING`): one there already,
     made after the plan say, is not the delete's and is not touched. False when it failed
-    (:attr:`Plan.marker_error`), with nothing left of it."""
+    (:attr:`Plan.marker_error`), with nothing left of it; else its ``at``."""
     old = meta if isinstance(meta, dict) else {}
     data: dict[str, object] = {k: old[k] for k in KEEP_META_KEYS if k in old}
-    data["partly_deleted"] = {"at": _now(), "kept": list(kept)}
+    at = _now()
+    data["partly_deleted"] = {"at": at, "kept": list(kept)} | (
+        {"highlights": highlights} if highlights is not None else {}
+    )
     folder = path.parent
     made = False
     in_the_way = f"a folder named {folder.name} is in the way"
     if new_folder and os.path.lexists(folder):
         plan.marker_error = in_the_way
-        return False
+        return None
     try:
         if _is_link(folder) or (os.path.lexists(path) and not _plain(path)):
             raise NotADirectoryError(f"{UI_DIR}/{META} is not a plain file in a folder")
@@ -1318,7 +1331,7 @@ def _write_marker(
                 os.mkdir(folder)  # noqa: PTH102 - fails when it is there: never one of the user's
             except FileExistsError:
                 plan.marker_error = in_the_way
-                return False
+                return None
             made = True
         else:
             made = not os.path.lexists(folder)
@@ -1329,15 +1342,19 @@ def _write_marker(
             with contextlib.suppress(OSError):
                 folder.rmdir()
         plan.marker_error = str(err.strerror or err)
-        return False
-    return True
+        return None
+    return at
 
 
-def _marked(plan: Plan, path: Path, kept: list[str]) -> None:
-    """The marker is at ``path``, listing ``kept``."""
+def _marked(
+    plan: Plan, path: Path, kept: list[str], at: str, highlights: dict[str, int] | None = None
+) -> None:
+    """The marker is at ``path``, written ``at``, listing ``kept`` (and ``highlights``)."""
     plan.own.pop(path, None)  # not the file the plan recorded: it stays
     plan.marker = path
     plan.marker_kept = list(kept)
+    plan.marker_at = at
+    plan.marker_highlights = highlights
     plan.marker_error = None
     plan.partly_deleted = True
 
@@ -1367,24 +1384,54 @@ def _drop(staging: Path) -> None:
         staging.rmdir()
 
 
+def highlights_stamp(project: Path) -> dict[str, int] | None:
+    """``{"size", "mtime_ns"}`` of the project's ``highlights.json`` while it is a plain file
+    (``lstat``: a link is not followed; the time as the disk reports it, not rounded), else
+    None. A partly deleted project's marker has it (``partly_deleted.highlights``) when the delete
+    could not remove that file: a ``highlights.json`` with another stamp is a new analysis."""
+    stamp = folders.entry_stamp(project / HIGHLIGHTS)
+    if stamp is None or not stat.S_ISREG(stamp[0]):
+        return None
+    return {"size": stamp[1], "mtime_ns": stamp[2]}
+
+
+def _ours(path: Path, at: str) -> bool:
+    """``path`` is still the marker this delete wrote ``at``."""
+    data = cache.load_json(path) if _plain(path) else None
+    mark = data.get("partly_deleted") if isinstance(data, dict) else None
+    return isinstance(mark, dict) and mark.get("at") == at
+
+
 def _settle_marker(plan: Plan, meta: object) -> None:
-    """After the removals and the count: the marker lists what :attr:`Plan.kept` has now (it is
-    written again when that differs: a removal of ``ui/`` or ``highlights.json`` failed), and
-    one is written when something of Cutpoint's stays, this delete removed ``ui/meta.json`` or
-    ``highlights.json``, and no ``ui/meta.json`` is there (``ui/`` failed part-way). None when
-    both still stand (the trash refused, say): the folder is still the project it was."""
+    """After the removals and the count: the marker lists what :attr:`Plan.kept` has now, and
+    the stamp of a ``highlights.json`` that stayed (:func:`highlights_stamp`); it is written
+    again when either differs (a removal of ``ui/`` or ``highlights.json`` failed), only while it
+    is still the marker this delete wrote (else :attr:`Plan.marker_error`). One is written when
+    something of Cutpoint's stays, this delete removed ``ui/meta.json`` or ``highlights.json``,
+    and no ``ui/meta.json`` is there (``ui/`` failed part-way). None when both still stand (the
+    trash refused, say): the folder is still the project it was."""
     if plan.project is None or not _held(plan):
         return
     path = plan.project / UI_DIR / META
+    stamp = highlights_stamp(plan.project)
     if plan.marker is not None:
-        if plan.marker_kept != plan.kept and _write_marker(plan, meta, plan.kept, path):
-            _marked(plan, path, plan.kept)
+        if plan.marker_kept == plan.kept and plan.marker_highlights == stamp:
+            return
+        if not _ours(path, plan.marker_at):
+            plan.marker_error = f"{UI_DIR}/{META} is no longer the marker this delete wrote"
+            return
+        if at := _write_marker(plan, meta, plan.kept, path, highlights=stamp):
+            _marked(plan, path, plan.kept, at, stamp)
         return
     removed = any(
         p in plan.own and not os.path.lexists(p) for p in (path, plan.project / HIGHLIGHTS)
     )
-    if removed and not os.path.lexists(path) and _write_marker(plan, meta, plan.kept, path):
-        _marked(plan, path, plan.kept)
+    if (
+        removed
+        and not os.path.lexists(path)
+        and (at := _write_marker(plan, meta, plan.kept, path, highlights=stamp))
+    ):
+        _marked(plan, path, plan.kept, at, stamp)
 
 
 def _what_is_left(plan: Plan) -> list[tuple[Path, str]]:
