@@ -117,11 +117,22 @@ class X3Clip:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
+FFPROBE_INVALID_DATA = "Invalid data found when processing input"  # ffprobe's answer for it
+
+
 def probe_video_stream(path: Path) -> dict[str, Any]:
     """First video stream's width, height, nb_frames, avg_frame_rate and duration.
 
     ffprobe reads the staged copy if there is one; ``{}`` if it fails.
     """
+    s = probe_video_stream_or_none(path)
+    return {} if s is None else s
+
+
+def probe_video_stream_or_none(path: Path) -> dict[str, Any] | None:
+    """:func:`probe_video_stream`, but ``None`` when ffprobe gave no answer about the file
+    (it could not start, timed out, failed otherwise or printed no streams list); ``{}`` only
+    when it read the file and found no video stream or answered that its data is invalid."""
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import ffprobe_json  # noqa: PLC0415
 
@@ -134,8 +145,10 @@ def probe_video_stream(path: Path) -> dict[str, Any]:
         )
     except (OSError, FFmpegError) as err:
         logger.debug("ffprobe %s failed: %s", path, err)
-        return {}
-    return (data.get("streams") or [{}])[0]
+        return {} if FFPROBE_INVALID_DATA in str(err) else None
+    if "streams" not in data:  # exit 0 but no answer (empty output)
+        return None
+    return (data["streams"] or [{}])[0]
 
 
 def _rate(s: str | None) -> float:
