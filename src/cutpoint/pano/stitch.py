@@ -69,6 +69,7 @@ MIN_OUTPUT_BYTES_PER_S = 125_000  # 1 Mb/s floor (the default -bitrate is 100 Mb
 TAIL_LINES = 20
 UNREADABLE = "unreadable"  # the check's note for a stitch ffprobe cannot read: a failed stitch
 NOT_CHECKED = "not checked (ffprobe gave no answer: it could not start, timed out or failed)"
+REPROBE_DELAY_S = 5.0  # wait before the second probe of a stitch ffprobe found no video in
 PROGRESS_STEP = 5  # log progress every 5 % ...
 PROGRESS_EVERY_S = 10.0  # ... or every 10 s, whichever comes first
 HELP_TIMEOUT_S = 60.0
@@ -1068,10 +1069,18 @@ def _verify(clip: X3Clip, path: Path) -> list[str]:
     (empty when it matches)."""
     from cutpoint.pano.x3 import probe_video_stream_or_none  # noqa: PLC0415
 
+    def size(s: dict[str, Any]) -> tuple[int, int]:
+        return int(s.get("width") or 0), int(s.get("height") or 0)
+
     s = probe_video_stream_or_none(path)
+    if s is not None and min(size(s)) <= 0:
+        # no video: ask once more, so a read that failed for a moment (a network drive)
+        # does not get a good stitch deleted; the second answer counts
+        time.sleep(REPROBE_DELAY_S)
+        s = probe_video_stream_or_none(path)
     if s is None:  # ffprobe gave no answer (did not start, timed out): the file is kept
         return [NOT_CHECKED]
-    w, h, n = int(s.get("width") or 0), int(s.get("height") or 0), int(s.get("nb_frames") or 0)
+    (w, h), n = size(s), int(s.get("nb_frames") or 0)
     notes = []
     if w <= 0 or h <= 0:
         notes.append(f"{UNREADABLE} (no video size)")

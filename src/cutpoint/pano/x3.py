@@ -131,8 +131,8 @@ def probe_video_stream(path: Path) -> dict[str, Any]:
 
 def probe_video_stream_or_none(path: Path) -> dict[str, Any] | None:
     """:func:`probe_video_stream`, but ``None`` when ffprobe gave no answer about the file
-    (it could not start, timed out or failed otherwise); ``{}`` only when it read the file and
-    found no video stream or answered that its data is invalid."""
+    (it could not start, timed out, failed otherwise or printed no streams list); ``{}`` only
+    when it read the file and found no video stream or answered that its data is invalid."""
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import ffprobe_json  # noqa: PLC0415
 
@@ -146,7 +146,9 @@ def probe_video_stream_or_none(path: Path) -> dict[str, Any] | None:
     except (OSError, FFmpegError) as err:
         logger.debug("ffprobe %s failed: %s", path, err)
         return {} if FFPROBE_INVALID_DATA in str(err) else None
-    return (data.get("streams") or [{}])[0]
+    if "streams" not in data:  # exit 0 but no answer (empty output)
+        return None
+    return (data["streams"] or [{}])[0]
 
 
 def _rate(s: str | None) -> float:
