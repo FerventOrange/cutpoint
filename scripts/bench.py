@@ -79,7 +79,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -161,6 +161,11 @@ SOURCE_KEEPS = ("keep_30", "ref_30")
 #: Compared with the gate's limits, but only warned about (:func:`ranking_warnings`).
 WARN_KEEPS = ("keep_top10", "keep_15", "ref_15")
 WARN_SKIPS = ("skip_top10",)
+#: The edits moment_eval stores per labelled video, with their report names: ``edit`` is what
+#: plain ``clips`` exports (gated, :func:`_edit_gate`), ``edit_highlights`` the 180 s highlights
+#: edit (only warned about).
+EDITS = {"edit": "default", "edit_highlights": "highlights"}
+EDIT_KINDS = ("keep", "skip", "reference")
 #: Menu-time label categories (``menus`` files): menu time the menu test should find, and
 #: neutral time it is neither expected to flag nor punished for flagging. Unlabelled time is
 #: gameplay.
@@ -1349,6 +1354,67 @@ def ranking_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, An
     return out
 
 
+def _has_edit(ranking: dict[str, Any]) -> bool:
+    return all(isinstance(ranking.get(key), dict) for key in EDITS)
+
+
+def edit_summary(
+    sources: Sequence[dict[str, Any]], unknown: Collection[str] = ()
+) -> dict[str, dict[str, Any]]:
+    """Per bucket (and ``all``), for each of :data:`EDITS`: the keeps, skips and references the
+    labelled videos' edits contain (of their totals), their clips and seconds, summed from the
+    fields moment_eval stores. A labelled video whose ranking has no edits (a results file from
+    before them) or whose id is in ``unknown`` is left out of the sums and counted in
+    ``unknown``."""
+    out: dict[str, dict[str, Any]] = {}
+    for s in sources:
+        r = s.get("ranking")
+        if r is None:
+            continue
+        known = s["id"] not in unknown and _has_edit(r)
+        for key in (s["bucket"], ALL):
+            b = out.setdefault(
+                key,
+                {
+                    "videos": 0,
+                    "unknown": 0,
+                    **{
+                        name: {
+                            "clips": 0,
+                            "seconds": 0.0,
+                            **{k: {"contained": 0, "total": 0} for k in EDIT_KINDS},
+                        }
+                        for name in EDITS
+                    },
+                },
+            )
+            if not known:
+                b["unknown"] += 1
+                continue
+            b["videos"] += 1
+            for name in EDITS:
+                e, agg = r[name], b[name]
+                agg["clips"] += e["clips"]
+                agg["seconds"] = round(agg["seconds"] + e["seconds"], 1)
+                for k in EDIT_KINDS:
+                    agg[k]["contained"] += len(e[k]["contained"])
+                    agg[k]["total"] += e[k]["total"]
+    return out
+
+
+def edit_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """:func:`edit_summary` of A and B over the sources both ranked; one without the edits in
+    either run is left out of both (counted in ``unknown``)."""
+    ranked = [(x, y) for x, y in pairs if x.get("ranking") and y.get("ranking")]
+    unknown = {
+        y["id"] for x, y in ranked if not (_has_edit(x["ranking"]) and _has_edit(y["ranking"]))
+    }
+    return {
+        "a": edit_summary([x for x, _ in ranked], unknown),
+        "b": edit_summary([y for _, y in ranked], unknown),
+    }
+
+
 def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Per bucket (and ``all``): the menu seconds of the sources with menu labels summed, and
     precision and recall of the sums (as :func:`score_menus`). ``menu_short_missed`` is the sum,
@@ -1423,6 +1489,9 @@ class GateRules:
     source_drop: float = 2.0  # one source's keep_30 / ref_30 may drop this many ...
     source_drop_share: float = 0.25  # ... or this share of its baseline, whichever is more
     accept_relabel: bool = False  # a source labelled differently in B is left out, not a FAIL
+    edit_keep_drop: float = 1.0  # the keeps the default edit contains may drop this many ...
+    edit_keep_drop_share: float = 0.10  # ... or this share of the baseline, whichever is more
+    edit_skip_rise: float = 1.0  # the skips it contains may rise this many
 
 
 def compare_issues(a: dict[str, Any], b: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -1549,6 +1618,7 @@ def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[
             "a": menu_summary([x for x, _ in menu_pairs]),
             "b": menu_summary([y for _, y in menu_pairs]),
         },
+        "edit": edit_delta(rank_pairs),
         "sources": rows,
         "lost": lost,
     }
@@ -1607,6 +1677,7 @@ def gate(
             lost = ma["keep_30"]["beats_noise"] - mb["keep_30"]["beats_noise"]
             if lost > 0:
                 fails.append(f"{bucket}: keep_30 beats noise in {lost} fewer video(s)")
+    fails += _edit_gate(delta["edit"], rules, "edit")  # what plain ``clips`` exports
     return fails + _source_floor(pairs, rules) + _menu_gate(delta["menus"], rules)
 
 
@@ -1661,10 +1732,41 @@ def _menu_gate(menus: dict[str, Any], rules: GateRules) -> list[str]:
     return fails
 
 
+def _edit_gate(edit: dict[str, Any], rules: GateRules, name: str) -> list[str]:
+    """Per bucket and on ``all``, the ``name`` edit (of :data:`EDITS`) whose contained keeps
+    fell by more than the larger of ``edit_keep_drop`` and ``edit_keep_drop_share`` of A's, or
+    whose contained skips rose by more than ``edit_skip_rise``. A bucket with no source whose
+    edits both runs stored is left out. ``edit`` fails the gate (:func:`gate`), and
+    ``edit_highlights`` only warns (:func:`ranking_warnings`)."""
+    gated = name == "edit"
+    out = []
+    for bucket, bb in edit["b"].items():
+        ba = edit["a"].get(bucket)
+        if ba is None or not bb["videos"]:
+            continue
+        ea, eb = ba[name], bb[name]
+        keep_a, keep_b = ea["keep"]["contained"], eb["keep"]["contained"]
+        allowed = max(rules.edit_keep_drop, rules.edit_keep_drop_share * keep_a)
+        checks = [
+            ("keep", "down", keep_a - keep_b, allowed),
+            ("skip", "up", eb["skip"]["contained"] - ea["skip"]["contained"], rules.edit_skip_rise),
+        ]
+        for kind, word, worse, limit in checks:
+            if worse > limit:
+                a, b = ea[kind], eb[kind]
+                note = "" if gated else "; does not fail the gate"
+                out.append(
+                    f"{bucket}: {name}_{kind} {word} {worse:g}, from {a['contained']}/{a['total']} "
+                    f"to {b['contained']}/{b['total']} ({kind}s the {EDITS[name]} edit contains; "
+                    f"allowed {limit:g}{note})"
+                )
+    return out
+
+
 def ranking_warnings(delta: dict[str, Any], rules: GateRules) -> list[str]:
     """The :data:`WARN_KEEPS` and :data:`WARN_SKIPS` sums of the tune split that got worse by
     more than the gate's limits, with both values: they never fail the gate, as the baseline may
-    be the odd one (#1502)."""
+    be the odd one (#1502). Then the highlights edit's :func:`_edit_gate` lines."""
     out = []
     ra, rb = delta["ranking"]["a"], delta["ranking"]["b"]
     for bucket, bb in rb.items():
@@ -1686,7 +1788,7 @@ def ranking_warnings(delta: dict[str, Any], rules: GateRules) -> list[str]:
                     f"{bucket}: {name} {word} {worse:g}, from {a:g}/{ma['of']:g} in A to "
                     f"{b:g}/{mb['of']:g} in B (more than {allowed:g}; does not fail the gate)"
                 )
-    return out
+    return out + _edit_gate(delta["edit"], rules, "edit_highlights")
 
 
 def compare_results(
@@ -1837,6 +1939,68 @@ def _menu_table(menus: dict[str, Any], sources: Sequence[dict[str, Any]]) -> lis
     return lines
 
 
+EDIT_TITLE = f"default edit (clips) / highlights ({me.HIGHLIGHTS_TOTAL:g} s)"
+EDIT_UNKNOWN = "?: the edits are not in this results file; re-run the bench"
+
+
+def _edit_cells(e: dict[str, Any]) -> list[str]:
+    """Contained/total of each kind (``-`` without such labels), clips and seconds."""
+    kinds = [f"{e[k]['contained']}/{e[k]['total']}" if e[k]["total"] else "-" for k in EDIT_KINDS]
+    return [*kinds, str(e["clips"]), _n(e["seconds"])]
+
+
+def _edit_head(per: Sequence[str]) -> list[str]:
+    cols = [f"{label} {c}" for label in EDITS.values() for c in per]
+    return ["| bucket | videos | " + " | ".join(cols) + " |", "|---" * (2 + len(cols)) + "|"]
+
+
+def _edit_videos(b: dict[str, Any]) -> str:
+    return f"{b['videos']}" + (f" +{b['unknown']}?" if b["unknown"] else "")
+
+
+def _edit_table(edit: dict[str, Any]) -> list[str]:
+    """Per bucket, what each of :data:`EDITS` contains (``?``: not in the results file)."""
+    if not edit:
+        return ["No labelled source was scored."]
+    lines = _edit_head(("keep", "skip", "ref", "clips", "s"))
+    for bucket in [*[b for b in BUCKETS if b in edit], ALL]:
+        b = edit[bucket]
+        cells = [c for name in EDITS for c in (_edit_cells(b[name]) if b["videos"] else ["?"] * 5)]
+        lines.append(f"| {bucket} | {_edit_videos(b)} | " + " | ".join(cells) + " |")
+    if edit[ALL]["unknown"]:
+        lines += ["", EDIT_UNKNOWN]
+    return lines
+
+
+def _edit_delta_table(edit: dict[str, Any]) -> list[str]:
+    """Per bucket, A -> B (delta) of what each of :data:`EDITS` contains."""
+    ea, eb = edit["a"], edit["b"]
+    if not eb:
+        return ["No labelled source scored in both."]
+    lines = _edit_head(("keep", "skip", "ref", "clips", "s"))
+    for bucket in [*[b for b in BUCKETS if b in eb], ALL]:
+        x, y = ea[bucket], eb[bucket]
+        cells = []
+        for name in EDITS:
+            if not y["videos"]:
+                cells += ["?"] * 5
+                continue
+            a, b = x[name], y[name]
+            vals = [
+                (a[k]["contained"], b[k]["contained"]) if b[k]["total"] else None
+                for k in EDIT_KINDS
+            ]
+            vals += [(a["clips"], b["clips"]), (a["seconds"], b["seconds"])]
+            cells += [
+                "-" if p is None else f"{_n(p[0])} -> {_n(p[1])} ({round(p[1] - p[0], 1):+g})"
+                for p in vals
+            ]
+        lines.append(f"| {bucket} | {_edit_videos(y)} | " + " | ".join(cells) + " |")
+    if eb[ALL]["unknown"]:
+        lines += ["", EDIT_UNKNOWN]
+    return lines
+
+
 def _delta_lines(delta: dict[str, Any]) -> list[str]:
     lines = ["Detection (sources scored in both):", ""]
     lines += [
@@ -1870,6 +2034,12 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
             lines.append(f"| {bucket} | " + " | ".join(cells) + " |")
     else:
         lines.append("No labelled source scored in both.")
+    lines += [
+        "",
+        f"{EDIT_TITLE.capitalize()} (labelled sources scored in both; A -> B (delta)):",
+        "",
+    ]
+    lines += _edit_delta_table(delta["edit"])
     ma, mb = delta["menus"]["a"], delta["menus"]["b"]
     if mb:
         lines += ["", "Menu time (sources with menu labels scored in both; A -> B):", ""]
@@ -1975,6 +2145,8 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
         tune = r["summary"]["tune"]
         lines += ["", f"## {name}: detection (tune)", "", *_detection_table(tune["detection"])]
         lines += ["", f"## {name}: ranking (tune)", "", *_ranking_table(tune["ranking"])]
+        tuned_edit = edit_summary([s for s in r["sources"] if not s["holdout"]])
+        lines += ["", f"## {name}: {EDIT_TITLE} (tune)", "", *_edit_table(tuned_edit)]
         if tune.get("menus"):
             tuned = [s for s in r["sources"] if not s["holdout"]]
             lines += ["", f"## {name}: menu time (tune)", "", *_menu_table(tune["menus"], tuned)]
@@ -1987,6 +2159,8 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
                 *_detection_table(held["detection"]),
                 "",
                 *_ranking_table(held["ranking"]),
+                "",
+                *_edit_table(edit_summary([s for s in r["sources"] if s["holdout"]])),
             ]
             if held.get("menus"):
                 shown = [s for s in r["sources"] if s["holdout"]]
@@ -2201,6 +2375,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-all-skip-rise", type=float, default=rules.all_skip_rise)
     ap.add_argument("--gate-source-drop", type=float, default=rules.source_drop)
     ap.add_argument("--gate-source-drop-share", type=float, default=rules.source_drop_share)
+    ap.add_argument("--gate-edit-keep-drop", type=float, default=rules.edit_keep_drop)
+    ap.add_argument("--gate-edit-keep-drop-share", type=float, default=rules.edit_keep_drop_share)
+    ap.add_argument("--gate-edit-skip-rise", type=float, default=rules.edit_skip_rise)
     ap.add_argument(
         "--accept-relabel",
         action="store_true",
@@ -2234,6 +2411,9 @@ def main(argv: list[str] | None = None) -> int:
         args.gate_source_drop,
         args.gate_source_drop_share,
         args.accept_relabel,
+        edit_keep_drop=args.gate_edit_keep_drop,
+        edit_keep_drop_share=args.gate_edit_keep_drop_share,
+        edit_skip_rise=args.gate_edit_skip_rise,
     )
     if args.compare:
         if args.manifest:

@@ -578,7 +578,7 @@ are blank or 0 and Smart edges is off (extend would have nothing to do); the too
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
-Peaks choices, the vision choice from the Models tab and the description the analysis recorded (`--context`); "Look closer with vision" chosen for one analysis is not repeated. Clips go to `clips` and the video to
+Peaks choices, the vision choices the last analysis recorded (Look closer with vision and Recognize footage with vision model, as `events` and `rerank --analyze` read them, whatever the Models tab says now; the job log says "Look closer with vision: on, Recognize footage with vision model: off, as in the last analysis"; `"vision_detect": false` in `config.json` still turns the footage check off; a project with no recorded choice uses the Models tab) and the description the analysis recorded (`--context`). A new Analyze records the Models tab's choice again. Clips go to `clips` and the video to
 `final.mp4` (`clips_vertical` and `final_vertical.mp4` when vertical), with the `<name>-final`
 copy next to it; that export becomes the current one. If earlier clips exist,
 a second run asks before replacing them and passes `--force` only when you confirm. The presets
@@ -2385,6 +2385,9 @@ into a clip renamed during review are read from its manifest entry, matched by s
   review), or whose source has no cached transcript, uses its own `.srt` (renamed with it)
   instead. Clips with neither get none; one INFO line (`No subtitles for ...`) names them, and
   with none at all no `.srt` is written.
+- In a project folder, the final, its `.srt` and timelines (and `edit`'s `<name>-final` copies)
+  are listed with their size and modification time in the hidden `.cutpoint-written.json`, as
+  are the files `360 qa` writes into its `_qa` folders; `--out` into another folder adds none.
 
 ### Assemble from a project
 

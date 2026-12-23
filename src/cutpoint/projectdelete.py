@@ -64,6 +64,7 @@ from cutpoint.projectfiles import (
     TELEMETRY,
     TRANSCRIPT,
     UI_DIR,
+    WRITTEN,
 )
 from cutpoint.utils import VIDEO_EXTS, matches_glob
 
@@ -85,6 +86,7 @@ OWN_FILES = frozenset(
         MIX_EXCLUDE,
         PANO,
         PANO_TIMINGS,
+        WRITTEN,  # the record of the finals (cutpoint.written)
     }
 )
 OWN_DIRS = frozenset(

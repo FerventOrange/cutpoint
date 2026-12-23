@@ -30,7 +30,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from cutpoint.ffmpeg_utils import MediaInfo
-from cutpoint.folders import atomic_output
+from cutpoint.written import recorded_output
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +206,7 @@ def write_fcpxml(
             )
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")
-    with atomic_output(out) as part:
+    with recorded_output(out, by="assemble") as part:
         part.write_text(
             f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n{body}\n',
             encoding="utf-8",
@@ -283,7 +283,8 @@ def write_otio(
             )
     timeline.tracks.append(video)
     timeline.tracks.append(audio)
-    with atomic_output(out) as part:  # the part keeps .otio, so the adapter is the same
+    # the part keeps .otio, so the adapter is the same
+    with recorded_output(out, by="assemble") as part:
         otio.adapters.write_to_file(timeline, str(part))
     return out
 

@@ -25,7 +25,17 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import link_dir, link_file, patch_ui, write
-from cutpoint import cache, config, folders, projectdelete, projectfiles, runstate, ui, winvol
+from cutpoint import (
+    cache,
+    config,
+    folders,
+    projectdelete,
+    projectfiles,
+    runstate,
+    ui,
+    winvol,
+    written,
+)
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
 from cutpoint.ui.routes import assistant as assistant_routes
@@ -1380,6 +1390,17 @@ def test_every_project_file_agents_md_names_is_deleted_with_the_project() -> Non
     assert clips == ["001_x.srt"]
     plan = projectdelete.make_plan(p)
     assert plan.kept == []
+
+
+def test_a_project_with_a_record_file_is_deleted_whole(
+    ui_client: TestClient, bin_dir: Path
+) -> None:
+    """The record of the finals (``.cutpoint-written.json``) never keeps the project folder."""
+    p = make()
+    written.save_recorded(p / "final.mp4", b"final video", by="assemble")
+    assert (p / projectfiles.WRITTEN).is_file()
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert not p.exists()
 
 
 def test_the_rerank_backup_is_one_of_the_project_files() -> None:

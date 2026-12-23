@@ -91,7 +91,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, written
 from cutpoint.pano import boxes as B
 from cutpoint.pano import qa as Q
 
@@ -100,7 +100,7 @@ logger = logging.getLogger(__name__)
 GAP_VERSION = 5  # 2: other_detail and evidence; 3: position_mismatch, by_mode, by_self_method;
 # 4: size_ratio, in_selected and outside_selected instead of the outside_segment cause;
 # 5: the paths rule is replayed with the paths report's thresholds (edge_side_min_area)
-GAP_FILE = "edge_gap.json"
+GAP_FILE = Q.GAP_NAME
 CAUSES = (
     "unpaired",
     "wearer_overlap",
@@ -540,6 +540,7 @@ def run_compare(qa_dir: Path, a: Path, b: Path) -> dict[str, Any]:
             f"{load_report(a)['mode']!r} and {load_report(b)['mode']!r}"
         )
     (r_file, rendered), (p_file, paths) = reps["rendered"], reps["paths"]
+    Q.check_out(r_file.parent, (GAP_FILE,), starts=False)  # before comparing
     th, th_paths = thresholds(rendered), thresholds(paths)
     fps = float(rendered.get("fps") or 2.0)
     fps_paths = float(paths.get("fps") or 2.0)
@@ -592,7 +593,9 @@ def run_compare(qa_dir: Path, a: Path, b: Path) -> dict[str, Any]:
         "edit": edit,
     }
     out = r_file.parent / GAP_FILE
-    cache.save_json(out, report, indent=1)
+    # never always: in <qa_dir>_qa only `360 qa` starts the record (taking over a folder of
+    # an older version once); --compare adds to it, as in any folder with a record
+    written.save_recorded(out, cache.json_bytes(report, indent=1), by="360 qa")
     report["out_file"] = str(out)
     report["source_mismatch"] = mismatch
     report["fps_mismatch"] = fps_paths != fps
