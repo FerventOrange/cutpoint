@@ -386,3 +386,16 @@ def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
     assert "a.mkv" in warnings[0].getMessage() and "RuntimeError: boom" in warnings[0].getMessage()
     assert (proj / "highlights.json").is_file()
     assert not (_folder(src) / sound.SIDECAR).exists()
+
+
+def test_too_little_space_leaves_no_empty_sound_folder(tmp_path, monkeypatch, caplog):
+    """#1978 (Windows measurements of PR #2040): skipped for lack of space, no empty ``sound/``
+    stays behind, and the WARNING shows enough digits to tell the two numbers apart."""
+    src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
+    monkeypatch.setattr(sound, "_reserve", lambda _s: 10**9)
+    monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": 0.99e9})())
+
+    assert sound.ensure(src) is None
+
+    assert not _folder(src).exists()
+    assert "(0.99 GB free, 1.00 GB needed)" in caplog.text  # was "(1.0 GB free, 1.0 GB needed)"

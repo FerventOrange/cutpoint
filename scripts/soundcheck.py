@@ -28,6 +28,9 @@ ffprobe's ``start_time``; the files' clock counts from the earliest start in the
 ``offset_ms`` (cross-correlation: how much later the reader has the sound than the files),
 ``start_ms``/``end_ms`` (where the sound starts and ends, reader minus files), ``residual_db``
 (what is left after that offset and the best gain, relative to the reader's sound),
+``level_db`` (the reader's RMS over the span against the files', dB), ``gain`` (the best-fit gain;
+``gain_ok`` false when the residual is above :data:`RESIDUAL_OK_DB`: the sound does not line up
+well enough for the fit to mean a level, e.g. local offsets around timestamp corrections),
 ``mismatch_s`` and ``mismatch`` (spans where one has sound and the other silence), errors, wall
 time and peak memory. The verdict is ``agree`` when every comparison is within
 :data:`OFFSET_OK_MS`, :data:`RESIDUAL_OK_DB` and :data:`MISMATCH_OK_S`.
@@ -301,6 +304,11 @@ def compare(
     gain = sab / saa if saa else 0.0
     left = max(sbb - gain * sab, 0.0)
     residual = 10 * math.log10(left / sbb) if sbb and left else (-math.inf if sbb else None)
+    # the level: the whole span's RMS, reader against files; the fitted gain only counts when
+    # the sound lines up well enough after the offset (the residual within RESIDUAL_OK_DB): a
+    # local misalignment (timestamp corrections) lowers the fit, not the loudness
+    level = 10 * math.log10(sbb / saa) if saa and sbb else None
+    gain_ok = residual is not None and residual <= RESIDUAL_OK_DB
     spans = _mismatch(loud_ours, loud_theirs, t0)
 
     def first_last(loud: list[bool]) -> tuple[float | None, float | None]:
@@ -313,7 +321,9 @@ def compare(
         "start_ms": _diff_ms(s_t, s_o),
         "end_ms": _diff_ms(e_t, e_o),
         "residual_db": None if residual is None else round(max(residual, -120.0), 1),
+        "level_db": None if level is None else round(level, 3),
         "gain": round(gain, 4),
+        "gain_ok": gain_ok,
         "mismatch_s": round(sum(b - a for a, b in spans), 2),
         "mismatch": [[round(a, 2), round(b, 2)] for a, b in spans[:LISTED]],
     }
@@ -369,10 +379,14 @@ def check(src: Path, *, remake: bool = False) -> dict[str, Any]:
     """The report on ``src`` (see the module's text)."""
     from cutpoint import cache, sound  # noqa: PLC0415
     from cutpoint.config import remap_source  # noqa: PLC0415
+    from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
 
     src = src.resolve()
-    info = probe(remap_source(src))
+    try:
+        info = probe(remap_source(src))
+    except FFmpegError as err:  # a damaged file ffprobe cannot read (a lost moov atom)
+        return {"file": str(src), "verdict": "unreadable", "error": str(err).strip()[-500:]}
     if remake:
         shutil.rmtree(cache.source_dir(src) / sound.FOLDER, ignore_errors=True)
     tmp = Path(tempfile.mkdtemp(prefix="soundcheck-"))
@@ -482,12 +496,14 @@ def _window_cmp(out: Path, row: int, t0: float, ours: Callable) -> dict[str, Any
     return {"ours": ours, "theirs": _array_reader(data[row], t0)}
 
 
-_COLUMNS = ("step", "track", "t0", "offset_ms", "start_ms", "end_ms", "residual_db",
-            "mismatch_s", "wall_s", "peak_mb", "error")  # fmt: skip
+_COLUMNS = ("step", "track", "t0", "offset_ms", "start_ms", "end_ms", "residual_db", "level_db",
+            "gain_ok", "mismatch_s", "wall_s", "peak_mb", "error")  # fmt: skip
 
 
 def text(report: dict[str, Any]) -> str:
     """The report as a text table."""
+    if report["verdict"] == "unreadable":
+        return f"{report['file']}: ffprobe cannot read it\n{report['error']}\nverdict: unreadable"
     v = report["versions"]
     lines = [
         f"{report['file']} ({report['container']})",

@@ -297,31 +297,40 @@ def _make(
 
     path, read = _read_file(src)
     folder = cdir / FOLDER
-    with folders.output_dir(folder):
-        (folder / SIDECAR).unlink(missing_ok=True)  # the old files no longer count
-        for old in folder.glob("*.tmp.wav"):  # of a run killed meanwhile: this one holds the lock
-            old.unlink()
-        known = timing.TimingMap.from_json(cache.load_json(cdir / timing.MAP_FILE))
-        writers: dict[int, _Writer] = {}
-        try:
-            with av.open(str(path)) as media:
-                seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
-                needs = _needs(media.streams.audio, seconds)
-                if not _room(src, folder, sum(needs) + _reserve(seconds)):
-                    return None
-                for n, stream in enumerate(media.streams.audio):
-                    # the cap only when the length is known (a container's duration can be an
-                    # estimate, as of an MPEG-TS)
-                    cap = needs[n] if known is not None and seconds > 0 else None
-                    writers[stream.index] = _Writer(n, stream, folder, cap)
-                found = _pass(src, path, media, writers, progress)
+    no_room = False
+    try:
+        with folders.output_dir(folder):
+            (folder / SIDECAR).unlink(missing_ok=True)  # the old files no longer count
+            for old in folder.glob(
+                "*.tmp.wav"
+            ):  # of a run killed meanwhile: this one holds the lock
+                old.unlink()
+            known = timing.TimingMap.from_json(cache.load_json(cdir / timing.MAP_FILE))
+            writers: dict[int, _Writer] = {}
+            try:
+                with av.open(str(path)) as media:
+                    seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
+                    needs = _needs(media.streams.audio, seconds)
+                    if not _room(src, folder, sum(needs) + _reserve(seconds)):
+                        no_room = True
+                        return None
+                    for n, stream in enumerate(media.streams.audio):
+                        # the cap only when the length is known (a container's duration can be an
+                        # estimate, as of an MPEG-TS)
+                        cap = needs[n] if known is not None and seconds > 0 else None
+                        writers[stream.index] = _Writer(n, stream, folder, cap)
+                    found = _pass(src, path, media, writers, progress)
+                    for w in writers.values():
+                        w.close()
+                origin = min((s.start for s in found.streams), default=0.0)
+                tracks = tuple(w.finish(origin) for w in writers.values())
+            finally:
                 for w in writers.values():
-                    w.close()
-            origin = min((s.start for s in found.streams), default=0.0)
-            tracks = tuple(w.finish(origin) for w in writers.values())
-        finally:
-            for w in writers.values():
-                w.discard()
+                    w.discard()
+    finally:
+        if no_room:  # no empty folder left behind (the lock file is beside it, not in it)
+            with contextlib.suppress(OSError):
+                folder.rmdir()
     libav = {"pyav": av.__version__} | {k: ".".join(map(str, v)) for k, v in versions.items()}
     files = SoundFiles(folder, origin, found.plays_s, tracks, read, libav)
     if not read["timeline"] and known is None:
@@ -359,7 +368,7 @@ def _room(src: Path, folder: Path, need: int) -> bool:
     if free >= need:
         return True
     logger.warning(
-        "%s: no sound files made: too little free space in %s (%.1f GB free, %.1f GB needed)",
+        "%s: no sound files made: too little free space in %s (%.2f GB free, %.2f GB needed)",
         src.name,
         folder.parent,
         free / 1e9,
