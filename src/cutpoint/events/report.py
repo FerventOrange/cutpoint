@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,8 @@ from cutpoint.events.common import is_line_of, load_transcript_lines
 from cutpoint.events.scoring import DIALOGUE_TYPE
 from cutpoint.projectfiles import EVENTS_JSON, EVENTS_TXT
 from cutpoint.utils import clock
+
+logger = logging.getLogger(__name__)
 
 
 def _kill_flags(ev: dict[str, Any]) -> list[str]:
@@ -147,9 +150,23 @@ def write_outputs(
     timings: dict[str, Any],
     stats: dict[str, Any],
 ) -> tuple[Path, Path]:
-    """Write ``events.json`` and ``events.txt``; returns their paths."""
+    """Write ``events.json`` and ``events.txt``; returns their paths. A dialogue event without
+    a ``transcript_stamp`` (one this run read) gets the :func:`transcript_stamp` of its source's
+    ``transcript`` lines, the ones it was read from (:func:`kept_dialogue`)."""
     order = {s: i for i, s in enumerate(sources)}
-    events = sorted(events, key=lambda e: (order.get(e["source"], 99), e["start"]))
+    stamps: dict[str, str] = {}
+
+    def stamped(e: dict[str, Any]) -> dict[str, Any]:
+        if not is_dialogue(e) or "transcript_stamp" in e:
+            return e
+        src = e["source"]
+        if src not in stamps:
+            stamps[src] = transcript_stamp(transcript, src)
+        return {**e, "transcript_stamp": stamps[src]}
+
+    events = sorted(
+        (stamped(e) for e in events), key=lambda e: (order.get(e["source"], 99), e["start"])
+    )
     windows = sorted(windows, key=lambda w: (order.get(w["source"], 99), w["start"]))
     counts: dict[str, int] = {}
     for e in events:
@@ -240,15 +257,33 @@ def is_dialogue(e: dict[str, Any]) -> bool:
     return e.get("kind") == "text" and e.get("type") == DIALOGUE_TYPE
 
 
-def kept_dialogue(project: Path, sources: list[str]) -> list[dict[str, Any]]:
+def transcript_stamp(transcript: list[dict[str, Any]], source: str) -> str:
+    """A hash of the lines of ``source`` in the parsed transcript.txt ``transcript``
+    (:func:`~cutpoint.events.common.load_transcript_lines`): times and text."""
+    return cache.params_hash(
+        [[ln["start"], ln["end"], ln["text"]] for ln in transcript if is_line_of(ln, source)], 16
+    )
+
+
+def kept_dialogue(
+    project: Path, sources: list[str], transcript: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """The dialogue events of the events.json already in ``project`` for ``sources``: a run
     that does not read dialogue (``cutpoint events``, ``analyze --skip dialogue``) rewrites
     events.json and keeps them, except those read from a file since replaced (another size or
-    modification time than the ``fingerprint`` they carry)."""
+    modification time than the ``fingerprint`` they carry) and those read from other transcript
+    lines than the source has now in ``transcript`` (the parsed transcript.txt; their
+    ``transcript_stamp``, :func:`transcript_stamp`): INFO names how many were dropped for that.
+    One without a stamp (from before events recorded it) is kept while no cached transcript of
+    its source is newer than events.json (:func:`~cutpoint.crash.unstamped_ok`); the rewrite
+    stamps it then (:func:`write_outputs`)."""
+    from cutpoint.crash import file_mtime_ns, unstamped_ok  # noqa: PLC0415
+
+    written = file_mtime_ns(project / EVENTS_JSON)
     doc = cache.load_json(project / EVENTS_JSON)
     found = doc.get("events") if isinstance(doc, dict) else None
     wanted = set(sources)
-    return [
+    kept = [
         e
         for e in found or []
         if isinstance(e, dict)
@@ -256,6 +291,29 @@ def kept_dialogue(project: Path, sources: list[str]) -> list[dict[str, Any]]:
         and e.get("source") in wanted
         and fingerprint_matches(e)
     ]
+    srcs = {e["source"] for e in kept}
+    stamps = {src: transcript_stamp(transcript, src) for src in srcs}
+    older = {
+        src: unstamped_ok(src, written)
+        for src in srcs
+        if any(e["source"] == src and "transcript_stamp" not in e for e in kept)
+    }
+    out = [
+        e
+        for e in kept
+        if (
+            older[e["source"]]
+            if "transcript_stamp" not in e
+            else e["transcript_stamp"] == stamps[e["source"]]
+        )
+    ]
+    if len(out) < len(kept):
+        logger.info(
+            "%d dialogue event(s) of events.json dropped: read from another transcript than "
+            "the one now; the next dialogue step reads it again",
+            len(kept) - len(out),
+        )
+    return out
 
 
 def replace_dialogue(project: Path, new: list[dict[str, Any]], sources: list[str]) -> bool:

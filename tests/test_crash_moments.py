@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -27,11 +28,13 @@ from cutpoint import (
 )
 from cutpoint.events import scoring
 from cutpoint.events.menu_spans import drop_menu_time
+from cutpoint.sources import source_words
 from cutpoint.styles import ACTION_CAM, STYLES, get_style, load_learned
 from cutpoint.telemetry import DT
 
 N = 2400  # 240 s
 SRC = Path("a.mp4")
+TRANSCRIPT_NOW = crash.transcript_now  # the real one, which _untranscribed replaces
 
 
 def result(sig: dict[str, np.ndarray] | None = None) -> analyze.SourceResult:
@@ -43,9 +46,15 @@ def result(sig: dict[str, np.ndarray] | None = None) -> analyze.SourceResult:
 def record(cid: str, t: float, conf: float, source: Path = SRC) -> dict[str, Any]:
     return {
         "source": str(source), "id": cid, "t0": t, "t1": t + 1.5, "confidence": conf,
-        "scores": {"telemetry": 0.8},
+        "scores": {"telemetry": 0.8}, "transcript_stamp": crash.words_stamp(None),
         "clip": {"start": t - 5, "end": t + 8, "reaction": {"start": t + 8, "end": t + 13}},
     }  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _untranscribed(monkeypatch):
+    """Every source here is untranscribed, as when its crashes were found."""
+    monkeypatch.setattr(crash, "transcript_now", lambda src, language: crash.words_stamp(None))
 
 
 def cand(start: float, end: float, score: float = 50.0) -> analyze.Candidate:
@@ -182,6 +191,65 @@ def test_a_crash_of_a_replaced_source_is_not_used(tmp_path):
     r.source = video
     crash_moments.add_crash_candidates([r], get_style("action"), {"crashes": [stored]})
     assert r.candidates == []
+
+
+def _say(video: Path, text: str) -> Path:
+    """Cache a transcript of ``video`` (one word, ``text``); returns its file."""
+    word = {"start": 51.0, "end": 51.5, "word": text}
+    seg = {"start": 51.0, "end": 51.5, "text": text, "words": [word]}
+    path = cache.source_dir(video) / "transcript-small.json"
+    cache.save_json(path, [seg])
+    return path
+
+
+OLD, NEW = 1_700_000_000, 1_700_000_100  # file times (s) of the older and the newer file
+
+
+@pytest.mark.parametrize(
+    ("stamped", "retranscribed", "transcript_newer", "used"),
+    [
+        (True, False, False, True),
+        (True, True, False, False),
+        (False, False, False, True),
+        (False, False, True, False),
+        (False, False, None, True),  # no cached transcript: nothing shows a change
+    ],
+    ids=[
+        "stamped-same",
+        "stamped-changed",
+        "unstamped-older-transcript",
+        "unstamped-newer",
+        "unstamped-untranscribed",
+    ],
+)
+def test_a_crash_found_from_an_old_transcript_is_not_used(
+    tmp_path, monkeypatch, stamped, retranscribed, transcript_newer, used
+):
+    """Results made from an old transcript were reused after the transcript was made again:
+    a crash of crashes.json made a moment though its source's transcript had changed. A crash
+    without a stamp (an older crashes.json) is used while no cached transcript is newer."""
+    monkeypatch.setattr(crash, "transcript_now", TRANSCRIPT_NOW)
+    video = write(tmp_path / "a.mp4")
+    transcript = _say(video, "hello")
+    stored = record("c1", 50.0, 0.9, video)
+    if stamped:
+        stored["transcript_stamp"] = crash.words_stamp(source_words(video))
+    else:
+        del stored["transcript_stamp"]
+    if retranscribed:
+        transcript = _say(video, "goodbye")
+    crashes = tmp_path / "crashes.json"
+    cache.save_json(crashes, {"crashes": [stored]})
+    if transcript_newer is None:
+        transcript.unlink()
+    else:
+        newer, older = (transcript, crashes) if transcript_newer else (crashes, transcript)
+        os.utime(newer, (NEW, NEW))
+        os.utime(older, (OLD, OLD))
+    r = result()
+    r.source = video
+    crash_moments.add_crash_candidates([r], get_style("action"), crash.load_crashes(tmp_path))
+    assert {c.event["id"] for c in r.candidates} == ({"c1"} if used else set())
 
 
 def test_the_rail_leaves_out_a_crash_of_a_replaced_source(tmp_path):
