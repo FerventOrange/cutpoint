@@ -334,6 +334,7 @@ def _cmd_analyze(a: argparse.Namespace) -> None:
         ocr_det_skip=_ocr_det_skip(a),
         context=a.context,
         vision_detect_all=a.style == AUTO and _vision_detect_all(a),
+        player=a.player,
     )
 
 
@@ -430,6 +431,7 @@ def _cmd_edit(a: argparse.Namespace) -> None:
         keep_clips=a.keep_clips,
         output_format=a.output_format,
         context=a.context,
+        player=a.player,
     )
 
 
@@ -2364,6 +2366,9 @@ def _add_inputs_argument(p: argparse.ArgumentParser, metavar: str) -> None:
 def _add_analysis_arguments(p: argparse.ArgumentParser) -> None:
     """The analysis options analyze and edit share, after their own ones."""
     _add_context_argument(p, ANALYSIS_CONTEXT_USE)
+    from cutpoint.events.cli import add_player_argument  # noqa: PLC0415
+
+    add_player_argument(p)  # the one definition of `cutpoint events --player`
     _add_skip_argument(p)
     _add_visual_index_argument(p)
     _add_ocr_det_skip_argument(p)
