@@ -274,18 +274,20 @@ quotes off a quoted token (`"C:\My Tools\cutpoint.exe"`). Give them in the manif
 `variants` or as `--variant NAME:ARGS` flags (which replace the manifest's):
 
 ```powershell
-uv run --offline python scripts/bench.py manifest.json --variant base: --variant novis:--no-vision
+uv run --offline python scripts/bench.py manifest.json --variant base: --variant "novis:--no-vision-detect --no-vision"
 ```
+
+A baseline made with the old `--no-vision` variant is still a no-vision run; new runs need the options above.
 
 ```json
 "variants": [
   {"name": "base", "args": []},
-  {"name": "novis", "args": ["--no-vision"]}
+  {"name": "novis", "args": ["--no-vision-detect", "--no-vision"]}
 ]
 ```
 
 Caches: Cutpoint's cache keys on the source and on cache versions, not on the code. A shared
-cache is right when variants differ only in options (`--no-vision`); to compare two code
+cache is right when variants differ only in options (`--no-vision-detect --no-vision`); to compare two code
 versions, give each variant its own `cache`, so the second one does not read what the first
 one computed:
 
