@@ -396,7 +396,7 @@ def run_events(
         with run.stage("dialogue"):
             talk = dialogue(run.layer1)
     else:  # not read by this run: what an earlier one marked stays
-        talk = kept_dialogue(project, [str(s.path) for s in sources])
+        talk = kept_dialogue(project, [str(s.path) for s in sources], transcript)
     with run.stage("write"):
         return _write_events(run, results, talk, transcript, vlm, cam_prompts, audio, boom, ocr)
 

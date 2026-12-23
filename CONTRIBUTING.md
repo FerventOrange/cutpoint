@@ -120,6 +120,10 @@ ffmpeg skip themselves when Cutpoint cannot find it (`CUTPOINT_FFMPEG`, the test
 - Never commit the Insta360 SDK or paste its output or documentation into issues, pull requests
   or docs. See [docs/insta360-sdk.md](docs/insta360-sdk.md).
 
+Split a large file only in a move-only pull request: no behaviour change, one file at a time,
+and only where merge conflicts or chains of fixes show a need. The test suite and the JS tests
+pass unchanged, and the pull request holds only the move, with no fixes or features mixed in.
+
 ## Design principle
 
 Cutpoint is a universal AI footage editor: the user gives it footage and nothing else. It
