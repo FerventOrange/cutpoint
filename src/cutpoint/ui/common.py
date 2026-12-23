@@ -46,7 +46,9 @@ FINAL_EXTS = (".mp4", ".fcpxml", ".otio", ".srt")
 # A final in the project folder: ``assemble``'s final.mp4 / final_<x>.mp4 (UI exports included)
 # and ``edit``'s <name>-final.mp4 / <name>-final_vertical.mp4, or the .fcpxml / .otio timeline
 # that ``--format`` writes instead. Partial and staging files, ``assemble <project>``'s
-# .assemble-tmp-<id> folders and their lock files start with "." and never match.
+# .assemble-tmp-<id> folders and their lock files start with "." and never match. Used for
+# display and listing only (which files the page shows as outputs); a delete is decided by the
+# folder's record (cutpoint.projectdelete), never by this pattern.
 FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio)")
 # A step update the CLI writes when CUTPOINT_PROGRESS=1 (``spawn`` sets it), bare or after a
 # ``HH:MM:SS LEVEL`` log prefix: ``PROGRESS {"step": ..., "index": ..., "state": ...}``.
