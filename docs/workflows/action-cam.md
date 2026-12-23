@@ -3,18 +3,19 @@
 This module is part of every install; the full feature set needs the `events` extra, which
 Cutpoint lite leaves out, and `cutpoint setup`. It uses telemetry in GoPro HERO 9-13 files (accelerometer, gyro, GPS) to
 score moments by what happened: speed, airtime, carving, crashes. Lifts and stops are masked
-even with friends in view. The style is `action-cam`; the signals apply to any riding or action footage that
+even with friends in view. Auto detection picks the `action-cam` style when the files carry telemetry (`--style action-cam`
+forces it); the signals apply to any riding or action footage that
 carries telemetry.
 
 ```powershell
 cutpoint stage D:\Videos\trip                        # optional: staging speeds up telemetry reading from slow storage
-cutpoint analyze D:\Videos\trip --style action-cam --out trip
+cutpoint analyze D:\Videos\trip --out trip
 cutpoint events trip                                 # optional: model tags (VLM layer, needs the Ollama vision model) or forced layers
 cutpoint clips trip --max-total 150
 cutpoint assemble projects/trip/clips --loudnorm
 ```
 
-`analyze --style action-cam`:
+`analyze` with the `action-cam` style:
 
 - skips scene detection;
 - runs the reaction (sound events, voice), keyframe (visual, with a CUDA GPU; without one only the AI Chat's light frame index) and crash

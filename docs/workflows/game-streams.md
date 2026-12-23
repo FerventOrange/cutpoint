@@ -1,7 +1,7 @@
 # Game streams and gameplay recordings
 
-Use style `gaming` for fast gameplay with commentary. `commentary` suits long stream VODs where
-the talk matters more than the action. `analyze` also runs the sound-event and HUD-text steps (kill feeds, round banners) when the `events`
+Cutpoint detects gameplay and uses the `gaming` style (`--style auto`, the default). To override
+it, `--style commentary` suits long stream VODs where the talk matters more than the action. `analyze` also runs the sound-event and HUD-text steps (kill feeds, round banners) when the `events`
 extra and models are installed, which re-rank the candidates and let clips run on to the payoff
 after the banter; otherwise those steps are skipped with an INFO line. The optional `events`
 command adds the model descriptions (`vlm` layer) and can force layers.
@@ -9,7 +9,7 @@ command adds the model descriptions (`vlm` layer) and can force layers.
 For `gaming`, `analyze` also runs a `dialogue` step: a text model reads the whole transcript and marks funny or heated talk, and those stretches become candidates that keep the whole stretch. A candidate such a stretch overlaps is widened to it, and candidates it joins become one, but only when the result stays within 90 s (a longer stretch is a candidate of its own), so an id seen in an earlier `highlights.json` can be gone. A widened candidate drops a silence of 8 s or more (no speech in the transcript) before or after its original moment. See [Dialogue reader](../commands.md#dialogue-reader); `--skip dialogue` leaves it out.
 
 ```powershell
-cutpoint analyze D:\Videos\Game --style gaming --out match-night
+cutpoint analyze D:\Videos\Game --out match-night
 cutpoint events match-night --player YourGameName     # optional: VLM layer, forced layers; needs the `events` extra and `cutpoint setup`
 cutpoint clips match-night --top 8
 cutpoint assemble projects/match-night/clips --transition fade --loudnorm
@@ -66,8 +66,8 @@ With `events.json` present, `clips` also applies event tails: if a payoff starts
 ## HUD presets
 
 OCR regions come from a per-game preset (lookup order in
-[Configuration](../configuration.md#hud-presets)). No game presets are bundled. Write one, or let region
-discovery create it (below), in `<CUTPOINT_HOME>\presets` or in a project `hud_presets` folder. The game is
+[Configuration](../configuration.md#hud-presets)). No game presets are bundled. Region discovery creates
+one (below); to override it, write your own, in `<CUTPOINT_HOME>\presets` or in a project `hud_presets` folder. The game is
 picked from the file or folder name, or set with `--game KEY` (how the name becomes a key:
 [Configuration](../configuration.md#hud-presets)). A source whose HUD text lands in other places on
 screen than in the footage of that name's preset gets a key and a discovery of its own (the HUD
