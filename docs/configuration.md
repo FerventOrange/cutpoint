@@ -738,7 +738,7 @@ before.
   VLM windows, clamped to 0-3). Unset `payoff`, `tail_s` and `seed` keep the built-in rules.
   Two more fields: `reaction` (points added once per candidate when a reaction follows one of
   the type's events, clamped to 0-12; unset: none) and `styles` (a style name or a list of names;
-  `score` and `reaction` count only in a project with one of these styles, and a learned style
+  `score` and `reaction` count only in a project with one of these styles, and a style of yours
   counts through its base; unset: every style). `styles` gates the points and the VLM
   seed: matching and tail payoffs ignore it. An unknown style name invalidates the entry. When `reaction` applies
   to the project's style, the evidence in `signals.events` gains `<name>_reaction` (0 or 1);
