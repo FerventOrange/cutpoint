@@ -37,6 +37,7 @@ def _given_up(folder: Path) -> list[bool]:
     return [json.loads(c.read_bytes())["pid"] == 0 for c in folder.glob("*.takeover")]
 
 
+@pytest.mark.slow
 def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
     monkeypatch, tmp_path, caplog
 ):
