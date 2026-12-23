@@ -14,7 +14,7 @@ from typing import Any
 
 from cutpoint import default_fit, pool_record
 from cutpoint.assistant import intent
-from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
+from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import TIMING_FIELDS
@@ -30,6 +30,7 @@ KEPT_LINE = "Kept only the part you named."
 CUT_LINE = "Cut the part you named."
 SHORTEN_LINE = "Took the time off the part you named."
 TIGHTEN_LINE = "Took the pauses out of every clip."
+REMOVED_AT_LINE = "Removed the clip that plays at the time you named."
 # A proposal's ops that stand in for the pauses asked when the message asks no other time off
 # (Offers._tightened): code's tighten takes their place; a remove only when no removal is asked
 STAND_INS = ("trim", "shorten", "cut_range", "keep_range", "fit_to")
@@ -201,7 +202,10 @@ class Offers(TurnHost):
         - the pauses of every clip, read in full (:meth:`_pauses_asked`, #1462): when ``main``
           has no tighten (one it has always stands, ids or mode), code's tighten after ``main``'s
           ops but those that stood in for it (:meth:`_tightened`); when those do not apply, the
-          tighten with ``main``'s set_output op alone.
+          tighten with ``main``'s set_output op alone;
+        - one clip removed by the time it plays at (:meth:`_removal_at`, #1462): when ``main``
+          removes another clip or none, code's remove of it after ``main``'s ops but its other
+          removes and those that stood in for it (:meth:`_removed_at`).
 
         The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
         read = self.intent
@@ -231,6 +235,10 @@ class Offers(TurnHost):
             key, line = "built_tighten", TIGHTEN_LINE
             if not any(op.get("op") == "tighten" for op in ops):
                 built = self._tightened(tighten, ops)
+        elif (sid := self._removal_at()) is not None:
+            key, line = "built_remove_at", REMOVED_AT_LINE
+            if {op.get("id") for op in ops if op.get("op") == "remove"} != {sid}:
+                built = self._removed_at(sid, ops)
         if built is None and (fitted := self._fitted(main, ops)) is not None:
             (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
         if built is None and (fixed := self._minutes(ops)) is not None:
@@ -239,6 +247,50 @@ class Offers(TurnHost):
             return None
         logger.info("assistant: the proposal missed the reading; code's proposal first (%s)", key)
         return line, built
+
+    def _removal_at(self) -> str | None:
+        """The id of the one clip the reading removes by the time it plays at (#1462; the model
+        removed another clip in most turns): a removal with nothing else timed (no range, length,
+        change, share, clip length or time off), no advice or clear, and a message with one
+        time, a clock, and no other number (:func:`intent.time_tokens`: "lösche den Clip bei
+        1:30"), that names no clip another way (:func:`intent.names_one_clip`, a label of the
+        sequence). The clip playing then in the edit as the turn began (its planned edges);
+        None on a boundary (within 0.05 s), past the end and for anything else."""
+        read = self.intent
+        if not read.remove or read.advice or read.clear or read.clear_model:
+            return None
+        lengths = (read.target_seconds, read.length_change, read.change_factor)
+        cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
+        if any(x is not None for x in (*lengths, *cuts)):
+            return None
+        clocks, numbers = intent.time_tokens(self.text)
+        if len(clocks) != 1 or numbers or intent.names_one_clip(self.text):
+            return None
+        p = self.project
+        said = self.text.lower()
+        if any(str(s.get("label") or "").lower() in said for s in p.segments if s.get("label")):
+            return None
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        t = clocks[0]
+        spans = edit_map(p.segments, planned)
+        return next(
+            (
+                s["id"]
+                for s, (a, z) in zip(p.segments, spans, strict=True)
+                if a + 0.05 < t < z - 0.05
+            ),
+            None,
+        )
+
+    def _removed_at(self, sid: str, ops: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Code's proposal of :meth:`_built_from_reading` for the clip ``sid`` removed by its
+        time: ``ops`` without their removes and those that stood in for it (:data:`STAND_INS`),
+        then the remove of ``sid``; one clip goes, no more. When that does not apply, the remove
+        with the set_output op alone; None when neither does."""
+        remove = {"op": "remove", "id": sid}
+        others = [op for op in ops if op.get("op") not in (*STAND_INS, "remove")]
+        output = [op for op in ops if op.get("op") == "set_output"]
+        return self._checked_real([*others, remove])[0] or self._checked_real([remove, *output])[0]
 
     def _pauses_asked(self) -> dict[str, Any] | None:
         """The ``tighten`` op the reading asks in full (#1462): the pauses
@@ -490,6 +542,7 @@ class Offers(TurnHost):
             or self._offer_fallback()
             or self._offer_keep()
             or self._offer_tighten()
+            or self._offer_remove_at()
             # best_talk found nothing to put there: no clear, no fill of other moments
             or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
@@ -522,6 +575,21 @@ class Offers(TurnHost):
         note = self._edge_note(main, MAX_SUMMARY)
         self._noted(main)
         summary = f"{TIGHTEN_LINE[:-1]} (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
+    def _offer_remove_at(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that removes one clip by
+        its time (:meth:`_removal_at`, #1462): offer code's remove of it, as
+        :meth:`_offer_tighten` its tighten. False when it is not asked, does not apply or its
+        key ``built_remove_at`` is off (the eval hook, :meth:`_built_fires`)."""
+        sid = self._removal_at()
+        main = self._checked_real([{"op": "remove", "id": sid}])[0] if sid is not None else None
+        if main is None or not self._built_fires("built_remove_at", {"ops": []}):
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"{REMOVED_AT_LINE[:-1]} (the assistant didn't propose an edit). {note}"
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 

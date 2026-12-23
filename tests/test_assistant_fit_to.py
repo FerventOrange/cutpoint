@@ -1209,6 +1209,73 @@ def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_r
         assert proposals[0]["suggestions"] == []
 
 
+# "delete the clip at 1:30": the model removed another clip or none in most turns (#1462,
+# in-en-delete-at-1-30); code removes the one playing then (k2 plays at 50-100 s of the edit)
+REMOVES = intent.Intent(remove=True, edit=True)
+REMOVE_K2 = [{"op": "remove", "id": "k2"}]
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "code", "off"),
+    [
+        # the model wrong: code's remove first, the model's its second choice
+        ("delete the clip at 1:30", [REMOVE_M5], REMOVE_K2, ()),
+        (
+            "lösche den Clip bei 1:30",
+            [{"op": "cut_range", "edit_from": 90, "edit_to": 100}],
+            REMOVE_K2,
+            (),
+        ),
+        ("delete the clip at 1:30", [REMOVE_M5, NAME_M2], [_real([NAME_M2])[0], *REMOVE_K2], ()),
+        # the model right, or code cannot tell: the model's proposal stands
+        ("delete the clip at 1:30", [{"op": "remove", "id": "m2"}], None, ()),
+        ("delete the clip at 1:40", [REMOVE_M5], None, ()),  # on a boundary
+        ("delete the clip at 11:00", [REMOVE_M5], None, ()),  # past the end
+        ("delete the clips at 1:30 and 2:30", [REMOVE_M5], None, ()),  # two times
+        ("delete clip 5 at 1:30", [REMOVE_M5], None, ()),  # a clip named as well
+        ("delete the k5 clip at 1:30", [REMOVE_M5], None, ()),  # by its label
+        ("delete the clip at 1:30", [REMOVE_M5], None, ("built_remove_at",)),  # the eval's switch
+    ],
+)
+def test_a_clip_removed_by_its_time_gets_code_s_remove_of_the_clip_playing_then(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    model: list[dict[str, Any]],
+    code: list[dict[str, Any]] | None,
+    off: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+    fake, turn = _part_turn(text, REMOVES, _proposed(*model))
+    if code is not None:
+        _code_first(fake, turn, code, model, offers.REMOVED_AT_LINE)
+        return
+    assert turn.status == "done", turn.error
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == _real(model) and not proposal.get("suggestions")
+
+
+@pytest.mark.parametrize(
+    ("text", "off", "offered"),
+    [
+        ("delete the clip at 1:30", (), True),
+        ("lösche den Clip bei 1:30", (), True),
+        ("delete the clip at 1:40", (), False),
+        ("delete the clip at 1:30", ("built_remove_at",), False),
+    ],
+)
+def test_a_turn_without_a_proposal_ends_with_code_s_remove_of_the_clip_at_the_time(
+    monkeypatch: pytest.MonkeyPatch, text: str, off: tuple[str, ...], offered: bool
+) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+    reply_ = Reply("Which clip do you mean?", [], {"role": "assistant"})
+    _fake, turn = _part_turn(text, REMOVES, reply_, reply_)
+    assert turn.status == "done", turn.error
+    proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert [p["ops"] for p in proposals] == ([REMOVE_K2] if offered else [])
+    if offered:
+        assert proposals[0]["summary"].startswith(offers.REMOVED_AT_LINE[:-1])
+
+
 # "keep only X to Y": a proposal that misses the range gets the keep_range code builds first, the
 # model's its second choice (#1788; a local model answers with a cut_range of the part kept)
 KEEP_30_60 = {"op": "keep_range", "edit_from": 30.0, "edit_to": 60.0}

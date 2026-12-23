@@ -725,6 +725,38 @@ def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, remov
 
 
 @pytest.mark.parametrize(
+    ("text", "model", "pauses"),
+    [
+        # no amount: the model's pauses stand, of every clip or the ones named
+        ("tighten it", Intent(tightens=True, pauses_clips="all"), "all"),
+        ("tighten clip 2", Intent(tightens=True, pauses_clips="named"), "named"),
+        # time taken off is the tighten's amount: a shorten, not the pauses (#1462)
+        ("tighten it by 20 seconds", Intent(cut_seconds=20, tightens=True), None),
+        ("tighten it by 20 seconds", Intent(length_change=-20, tightens=True), None),
+        ("tighten clip 2 by 10 seconds", Intent(cut_seconds=10, tightens=True), None),
+        ("straffe es um ein Drittel", Intent(change_factor=0.67, every_pause=True), None),
+        # a length asked besides: two asks, the pauses stay
+        (
+            "cut the dead air and make it 60 seconds",
+            Intent(target_seconds=60, tightens=True),
+            "all",
+        ),
+        ("cut the dead air, make it 30 s longer", Intent(length_change=30, tightens=True), "all"),
+    ],
+)
+def test_time_taken_off_reads_a_tighten_as_a_shorten(
+    text: str, model: Intent, pauses: str | None
+) -> None:
+    """A tighten with an amount took the pauses out instead of the time ("tighten it by 20
+    seconds": 4 of 8 chat turns, #1462): with time taken off the pauses are the regexes' (none
+    in these), as :func:`intent.tightens` reads them; a length asked keeps the model's."""
+    model = dataclasses.replace(model, edit=True, pauses_clips=model.pauses_clips or "all")
+    merged = intent.merge(Intent.from_regex(text), model)
+    assert (merged.tightens or merged.every_pause) is (pauses is not None)
+    assert merged.pauses_clips == pauses
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "cut out 1:00 to 1:30",  # invented
@@ -1574,6 +1606,44 @@ def test_a_range_to_cut_in_another_language_names_cut_range() -> None:
         'The user asks to cut 3 s to 8 s of the video: use {"op": "cut_range", "edit_from": 3, '
         '"edit_to": 8}, not trim or remove.'
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "kept"),
+    [
+        # one time token, the range from it, the end made up: the clip there goes
+        ("lösche den Clip bei 1:30", (90, 120), None),
+        ("remove the clip at 3:00", (180, 210), None),
+        # ... also for a length in words (the known limit; in English the merge removes none)
+        ("cut from 1:00 for thirty seconds", (60, 90), None),
+        # the end given: a clock, a number in seconds or minutes, the start plus one
+        ("cut 1:00 to 1:30", (60, 90), (60.0, 90.0)),
+        ("schneide 1:30 bis 2:00 raus", (90, 120), (90.0, 120.0)),
+        ("cut 30 seconds from 1:00", (60, 90), (60.0, 90.0)),
+        ("2分から3分を消して", (120, 180), (120.0, 180.0)),
+        # no time token, or the range not from it: the model's range stays
+        ("cut the first thirty seconds", (0, 30), (0.0, 30.0)),
+        ("cut the first 1,5 minutes", (0, 90), (0.0, 90.0)),
+        ("lösche den Clip bei 1:30", (120, 150), (120.0, 150.0)),
+        # two tokens, none the end: never a removal
+        ("cut 1:00 and 1:30", (60, 75), (60.0, 75.0)),
+    ],
+)
+def test_a_cut_range_of_one_time_naming_a_clip_removes_the_clip_there(
+    text: str, span: tuple[float, float], kept: tuple[float, float] | None
+) -> None:
+    """The reader read "lösche den Clip bei 1:30" as a cut of 1:30 to 2:00 (0 of 19 chat turns
+    removed the clip, #1462): the message gives one time, which names a clip. A range in words
+    or with two times stays a range: a removal is the more destructive reading."""
+    lo, hi = span
+    fake = FakeProvider([reply(range_action="cut", range_from=lo, range_to=hi, edit=True)])
+    got = IntentReader(fake).read(text)
+    assert got is not None and got.cut_range == kept
+    assert got.remove is (kept is None) and got.names_part is (kept is not None)
+    regex = Intent.from_regex(text)
+    # an English trim verb still holds the model's removal back ("cut from 1:00 for ...")
+    removes = kept is None and (regex.remove or not regex.trim_excluded)
+    assert intent.merge(regex, got).remove is removes
 
 
 def test_a_range_to_keep_in_another_language_is_the_keep_range() -> None:

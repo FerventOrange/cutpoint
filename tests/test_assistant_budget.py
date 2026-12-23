@@ -818,9 +818,10 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2492 tokens of an
+    descriptions); a suggestion's ops stay plain objects, so the tools cost 2514 tokens of an
     8192 context (1356 with plain objects). set_output lists its six settings as optional, and
-    tighten its mode (#1711: 2226 before); rename takes its id and label (#1712: 2303 before)."""
+    tighten its mode (#1711: 2226 before); rename takes its id and label (#1712: 2303 before);
+    tighten its ids (#1462: 2492 before)."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
     schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
@@ -839,11 +840,11 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert out["properties"]["transition"]["enum"] == ["cut", "fade"]
     tighten = schemas["tighten"]  # its mode is optional, the default first (#1711)
     assert tighten["required"] == ["op"]
-    assert set(tighten["properties"]) == {"op", "mode"}
+    assert set(tighten["properties"]) == {"op", "mode", "ids"}  # its clips, as shorten's (#1462)
     assert tighten["properties"]["mode"] == {"type": "string", "enum": ["dead_air", "every_pause"]}
     shorten = schemas["shorten"]  # seconds or to, both optional in the schema (#1369)
     assert shorten["required"] == ["op"]
     assert {"seconds", "to", "ids"} <= set(shorten["properties"])
     assert schemas["fit_to"]["required"] == ["op", "seconds"]  # #1370
     assert schemas["rename"]["required"] == ["op", "id", "label"]
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2492
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2514

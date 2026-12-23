@@ -41,6 +41,7 @@ from collections.abc import Callable
 from typing import Any
 
 from cutpoint import state
+from cutpoint.assistant import intent
 from cutpoint.assistant.intent import BETWEEN, BOUNDS, END, START, Intent
 from cutpoint.assistant.providers import OllamaProvider, Provider, endpoint
 from cutpoint.config import assistant_settings
@@ -418,6 +419,23 @@ def parse(reply: Any) -> Intent | None:
     )
 
 
+def one_time(read: Intent, text: str) -> Intent:
+    """``read`` of ``text`` with a cut range that is one time naming a clip
+    (:func:`intent.names_one_time`) read as that: the clip there is removed, as "remove the clip
+    at 4:10" ("lösche den Clip bei 1:30" was cut 1:30 to 2:00, #1462; the reading had no remove
+    beside it). Any other reading as it is: a range in words stays a range."""
+    span = read.cut_range
+    if span is None or not intent.names_one_time(text, *span):
+        return read
+    return dataclasses.replace(
+        read,
+        cut_range=None,
+        remove=True,
+        trims_time=read.cut_seconds is not None,
+        names_part=read.cut_from is not None,
+    )
+
+
 def _deadline(provider: Provider) -> float:
     """:data:`LOCAL_DEADLINE_S` for an Ollama on this machine (a model that may still be
     loading), else :data:`HOSTED_DEADLINE_S`: hosted models, an Ollama on another machine and
@@ -519,6 +537,7 @@ class IntentReader:
                 self.provider.model,
             )
             return None
+        found = one_time(found, text)
         if found.by_talk == "add":
             box["first"] = found
             one = self._one(text, schema is not None, stopped)

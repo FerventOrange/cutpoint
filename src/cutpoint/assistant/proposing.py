@@ -83,6 +83,7 @@ BUILT = (
     "built_fit",
     "built_minutes",
     "built_tighten",
+    "built_remove_at",
 )
 # set_output's fields a local model adds unasked (#1821), the only ones code leaves out of a
 # message that names other export settings; never vertical or captions, which a message names in
@@ -509,6 +510,7 @@ class Proposing(Offers):
             "built_fit": lambda: self._fires("built_fit", main),
             "built_minutes": lambda: self._fires("built_minutes", main),
             "built_tighten": lambda: self._fires("built_tighten", main),
+            "built_remove_at": lambda: self._fires("built_remove_at", main),
         }
         return fires[key]()
 

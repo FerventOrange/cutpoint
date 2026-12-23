@@ -10,6 +10,7 @@ too, and :func:`merge` joins the two (#1167).
 
 from __future__ import annotations
 
+import contextlib
 import re
 from bisect import bisect_left
 from dataclasses import dataclass, replace
@@ -1873,6 +1874,58 @@ def fits(read: Intent) -> bool:
     return not (change is not None and target and abs(change) <= tolerance(target))
 
 
+def time_tokens(text: str) -> tuple[list[float], list[float]]:
+    """The clocks of ``text`` in seconds ("1:30": 90) and its other numbers as written ("2分",
+    "1,5 minutos": 2, 1.5), in order. Digits only, so any language; a number in words is
+    none."""
+    clocks = []
+    for m in _ANY_CLOCK.finditer(text):
+        minutes, seconds = m.group().split(":")
+        clocks.append(int(minutes) * 60.0 + int(seconds))
+    numbers: list[float] = []
+    run = ""
+    for ch in _ANY_CLOCK.sub(" ", text) + " ":
+        if ch.isdigit() or (ch in ".," and run[-1:].isdigit()):
+            run += ch
+            continue
+        if run:
+            with contextlib.suppress(ValueError):  # "1.5.2" is no number
+                numbers.append(float(run.rstrip(".,").replace(",", ".")))
+        run = ""
+    return clocks, numbers
+
+
+def _times(text: str) -> list[float]:
+    """Every time :func:`time_tokens` finds, in seconds: a clock, a number as seconds or
+    minutes."""
+    clocks, numbers = time_tokens(text)
+    return [*clocks, *numbers, *(n * 60 for n in numbers)]
+
+
+def states_end(text: str, start: float, end: float) -> bool:
+    """Whether ``text`` gives the end of a range from ``start`` to ``end`` (seconds), within half
+    a second: a clock there ("1:00 to 1:30"), a number there in seconds or minutes ("2分から3分",
+    "the first 5 minutes"), or ``start`` plus one ("30 seconds from 1:00"). An end the model
+    made up has none: "lösche den Clip bei 1:30" names one clip's time, not 1:30 to 2:00
+    (#1462)."""
+    lengths = _times(text)
+    ends = [*lengths, *(start + n for n in lengths)]
+    return any(abs(end - x) <= 0.5 for x in ends)
+
+
+def names_one_time(text: str, start: float, end: float) -> bool:
+    """Whether a range from ``start`` to ``end`` read in ``text`` is one time that names a clip:
+    the message has one time token (:func:`time_tokens`), the range starts there (within half a
+    second) and the message does not give its end (:func:`states_end`). "lösche den Clip bei
+    1:30" (1:30 to 2:00, #1462) is; "cut the first thirty seconds" (no token) and "cut 1:00 to
+    1:30" (two) are not. A range from one token for a length in words ("cut from 1:00 for
+    thirty seconds") is too: a known limit."""
+    clocks, numbers = time_tokens(text)
+    if len(clocks) + len(numbers) != 1:
+        return False
+    return any(abs(start - x) <= 0.5 for x in _times(text)) and not states_end(text, start, end)
+
+
 def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
     (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).
@@ -1905,6 +1958,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
       ``clips`` out: "make it shorter, I didn't ask you to add clips" asks no add (#1855);
     - pauses_clips: the model's alone (#1462), None beside the regexes' pauses (its reply left
       ``pauses`` out);
+    - pauses with time taken off (a time, a shorter change or share; not a length asked): the
+      regexes', so pauses_clips is None: "tighten it by 20 s" is a shorten (#1462);
     - settings: the model's names, to which the regexes' may only add (a setting kept that
       nobody named costs less than one lost; a platform or the settings as a whole name every
       one, :func:`named_settings`); none when the model names none, the regexes' when its reply
@@ -1956,7 +2011,10 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
     if given("range_action", "range_from", "range_to"):
         keep, cut_range = model.keep_range, model.cut_range
     tightens, every = regex.tightens, regex.every_pause
-    if given("pauses"):
+    # time taken off is the amount of a tighten ("tighten it by 20 s"): a shorten, as the
+    # regexes read it (:func:`tightens`), not the pauses; a length asked keeps them (#1462)
+    off_time = cut is not None or (change or 0) < 0 or (factor or 1) < 1
+    if given("pauses") and not off_time:
         tightens, every = model.tightens, model.every_pause
     # the model's numbers stand once it gave one: the part and the time taken off go with them
     # (#1807); a reply with no number leaves the regexes' numbers, and theirs with them
@@ -2011,7 +2069,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clip_seconds=clip,
         tightens=tightens,
         every_pause=every,
-        pauses_clips=model.pauses_clips if given("pauses") else None,
+        pauses_clips=model.pauses_clips if given("pauses") and not off_time else None,
         output=regex.output or model.output,
         color=regex.color or model.color,
         renames=renames,
