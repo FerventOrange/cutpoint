@@ -297,7 +297,7 @@ def test_a_trimmed_clip_at_a_new_name_stops_the_swap(dst):
         _swap(dst)
     assert (dst / "b.mp4").read_text(encoding="utf-8") == "old b.mp4, trimmed"
     rec = json.loads((folders.staging_path(dst) / folders.RESUME_FILE).read_text("utf-8"))
-    assert rec["refused"] == ["b.mp4"] and rec["complete"] is True
+    assert rec["complete"] is True  # every clip was finished: the next run takes them over
 
 
 def test_a_journal_marked_done_deletes_only_what_is_as_recorded(dst, monkeypatch):

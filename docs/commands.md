@@ -109,6 +109,7 @@ So do these combinations:
 | `temporary_clips` | `assemble <project>`, `edit --no-keep-clips` | The clips were exported into a temporary folder and removed after the join; `outputs` lists no clips. Export them with `clips` to keep them |
 | `temporary_clips_left` | `assemble <project>`, `edit --no-keep-clips` | A temporary clips folder could not be removed (a file in it is open in another program); `files` names it. Delete it, or the next such run in the project removes it |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported; the message says why for each (a source, renamed during review, or added by hand) |
+| `missing_clips` | `extend` in place | Clips the folder's `manifest.json` lists are not in the folder under any spelling (deleted or moved) and the resume folder of the last interrupted run does not list them: they were left out of the new `manifest.json`, so `assemble` no longer includes them; `files` names them. A clip an interrupted run had finished is made again instead |
 | `vision_unavailable` | `analyze` | Vision rating was requested (`--vision` or `"vision": true` in `config.json`) but Ollama or the model is not available, or the port of `OLLAMA_HOST` or `ollama_url` is invalid (the step is skipped, the rest of the run goes on); if some of the moments to rate have cached ratings those are used (the message gives the counts), otherwise no vision rating ran. Also when the model gave no usable reply (empty, cut off, unparseable, or a failed request) for 3 moments in a row: the message names the provider and model, the rating stops there, the moments rated before keep their ratings and the rest get only cached ones; check the Vision model in the Models tab of `cutpoint ui` (or `--ollama-model`). Also when a single rating call took over 120 s (a stuck model): the moments rated by then keep their ratings, the rest stay unrated, and the run's scores can differ from another run's |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision role's provider needs the Vision consent and it was not given, so nothing was sent to it: a hosted provider (an API key or a subscription login), or an Ollama on another machine (`--ollama-url`, `vision_assistant.url`, `OLLAMA_HOST` or `ollama_url` is not `localhost` or a loopback address, or is on the Cutpoint proxy's port; `profile` and `crashes` use only that Ollama). Vision was skipped, or the activity profile fell back without the model; allow vision requests in the Models tab of `cutpoint ui` (Vision role), or add the key the message names (`vision-v2:<provider>@<host>[:port]`, such as `vision-v2:ollama@10.0.0.5:11434` or `vision-v2:openai@api.openai.com`) to the [`vision_assistant.consent`](configuration.md#vision_assistant) list in `config.json`. For the footage check of `--style auto` and `detect`, only when vision was asked for (`--vision` or `"vision": true`); by default the check is skipped with an INFO line |
 | `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step found no usable text model and the AI Chat model is hosted (an API key, a subscription login, or an Ollama on another machine) without the AI Chat consent, so no transcript was sent. The step was skipped; allow it in the AI Chat tab of `cutpoint ui`, or add the key the message names (`assistant-v3:<provider>@<host>`) to [`assistant.consent`](configuration.md#assistant) in `config.json`. The Vision consent does not count. It is not given when a local Ollama answers instead |
@@ -1983,12 +1984,15 @@ a file (one that took the name of a new clip, its `.srt` or `manifest.json` whil
 exported) is never replaced: it stops every later run that needs its name until you move or
 rename it, and the next run then takes over the finished clips. The same holds when you swapped
 one of Cutpoint's clips or `.srt` files for a file of your own during an export that was then
-stopped or killed, even before its first clip was finished. If you edit Cutpoint's
+stopped or killed, even before its first clip was finished. Once you moved it, `extend` in
+place makes such a clip again only if the last stopped run into the folder had finished it (an
+INFO line says so); a clip it had not finished is left out of the new `manifest.json` with the `missing_clips` warning, as
+is any other listed clip that is missing from the folder. If you edit Cutpoint's
 `manifest.json` during an export, the run stops too, and so does every later one: nothing in the
 folder is provably Cutpoint's then; rename the folder, or use `--out` with a new one. Temporary clips (`assemble <project>`, `edit --no-keep-clips`)
 and an export straight into an empty drive root or mount point keep no resume folder. Delete
-the folder by hand to start over; it only holds clips Cutpoint exported and the names of such
-files of yours, so move those first.
+the folder by hand to start over; it only holds clips Cutpoint exported (`extend` in place then
+no longer makes its missing clips again).
 
 ### Folder lock
 

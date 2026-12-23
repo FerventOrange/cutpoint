@@ -185,23 +185,6 @@ def test_an_old_or_synced_folder_gets_one_message_before_the_export(project, enc
     _no_leftovers(project)
 
 
-def test_an_old_folder_with_refused_names_gets_the_folder_message(project, encoded):
-    """check_refused said "added or changed since an earlier run began" for a file of an old
-    folder: nothing there is provably anyone's, so the folder's message comes first."""
-    out = _old(project, "001_a.mp4")
-    data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    data.pop("stamp")
-    (out / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
-    folders.resume_path(out).mkdir()
-    cache.save_json(
-        folders.resume_path(out) / folders.RESUME_FILE, {"clips": {}, "refused": ["001_a.mp4"]}
-    )
-    with pytest.raises(FileExistsError) as err:
-        RUNS["clips"](project)
-    assert NOT_OURS in str(err.value)
-    assert "added or changed since an earlier run began" not in str(err.value)
-
-
 def test_a_file_of_the_users_at_a_new_name_stops_before_the_export(project, encoded):
     out = _old(project, "002_b.mp4")
     write(out / "001_a.mp4", "mine")

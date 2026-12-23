@@ -402,8 +402,6 @@ def extend_clips(
             peaks = _peak_plan(manifest, job.plans, parallel)
             words = srt.words_lookup(language)  # one, shared by the plan and the subtitles
             replaced = _replace_set(job, out_dir, pano, pano_source, words)
-            if work != out_dir:
-                folders.record_plan(work, replaced.stamps, replaced.absent)
             entries, reused = _render(
                 job,
                 work,
@@ -440,6 +438,15 @@ def extend_clips(
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
                 folders.swap_in(work, out_dir, replaced.replace)
         warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
+        if job.missing:  # only now: a run that stops leaves them listed
+            jsonout.log_warn(
+                "missing_clips",
+                f"Missing from {clips_dir.absolute()}: {', '.join(job.missing)} (deleted or "
+                "moved?); left out of the new manifest.json, so assemble no longer includes "
+                "them",
+                [clips_dir / n for n in job.missing],
+                logger=logger,
+            )
         skipped = job.skipped if not in_place else {}  # in place they stay: Kept names them
         _report_extend(clips_dir, out_dir, padding, len(entries), skipped, reused, reuse_dir)
         return out_dir
@@ -492,6 +499,8 @@ class _ExtendJob:
             clips were cut from.
         project: The manifest's project (:func:`manifest_project`).
         foreign: Whether ``project`` is not the folder's parent (:func:`_foreign_project`).
+        missing: In place, the listed clips missing from the folder that are left out
+            (:func:`_missing_clips`), warned about once the run swapped in.
     """
 
     fmt_d: dict[str, Any]
@@ -502,6 +511,7 @@ class _ExtendJob:
     all_sources: set[Any]
     project: Path
     foreign: bool
+    missing: list[str]
 
 
 def _claim(
@@ -558,8 +568,8 @@ def _plan_extend(
 ) -> _ExtendJob:
     """Plan the re-export of the clips in ``clips_dir`` (padded, ``clip_overrides`` applied;
     the speech pass comes later); a file without a manifest entry is skipped, with a WARNING
-    unless ``in_place``. ``in_place``, a listed clip whose name a file of the user's took
-    (:func:`~cutpoint.folders.refused_names`) is planned though it is not in the folder."""
+    unless ``in_place``. ``in_place``, a listed clip missing from the folder is planned again
+    or left out (:func:`_missing_clips`)."""
     fmt_d, entries = manifest_parts(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
     )
@@ -567,13 +577,10 @@ def _plan_extend(
     fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), int(fmt_d["fps"]))
     vertical = bool(fmt_d.get("vertical"))
     files = clip_files(clips_dir)
+    missing: list[str] = []
     if in_place:
-        # a file of the user's took a clip's name and stopped the last run: that clip is still
-        # one of the folder's (while their file is there, replace_plan stops this run too)
-        there = {f.name for f in files}
-        there.update(folders.added_names(clips_dir))  # the clip itself was deleted before
-        lost = [n for n in folders.refused_names(clips_dir) if n in by_file and n not in there]
-        files += [clips_dir / n for n in lost if n.lower().endswith(".mp4")]
+        again, missing = _missing_clips(clips_dir, by_file, files)
+        files += again
         files.sort(key=natural_key)
     infos: dict[str, MediaInfo] = {}
     plans: list[ExtendPlan] = []
@@ -632,7 +639,48 @@ def _plan_extend(
         plans.append(ExtendPlan(f.name, e, src, info, start, end, rec, _pick(e)))
 
     apply_overrides(plans, clip_overrides, padding)
-    return _ExtendJob(fmt_d, fmt, vertical, plans, skipped, all_sources, project, foreign)
+    return _ExtendJob(fmt_d, fmt, vertical, plans, skipped, all_sources, project, foreign, missing)
+
+
+def _missing_clips(
+    clips_dir: Path, by_file: dict[str, dict[str, Any]], files: list[Path]
+) -> tuple[list[Path], list[str]]:
+    """The listed clips (``by_file``) not in ``clips_dir`` under their own name that an
+    interrupted run had finished (:func:`~cutpoint.folders.resumed_names`), to plan again: a
+    file of the user's in their place stopped that run. Moved since, the clip is made again;
+    still there in another spelling (a folder that ignores case), it stops this run too
+    (:func:`~cutpoint.planning.replace_plan`). ``files``: the clips there.
+
+    Returns:
+        ``(clips to plan again, names of the other missing clips)``: those are left out of
+        the new manifest.json, with a ``missing_clips`` warning once it is swapped in.
+
+    Raises:
+        OSError: If the resume folder's record cannot be read (locked), before any change.
+    """
+    there = {f.name for f in files}
+    matched = {e["file"] for e in manifest_entries(clips_dir, files).values()}  # renamed too
+    missing: list[str] = []
+    other: list[str] = []  # found in another spelling, not as Cutpoint recorded it
+    for n, e in by_file.items():
+        if not n.lower().endswith(".mp4") or n in there or n in matched:
+            continue
+        # the file system is asked, so a clip renamed in case or Unicode form only is there
+        if (stamp := folders.entry_stamp(clips_dir / n)) is None:
+            missing.append(n)
+        elif not folders._own(stamp, e.get("stamp")):
+            other.append(n)
+    if not missing and not other:
+        return [], []
+    resumed = set(folders.resumed_names(clips_dir))
+    if again := [n for n in missing if n in resumed]:
+        logger.info(
+            "Planning %s again: missing from %s, but an interrupted run had finished it",
+            ", ".join(again),
+            clips_dir,
+        )
+    again += [n for n in other if n in resumed]
+    return [clips_dir / n for n in again], [n for n in missing if n not in resumed]
 
 
 def _recorded_grades(plans: list[ExtendPlan]) -> dict[str, Grade | None]:
