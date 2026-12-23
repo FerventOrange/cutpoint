@@ -98,27 +98,51 @@ MAX_WARNING_CHARS = 1000  # a message's length the page gets; a longer one ends 
 MAX_WARNING_FILES = 10  # files per warning the page gets, and the count of the rest
 
 
+def sendable(text: str) -> str:
+    """``text`` with each lone surrogate replaced by U+FFFD, every other character kept: a file
+    name that is not valid UTF-8 reaches the server as one (the CLI's JSON writes it as a
+    ``\\udcXX`` escape) and would fail the JSON reply (UnicodeEncodeError, a 500)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return text
+
+
+def _sendable_all(value: Any) -> Any:
+    """``value`` with :func:`sendable` text throughout its lists and dict values."""
+    if isinstance(value, str):
+        return sendable(value)
+    if isinstance(value, list):
+        return [_sendable_all(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _sendable_all(v) for k, v in value.items()}
+    return value
+
+
 def result_warnings(result: dict[str, Any] | None) -> tuple[list[dict[str, Any]], int]:
     """The envelope's warnings as the page shows them, in the CLI's order: each ``{code,
-    message, files}`` once (a repeated one is left out), its message as the CLI wrote it
-    (shortened past :data:`MAX_WARNING_CHARS`), at most :data:`MAX_WARNING_FILES` files plus
-    ``files_more`` when there were more; at most :data:`MAX_WARNINGS`, with the count of the
-    rest. An entry that is not a dict or has no text message is left out; a code or file that
-    is not text is dropped."""
-    seen: set[tuple[str, str]] = set()
-    kept: list[dict[str, Any]] = []
+    message, files}`` once (a repeat adds its other files to the first), its message as the CLI
+    wrote it (:func:`sendable`, shortened past :data:`MAX_WARNING_CHARS`), at most
+    :data:`MAX_WARNING_FILES` files plus ``files_more`` when there were more; at most
+    :data:`MAX_WARNINGS`, with the count of the rest. An entry that is not a dict or has no
+    text message is left out; a code or file that is not text is dropped."""
+    kept: dict[tuple[str, str], list[str]] = {}  # (code, message): its files, in order
     raw = (result or {}).get("warnings")
     for w in raw if isinstance(raw, list) else []:
         msg = w.get("message") if isinstance(w, dict) else None
         if not isinstance(msg, str) or not msg.strip():
             continue
         code = w.get("code")
-        code = code if isinstance(code, str) else ""
+        code = sendable(code) if isinstance(code, str) else ""
         files = w.get("files")
-        files = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
-        if (code, msg) in seen:
-            continue
-        seen.add((code, msg))
+        files = (
+            [sendable(f) for f in files if isinstance(f, str)] if isinstance(files, list) else []
+        )
+        have = kept.setdefault((code, sendable(msg)), [])
+        have.extend(f for f in dict.fromkeys(files) if f not in have)
+    out: list[dict[str, Any]] = []
+    for (code, msg), files in list(kept.items())[:MAX_WARNINGS]:
         if len(msg) > MAX_WARNING_CHARS:
             msg = msg[: MAX_WARNING_CHARS - 1] + "…"
         item: dict[str, Any] = {
@@ -128,8 +152,8 @@ def result_warnings(result: dict[str, Any] | None) -> tuple[list[dict[str, Any]]
         }
         if len(files) > MAX_WARNING_FILES:
             item["files_more"] = len(files) - MAX_WARNING_FILES
-        kept.append(item)
-    return kept[:MAX_WARNINGS], max(0, len(kept) - MAX_WARNINGS)
+        out.append(item)
+    return out, max(0, len(kept) - MAX_WARNINGS)
 
 
 _LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")  # folders.lock_path: .<name>.cutpoint-lock
@@ -263,7 +287,8 @@ class Job:
             out["warnings"] = warnings
             if more:
                 out["warnings_more"] = more
-        return out
+        # the error, steps and log lines carry the CLI's text (its JSON, a server note of it) too
+        return _sendable_all(out)
 
 
 class Jobs:

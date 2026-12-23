@@ -5078,7 +5078,8 @@ function renderJobs() {
   const st = $('#jobStatus');
   const warned = jobWarningCount(j);
   // the status line is the live region: it says the count, the list under it the messages
-  st.textContent = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
+  const line = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
+  if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
   renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;

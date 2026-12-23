@@ -166,18 +166,20 @@ def test_jobs_list_sends_the_log_of_the_running_and_the_newest_job_only(
         running.status = "cancelled"
 
 
-def _finished(warnings: object, *, ok: bool = True) -> ui.Job:
-    """A job whose command printed its ``--json`` envelope with ``warnings``."""
+def _finished(warnings: object, *, error: str | None = None) -> ui.Job:
+    """A job whose command printed its ``--json`` envelope with ``warnings`` (and ``error``)."""
     job = ui.Job("p", "clips")
-    envelope = {"schema": jsonout.SCHEMA, "ok": ok, "command": "clips", "outputs": {}}
-    envelope |= {"warnings": warnings, "error": None if ok else {"code": "x", "message": "boom"}}
-    job.add_output(json.dumps(envelope))
-    job.status = "completed" if ok else "failed"
+    envelope = {"schema": jsonout.SCHEMA, "ok": error is None, "command": "clips", "outputs": {}}
+    envelope |= {"warnings": warnings, "error": error and {"code": "x", "message": error}}
+    job.add_output(json.dumps(envelope))  # as the CLI writes it: a lone surrogate as \udcXX
+    job.status = "completed" if error is None else "failed"
     return job
 
 
 _W = {"code": "sound_unreadable", "message": "Clip 1 is silent", "files": ["D:/v/a.mp4"]}
 _MANY = [{"code": "c", "message": f"warning {i}", "files": []} for i in range(MAX_WARNINGS + 5)]
+_CAFE = "caf\udce9.mp4"  # a file name that is not valid UTF-8 (Linux, macOS), as Python reads it
+_SHOWN_CAFE = "caf\ufffd.mp4"
 
 
 @pytest.mark.parametrize(
@@ -201,8 +203,26 @@ _MANY = [{"code": "c", "message": f"warning {i}", "files": []} for i in range(MA
             ],
             None,
         ),
+        # a repeat naming other files adds them to the first, without repeating one
+        (
+            [_W, {**_W, "files": ["D:/v/b.mp4", "D:/v/a.mp4"]}],
+            [{**_W, "files": ["D:/v/a.mp4", "D:/v/b.mp4"]}],
+            None,
+        ),
+        # F1: a lone surrogate is U+FFFD on the page, not a 500 for the whole jobs list
+        (
+            [{"code": "c", "message": f"{_CAFE} is silent", "files": [_CAFE, "\U0001f3ac.mp4"]}],
+            [
+                {
+                    "code": "c",
+                    "message": f"{_SHOWN_CAFE} is silent",
+                    "files": [_SHOWN_CAFE, "\U0001f3ac.mp4"],
+                }
+            ],
+            None,
+        ),
     ],
-    ids=["none", "one", "over-the-cap", "long-and-malformed"],
+    ids=["none", "one", "over-the-cap", "long-and-malformed", "repeat-adds-files", "not-utf8-name"],
 )
 def test_a_finished_job_carries_the_cli_warnings_capped(
     client: TestClient, warnings: list[object], shown: list[object] | None, more: int | None
@@ -211,16 +231,30 @@ def test_a_finished_job_carries_the_cli_warnings_capped(
     log: the newest job carries them, capped, and an odd envelope is never a 500."""
     job = _finished(warnings)
     client.app.state.jobs.jobs[job.id] = job
-    got = client.get("/api/jobs").json()["jobs"][-1]
+    reply = client.get("/api/jobs")
+    assert reply.status_code == 200
+    got = reply.json()["jobs"][-1]
     assert (got.get("warnings"), got.get("warnings_more")) == (shown, more)
 
 
-def test_a_failed_job_keeps_its_error_and_carries_its_warnings() -> None:
+@pytest.mark.parametrize(
+    ("message", "shown"), [("boom", "boom"), (f"cannot read {_CAFE}", f"cannot read {_SHOWN_CAFE}")]
+)
+def test_a_failed_job_keeps_its_error_and_carries_its_warnings(
+    client: TestClient, message: str, shown: str
+) -> None:
+    """F1 for the error too: the envelope's ``error.message`` (and a server note of the CLI's
+    text in the log) with a name that is not valid UTF-8 no longer fails the jobs list."""
     many = {"code": "kept_clips", "message": "Kept clips", "files": [f"{i}.mp4" for i in range(12)]}
-    job = _finished([_W, many], ok=False)
-    job.error = "boom"
-    view = job.view()
-    assert (view["status"], view["error"]) == ("failed", "boom")
+    job = _finished([_W, many], error=message)
+    job.error = ui.Jobs._error_text(job, 0)  # as the watcher sets it when the command failed
+    job.note("WARNING", message)
+    client.app.state.jobs.jobs[job.id] = job
+    reply = client.get("/api/jobs")
+    assert reply.status_code == 200
+    view = reply.json()["jobs"][-1]
+    assert (view["status"], view["error"]) == ("failed", shown)
+    assert view["logs"][-1].endswith(f"WARNING {shown}")
     assert view["warnings"] == [
         _W,
         {**many, "files": many["files"][:MAX_WARNING_FILES], "files_more": 12 - MAX_WARNING_FILES},
