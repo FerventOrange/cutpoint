@@ -668,3 +668,73 @@ def test_windows_follow_the_reader_of_the_wav(tmp_path, monkeypatch):
     clocked = sound.usable(src, info)
     analyze._write_clock(cdir, clocked.files)
     assert sound.for_windows(src, info) is not None
+
+
+# --------------------------------------------------------------------------- review round 2
+def test_the_first_run_after_the_upgrade_picks_the_tracks_from_the_files_once(
+    tmp_path, home, monkeypatch
+):
+    """#1978 G3: an old WAV and track comparison of ffmpeg's that picked other tracks: one run
+    removes the WAV before the tracks are picked, compares them from the files and makes the
+    WAV from those with that pick; the next run changes nothing (speech recognition once)."""
+    from conftest import StubTranscriber  # noqa: PLC0415
+    from cutpoint.styles import get_style  # noqa: PLC0415
+
+    calls = []
+
+    class Counting(StubTranscriber):
+        def transcribe(self, wav):
+            calls.append(wav)
+            return super().transcribe(wav)
+
+    monkeypatch.setattr(analyze, "Transcriber", Counting)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = make_recording(tmp_path / "a.mkv", 6, [(0, None), (2, None)])
+
+    def run(name: str) -> None:
+        analyze.analyze(
+            src, get_style("funny"), tmp_path / name, vision=False, use_scenes=False,
+            skip=["reactions", "keyframes", "crashes", "dialogue"],
+        )  # fmt: skip
+        state.reset_state()
+
+    with monkeypatch.context() as m:
+        m.setenv("CUTPOINT_SOUND_FILES", "0")
+        run("old")
+    cdir = cache.source_dir(src)
+    # as if ffmpeg's comparison had left track 2 out
+    cache.save_json(
+        cdir / audio_tracks.TRACKS_CACHE,
+        {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": 2, "tracks": [0],
+         "reader": "ffmpeg"},
+    )  # fmt: skip
+    cache.save_json(cdir / analyze.MIX_FILE, {"tracks": [0]})
+    calls.clear()
+
+    run("new")
+
+    record = json.loads((cdir / analyze.CLOCK_FILE).read_text(encoding="utf-8"))
+    assert record["sound"] == sound.VERSION
+    compared = json.loads((cdir / audio_tracks.TRACKS_CACHE).read_text(encoding="utf-8"))
+    assert (compared["reader"], compared["tracks"]) == ("sound", [0, 1])
+    assert not (cdir / analyze.MIX_FILE).exists()  # every track mixed
+    assert len(calls) == 1
+    mtime = (cdir / "audio16k.wav").stat().st_mtime_ns
+
+    run("again")
+
+    assert len(calls) == 1
+    assert (cdir / "audio16k.wav").stat().st_mtime_ns == mtime
+
+
+def test_a_cached_wav_of_older_sound_files_makes_them_again(tmp_path, monkeypatch):
+    """#1978 G4: a WAV's record of another sound VERSION does not stop the files being made."""
+    src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
+    cdir = cache.source_dir(src)
+    wav = cdir / "audio16k.wav"
+    monkeypatch.setattr(analyze, "cached_transcript", lambda _tr, _cdir: wav)
+    for key in ("sound", "sound_failed"):
+        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION - 1})
+        assert not analyze._mix_cached(cdir, wav, None)
+        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION})
+        assert analyze._mix_cached(cdir, wav, None)

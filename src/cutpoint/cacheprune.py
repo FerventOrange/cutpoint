@@ -784,10 +784,11 @@ def run_configured() -> Report | None:
         return None
     if report.removed or report.sound:
         logger.info(
-            "Cache over its %s cap: removed the sound files of %d and %d least recently used "
-            "source cache folder%s (%s)",
+            "Cache over its %s cap: removed the sound files of %d folder%s and %d least recently "
+            "used source cache folder%s (%s)",
             human_size(max_size),
             len(report.sound),
+            "" if len(report.sound) == 1 else "s",
             len(report.removed),
             "" if len(report.removed) == 1 else "s",
             human_size(report.freed),

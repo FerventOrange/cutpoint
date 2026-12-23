@@ -668,10 +668,14 @@ def _write_clock(
 
 def _mix_cached(cdir: Path, wav: Path, tr: Any) -> bool:
     """Whether the analysis WAV ``wav`` in ``cdir`` is cached with its transcript and was made
-    from the sound files or as they failed: then they are not made again (#1978). Pruned by a
+    from the sound files of this :data:`cutpoint.sound.VERSION` or as they failed: then they
+    are not made again (#1978). Pruned by a
     cache cap, the source is read with ffmpeg meanwhile, without decoding it all again."""
     record = cache.load_json(cdir / CLOCK_FILE)
-    of_files = isinstance(record, dict) and ("sound" in record or "sound_failed" in record)
+    of_files = isinstance(record, dict) and sound.VERSION in (
+        record.get("sound"),
+        record.get("sound_failed"),
+    )
     return of_files and wav.exists() and cached_transcript(tr, cdir) is not None
 
 
@@ -1394,6 +1398,11 @@ def analyze_source(
         def extracting(frac: float) -> None:
             extracted(share + (1 - share) * frac)
 
+        # a WAV not made from the files goes before the tracks are picked, so they are compared
+        # from the files too (the comparison follows the WAV's reader) and picked once
+        early = _mix_files(src, info, offset, range(info.audio_streams))
+        if early is not None:
+            _audio_clock(src, info, offset, cdir, None, early)
         tracks = _analysis_tracks(src, io, info, cdir)
         clocked = _mix_files(src, info, offset, tracks)
         _audio_clock(src, info, offset, cdir, tracks, clocked)
