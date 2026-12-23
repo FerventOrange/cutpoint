@@ -148,6 +148,27 @@ def output_tail(root: Path) -> str:
     return f"\nCLIProxyAPI output (last lines):\n{text}" if text else ""
 
 
+def _os_error_detail(err: OSError) -> str:
+    """The file names (base names only: the line can end up in a pasted log) and the error
+    numbers of ``err``, or of the OSError it was raised from when it names none (a lock retry
+    that gave up, :func:`cutpoint.cache.retry_locked`), as `` (file a, errno 13, winerror 32)``;
+    "" when there are none (#1941)."""
+    cause = err.__cause__
+    if err.filename is None and err.errno is None and isinstance(cause, OSError):
+        err = cause
+    parts = [
+        f"file {Path(os.fsdecode(name)).name}"
+        for name in (err.filename, err.filename2)
+        if isinstance(name, (str, bytes, os.PathLike))
+    ]
+    if err.errno is not None:
+        parts.append(f"errno {err.errno}")
+    winerror = getattr(err, "winerror", None)  # Windows only
+    if winerror is not None:
+        parts.append(f"winerror {winerror}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _parent_alive(pid: int) -> bool:
     """Check process liveness without signaling it (including on Windows)."""
     if pid <= 0 or (sys.platform != "win32" and os.getppid() != pid):
@@ -296,6 +317,9 @@ def main(argv: list[str] | None = None) -> int:
             except _SUPERVISION_ERRORS as err:
                 failure = True
                 detail = str(err) if isinstance(err, KeyringError) else type(err).__name__
+                if isinstance(err, OSError):
+                    stage = "credential preparation" if child is None else "supervision"
+                    detail += f" during {stage}{_os_error_detail(err)}"
                 print(
                     "proxy daemon supervision or credential preparation failed: " + detail,
                     file=sys.stderr,
