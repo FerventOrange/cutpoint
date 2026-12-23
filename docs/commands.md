@@ -452,8 +452,9 @@ project is partly deleted: only Delete is available". After such a delete the pa
 most of the project was deleted and that it is still listed. A folder analysed again (a new
 `highlights.json`, not the one a delete could not remove) is a normal project again. The delete
 plan and the delete's reply also answer `partly_deleted`; the reply has `"marker": "failed"` and
-`marker_reason` when the project could not be marked: it then stays listed as a normal project,
-and the page says to delete it again to remove the rest.
+`marker_reason` (the full text) and `marker_reason_short` (one clause, the one the page shows)
+when the project could not be marked: it then stays listed as a normal project, and the page says
+to delete it again to remove the rest. A reply to a stopped delete carries `kept_names` too.
 
 Before a project is analyzed, the Moments column offers "Analyze footage" and "Show folder", which
 opens the folder with the project's videos in the system file manager (hidden where that is not
