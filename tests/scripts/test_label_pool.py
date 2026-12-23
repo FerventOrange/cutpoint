@@ -128,3 +128,35 @@ def test_a_broken_pool_file_is_refused(tmp_path: Path, change: dict, message: st
     path.write_text(json.dumps(pool), encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         lp.load_pool(path)
+
+
+def test_max_moments_thins_the_pool_evenly_over_time(tmp_path: Path) -> None:
+    """The pilot (#1392): a long talk gave 56 of 140 moments because its long moments split
+    into many pieces. --max-moments keeps N: the random share as asked, the candidates every
+    n/k-th in time order (not the top ranks), the pieces of one split moment in proportion, ids
+    numbered over the kept ones; the same seed gives the same pool; no cap changes nothing."""
+    spans = [(100.0, 430.0)] + [(1000.0 + i * 40, 1008.0 + i * 40) for i in range(19)]
+    project = write_project(tmp_path, "a", spans, dur=2000.0)
+    args = {"top": 20, "share": 0.25, "seed": 7, "max_moment": 30.0}
+    full = lp.build_pool(VIDEO, [project], **args)
+    capped = lp.build_pool(VIDEO, [project], **args, max_moments=20)
+    assert "cap" not in full and len(full["moments"]) == 40  # 11 pieces + 19, 10 random
+    assert capped["cap"] == {"max_moments": 20, "dropped": 20}
+    assert lp.build_pool(VIDEO, [project], **args, max_moments=40)["moments"] == full["moments"]
+
+    def is_random(m: dict) -> bool:
+        return m["from"] == [{"random": True}]
+
+    got = capped["moments"]
+    assert len(got) == 20 and sum(map(is_random, got)) == 5  # round(20 * 0.25)
+    cands = [(m["start"], m["end"]) for m in full["moments"] if not is_random(m)]
+    kept = [cands.index((m["start"], m["end"])) for m in got if not is_random(m)]
+    assert len(kept) == 15 and {b - a for a, b in itertools.pairwise(kept)} == {2}
+    assert sum(1 for i in kept if i < 11) in (5, 6)  # 11 pieces of 30, 15 kept: 5.5
+    assert [m["id"] for m in got] == [f"m{i:03d}" for i in range(1, 21)]
+    assert [m["start"] for m in got] == sorted(m["start"] for m in got)
+    assert lp.build_pool(VIDEO, [project], **args, max_moments=20) == capped
+
+    path = tmp_path / "pool.json"
+    path.write_text(json.dumps(capped), encoding="utf-8")
+    assert lp.load_pool(path)["cap"]["dropped"] == 20

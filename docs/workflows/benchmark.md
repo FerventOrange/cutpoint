@@ -104,17 +104,42 @@ are examples; every option without a default must be given.
    end and where it came from (project and rank, or random). An existing pool file is not
    overwritten.
 
+   `--max-moments N` (optional; no cap without it) caps the pool, so one long source does
+   not take most of the grading. When the pool has more than N moments, `round(N ×
+   --random-share)` random windows (at most as many as were made) and the rest of N in
+   candidate moments (at most as many as there are; random windows then fill up to N) are
+   kept. Each kind is thinned by one rule: of its `n` moments in time order, those at index
+   `(j × n + o) // k` for `j` = 0 to k − 1 are kept, with the offset `o` (0 to n − 1) drawn
+   by `--seed`. The kept candidates are so spread evenly over the source's candidate moments
+   in time order, whatever their variant or rank, and the pieces of one split moment keep
+   their share (k × pieces / n, rounded down or up). Ids are numbered in time order over the
+   moments kept, and the pool file records `"cap": {"max_moments": N, "dropped": D}`.
+
    ```powershell
-   uv run --offline python scripts/label_pool.py --video race-night.mp4 --project runs/base/race-night --project runs/novis/race-night --top 30 --max-moment 30 --random-share 0.25 --seed 7 --out pool.json
+   uv run --offline python scripts/label_pool.py --video race-night.mp4 --project runs/base/race-night --project runs/novis/race-night --top 30 --max-moment 30 --random-share 0.25 --seed 7 --max-moments 20 --out pool.json
    ```
 
 2. `scripts/label_review.py` serves a review page on `127.0.0.1` (a free port; it prints the
    address) until Ctrl+C. The page plays each moment with `--pad` seconds before and after
-   (ffmpeg cuts 720p clips into a temporary folder, removed at the end; the source is only
-   read) in a random order set by `--seed`, and shows no origin, rank, score or time in the
-   source. Keys: K keep, S skip, U unsure, B back, R play again, Space play or pause; a held
-   key answers once. A cut that takes longer than 120 s (or 20 times the clip's length, if
-   more) is stopped and shown as an error. Each answer is saved at once to
+   (ffmpeg cuts 720p clips into a temporary folder; the source is only read) in a random
+   order set by `--seed`, and shows no origin, rank, score or time in the source. Without
+   `--precut` the clips are cut as the page needs them, the current one and the next
+   `--ahead` (default 3); a clip not cut yet can take a while on a large source. With
+   `--precut` every clip is cut first, with a progress line per clip (n of N, time so far, an
+   estimate of the rest) and the folder's size at the end, and only then is the address
+   printed. Ctrl+C, SIGTERM, Ctrl+Break or an error stop a running ffmpeg (asked first,
+   killed after 3 s) and remove the folder, also during the pre-cut. After a hard kill of the
+   script, or closing the console on Windows, ffmpeg is ended by a job object on Windows; on
+   Linux and macOS the cut running then finishes its one clip on its own. The folder is left
+   behind and removed at the next start, which
+   removes only `cutpoint-label-review-*` folders in the system temp folder whose owner
+   process is gone (a running session keeps its folder however long it is open) or, without
+   an owner file, that are older than a day, and says so. Keys: K keep, S skip, U unsure,
+   B back, R play again, Space play or pause; a held key answers once. An answer is taken only
+   for a moment the page has been given (the current one or one reached before); one for a
+   moment further on is refused and nothing is skipped. A cut that takes longer than 120 s
+   (or 20 times the clip's length, if more) is stopped and shown as an error. Each answer is
+   saved at once to
    `--out`, a label file of the format above with `keep` and `skip` ranges, plus `unsure`
    ranges, `labelled_by` (with `--labelled-by`) and the review state (`review`), which the
    bench ignores. Run the same command again to go on where you stopped. A file at `--out`
@@ -123,7 +148,7 @@ are examples; every option without a default must be given.
    by the bench or `label_agree.py` until it has one keep or skip.
 
    ```powershell
-   uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-night.mp4 --out labels/race-night.json --seed 7 --pad 2 --labelled-by owner
+   uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-night.mp4 --out labels/race-night.json --seed 7 --pad 2 --labelled-by owner --precut
    ```
 
 3. `scripts/label_agree.py` compares two label files of one pool, such as a draft against the
