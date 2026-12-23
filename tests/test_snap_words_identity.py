@@ -1,4 +1,4 @@
-"""``analyze.snap`` and ``_snap_sentences`` bisect one index of the part's words and sentence
+"""``snap.snap`` and ``_snap_sentences`` bisect one index of the part's words and sentence
 edges instead of scanning every word per candidate (#1085, A685): they must snap to the same
 floats as the old scans, frozen here (synthetic transcripts, seeded). Whole stretches snap
 outward only (#1657), mirrored here."""
@@ -11,13 +11,10 @@ from typing import Any
 
 import pytest
 
-from cutpoint import analyze
-from cutpoint.analyze import (
-    Candidate,
-    _longest_pause,
-    sentence_bounds,
-)
+from cutpoint import snap
+from cutpoint.analyze import Candidate
 from cutpoint.scenes import SNAP_REACH_S
+from cutpoint.snap import _longest_pause, sentence_bounds
 from cutpoint.styles import get_style
 from cutpoint.transcribe import flat_words
 
@@ -133,15 +130,15 @@ STYLES = [get_style("commentary"), replace(get_style("commentary"), snap_sentenc
 
 
 def _check(segments, cands, cuts, duration, style):
-    index = analyze._SnapIndex(segments)
+    index = snap._SnapIndex(segments)
     for a, b, whole in cands:
         old = Candidate(source="x", start=a, end=b, peak_t=a, peak=1.0, signals={}, whole=whole)
         new = Candidate(source="x", start=a, end=b, peak_t=a, peak=1.0, signals={}, whole=whole)
         _old_snap(old, cuts, segments, duration, style)
-        analyze.snap(new, cuts, segments, duration, style, index)
+        snap.snap(new, cuts, segments, duration, style, index)
         assert (new.start, new.end) == (old.start, old.end)
         solo = Candidate(source="x", start=a, end=b, peak_t=a, peak=1.0, signals={}, whole=whole)
-        analyze.snap(solo, cuts, segments, duration, style)  # no index passed
+        snap.snap(solo, cuts, segments, duration, style)  # no index passed
         assert (solo.start, solo.end) == (old.start, old.end)
 
 
@@ -173,10 +170,10 @@ def test_snap_sentences_matches_the_old_scans_alone(seed):
     rng = random.Random(seed)
     segments = _segments(rng, 80, "rough" if seed % 2 else "clean")
     duration = segments[-1]["end"] + 5
-    index = analyze._SnapIndex(segments)
+    index = snap._SnapIndex(segments)
     for a, b, _ in _cands(rng, 100, duration):
         old = Candidate(source="x", start=a, end=b, peak_t=a, peak=1.0, signals={})
         new = Candidate(source="x", start=a, end=b, peak_t=a, peak=1.0, signals={})
         _old_snap_sentences(old, segments, duration)
-        analyze._snap_sentences(new, segments, duration, index)
+        snap._snap_sentences(new, segments, duration, index)
         assert (new.start, new.end) == (old.start, old.end)
