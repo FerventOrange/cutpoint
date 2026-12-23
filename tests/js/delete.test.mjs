@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { boot, importPure, makeProject, reply } from './harness.mjs';
 
 const PLAN = {
-  name: 'Project One', size: 1572864, files: 12, deleted: ['final.mp4', 'p-final.mp4'], deleted_count: 2,
+  name: 'Project One', size: 1572864, files: 12, deleted: ['final.mp4', 'p-final.mp4'], deleted_count: 2, deleted_clips: 3,
   kept: ['notes.txt', 'staged/ (used as a source by project Other)'], kept_count: 2,
 };
 const SETTINGS = { projects_dir: '/projects', projects_dir_locked: false, config_file: '/c.json', compress_peaks_set: false };
@@ -91,7 +91,7 @@ test('damaged projects are named once above what stays, with what to do', async 
   const damaged = Array.from({ length: 20 }, (_, i) => `project P${i} (folder p-${i}): its highlights.json cannot be read`);
   const kept = ['final.mp4 (may be used by a damaged project)'];
   const { $, start } = await open(t, {
-    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, kept, kept_count: 1, damaged, damaged_count: 120 } },
+    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, deleted_clips: 0, kept, kept_count: 1, damaged, damaged_count: 120 } },
   });
   await start();
   const text = $('#confirmText').textContent;
@@ -102,6 +102,29 @@ test('damaged projects are named once above what stays, with what to do', async 
   const advice = "Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.";
   assert.ok(text.indexOf(advice) > text.indexOf('and 112 more'));
   assert.ok(text.indexOf(advice) < text.indexOf('These stay in the project folder:'));
+});
+
+test('a project of an older version: the sentence names no final or clip that stays, and says what to do once', async (t) => {
+  const kept = ['final.mp4 (made by an older version of Cutpoint, or not by Cutpoint)', 'final.srt (made by an older version of Cutpoint, or not by Cutpoint)'];
+  const { $, start } = await open(t, {
+    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, deleted_clips: 0, kept, kept_count: 2, kept_unrecorded: 'made by an older version of Cutpoint, or not by Cutpoint' } },
+  });
+  await start();
+  const text = $('#confirmText').textContent;
+  assert.match(text, /^Moves the 12 files Cutpoint made for this project to the Recycle Bin or Trash\. Your source videos are not touched\./);
+  const line = 'Files marked "made by an older version of Cutpoint, or not by Cutpoint" are not removed: delete them yourself if you do not want them.';
+  assert.equal(text.split(line).length, 2, 'said once');
+  assert.ok(text.indexOf(line) > text.indexOf('These stay in the project folder:'));
+});
+
+test('only clips go: the sentence names the clips alone', async (t) => {
+  const { $, start } = await open(t, {
+    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0 } },
+  });
+  await start();
+  const text = $('#confirmText').textContent;
+  assert.match(text, /project, including exported clips, to the Recycle Bin/);
+  assert.ok(!/delete them yourself/.test(text));
 });
 
 test('Delete sends the trash request, closes the project and returns to the start screen', async (t) => {
