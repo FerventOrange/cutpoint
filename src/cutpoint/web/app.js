@@ -374,17 +374,18 @@ const banner = (msg) => {
 const fail = (e) => banner(e.message || String(e));
 const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`); // one final period, never two
 
-// A restarted server issues a new token: say so once and stop every timer, so the page neither
-// hammers the server nor waits on "Loading video…" forever.
-// The open project was partly deleted elsewhere (another tab, #2067): its routes answer 409 with
-// code partly_deleted. Close it, say so in the banner and list it again with only Delete.
+// A project was partly deleted elsewhere (another tab, #2067): its routes answer 409 with code
+// partly_deleted. The open one closes; either way the banner says so and the list is read again,
+// so its entry offers only Delete.
 whenPartlyDeleted((path, e) => {
-  if (!S.id || !path.startsWith(`/api/projects/${encodeURIComponent(S.id)}`)) return;
-  closeProject();
+  const base = S.id ? `/api/projects/${encodeURIComponent(S.id)}` : null;
+  if (base && (path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`))) closeProject();
   banner(e.message);
   loadProjects().catch(() => {});
 });
 
+// A restarted server issues a new token: say so once and stop every timer, so the page neither
+// hammers the server nor waits on "Loading video…" forever.
 whenExpired((e) => {
   banner(e.message);
   S.expired = true;

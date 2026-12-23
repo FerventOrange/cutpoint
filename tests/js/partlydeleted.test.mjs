@@ -125,6 +125,27 @@ test('the open project, partly deleted elsewhere: the guard\'s 409 closes it, sa
   assert.ok(await menu() === null && $('[data-partly="p1"]'), 'listed again as partly deleted');
 });
 
+test('a refusal for another project (p1-2, a stale entry) keeps the open p1 open and reads the list again', async (t) => {
+  let partly = false;
+  const guard = { detail: 'This project is partly deleted: only Delete is available', code: 'partly_deleted' };
+  const { page, $ } = await open(t, {
+    routes: { 'GET /api/projects/p1-2': () => { partly = true; return reply(409, guard); } },
+    listed: () => [{ id: 'p1', name: 'Project One' }, partly ? { ...PARTLY, id: 'p1-2', name: 'Trip 2' } : { id: 'p1-2', name: 'Trip 2' }],
+  });
+  const lists = () => page.requests.filter((r) => r.method === 'GET' && r.path === '/api/projects').length;
+  const before = lists();
+  $('#projectBtn').click();
+  await page.settle();
+  $('[data-id="p1-2"]').click();
+  await page.settle();
+  assert.equal($('#banner').textContent, guard.detail);
+  assert.equal($('#projectName').textContent, 'Project One', 'the open project stays open');
+  assert.ok(lists() > before, 'the list is read again');
+  $('#projectBtn').click();
+  await page.settle();
+  assert.ok($('[data-partly="p1-2"]'), 'the stale entry is now the partly deleted one');
+});
+
 test('a change of the projects folder never opens a partly deleted project', async (t) => {
   const { page, $ } = await open(t, { project: null, listed: () => [PARTLY] });
   $('#settingsBtn').click();
