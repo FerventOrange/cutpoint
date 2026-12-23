@@ -1689,9 +1689,29 @@ T = 1_766_448_000_000_000_000  # an even second, as finals are stamped
             [(T, "My Clip-final.mp4"), (T + 2_000_000_000, "final.mp4"), (T, "final-2.mp4")],
             ["final.mp4", "final-2.mp4", "My Clip-final.mp4"],
         ),
+        # a superscript is text, not a number (review F9: int("²") raised, a 500)
+        (
+            [(T, "final_v2.mp4"), (T, "final_v2\u00b2.mp4"), (T, "final_v10.mp4")],
+            ["final_v10.mp4", "final_v2\u00b2.mp4", "final_v2.mp4"],
+        ),
     ],
 )  # fmt: skip
 def test_finals_of_one_time_are_newest_first_by_their_number(finals, newest_first) -> None:
     """CI on #2053: two finals stamped to the same even second came back oldest first."""
     got = sorted(finals, key=lambda f: ui_projects._newest_key(*f), reverse=True)
     assert [name for _, name in got] == newest_first
+
+
+def test_the_order_of_finals_never_fails_on_a_name() -> None:
+    """Review F9 (#2053): any name a folder can hold sorts, with digits of any script."""
+    odd = ["\u2460.mp4", "\u0662final.mp4", "final-.mp4", "", "final-" + "9" * 5000 + ".mp4",
+           "final-02.mp4", "final-2.mp4", "final-\u0662.mp4"]  # fmt: skip
+    keys = [ui_projects._newest_key(T, n) for n in odd]  # no int(): no 4300-digit limit
+    assert sorted(keys)  # all comparable with each other
+    assert (
+        ui_projects._newest_key(T, "final-\u0662.mp4")[1]
+        == ui_projects._newest_key(T, "final-2.mp4")[1]
+    )  # Arabic-Indic 2 is 2
+    assert ui_projects._newest_key(T, "final-" + "9" * 5000 + ".mp4") > ui_projects._newest_key(
+        T, "final-10.mp4"
+    )

@@ -1315,12 +1315,19 @@ def _newest_key(mtime_ns: int, name: str) -> tuple[int, tuple[tuple[int, int, st
     (finals are stamped to an even second, :func:`cutpoint.folders.set_stamp`), its name in
     natural order: ``final.mp4`` < ``final-2.mp4`` < ``final-10.mp4``, as Cutpoint numbers a
     name taken (:func:`fresh_name`), so a higher number is newer and a name without one the
-    oldest of its stem; other names of one time keep a fixed order by name."""
-    stem = Path(name).stem
-    parts = tuple(
-        (0, int(c), "") if c.isdigit() else (1, 0, c) for c in re.split(r"(\d+)", stem) if c
-    )
-    return mtime_ns, parts, name
+    oldest of its stem; other names of one time keep a fixed order by name.
+
+    Never raises for any name: a run of decimal digits (``\\d``, any script) is compared by its
+    value without :func:`int` (no limit on its length), as its digits' values with the leading
+    zeros dropped, shorter first; anything else (``²``, ``①``) is text."""
+    parts: list[tuple[int, int, str]] = []
+    for c in re.split(r"(\d+)", Path(name).stem):
+        if c and c.isdecimal():  # what \d matched: each has a decimal value
+            digits = "".join(str(unicodedata.decimal(d)) for d in c).lstrip("0")
+            parts.append((0, len(digits), digits))
+        elif c:
+            parts.append((1, 0, c))
+    return mtime_ns, tuple(parts), name
 
 
 def _final_names(p: Path) -> list[str]:
