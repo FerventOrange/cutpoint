@@ -72,7 +72,7 @@ from cutpoint.events.vlm_windows import (
     windows_to_events,
 )
 from cutpoint.sources import parts as source_parts
-from cutpoint.styles import ACTION_CAM, analysis_names, project_kind
+from cutpoint.styles import ACTION_CAM, FUNNY, analysis_names, project_kind
 from cutpoint.utils import footage_context
 from cutpoint.vision import VisionRater
 
@@ -1233,8 +1233,9 @@ def _gameplay_sources(run: _Run) -> dict[str, bool]:
 def _hud_sources(run: _Run) -> list[Any]:
     """The sources HUD discovery runs on unasked (#1909): those detected as gameplay (sure or
     not) and those an earlier ``--game`` gave a key whose preset still loads; in a game style
-    (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure, and, in a
-    project the user re-ranked, those detected as something else."""
+    (:data:`cutpoint.analyze.GAME_STYLES`) also those not detected or not sure (not sure: not
+    when the detection chose ``funny``, which it does for every category), and, in a project
+    the user re-ranked, those detected as something else."""
     from cutpoint.analyze import GAME_STYLES  # noqa: PLC0415 - analyze imports the events extra
 
     det = run.hl.get("detection")
@@ -1247,6 +1248,15 @@ def _hud_sources(run: _Run) -> list[Any]:
     # analysis_names: a custom style of an older file (no style_base) finds its base (#1909)
     game_style = not set(GAME_STYLES).isdisjoint(analysis_names(run.hl))
     reranked = isinstance((run.hl.get("settings") or {}).get("reranked"), dict)
+    # funny-moments: detection picks funny for every category, so the style tells nothing of
+    # unsure footage; the project's category does (gameplay: the layers read the HUD of every
+    # source; else General's layers: no discovery), and a source leaning to gameplay (above)
+    unsure_game = game_style and (
+        reranked
+        or not isinstance(det, dict)
+        or det.get("emphasis") != FUNNY
+        or det.get("category") == GAMEPLAY
+    )
     out = []
     for s in run.sources:
         e = decided.get(str(Path(s.path)))
@@ -1256,8 +1266,10 @@ def _hud_sources(run: _Run) -> list[Any]:
         )
         if named or (e is not None and e.get("category") == GAMEPLAY):  # unsure included
             want = True
-        elif e is None or e.get("ambiguous"):  # not detected, or not sure
+        elif e is None:  # not detected
             want = game_style
+        elif e.get("ambiguous"):  # not sure
+            want = unsure_game
         else:  # detected as something else: the user's re-rank to a game style decides
             want = game_style and reranked
         if want:
