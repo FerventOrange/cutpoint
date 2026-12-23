@@ -2242,10 +2242,15 @@ Notes:
   the clip. In a `.ts` or `.mpg` recording with several audio tracks Cutpoint cannot confirm that
   a clip has no sound: such a clip is exported silent with a `sound_unconfirmed` warning naming
   it, on every ffmpeg version, but only when no audio packet of its tracks reaches into the
-  clip's range, up to its very first and last moment (a packet counts for its own duration, or
-  up to the next packet of its track within 1 s; the packets are read from 1 s before the clip to
-  10 s past it, as the audio can be stored behind the picture). When one does, or the check
-  fails, the export stops on ffmpeg 7 and later, as it did before.
+  clip's range, up to its very first and last moment. The packets are read twice, from 1 s
+  before the clip to 10 s past it, as the audio can be stored behind the picture. Read frame by
+  frame, a packet counts for its own duration, or for 1 s when it has no duration or no time of
+  its own. Read as stored (one packet may hold many frames but tells the length of one), a
+  packet counts up to the next packet of its track within 1 s (1 s when it is the last or has
+  no duration), but only as far as the frames of the first read that start in that span go,
+  when it found any: so a clip that starts just after the sound ends, before a pause or at the end of its tracks,
+  is silent with the warning. When a packet does reach in, or the check fails, the export
+  stops on ffmpeg 7 and later, as it did before.
 
 ## extend
 
