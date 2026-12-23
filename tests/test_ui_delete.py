@@ -641,9 +641,8 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     marker = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
     assert marker["partly_deleted"]["kept"] == plans[-1].kept
     assert [x["id"] for x in ui_client.get("/api/projects").json()["projects"]] == ["trip"]
-    # only Delete is available, but where highlights.json stayed: that reads as a normal project
-    opened = ui_client.get("/api/projects/trip").status_code
-    assert opened == (200 if failing == "highlights.json" else 409)
+    # only Delete is available, also where highlights.json stayed: the marker has its stamp
+    assert ui_client.get("/api/projects/trip").status_code == 409
     monkeypatch.setattr(Path, "unlink", real)
     assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
         "deleted": "trip",

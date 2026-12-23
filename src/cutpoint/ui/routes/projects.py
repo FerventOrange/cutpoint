@@ -559,8 +559,9 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
 
     ``partly_deleted``: something of Cutpoint's stayed, so the project stays listed with only
     Delete (:func:`~cutpoint.ui.files.partly_deleted`); ``marker`` ``"failed"`` with
-    ``marker_reason`` when that mark could not be written (the files that stayed are then the
-    user's to remove). A partly deleted project is deleted as any other, from a fresh plan."""
+    ``marker_reason`` when that mark could not be written (``highlights.json``, and ``ui/`` but
+    where the trash took it, then stay as they were, so the project stays listed and a later
+    delete finishes it). A partly deleted project is deleted as any other, from a fresh plan."""
     app, jobs, lookups = request.app, request.app.state.jobs, request.app.state.lookups
     permanent = _flag(body or {}, "permanent")
     p = project_dir(pid, partly=True)
@@ -651,8 +652,10 @@ def left(plan: projectdelete.Plan, removing: bool) -> dict[str, Any]:
 def marked(plan: projectdelete.Plan) -> dict[str, Any]:
     """What a delete reply says of the marker (:func:`cutpoint.projectdelete.remove_items`):
     ``partly_deleted``, and ``marker`` ``"failed"`` with its ``marker_reason`` when it could not
-    be written."""
-    out: dict[str, Any] = {"partly_deleted": plan.partly_deleted}
+    be written. ``partly_deleted`` is what the list then shows (the marker as
+    :func:`~cutpoint.ui.files.partly_deleted` reads it), so the two never disagree."""
+    shown = plan.project is not None and partly_deleted(plan.project) is not None
+    out: dict[str, Any] = {"partly_deleted": plan.partly_deleted and shown}
     if plan.marker_error:
         out |= {"marker": "failed", "marker_reason": valid_text(plan.marker_error)}
     return out

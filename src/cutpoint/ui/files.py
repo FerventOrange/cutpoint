@@ -9,7 +9,7 @@ import stat
 from pathlib import Path
 from typing import Any, overload
 
-from cutpoint import cache, runstate
+from cutpoint import cache, projectdelete, runstate
 from cutpoint.projectfiles import HIGHLIGHTS, check_candidates
 from cutpoint.ui.common import ANALYSIS_FILE, MARKER_KEY, MAX_KEPT_NAMES, META_FILE, UI_DIR, bad
 from cutpoint.utils import file_stamp
@@ -26,14 +26,12 @@ def partly_deleted(p: Path) -> dict[str, Any] | None:
     ``{"at": str | None, "kept": [str, ...], "kept_total": int}``, ``kept`` cut at
     :data:`MAX_KEPT_NAMES` (as the delete reply cuts its ``kept_names``) and ``kept_total`` the
     count of its text lines. None when the file has no marker, and when ``highlights.json`` is a
-    plain file in ``p``: an analysis written since makes it a normal project again. Any other
+    plain file in ``p`` whose stamp (:func:`cutpoint.projectdelete.highlights_stamp`) is not the
+    one the marker recorded for the ``highlights.json`` the delete could not remove (or the
+    marker has none, or one of another shape): an analysis written since makes it a normal
+    project again. Any other
     shape reads as a marker with what of it is text. Never raises; nothing decides a file
     operation from it."""
-    try:
-        if stat.S_ISREG(os.lstat(p / HIGHLIGHTS).st_mode):
-            return None
-    except OSError:
-        pass  # not there (or not readable): the marker decides
     try:
         meta = _load(p, META_FILE)  # None when a link takes it outside the folder
     except (ValueError, RecursionError):  # a JSON nested too deep
@@ -42,6 +40,12 @@ def partly_deleted(p: Path) -> dict[str, Any] | None:
     if mark is None:
         return None
     mark = mark if isinstance(mark, dict) else {}
+    try:
+        plain = stat.S_ISREG(os.lstat(p / HIGHLIGHTS).st_mode)
+    except OSError:
+        plain = False  # not there (or not readable): the marker decides
+    if plain and projectdelete.highlights_stamp(p) != _stamp(mark.get("highlights")):
+        return None  # a new analysis; the one the delete could not remove has the marker's stamp
     kept = mark.get("kept")
     lines = [x for x in kept if isinstance(x, str)] if isinstance(kept, list) else []
     at = mark.get("at")
@@ -50,6 +54,17 @@ def partly_deleted(p: Path) -> dict[str, Any] | None:
         "kept": lines[:MAX_KEPT_NAMES],
         "kept_total": len(lines),
     }
+
+
+def _stamp(value: object) -> dict[str, int] | None:
+    """A marker's ``highlights`` stamp (``{"size", "mtime_ns"}``, both ints, not bools) as
+    :func:`cutpoint.projectdelete.highlights_stamp` gives it; None for any other shape."""
+    if not isinstance(value, dict):
+        return None
+    got = {k: value.get(k) for k in ("size", "mtime_ns")}
+    if any(type(v) is not int for v in got.values()):
+        return None
+    return got  # type: ignore[return-value]
 
 
 def picked_inputs(meta: dict[str, Any]) -> list[str]:

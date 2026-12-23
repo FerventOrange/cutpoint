@@ -67,12 +67,12 @@ from cutpoint.ui.common import (
     MAX_INPUTS,
     MEDIA_LOOKUP_S,
     META_FILE,
-    PARTLY_DELETED_TEXT,
     RESUME_CHECK_S,
     SAFE_NAME,
     SOURCES_CACHE_MAX,
     SOURCES_CACHE_S,
     UI_DIR,
+    PartlyDeleted,
     bad,
     cutpoint_cmd,
     finite_number,
@@ -152,7 +152,7 @@ def refuse_partly_deleted(p: Path) -> None:
     nothing but its delete may read or change it, so no job starts in it and its ``ui/meta.json``
     (the marker) is never written over."""
     if partly_deleted(p) is not None:
-        raise bad(PARTLY_DELETED_TEXT, 409)
+        raise PartlyDeleted
 
 
 DELETING: set[Path] = set()  # projects being deleted now (under ``Jobs.lock``): see project_dir

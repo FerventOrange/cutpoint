@@ -43,6 +43,13 @@ export function whenExpired(fn) {
   onExpired = fn;
 }
 
+let onPartlyDeleted = () => {};
+
+/** Call ``fn(path, error)`` whenever the server refuses a request because its project is partly deleted (code ``partly_deleted``, #2067). */
+export function whenPartlyDeleted(fn) {
+  onPartlyDeleted = fn;
+}
+
 /** The readable message of an error response, its `code` (null when the server sent none) and its JSON object (else null). */
 async function failure(r) {
   try {
@@ -84,7 +91,9 @@ export async function api(path, { method = 'GET', body } = {}) {
   }
   if (!r.ok) {
     const { message, code, body: reply } = await failure(r);
-    throw new ApiError(r.status, message, code, reply);
+    const err = new ApiError(r.status, message, code, reply);
+    if (code === 'partly_deleted') onPartlyDeleted(path, err);
+    throw err;
   }
   return r.status === 204 ? null : r.json();
 }

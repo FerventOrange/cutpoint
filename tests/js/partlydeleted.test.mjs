@@ -87,9 +87,9 @@ const ROWS = [
   ['partly deleted', { deleted: 'p1', kept: 2, kept_names: [], partly_deleted: true },
     'Deleted most of Project One. 2 files stayed and the project is still listed: delete it again when they are free.'],
   ['the marker failed', { deleted: 'p1', kept: 1, kept_names: [], partly_deleted: false, marker: 'failed', marker_reason: 'a folder named .ui.cutpoint-tmp is in the way' },
-    'Deleted most of Project One, but 1 file stayed in its folder and Cutpoint could not mark the project to delete them later (a folder named .ui.cutpoint-tmp is in the way). Remove them by hand.'],
+    'Could not finish deleting Project One: 1 file stayed and Cutpoint could not mark the project (a folder named .ui.cutpoint-tmp is in the way). It is still listed: delete it again to remove the rest.'],
   ['a file in use', reply(409, { detail: 'A file is in use (a.jpg); close it and try again.', kept: 3, partly_deleted: true }),
-    'A file is in use (a.jpg); close it and try again. Most of Project One was deleted and it stays in the project list as partly deleted: once the file is closed, delete it again from the project list.'],
+    'A file is in use (a.jpg); close it and try again. Most of Project One was deleted; it stays in the project list as partly deleted.'],
 ];
 
 for (const [name, out, said] of ROWS) {
@@ -106,6 +106,36 @@ for (const [name, out, said] of ROWS) {
     assert.notEqual($('#projectName').textContent, 'Project One', 'the project is closed');
   });
 }
+
+test('the open project, partly deleted elsewhere: the guard\'s 409 closes it, says so in the banner and lists it with only Delete', async (t) => {
+  let partly = false;
+  const guard = { detail: 'This project is partly deleted: only Delete is available', code: 'partly_deleted' };
+  const project = makeProject();
+  const { page, $, menu } = await open(t, {
+    project,
+    routes: { 'GET /api/projects/p1': () => (partly ? reply(409, guard) : project) },
+    listed: () => [partly ? { ...PARTLY, id: 'p1', name: 'Project One' } : { id: 'p1', name: 'Project One' }],
+  });
+  assert.equal($('#projectName').textContent, 'Project One');
+  partly = true;
+  await page.mod.refreshProject();
+  await page.settle();
+  assert.equal($('#banner').textContent, guard.detail);
+  assert.equal($('#projectName').textContent, 'Choose project', 'the workspace is closed');
+  assert.ok(await menu() === null && $('[data-partly="p1"]'), 'listed again as partly deleted');
+});
+
+test('a change of the projects folder never opens a partly deleted project', async (t) => {
+  const { page, $ } = await open(t, { project: null, listed: () => [PARTLY] });
+  $('#settingsBtn').click();
+  await page.settle();
+  $('#setProjects').value = '/other';
+  page.routes['PUT /api/settings'] = { projects_dir: '/other', projects_dir_locked: false, config_file: '/c.json', compress_peaks_set: false };
+  $('#settingsSave').click();
+  await page.settle();
+  assert.ok(page.requests.some((r) => r.method === 'PUT' && r.path === '/api/settings'), 'the folder was saved');
+  assert.equal(page.requests.filter((r) => r.path === '/api/projects/p2').length, 0);
+});
 
 test('a refusal from the entry shows in the banner', async (t) => {
   const { page, $, answer, menu } = await open(t, {

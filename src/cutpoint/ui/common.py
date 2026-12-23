@@ -97,6 +97,16 @@ PARTLY_DELETED_TEXT = "This project is partly deleted: only Delete is available"
 RESUME_CHECK_S = 60.0  # seconds ``cutpoint resume --dry-run`` may take (it starts the CLI)
 
 
+class PartlyDeleted(HTTPException):
+    """The guard's 409 for a partly deleted project: ``{"detail": PARTLY_DELETED_TEXT, "code":
+    "partly_deleted"}`` (the app's handler adds the code)."""
+
+    code = "partly_deleted"
+
+    def __init__(self) -> None:
+        super().__init__(409, PARTLY_DELETED_TEXT)
+
+
 def bad(detail: str, status: int = 400) -> HTTPException:
     return HTTPException(status, detail)
 

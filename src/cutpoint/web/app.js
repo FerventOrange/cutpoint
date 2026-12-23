@@ -1,5 +1,5 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
-import { api, startSession, whenExpired } from './api.js';
+import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
 import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
@@ -376,6 +376,15 @@ const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`); // one fin
 
 // A restarted server issues a new token: say so once and stop every timer, so the page neither
 // hammers the server nor waits on "Loading video…" forever.
+// The open project was partly deleted elsewhere (another tab, #2067): its routes answer 409 with
+// code partly_deleted. Close it, say so in the banner and list it again with only Delete.
+whenPartlyDeleted((path, e) => {
+  if (!S.id || !path.startsWith(`/api/projects/${encodeURIComponent(S.id)}`)) return;
+  closeProject();
+  banner(e.message);
+  loadProjects().catch(() => {});
+});
+
 whenExpired((e) => {
   banner(e.message);
   S.expired = true;
@@ -5229,19 +5238,20 @@ function deletedText(name, out) {
   const n = out?.kept ?? 0;
   const files = `${n} file${n === 1 ? '' : 's'}`;
   if (out?.partly_deleted) return `Deleted most of ${name}. ${files} stayed and the project is still listed: delete it again when they are free.`;
-  if (out?.marker === 'failed') return `Deleted most of ${name}, but ${files} stayed in its folder and Cutpoint could not mark the project to delete them later (${out.marker_reason}). Remove them by hand.`;
+  // the marker failed: highlights.json stayed as it was, so the project is listed as a normal one and a delete finishes it
+  if (out?.marker === 'failed') return `Could not finish deleting ${name}: ${files} stayed and Cutpoint could not mark the project (${out.marker_reason}). It is still listed: delete it again to remove the rest.`;
   return `Deleted project ${name}.${n ? ` ${files} stayed in its folder.` : ''}`;
 }
 
 /** What the page says when a delete failed part-way and left project ``name`` partly deleted (``e.body.partly_deleted``), else null. */
 function failedPartlyText(name, e) {
   if (!e.body?.partly_deleted) return null;
-  const next = e.status === 409 ? 'once the file is closed, delete it again from the project list' : 'delete it again from the project list';
-  return `${sentence(e.message)} Most of ${name} was deleted and it stays in the project list as partly deleted: ${next}.`;
+  // the server's detail already says what to do ("close it and try again"): no second instruction
+  return `${sentence(e.message)} Most of ${name} was deleted; it stays in the project list as partly deleted.`;
 }
 
 /** Delete a partly deleted project from its entry in the project menu (#2067). */
-const deletePartly = oneAtATime((id) => deleteProject(id));
+const deletePartly = oneAtATime((id) => deleteProject(id, { fromMenu: true }));
 
 /**
  * Delete the open project (Settings), or with ``id`` a partly deleted one from the project menu: confirm
@@ -5249,9 +5259,8 @@ const deletePartly = oneAtATime((id) => deleteProject(id));
  * none, ask again before deleting for good. From the menu, errors show in the banner and the open
  * project, if any, stays open.
  */
-async function deleteProject(id = S.id) {
+async function deleteProject(id = S.id, { fromMenu = false } = {}) {
   if (!id) return;
-  const fromMenu = id !== S.id;
   const url = `/api/projects/${encodeURIComponent(id)}`;
   const say = (text) => {
     if (fromMenu) banner(text);

@@ -195,7 +195,8 @@ def test_every_other_route_answers_409_and_changes_nothing(
     p = marked()
     before = files_of(p)
     res = ui_client.request(method, url, json=body)
-    assert (res.status_code, res.json()["detail"]) == (409, PARTLY_DELETED_TEXT), res.text
+    assert res.status_code == 409, res.text
+    assert res.json() == {"detail": PARTLY_DELETED_TEXT, "code": "partly_deleted"}
     assert files_of(p) == before  # the marker is not written over, nothing is added
     assert ui_client.app.state.jobs.jobs == {}  # type: ignore[attr-defined]
 
@@ -292,12 +293,24 @@ def test_a_kept_source_keeps_the_project_listed_until_a_later_delete(
     assert not p.exists()
 
 
+@pytest.mark.parametrize("in_use", [False, True], ids=["done", "a-file-in-use"])
 def test_a_marker_that_cannot_be_written_is_said(
-    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, in_use: bool
 ) -> None:
     """A folder made in the marker's staging place after the plan (one the delete did not make)
-    is never used: the reply says the marker failed, and why; the project stays as it was."""
+    is never used: the reply says the marker failed, and why, also the 409 of a file in use;
+    the project stays as it was."""
     p = project()
+    if in_use:
+        write(p / "visual_check" / "a.jpg")
+        real_trash = projectdelete.send2trash.send2trash
+
+        def held(paths: list[str]) -> None:
+            if any(Path(x).name in ("a.jpg", "visual_check") for x in paths):
+                raise PermissionError(13, "in use", paths[0])
+            real_trash(paths)
+
+        monkeypatch.setattr(projectdelete.send2trash, "send2trash", held)
     real = projectdelete.make_plan
 
     def plan_then_block(*args, **kwargs) -> projectdelete.Plan:
@@ -306,7 +319,9 @@ def test_a_marker_that_cannot_be_written_is_said(
         return plan
 
     monkeypatch.setattr(projectdelete, "make_plan", plan_then_block)
-    got = ui_client.request("DELETE", "/api/projects/trip").json()
+    res = ui_client.request("DELETE", "/api/projects/trip")
+    assert res.status_code == (409 if in_use else 200), res.text
+    got = res.json()
     assert got["partly_deleted"] is False and got["marker"] == "failed"
     assert got["marker_reason"] == f"a folder named {projectdelete.STAGING} is in the way"
     assert json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))["name"] == "My Trip"
@@ -377,3 +392,154 @@ def test_a_really_held_file_leaves_the_project_partly_deleted(ui_client: TestCli
         is False
     )
     assert not p.exists()
+
+
+# --- a highlights.json the delete could not remove (the marker has its stamp)
+
+
+def leftover(stamp: object = "same") -> Path:
+    """A marked folder with a ``highlights.json`` of 1 byte and the marker's ``highlights``:
+    the file's own stamp (``"same"``), or ``stamp`` as given."""
+    p = marked()
+    write(p / "highlights.json", "1")
+    meta = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
+    meta["partly_deleted"]["highlights"] = (
+        projectdelete.highlights_stamp(p) if stamp == "same" else stamp
+    )
+    write(p / "ui" / "meta.json", json.dumps(meta))
+    return p
+
+
+def mtime(p: Path) -> int:
+    return (p / "highlights.json").stat().st_mtime_ns
+
+
+@pytest.mark.parametrize(
+    ("change", "partly"),
+    [
+        ("none", True),  # the leftover itself: the marker wins
+        ("rewritten", False),  # another size: a new analysis
+        ("touched", False),  # the same size, another time: a new analysis
+        ("not-a-dict", False),  # a stamp of another shape: as if it had none
+        ("missing-key", False),
+        ("not-an-int", False),
+        ("bools", False),  # True == 1 == the size: a bool is still not a size
+        ("link", True),  # not a plain file: no analysis, the marker decides
+        ("folder", True),
+    ],
+)
+def test_the_marker_wins_over_the_highlights_json_it_recorded(
+    ui_client: TestClient, tmp_path: Path, change: str, partly: bool
+) -> None:
+    p = leftover()
+    m = mtime(p)
+    if change == "rewritten":
+        write(p / "highlights.json", "12")
+    elif change == "touched":
+        import os  # noqa: PLC0415
+
+        os.utime(p / "highlights.json", ns=(m, m + 2_000_000_000))
+    elif change == "link":
+        (p / "highlights.json").unlink()
+        link_file(p / "highlights.json", write(tmp_path / "other.json", "1"))
+    elif change == "folder":
+        (p / "highlights.json").unlink()
+        (p / "highlights.json").mkdir()
+    elif change != "none":
+        stamp = {
+            "not-a-dict": [1, m],
+            "missing-key": {"size": 1},
+            "not-an-int": {"size": "1", "mtime_ns": m},
+            "bools": {"size": True, "mtime_ns": m},
+        }[change]
+        p = leftover(stamp)
+    assert (ui_files.partly_deleted(p) is not None) is partly
+    (entry,) = ui_client.get("/api/projects").json()["projects"]
+    assert ("partly_deleted" in entry) is partly
+    assert ui_client.get("/api/projects/trip/delete-plan").status_code == 200  # always open
+    if change != "folder":  # a folder named highlights.json does not open as a project either
+        assert ui_client.get("/api/projects/trip").status_code == (409 if partly else 200)
+
+
+def test_the_reply_and_the_list_agree_when_a_new_analysis_wins(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F3: a ``highlights.json`` written again as the delete ends (a new analysis) makes
+    the folder a normal project: the reply says not partly deleted, as the list shows it."""
+    p = project()
+    shutil.rmtree(ui.projects_dir() / "other")
+    target = p / "highlights.json"
+    real_unlink, real_remove = Path.unlink, projectdelete.remove_items
+
+    def unlink(self: Path, *args, **kwargs) -> None:
+        if self == target:
+            raise PermissionError(13, "in use", str(self))
+        real_unlink(self, *args, **kwargs)
+
+    def remove_then_analyse(*args, **kwargs) -> None:
+        try:
+            real_remove(*args, **kwargs)
+        finally:
+            write(target, '{"sources": [], "new": true}')
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete, "remove_items", remove_then_analyse)
+    res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+    assert res.status_code == 409, res.text
+    assert res.json()["partly_deleted"] is False
+    (entry,) = ui_client.get("/api/projects").json()["projects"]
+    assert "partly_deleted" not in entry
+
+
+@pytest.mark.parametrize("held", ["raised", "windows-handle"])
+def test_a_held_highlights_json_keeps_the_project_partly_deleted(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """A delete that cannot remove ``highlights.json`` (in use): the reply and the list say
+    partly deleted, with ``highlights.json`` among what stayed; the workspace does not open, and
+    a delete once it is free removes the folder."""
+    if held == "windows-handle" and sys.platform != "win32":
+        pytest.skip("only Windows locks a file against delete")
+    p = project()
+    shutil.rmtree(ui.projects_dir() / "other")
+    target = p / "highlights.json"
+    close = lambda: None  # noqa: E731
+    if held == "raised":
+        real = Path.unlink
+
+        def unlink(self: Path, *args, **kwargs) -> None:
+            if self == target:
+                raise PermissionError(13, "in use", str(self))
+            real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        close = lambda: monkeypatch.setattr(Path, "unlink", real)  # noqa: E731
+    else:
+        import ctypes  # noqa: PLC0415 - Windows only
+        from ctypes import wintypes  # noqa: PLC0415
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+        kernel.CreateFileW.argtypes += [
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.CreateFileW(str(target), 0x80000000, 0x3, None, 3, 0x80, None)
+        assert handle not in (None, ctypes.c_void_p(-1).value)
+        close = lambda: kernel.CloseHandle(handle)  # noqa: E731
+    try:
+        res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+        assert res.status_code == 409, res.text
+        assert res.json()["partly_deleted"] is True and target.is_file()
+        (entry,) = ui_client.get("/api/projects").json()["projects"]
+        assert "highlights.json" in entry["partly_deleted"]["kept"]
+        assert ui_client.get("/api/projects/trip").status_code == 409
+    finally:
+        close()
+    again = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
+    assert again.status_code == 200, again.text
+    assert again.json()["partly_deleted"] is False and not p.exists()

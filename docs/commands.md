@@ -447,9 +447,10 @@ marked "Partly deleted" with "N files left" and the files that stayed, each with
 a fresh plan, and the project does not open; every other request for it answers 409 "This
 project is partly deleted: only Delete is available". After such a delete the page says that
 most of the project was deleted and that it is still listed. A folder analysed again (a new
-`highlights.json`) is a normal project again. The delete plan and the delete's reply also
-answer `partly_deleted`; the reply has `"marker": "failed"` and `marker_reason` when the
-project could not be marked, and the files that stayed must then be removed by hand.
+`highlights.json`, not the one a delete could not remove) is a normal project again. The delete
+plan and the delete's reply also answer `partly_deleted`; the reply has `"marker": "failed"` and
+`marker_reason` when the project could not be marked: it then stays listed as a normal project,
+and the page says to delete it again to remove the rest.
 
 Before a project is analyzed, the Moments column offers "Analyze footage" and "Show folder", which
 opens the folder with the project's videos in the system file manager (hidden where that is not
