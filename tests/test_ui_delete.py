@@ -114,7 +114,22 @@ def test_the_plan_names_the_size_and_what_stays(ui_client: TestClient) -> None:
     assert got["kept_count"] == 3
     assert sorted(got["kept"]) == ["clips/hand-made.mp4", "notes.txt", "staged/"]
     assert got["deleted"] == ["final.mp4", "trip-final.mp4"] and got["deleted_count"] == 2
+    assert got["deleted_clips"] == 3 and got["kept_unrecorded"] is False
     assert p.joinpath("highlights.json").is_file()  # a plan removes nothing
+
+
+def test_the_plan_of_an_older_version_counts_no_final_or_clip(ui_client: TestClient) -> None:
+    """The dialog said it moves "the final videos and exported clips" for a project with no
+    record, whose finals and clips stay: the plan counts what goes, and says a final stays
+    only because no record lists it."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", json.dumps({"name": "My Trip"}))
+    write(p / "final.mp4", "v")
+    write(p / "clips" / "001_a.mp4")
+    manifest(p / "clips", ["001_a.mp4"], stamped=False)
+    got = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert got["deleted_count"] == 0 and got["deleted_clips"] == 0
+    assert got["kept_unrecorded"] is True and any(x.startswith("final.mp4 (") for x in got["kept"])
 
 
 def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient) -> None:
@@ -1067,6 +1082,74 @@ def test_a_list_of_paths_names_only_the_one_still_there(
             x.mkdir() if x.name == "ui" else x.write_text("x")
     err = PermissionError(None, "The process cannot access the file", [str(x) for x in paths], 32)
     assert ui_project_routes.in_use_name(err) == named
+
+
+@pytest.mark.parametrize(
+    ("held", "named"),
+    [
+        (["b.json"], "b.json"),
+        ([], None),
+        (["a.mp4", "c.mp4"], None),
+        (["ui"], None),
+        (["ui", "c.mp4"], "c.mp4"),
+        ("raises", None),
+    ],
+    ids=["one-held", "none-held", "two-held", "folder-held", "folder-and-file-held", "probe-fails"],
+)
+def test_of_several_paths_left_the_held_file_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: list[str] | str, named: str | None
+) -> None:
+    """Windows hand check: a Recycle Bin delete of a folder's files stops at the first file a
+    player holds and leaves the rest, so five paths were left and the 409 named none. The held
+    one is named when exactly one left path is held; a folder is never named; a probe that
+    raises gives no name, never a 500. Runs on every platform: the probe is stubbed (the real
+    one is Windows only, see the next test), the files are plain temp files."""
+    paths = [tmp_path / n for n in ("a.mp4", "b.json", "c.mp4", "ui")]
+    for x in paths:
+        x.mkdir() if x.name == "ui" else x.write_text("x")
+
+    def probe(path: Path) -> bool:
+        if held == "raises":
+            raise OSError("cannot probe")
+        return path.name in held
+
+    monkeypatch.setattr(ui_project_routes, "is_held", probe)
+    err = PermissionError(None, "The process cannot access the file", [str(x) for x in paths], 32)
+    assert ui_project_routes.in_use_name(err) == named
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows locks a file against delete")
+def test_is_held_sees_a_file_opened_without_share_delete(tmp_path: Path) -> None:
+    """A real handle, as a player holds a final: opened for reading without FILE_SHARE_DELETE.
+    The probe finds it held, finds a free file and a folder not held, and changes nothing."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateFileW.argtypes += [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    busy, free = tmp_path / "busy.mp4", tmp_path / "free.mp4"
+    busy.write_text("held")
+    free.write_text("free")
+    before = busy.stat().st_mtime_ns
+    # GENERIC_READ, share read and write only (no FILE_SHARE_DELETE), OPEN_EXISTING
+    handle = kernel.CreateFileW(str(busy), 0x80000000, 0x3, None, 3, 0x80, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value)
+    try:
+        assert ui_project_routes.is_held(busy) is True
+        assert ui_project_routes.is_held(free) is False
+        assert ui_project_routes.is_held(tmp_path) is False
+    finally:
+        kernel.CloseHandle(handle)
+    assert ui_project_routes.is_held(busy) is False  # the probe left no handle behind
+    assert busy.read_text() == "held" and busy.stat().st_mtime_ns == before
 
 
 def short_name(path: str) -> str:

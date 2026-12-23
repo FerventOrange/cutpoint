@@ -5208,8 +5208,10 @@ async function deleteProject() {
     ...(count > Math.min(names.length, LIST_SHOWN) ? [`  and ${count - Math.min(names.length, LIST_SHOWN)} more`] : []),
   ];
   const damaged = plan.damaged_count ?? 0; // other projects that keep the videos of this one
+  // name only what the plan really deletes: a project of an older version has no record, so no final goes
+  const goes = [plan.deleted_count ? 'the final videos' : '', plan.deleted_clips ? 'exported clips' : ''].filter(Boolean);
   const lines = [
-    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${damaged ? '' : ', including the final videos and exported clips,'} to the Recycle Bin or Trash. Your source videos are not touched.`,
+    `Moves the ${plan.files} file${plan.files === 1 ? '' : 's'} Cutpoint made for this project${goes.length ? `, including ${goes.join(' and ')},` : ''} to the Recycle Bin or Trash. Your source videos are not touched.`,
   ];
   if (plan.deleted_count) lines.push('Final videos and timelines that go:', ...list(gone, plan.deleted_count));
   if (damaged) {
@@ -5217,6 +5219,7 @@ async function deleteProject() {
     lines.push("Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.");
   }
   if (plan.kept_count) lines.push('These stay in the project folder:', ...list(kept, plan.kept_count));
+  if (plan.kept_unrecorded) lines.push('Remove these yourself if you do not want them.');
   if (!(await confirmAction(`Delete project ${plan.name} (${fmtBytes(plan.size)})?`, lines.join('\n'), 'Delete project'))) return;
   const btn = $('#setDelete');
   const label = btn.textContent;
