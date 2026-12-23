@@ -92,6 +92,7 @@ CLIP_RE = re.compile(r"^/clip/(\d{1,9})\.mp4$")
 CUT_MIN_S = 120.0  # a cut may take this long, or CUT_PER_S times the clip's length if more
 CUT_PER_S = 20.0
 CLOSE_WAIT_S = 30.0  # close() waits this long for a running cut, then removes the folder
+STOP_FLAG_WAIT_S = 1.0  # a cut that ends with exit 255 waits this long for the stop flag
 STOP_WAIT_S = 3.0  # a stopped ffmpeg gets this long to exit before it is killed
 PREFIX = "cutpoint-label-review-"  # the temporary folders of this script
 OWNER = "owner.json"  # in each folder: the pid and start time of the session that made it
@@ -348,7 +349,12 @@ class ChildCutter:
         finally:
             with self.lock:
                 self.running.discard(proc)
-        if self.stopped:
+        # Ctrl+Break reaches ffmpeg too (exit 255), maybe before the main thread sets the flag
+        if (
+            self.stopped
+            or _STOPPING.is_set()
+            or (proc.returncode == 255 and _STOPPING.wait(STOP_FLAG_WAIT_S))
+        ):
             raise CutError("the review is stopping")
         if proc.returncode != 0:
             tail = "\n".join(err.decode("utf-8", "replace").strip().splitlines()[-5:])
@@ -386,6 +392,10 @@ def ffmpeg_cutter(info: Any) -> ChildCutter:
         # private on purpose: the argv ffmpeg_utils.run would start (the tool found, inputs
         # staged, protocols limited); there is no public helper that gives it for a Popen child
         # that can be stopped, and run() blocks
+        # no camera tags in a clip (a timecode, a GPS location): grading needs none. Dropping
+        # the tags is also what keeps a timecode track out: the muxer writes a tmcd track from
+        # the copied timecode tag even when only the first video stream is mapped
+        args[-1:-1] = ["-map_metadata", "-1", "-map_chapters", "-1"]
         return ffmpeg_utils._command(args[0], args[1:])
 
     return ChildCutter(argv)
@@ -828,6 +838,7 @@ _STOPPING = threading.Event()  # set once the clean-up runs: a second signal doe
 
 def _interrupt(signum: int, frame: object) -> None:
     if not _STOPPING.is_set():
+        _STOPPING.set()  # a cut that ffmpeg ends on the same key is a stop, not a failure
         raise KeyboardInterrupt
 
 

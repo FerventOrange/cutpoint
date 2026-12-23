@@ -1885,8 +1885,9 @@ def paired_summary(
 
 def _paired_need(paired: dict[str, Any]) -> str:
     return (
-        f"{len(paired['videos'])} of the {paired['min_videos']} videos needed with at least "
-        f"{paired['min_keeps']} keeps and {paired['min_skips']} skips"
+        f"{len(paired['videos'])} videos with at least "
+        f"{paired['min_keeps']} keeps and {paired['min_skips']} skips "
+        f"({paired['min_videos']} are needed)"
     )
 
 

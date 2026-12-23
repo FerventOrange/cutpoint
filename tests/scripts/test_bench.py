@@ -1788,8 +1788,8 @@ def test_five_qualifying_videos_are_not_enough_labels_to_judge():
     assert cmp["gate"]["verdict"] == "pass"
     text = "\n".join(bench.compare_lines(cmp))
     assert (
-        "not enough labels to judge: 5 of the 6 videos needed with at least 3 keeps and 3 "
-        "skips (advisory: the other gate rules decide)"
+        "not enough labels to judge: 5 videos with at least 3 keeps and 3 "
+        "skips (6 are needed) (advisory: the other gate rules decide)"
     ) in text
     claimed = bench.compare_results(ra, rb, CLAIM)
     assert claimed["gate"]["verdict"] == "fail"
@@ -1840,4 +1840,4 @@ def test_paired_flags_reach_the_rules(tmp_path, capsys):
         bench.main(["--compare", str(a), str(b), "--claim-gain", "--gate-paired-gain", "0.07"]) == 3
     )
     assert bench.main(["--compare", str(a), str(b), "--gate-paired-min-videos", "7"]) == 0
-    assert "not enough labels to judge: 6 of the 7" in capsys.readouterr().out
+    assert "not enough labels to judge: 6 videos with" in capsys.readouterr().out

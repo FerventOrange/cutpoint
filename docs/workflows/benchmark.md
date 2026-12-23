@@ -135,7 +135,12 @@ are examples; every option without a default must be given.
    removes only `cutpoint-label-review-*` folders in the system temp folder whose owner
    process is gone (a running session keeps its folder however long it is open) or, without
    an owner file, that are older than a day, and says so. Keys: K keep, S skip, U unsure,
-   B back, R play again, Space play or pause; a held key answers once. An answer is taken only
+   B back, R play again, Space play or pause; a held key answers once. The clips carry no
+   camera tags (no timecode, no GPS location, no chapters). One measurement, on one machine
+   with one 4K HEVC source: about 18 MB and 15 s per clip with `--precut` (20 moments: about
+   360 MB and 5 minutes); yours will differ. On Windows, a session started with Ctrl+C
+   disabled (for example in a new process group) inherits that and ignores Ctrl+C; Ctrl+Break
+   still stops it. An answer is taken only
    for a moment the page has been given (the current one or one reached before); one for a
    moment further on is refused and nothing is skipped. A cut that takes longer than 120 s
    (or 20 times the clip's length, if more) is stopped and shown as an error. Each answer is
@@ -449,10 +454,10 @@ videos, rather than each against random placement:
   otherwise, including when neither is hit. So returning fewer candidates can never raise the
   AUC, candidates after rank 20 never change it, and dropping a candidate that hits a skip
   still raises it. 1 puts every keep above every skip; 0.5 is chance when every range is hit.
-  Two limits remain. A list of fewer than 20 candidates can gain by adding candidates up to 20:
-  that is real retrieval, which `keep_top20` rewards too. And one long candidate in the top 20
-  that hits a keep and a skip ties them at 0.5: the mean candidate length line shows such a
-  change, and `skip_top20` counts the skip.
+  Two limits remain. A list can gain by bringing more labelled ranges into its top 20, even in
+  random order; each skip brought in raises `skip_top20`, which is gated. And one long candidate
+  in the top 20 that hits a keep and a skip ties them at 0.5: the mean candidate length line
+  shows it; `skip_top20` rises only if the skip was not already in the top 20; no rule gates it.
 - A video takes part when both runs ranked it and it has at least 3 keep and 3 skip ranges
   (`--gate-paired-min-keeps`, `--gate-paired-min-skips`). Its difference is d = B's AUC minus
   A's.

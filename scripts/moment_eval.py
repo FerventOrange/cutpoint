@@ -399,10 +399,11 @@ def auc_keep_skip(
     hits) is below every rank, and a pair where neither is hit counts 0, not half.
 
     So cutting the list can never raise the AUC, and candidates after rank 20 never change it.
-    What remains: a list of fewer than 20 can gain by adding candidates up to 20 (real
-    retrieval, which ``keep_top20`` rewards too), and one long candidate in the top 20 that hits
-    a keep and a skip ties them at 0.5 (the mean candidate length shows it). None without a
-    keep or without a skip."""
+    What remains: a list can gain by bringing more labelled ranges into its top 20, even in
+    random order (each skip brought in raises ``skip_top20``, which is gated), and one long
+    candidate in the top 20 that hits a keep and a skip ties them at 0.5 (the mean candidate
+    length shows it; ``skip_top20`` rises only if the skip was not already in the top 20; no
+    rule gates it). None without a keep or without a skip."""
     if not keeps or not skips:
         return None
     top = cands[:AUC_TOP]
