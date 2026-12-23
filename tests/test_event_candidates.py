@@ -26,6 +26,7 @@ from cutpoint import (
     planning,
     scenes,
     scorer,
+    snap,
     styles,
     vision_record,
 )
@@ -1595,7 +1596,7 @@ def _talk_segments() -> list[dict[str, Any]]:
 )
 def test_a_dialogue_stretch_start_snaps_to_a_cut_only_before_its_first_word(cut, start):
     c = stretch(19.2, 40.0, peak_t=20.0)
-    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    snap.snap(c, [cut], [], 60.0, get_style("gaming"))
     assert c.start == pytest.approx(start)
 
 
@@ -1605,19 +1606,19 @@ def test_a_dialogue_stretch_start_snaps_to_a_cut_only_before_its_first_word(cut,
 )
 def test_a_dialogue_stretch_end_snaps_to_a_cut_only_outward(cut, end):
     c = stretch(19.0, 40.0, peak_t=20.0)
-    analyze.snap(c, [cut], [], 60.0, get_style("gaming"))
+    snap.snap(c, [cut], [], 60.0, get_style("gaming"))
     assert c.end == pytest.approx(end)
 
 
 def test_word_edges_never_move_a_dialogue_stretch_start_past_its_first_word():
     c = stretch(20.15, 24.0, peak_t=20.0)  # inside the first word
-    analyze.snap(c, [], _talk_segments(), 60.0, get_style("gaming"))
+    snap.snap(c, [], _talk_segments(), 60.0, get_style("gaming"))
     assert c.start <= 20.0
 
 
 def test_an_ordinary_window_still_snaps_to_a_cut_after_its_peak():
     c = window(20.0, 40.0, peak_t=20.0)
-    analyze.snap(c, [20.5, 39.5], [], 60.0, get_style("gaming"))
+    snap.snap(c, [20.5, 39.5], [], 60.0, get_style("gaming"))
     assert (c.start, c.end) == (pytest.approx(20.5), pytest.approx(39.5))
 
 

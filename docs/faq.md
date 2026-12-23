@@ -27,8 +27,9 @@ when torch reaches CUDA, otherwise on the CPU; the VLM layer of `cutpoint events
 See [Models and Ollama troubleshooting](troubleshooting/models.md#cutpoint-setup-fails-or-is-incomplete).
 
 **What kinds of video work?**
-Gameplay, action-cam, sport, funny moments and commentary or talk. Cutpoint detects the kind by default; pass the matching `--style` to override it
-([Configuration](configuration.md#styles)). Scoring is heuristic and works best when there is
+Cutpoint detects gameplay, action-cam, action, talk and general footage by default. It never
+picks `sport` itself: use `--style sport` for that, and `--kind funny-moments` for a funny edit.
+Any `--style` overrides the detection ([Configuration](configuration.md#styles)). Scoring is heuristic and works best when there is
 voice or mic audio.
 
 **Can I choose the moments myself?**
