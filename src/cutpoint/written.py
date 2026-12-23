@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -51,6 +52,7 @@ RECORD = WRITTEN
 VERSION = 1
 LOCK_WAIT_S = 5.0  # how long record() waits for another run's lock on the record
 _LOCK_POLL_S = 0.05
+_IN_PROCESS = threading.Lock()  # held by the thread of this process that writes a record
 
 
 def records_here(folder: Path) -> bool:
@@ -150,6 +152,15 @@ def recorded(folder: Path) -> dict[str, dict[str, int]]:
         return {}
 
 
+def _still_ours(folder: Path, entry: dict[str, Any]) -> bool:
+    """Whether the file of ``entry`` is still as recorded; False also when it cannot be
+    looked at (a name too long, or not valid on this system): that entry is dropped."""
+    try:
+        return folders.owns(folders.entry_stamp(folder / entry["name"]), entry["stamp"])
+    except (OSError, ValueError):
+        return False
+
+
 def _write(path: Path, stamp: dict[str, int], by: str) -> None:
     """Add ``path`` with ``stamp`` to its folder's record, under the record's lock."""
     folder, name = path.parent, path.name
@@ -162,12 +173,7 @@ def _write(path: Path, stamp: dict[str, int], by: str) -> None:
         logger.debug("Not recording %s: it changed before it was recorded", path)
         return
     key = _key(name, folder)
-    kept = [
-        e
-        for e in entries
-        if _key(e["name"], folder) != key
-        and folders.owns(folders.entry_stamp(folder / e["name"]), e["stamp"])
-    ]
+    kept = [e for e in entries if _key(e["name"], folder) != key and _still_ours(folder, e)]
     kept.append({"name": name, "stamp": stamp, "by": by})
     data = {"version": VERSION, "files": kept}
     cache.save_bytes(folder / RECORD, cache.json_bytes(data), durable=True)
@@ -194,17 +200,25 @@ def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
         if lock_target.is_symlink():  # never lock or write through a link
             logger.info("Not recording %s: %s is not a plain file", path.name, lock_target)
             return
-        with ExitStack() as held:
-            while True:
-                try:
-                    held.enter_context(folders.swap_lock(lock_target))
-                    break
-                except FolderBusyError:
-                    if time.monotonic() >= deadline:
-                        logger.info("Not recording %s: %s stayed busy", path.name, lock_target)
-                        return
-                    time.sleep(_LOCK_POLL_S)
-            _write(path, stamp, by)
+        # one thread of this process at a time: swap_lock alone lets two threads of one
+        # process in together (#1928), and one entry would be lost
+        if not _IN_PROCESS.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            logger.info("Not recording %s: %s stayed busy", path.name, lock_target)
+            return
+        try:
+            with ExitStack() as held:
+                while True:
+                    try:
+                        held.enter_context(folders.swap_lock(lock_target))
+                        break
+                    except FolderBusyError:
+                        if time.monotonic() >= deadline:
+                            logger.info("Not recording %s: %s stayed busy", path.name, lock_target)
+                            return
+                        time.sleep(_LOCK_POLL_S)
+                _write(path, stamp, by)
+        finally:
+            _IN_PROCESS.release()
     except (OSError, ValueError, RecursionError) as err:
         logger.info("Not recording %s in %s: %s", path.name, lock_target, err)
 

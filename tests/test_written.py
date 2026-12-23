@@ -155,6 +155,16 @@ def test_an_entry_that_is_not_a_bare_name_is_ignored(tmp_path: Path) -> None:
     assert written.recorded(p) == {written.path_key("ok.mp4", p): ok}
 
 
+def test_an_entry_that_cannot_be_looked_at_is_dropped(tmp_path: Path) -> None:
+    """A name too long for the disk (or invalid here) must not stop every later record."""
+    p = _project(tmp_path)
+    data = {"version": 1, "files": [{"name": "a" * 300, "stamp": _STAMP}]}
+    (p / written.RECORD).write_text(json.dumps(data), encoding="utf-8")
+    written.save_recorded(p / "final.mp4", b"x")
+    assert _names(p) == ["final.mp4"]
+    assert _owned(p / "final.mp4")
+
+
 def test_two_threads_record_both_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = _project(tmp_path)
     monkeypatch.setattr(written, "LOCK_WAIT_S", 60.0)  # 8 flushed writes take turns
