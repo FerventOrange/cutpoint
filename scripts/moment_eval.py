@@ -58,7 +58,15 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
   ``--runs`` times (default 1000, ``--seed`` default 7), for every metric above
   (a reshuffle of the candidates alone would give a clean candidate set the same hits as the
   ranking, whenever they all fit the budget). The report gives the mean and the 95th percentile. A
-  keep or reference metric "beats noise" only when its value is above the 95th percentile.
+  keep or reference metric "beats noise" only when its value is above the 95th percentile; it
+  "cannot be judged" (``beats_noise`` null) when even hitting every label would not be above it
+  (with one or two labels, a random placement often hits them all). The control rewards where
+  the candidates lie, not their order; ``auc_keep_skip`` measures the order.
+- ``auc_keep_skip``: keep-vs-skip AUC (Mann-Whitney, ties count half). Each keep and skip range
+  is placed at the rank of the best-ranked candidate that hits it; ranges no candidate hits tie
+  below every rank. 1 puts every keep above every skip, 0.5 is chance. Null without a keep or
+  without a skip. ``candidate_mean_s`` is the mean length of the ranked candidates (grades can
+  favour long moments). ``scripts/bench.py`` compares both per video between two runs.
 - Default edit: ``select_moments(project)``, what ``clips`` takes without options (the
   best moments that fit the style's ``target_total``; ``--edit-total`` gives it a ``max_total``). Edit highlights:
   ``select_moments(project, max_total=180)``, what ``edit --kind highlights`` takes. For both:
@@ -353,6 +361,86 @@ def control(
     }
 
 
+def noise_verdict(name: str, value: float, p95: float, labels: dict[str, int]) -> bool | None:
+    """Whether a metric "beats noise" (its value is above the control's ``p95``); None when it
+    cannot be judged, because even a ranking that hits every label (a share of 1 for
+    ``refsec_*``) would not be above the p95. False for the skip metrics, which are not flagged.
+    Needs only stored fields, so an older results file gives the same answer."""
+    if not METRICS[name]:
+        return False
+    kind = "reference" if name.startswith("ref_") else name.split("_")[0]
+    best = 1.0 if name.startswith("refsec") else labels[kind]
+    if best <= p95:
+        return None
+    return value > p95
+
+
+# -- paired A-vs-B statistics ------------------------------------------------------------------
+
+PAIRED_RUNS = 2000  # bootstrap resamples of the videos
+FLIP_RUNS = 10_000  # random sign flips when there are too many videos to flip every way
+EXACT_FLIPS_MAX = 16  # up to this many videos every one of the 2**n sign flips is tried
+
+
+def auc_keep_skip(
+    cands: Sequence[Range], keeps: Sequence[Range], skips: Sequence[Range], min_overlap: float
+) -> float | None:
+    """Keep-vs-skip AUC of the ranking ``cands`` (best first): the chance that a keep range is
+    hit by a better-ranked candidate than a skip range (Mann-Whitney, ties count half). A range
+    is placed at the rank of the best-ranked candidate that hits it (:func:`hit`); ranges no
+    candidate hits tie below every rank. None without a keep or without a skip."""
+    if not keeps or not skips:
+        return None
+
+    def place(lab: Range) -> int:
+        return next((i for i, c in enumerate(cands) if hit(c, lab, min_overlap)), len(cands))
+
+    kp, sp = [place(lab) for lab in keeps], [place(lab) for lab in skips]
+    wins = sum((k < s) + 0.5 * (k == s) for k in kp for s in sp)
+    return wins / (len(kp) * len(sp))
+
+
+def paired_bootstrap(
+    d: Sequence[float], runs: int = PAIRED_RUNS, seed: int = DEFAULT_SEED
+) -> dict[str, float] | None:
+    """The mean of the paired differences ``d`` (one per video) and the 2.5th and 97.5th
+    percentiles (nearest rank) of the mean over ``runs`` resamples of the videos with
+    replacement. None for no videos."""
+    if not d:
+        return None
+    rng = random.Random(seed)
+    n = len(d)
+    means = [sum(rng.choices(d, k=n)) / n for _ in range(runs)]
+    return {
+        "mean": sum(d) / n,
+        "low": percentile(means, 0.025),
+        "high": percentile(means, 0.975),
+    }
+
+
+def sign_flip_p(
+    d: Sequence[float], seed: int = DEFAULT_SEED, runs: int = FLIP_RUNS
+) -> float | None:
+    """Two-sided p of a paired sign-flip permutation test of ``d`` (mean 0 under the null): the
+    share of sign flips whose mean is at least as far from 0 as the observed one. Exact (every
+    one of the 2**n flips) for up to :data:`EXACT_FLIPS_MAX` values, else ``runs`` random flips
+    with the observed one counted in, ``(hits + 1) / (runs + 1)``. None for no values."""
+    if not d:
+        return None
+    n = len(d)
+    observed = abs(sum(d)) - 1e-12 * max(1.0, sum(abs(x) for x in d))  # float slack for ties
+    if n <= EXACT_FLIPS_MAX:
+        sums = [0.0]
+        for x in d:  # the signed sums of every flip, built one value at a time
+            sums = [s + v for s in sums for v in (x, -x)]
+        return sum(abs(s) >= observed for s in sums) / len(sums)
+    rng = random.Random(seed)
+    hits = sum(
+        abs(sum(x if rng.random() < 0.5 else -x for x in d)) >= observed for _ in range(runs)
+    )
+    return (hits + 1) / (runs + 1)
+
+
 def default_edit(
     project: Path, video: str, labels: dict[str, Any], total: float | None, min_overlap: float
 ) -> dict[str, Any]:
@@ -401,24 +489,26 @@ def evaluate_video(
     values = measure(cands, labels, duration, min_overlap)
     ctl = control(cands, labels, duration, min_overlap, runs, seed)
     metrics: dict[str, Any] = {}
-    for name, value in values.items():
-        m = {"value": value, "control_mean": ctl[name]["mean"], "control_p95": ctl[name]["p95"]}
-        m["lift"] = value / m["control_mean"] if m["control_mean"] else None
-        m["beats_noise"] = bool(METRICS[name] and value > m["control_p95"])
-        metrics[name] = m
     totals = {
         "keep": len(labels["keep"]),
         "skip": len(labels["skip"]),
         "reference": len(labels["reference"]),
     }
+    for name, value in values.items():
+        m = {"value": value, "control_mean": ctl[name]["mean"], "control_p95": ctl[name]["p95"]}
+        m["lift"] = value / m["control_mean"] if m["control_mean"] else None
+        m["beats_noise"] = noise_verdict(name, value, m["control_p95"], totals)
+        metrics[name] = m
     return {
         "video": labels["video"],
         "project": str(project),
         "holdout": labels["holdout"],
         "duration_s": round(duration, 1),
         "candidates": len(cands),
+        "candidate_mean_s": round(sum(b - a for a, b in cands) / len(cands), 2),
         "labels": totals,
         "metrics": metrics,
+        "auc_keep_skip": auc_keep_skip(cands, labels["keep"], labels["skip"], min_overlap),
         "edit": default_edit(project, labels["video"], labels, edit_total, min_overlap),
         "edit_highlights": default_edit(
             project, labels["video"], labels, HIGHLIGHTS_TOTAL, min_overlap
@@ -446,7 +536,17 @@ def print_video(v: dict[str, Any]) -> None:
     print(f"  {'metric':<11} {'value':>7} {'random':>8} {'p95':>7} {'x chance':>9}  beats noise")
     for name, m in v["metrics"].items():
         lift = f"{m['lift']:.1f}x" if m["lift"] is not None else "-"
-        flag = ("yes" if m["beats_noise"] else "no") if METRICS[name] else "(fewer is better)"
+        flag = (
+            (
+                "cannot be judged"
+                if m["beats_noise"] is None
+                else "yes"
+                if m["beats_noise"]
+                else "no"
+            )
+            if METRICS[name]
+            else "(fewer is better)"
+        )
         print(
             f"  {name:<11} {_count(name, m['value'], v['labels']):>7} "
             f"{_fmt(name, m['control_mean']):>8} {_fmt(name, m['control_p95']):>7} "
@@ -483,7 +583,7 @@ def print_results(data: dict[str, Any]) -> None:
                 got = sum(v["metrics"][name]["value"] for v in have)
                 kind = "reference" if name.startswith("ref_") else name.split("_")[0]
                 of = sum(v["labels"][kind] for v in have)
-                beats = sum(v["metrics"][name]["beats_noise"] for v in have)
+                beats = sum(bool(v["metrics"][name]["beats_noise"]) for v in have)
                 extra = f", beats noise in {beats}/{len(have)}" if METRICS[name] else ""
                 print(f"  {name:<11} {got:g}/{of}{extra}")
     if held:
@@ -598,7 +698,13 @@ def print_compare(
         for r in v["metrics"]:
             note = ""
             if r["old_beats_noise"] != r["new_beats_noise"]:
-                note = "  now beats noise" if r["new_beats_noise"] else "  no longer beats noise"
+                note = (
+                    "  beats noise cannot be judged"
+                    if r["new_beats_noise"] is None
+                    else "  now beats noise"
+                    if r["new_beats_noise"]
+                    else "  no longer beats noise"
+                )
             print(
                 f"  {r['metric']:<20} {_fmt(r['metric'], r['old']):>6} -> "
                 f"{_fmt(r['metric'], r['new']):>6}  ({_signed(r['metric'], r['delta'])}){note}"
