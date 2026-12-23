@@ -355,6 +355,27 @@ is a manifest field only (not in `--variant`). A variant that reuses the transcr
 different `--model` or `--language` than the baseline gets a WARNING naming the option: the
 baseline's transcript is used anyway.
 
+Each results file records per source what the run was given to rank:
+
+| Field | Meaning |
+|---|---|
+| `transcript_sha256` | sha256 of the transcript analyze read from the run's cache: per video of the source, the `transcript-*.json` file of the model and language its `highlights.json` records, parsed and dumped as canonical JSON (sorted keys, no whitespace), so key order and layout do not change it; the segments' and words' text, times and probabilities as cached |
+| `dialogue_sha256` | The same over every finished `dialogue-*.json` reading of the source (name and content; an unfinished `*.pieces.json` is left out) |
+| `transcript_words` | The transcript's number of words |
+| `transcript_reused` | `true` when the variant's transcript was copied from the baseline's cache (`reuse`) |
+
+A hash is `null` when the run's cache has no such file (no speech, no dialogue step), the file
+cannot be read, or the source was given with `--reuse ID=DIR` (the bench does not know that
+folder's cache); the bench then logs one debug note and goes on. A comparison reports them
+under each split's per-source list (see [The report](#the-report)).
+
+A comparison of two separate runs of long sources carries transcription noise: Whisper retries
+the windows it is unsure of by sampling, so the same commit on the same files with fresh caches
+can give another transcript, and the ranking follows it. Measured once, on one machine and one
+72-minute source: the same commit run twice gave `keep_top20` 8 and 4, and failed the gate
+against itself. So answer ranking questions with `reuse: ["transcript", "dialogue"]`, and
+compare separate runs only to ask whether a change moves the transcript itself.
+
 The first variant is the baseline; each other one is compared against it. Without variants
 there is one, `base`. `--compare A.json B.json` compares two earlier results files the same way
 and prints the comparison (it writes no file); a file that is not a bench results file is an
@@ -395,6 +416,23 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   A -> B), the sources that changed, the [paired test](#paired-test) and the gate verdict. A
   results file from before the short menu label count shows it as `?`, and one from before
   `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
+- Per comparison, under the per-source list, whether the two runs scored the same transcripts
+  (the fields under [Variants](#variants-a-vs-b)): `transcripts identical on N of M sources (K
+  unknown)` and the same for `dialogue readings`, then one line per source where either differs
+  (`- <id> (<bucket>): transcript identical: no, dialogue identical: yes, words 10234 -> 10101,
+  reused no -> yes`). When every labelled source scored in both runs had the same transcript, it
+  says `transcripts identical on every labelled source scored in both runs: ranking differences
+  are not transcription noise`. A source is unknown when a results file is from before the
+  fields (`unknown: not in this results file; re-run the bench`) or a run recorded no hash.
+  A labelled source (ranked in both runs) whose transcript differs gives a WARNING: `the two
+  runs scored different transcripts of <n> labelled source(s) (<ids>): ranking differences on
+  them include transcription noise; compare with reuse: ["transcript", "dialogue"] to remove
+  it`, and one whose transcript is the same but whose dialogue reading differs gives the same
+  WARNING about different dialogue readings. These warnings never fail the gate or change the
+  exit code. A source without labels whose transcript differs is listed but gives no warning:
+  its ranking is not scored. Holdout sources are counted (`<n> labelled holdout source(s)`)
+  even without `--holdout`, but named only with it. An old results file gives unknowns and no
+  warning.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
