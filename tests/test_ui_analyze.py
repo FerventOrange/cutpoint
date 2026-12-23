@@ -296,13 +296,13 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
         # (so a changed config applies), a typed name is sent
         (["Cfg"], ["Cfg"], None, None, "", []),
         (["Cfg"], ["Cfg"], None, None, "Cy", ["Cy"]),
-        # config changed since: the record is shown, as the command line would reuse it
-        (["Cfg"], ["Old"], None, "Old", "Old", []),
+        # config has names: the field is empty (they decide a run given none), nothing is sent
+        (["Zed"], ["Ash"], None, None, "", []),
         # no record (cleared on the command line): a copy in meta.json is not shown or sent
         ([], [], "Ash", None, "", []),
     ],
     ids=["untouched", "changed", "emptied", "null", "config-untouched", "config-typed",
-         "config-moved", "no-meta-copy"],
+         "config-names", "no-meta-copy"],
 )  # fmt: skip
 def test_the_players_names_follow_the_command_lines_rule_in_the_ui(
     client: TestClient,
@@ -338,6 +338,31 @@ def test_the_players_names_follow_the_command_lines_rule_in_the_ui(
     assert run({"action": "analyze", "player": field}) == sent
     assert run({"action": "analyze"}) == []  # the big button
     assert run({"action": "edit", "kind": "clips"}) == []  # One-Click Edit relies on the record
+
+
+@pytest.mark.parametrize(
+    ("record", "shown", "field"),
+    [
+        (["Ash"], None, ""),  # the page showed nothing, a command-line run recorded a name since
+        ([], "Ash", "Ash"),  # the page showed Ash, a command-line run forgot it since
+    ],
+    ids=["recorded-since", "forgotten-since"],
+)
+def test_a_stale_dialog_compares_the_field_with_what_it_showed(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    record: list,
+    shown: str | None,
+    field: str,
+) -> None:
+    """An untouched field of a page filled before the record changed sends no `--player`."""
+    p, _ = cli_project(tmp_path, style="funny")
+    cache.save_json(p / "events.json", {"settings": {"ocr": {"tags": record}}})
+    captured = JobSpy(monkeypatch).args
+    body = {"action": "analyze", "player": field, "player_shown": shown}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
+    assert not [a for a in _cli_args(captured[-1]) if a.startswith("--player")]
 
 
 @pytest.mark.parametrize("player", [5, ["Ash"], "x" * 101, "Ash\nBo"])

@@ -710,13 +710,12 @@ def split_players(text: str) -> list[str]:
 
 def shown_player(p: Path) -> list[str]:
     """The names the field starts with: those the project's last events run recorded
-    (``events.json``, the one record, also from the command line), none when they are
-    ``player_tags`` of config.json (the run used those, the user gave the project none)."""
+    (``events.json``, the one record, also from the command line); none while config.json has
+    ``player_tags``, which decide a run that is given no name."""
     from cutpoint.config import player_tags  # noqa: PLC0415
     from cutpoint.events.cli import recorded_tags  # noqa: PLC0415
 
-    recorded = recorded_tags(p)
-    return [] if recorded == player_tags() else list(recorded)
+    return [] if player_tags() else list(recorded_tags(p))
 
 
 def sent_players(value: object) -> list[str]:
@@ -733,8 +732,9 @@ def sent_players(value: object) -> list[str]:
 def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
     """The Analyze options the project's analysis used, as the page sends them: what
     ``highlights.json`` recorded (a model only when not the default), the saved ``--skip`` and
-    ``vision_detect_all`` (:func:`_vision_detect_all`), and the ``player`` the page last sent
-    (``--player``: kept in ``ui/meta.json``, as events.json holds the tags with config.json's)."""
+    ``vision_detect_all`` (:func:`_vision_detect_all`), and the ``player`` names
+    :func:`shown_player` gives (the record in events.json, empty while config.json has
+    ``player_tags``)."""
     st = (hl or {}).get("settings") or {}
     model = st.get("whisper_model")
     mc = st.get("max_candidates")
@@ -972,7 +972,10 @@ def _analyze_args(
             args.append(flag)
     # Only a changed field sends names (the command line's own rule decides otherwise: the record
     # is reused); one argument each, also with a leading dash. An emptied one forgets the record.
-    names, shown = sent_players(opts["player"]), split_players(recorded["player"] or "")
+    # compared with what the page filled the field with, which it sends (an older client: with
+    # the record now)
+    shown_text = body.get("player_shown", recorded["player"])
+    names, shown = sent_players(opts["player"]), sent_players(shown_text)
     if names != shown:
         args += [f"--player={n}" for n in names] or ["--player="]
     vda = _vision_detect_all_arg(opts["vision_detect_all"])

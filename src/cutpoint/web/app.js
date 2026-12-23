@@ -2711,6 +2711,7 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#anModel').value = o.model ?? '';
   $('#anLanguage').value = o.language ?? '';
   $('#anPlayer').value = o.player ?? '';
+  $('#anPlayer').dataset.shown = o.player ?? ''; // what the job compares the field with
   $('#anMaxCandidates').value = o.max_candidates ?? '';
   $('#anCrash').value = o.must_include_crash ?? '';
   $('#anCrash').placeholder = crashDefault == null ? '' : `Style (${crashDefault})`;
@@ -2721,7 +2722,7 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#anVisionDetectAll').disabled = style !== 'auto';
   for (const box of document.querySelectorAll('input[name=anSkip]')) box.checked = !!o.skip?.includes(box.value);
   // the name is not in the disclosure (it sits with the description), so it does not open it
-  $('#analyzeOpts').open = Object.entries(analyzeOptions(style)).some(([k, v]) => k !== 'player' && (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
+  $('#analyzeOpts').open = Object.entries(analyzeOptions(style)).some(([k, v]) => k !== 'player' && k !== 'player_shown' && (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
 }
 
 /** The Analyze options as the analyze job in ``style`` takes them: every key, blank as null (no flag). */
@@ -2732,6 +2733,7 @@ function analyzeOptions(style) {
     model: text('#anModel'),
     language: text('#anLanguage'),
     player: text('#anPlayer'),
+    player_shown: $('#anPlayer').dataset.shown || null, // the field as filled: only a change sends --player
     max_candidates: num('#anMaxCandidates'),
     must_include_crash: num('#anCrash'),
     no_scenes: $('#anNoScenes').checked,

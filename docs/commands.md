@@ -630,8 +630,8 @@ run: it always starts as `vision` in `config.json` says, so unticked unless that
 it grants no consent: a hosted Vision model, or an Ollama on another computer, still needs it in the
 Models tab, and without it the rating is skipped with a `vision_consent_needed` warning in the job's
 log. Your in-game name is kept in the project's `events.json` (the one record), not in
-`ui/meta.json`. The field starts with the names the last events run recorded (empty when they are
-only `player_tags` of `config.json`). An untouched field sends nothing, so the command line's rule
+`ui/meta.json`. The field starts with the names the last events run recorded, and is empty while
+`player_tags` in `config.json` has names, because those decide a run that is given no name. An untouched field sends nothing, so the command line's rule
 decides (a name given now, then `player_tags`, then the record); a changed one sends its names, an
 emptied one `--player=` (forget the record). "Analyze footage" and One-Click Edit send none and
 reuse the record. 360 projects have
