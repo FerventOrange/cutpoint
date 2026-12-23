@@ -380,3 +380,139 @@ def test_too_little_space_leaves_no_empty_sound_folder(tmp_path, monkeypatch, ca
 
     assert not _folder(src).exists()
     assert "(0.99 GB free, 1.00 GB needed)" in caplog.text  # was "(1.0 GB free, 1.0 GB needed)"
+
+
+def _mp4(out: Path, *args: str, audio: str = "") -> Path:
+    """A 20 s MP4/MOV (the suffix of ``out``) of a picture with a keyframe every second and a
+    440 Hz AAC track; ``audio``: filters on the sound (e.g. an ``aselect`` that drops packets,
+    their timestamps keeping the hole); ``args``: more output options."""
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+           "testsrc=size=128x96:rate=10:duration=20", "-f", "lavfi", "-i",
+           "sine=frequency=440:sample_rate=16000:duration=20"]  # fmt: skip
+    if audio:
+        cmd += ["-filter_complex", f"[1:a]{audio}[a]", "-map", "0:v", "-map", "[a]"]
+    cmd += ["-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k"]
+    subprocess.run([*cmd, *args, str(out)], check=True)
+    return out
+
+
+def _made(src: Path) -> tuple[dict[str, bytes], dict, dict]:
+    """The track files, sidecar and timing map :func:`sound.ensure` makes of ``src``."""
+    files = sound.ensure(src)
+    assert files is not None
+    side = json.loads((_folder(src) / sound.SIDECAR).read_text(encoding="utf-8"))
+    side.pop("folder", None)
+    found = json.loads((_folder(src).parent / timing.MAP_FILE).read_text(encoding="utf-8"))
+    return {f.name: f.read_bytes() for f in sorted(_folder(src).glob("track-*.wav"))}, side, found
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "audio"),
+    [
+        ("a.mp4", (), ""),
+        ("faststart.mp4", ("-movflags", "+faststart"), ""),
+        ("a.mov", ("-timecode", "01:00:00:00"), ""),  # with a timecode (data) track
+        ("late.mp4", (), "adelay=500"),
+        ("dropout.mp4", (), "aselect='lt(t,5)+gte(t,8)'"),  # 3 s without sound packets
+    ],
+)
+def test_an_mp4_leaves_its_pictures_unread_and_its_files_are_those_of_a_full_read(
+    tmp_path, monkeypatch, name, args, audio
+):
+    """The picture's timing comes from the index and its first and last groups of pictures; the
+    files, the sidecar and the timing map are those of the pass that reads every packet."""
+    src = _mp4(tmp_path / name, *args, audio=audio)
+    whole = shutil.copy(src, tmp_path / f"whole-{name}")
+    taken = []
+    real = timing.from_index
+    monkeypatch.setattr(timing, "from_index", lambda p, m: taken.append(real(p, m)) or taken[-1])
+    fast = _made(src)
+    monkeypatch.setattr(timing, "from_index", lambda p, m: (None, "forced"))
+
+    assert taken[0][0] is not None, taken[0][1]
+    assert fast == _made(Path(whole))
+    if audio.startswith("aselect"):
+        (t,) = fast[1]["tracks"]
+        assert t["gaps"][0][1] == pytest.approx(3, abs=0.1)
+
+
+def test_the_pictures_of_an_mp4_are_not_read_past_their_first_and_last_group(tmp_path, monkeypatch):
+    """PR #2040: the one pass read every packet of an MP4, so the whole file (910 of 910 MB of
+    an action-cam recording) where ffmpeg's -vn reads the sound chunks only (159 MB). Of 200
+    pictures, the pass sees at most those PyAV reads when it opens the file, and only the first
+    and the last group of 10 are read for the picture's timing."""
+    src = _mp4(tmp_path / "a.mp4")
+    walked: list[str] = []
+    real_walk, real_read = timing.walk, timing._Ends.read
+
+    def walk(media):
+        packets = real_walk(media)
+        while True:
+            try:
+                packet, offset = next(packets)
+            except StopIteration as done:
+                return done.value
+            if packet.size:
+                walked.append(packet.stream.type)
+            yield packet, offset
+
+    ends: list[int] = []
+
+    def read(self, packets, *a, **k):
+        def counted():
+            for p in packets:
+                ends.append(1)
+                yield p
+
+        return real_read(self, counted(), *a, **k)
+
+    monkeypatch.setattr(timing, "walk", walk)
+    monkeypatch.setattr(timing._Ends, "read", read)
+
+    assert sound.ensure(src) is not None
+    assert walked.count("audio") > 300
+    assert walked.count("video") <= 20
+    # each read takes one packet more than it keeps; a seek may land a group early
+    assert len(ends) <= 3 * 10 + 2
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "audio", "why"),
+    [
+        ("frag.mp4", ("-movflags", "frag_keyframe+empty_moov"), "", "entries for"),
+        ("a.mkv", (), "", "(matroska,webm) is read whole"),
+        ("a.ts", (), "", "(mpegts) is read whole"),
+        ("dropout.mp4", (), "aselect='lt(t,5)+gte(t,17)'", "a gap of over 10 s"),  # 12 s
+    ],
+)
+def test_a_file_the_index_cannot_stand_for_is_read_whole(tmp_path, name, args, audio, why):
+    src = _mp4(tmp_path / name, *args, audio=audio)
+    with av.open(str(src)) as media:
+        found, reason = timing.from_index(src, media)
+
+    assert found is None
+    assert why in reason
+
+
+def test_a_cut_an_edited_or_a_large_group_of_pictures_is_read_whole(tmp_path, monkeypatch):
+    """An MP4 cut short (its index points past its end), one whose edit list starts within a
+    group of pictures (the pictures before are packets the full pass reads, marked to be
+    dropped), and first and last groups of pictures over the size allowed."""
+    src = _mp4(tmp_path / "a.mp4", "-movflags", "+faststart")
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(src.read_bytes()[: src.stat().st_size * 95 // 100])
+    edited = tmp_path / "edited.mp4"
+    subprocess.run([find_tool("ffmpeg"), "-v", "error", "-ss", "1.5", "-i", str(src),
+                    "-c", "copy", str(edited)], check=True)  # fmt: skip
+
+    def why(path: Path) -> str:
+        with av.open(str(path)) as media:
+            found, reason = timing.from_index(path, media)
+        assert found is None
+        return reason
+
+    assert "past the end of the file" in why(cut)
+    assert "leaves pictures out" in why(edited)
+    monkeypatch.setattr(timing, "ENDS_BYTES", 1000)
+    monkeypatch.setattr(timing, "ENDS_SHARE", 0.0)
+    assert "groups of pictures are over" in why(src)

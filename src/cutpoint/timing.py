@@ -9,6 +9,7 @@ them: an MPEG-TS usually starts at 1.4 or more, and after a jump the clock has a
 
 from __future__ import annotations
 
+import bisect
 import logging
 import math
 import time
@@ -34,6 +35,12 @@ MAP_FILE = "timing.json"  # in the source's cache folder
 BACK_S = 0.1
 AHEAD_S = 10.0
 PROGRESS_S = 10.0  # a scan logs its progress at most this often
+MOV = "mov"  # the MP4/MOV demuxer, as named in libavformat's "mov,mp4,m4a,3gp,3g2,mj2"
+# What :func:`from_index` may read of the pictures (their first and last group): the larger of
+# the two. 64 MB holds both groups of a 100 Mb/s recording with a keyframe every 2.5 s; a
+# share of the file keeps the read small next to the whole file at any size.
+ENDS_BYTES = 64_000_000
+ENDS_SHARE = 0.05
 
 
 @dataclass(frozen=True)
@@ -206,6 +213,142 @@ def walk(container: InputContainer) -> Generator[tuple[Packet, float], None, Tim
             for i, t in sorted(tracks.items())
         )
     )
+
+
+def from_index(path: Path, media: InputContainer) -> tuple[dict[int, StreamTiming] | None, str]:
+    """The timing of the picture streams of the MP4/MOV ``media`` (opened from ``path``) as
+    :func:`walk` finds it, without reading the pictures between their first and last group (of
+    pictures, from one keyframe to the next): or None and why its packets must all be read.
+
+    The file's index (its ``moov``) gives every packet's decoding time, so it says where
+    :func:`walk` would find a jump: nowhere when each index goes on in time by at most
+    :data:`AHEAD_S` (sound included: then no pause of a sound stream asks the picture whether
+    it played meanwhile). Not in the index: the presentation times, of which :func:`walk` takes
+    a picture stream's start (the earliest) and end (the latest, plus the picture's length).
+    Those are read from the packets of its first and its last group, at most
+    :data:`ENDS_BYTES` or :data:`ENDS_SHARE` of the file in all. A fragmented MP4 (no full
+    index), an edit list that leaves pictures out, an index past the end of the file (a cut
+    one) or anything unexpected in those reads: None."""
+    if MOV not in media.format.name.split(","):
+        return None, f"its container ({media.format.name}) is read whole"
+    videos = [s.index for s in media.streams if s.type == "video"]
+    if not videos:
+        return None, "it has no picture"
+    size = path.stat().st_size
+    for stream in media.streams:
+        if stream.type in ("video", "audio") and (why := _index_doubt(stream, size)):
+            return None, f"stream {stream.index}: {why}"
+    budget = max(ENDS_BYTES, round(ENDS_SHARE * size))
+    found: dict[int, StreamTiming] = {}
+    for index in videos:
+        got = _ends(path, index, budget)
+        if isinstance(got, str):
+            return None, f"stream {index}: {got}"
+        found[index], used = got
+        budget -= used
+    return found, ""
+
+
+def _index_doubt(stream: Any, size: int) -> str:
+    """Why the index of ``stream`` (of a file of ``size`` bytes) cannot stand for its packets
+    ("": it can)."""
+    entries = stream.index_entries
+    if not len(entries) or len(entries) != stream.frames:
+        return f"its index has {len(entries)} entries for {stream.frames} packets"
+    base = float(stream.time_base)
+    last = None
+    for e in entries:
+        if e.pos + e.size > size:
+            return "its index points past the end of the file"
+        if stream.type == "video" and e.is_discard:
+            return "its edit list leaves pictures out"
+        if last is not None:
+            if e.timestamp < last:
+                return "its decoding times go back"
+            if (e.timestamp - last) * base > AHEAD_S:
+                return f"its decoding times leave a gap of over {AHEAD_S:g} s"
+        last = e.timestamp
+    return ""
+
+
+def _ends(path: Path, index: int, budget: int) -> tuple[StreamTiming, int] | str:
+    """The timing of picture stream ``index`` of ``path`` (an index :func:`_index_doubt`
+    accepts) from the packets of its first and last group, and the bytes read; or why not: more
+    than ``budget`` bytes, or a read that does not give the packets the index lists."""
+    import av  # noqa: PLC0415
+    from av.error import FFmpegError as AVError  # noqa: PLC0415
+    from av.stream import Discard  # noqa: PLC0415
+
+    try:
+        with av.open(str(path)) as media:
+            stream = media.streams[index]
+            for other in media.streams:
+                if other is not stream:
+                    other.discard = Discard.all
+            entries = stream.index_entries
+            times = [e.timestamp for e in entries]
+            keys = [i for i, e in enumerate(entries) if e.is_keyframe]
+            if not keys:
+                return "its index has no keyframe"
+            head = keys[1] if len(keys) > 1 else len(times)  # the packets before the second
+            tail = keys[-1] if keys[-1] > head else head
+            if sum(e.size for e in entries[:head]) + sum(e.size for e in entries[tail:]) > budget:
+                return f"its first and last groups of pictures are over {budget / 1e6:.0f} MB"
+            ends = _Ends()
+            if not ends.read(media.demux(stream), times, 0, head, budget):
+                return "its first packets are not the ones its index lists"
+            if tail < len(times):
+                media.seek(times[tail], stream=stream, backward=True, any_frame=False)
+                packets = media.demux(stream)
+                if not ends.read(packets, times, None, len(times), budget, tail):
+                    return "its last packets are not the ones its index lists"
+    except (AVError, OSError) as err:
+        return f"its first or last packets could not be read ({err})"
+    return StreamTiming(index, "video", ends.start, ends.end), ends.used
+
+
+@dataclass
+class _Ends:
+    """The earliest and latest times of the packets :func:`_ends` reads, as :func:`walk` takes
+    them."""
+
+    start: float = math.inf
+    end: float = -math.inf
+    used: int = 0  # bytes read
+
+    def read(
+        self,
+        packets: Iterable[Packet],
+        times: list[int],
+        at: int | None,
+        until: int,
+        budget: int,
+        latest: int | None = None,
+    ) -> bool:
+        """Take ``packets`` (of one stream) up to index entry ``until`` (not included), the
+        first being entry ``at`` (None: any at or before ``latest``, as a seek lands); False
+        when they are not the entries ``times`` lists, lack a time or go over ``budget``."""
+        i = at
+        for packet in packets:
+            if i is not None and i >= until:
+                break
+            if packet.dts is None or packet.pts is None:
+                return False
+            if i is None:
+                i = bisect.bisect_left(times, packet.dts)
+                if latest is None or i > latest:
+                    return False
+            if i >= len(times) or packet.dts != times[i]:
+                return False
+            self.used += packet.size
+            if self.used > budget:
+                return False
+            base = float(packet.time_base)
+            shown = packet.pts * base
+            self.start = min(self.start, shown)
+            self.end = max(self.end, shown + (packet.duration or 0) * base)
+            i += 1
+        return i is not None and i >= until
 
 
 def scan(path: Path, name: str) -> TimingMap:

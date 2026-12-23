@@ -5,11 +5,14 @@ The recordings are made here; a joined one is two parts joined byte by byte.
 
 from __future__ import annotations
 
+from fractions import Fraction
+from types import SimpleNamespace
+
 import pytest
 
 from _tsmedia import damage_timestamps, join_parts, make_recording
 from conftest import needs_ffmpeg
-from cutpoint import tsrepair
+from cutpoint import timing, tsrepair
 from cutpoint.timing import read
 
 FULL = (0, 4)
@@ -131,3 +134,68 @@ def test_a_clock_that_jumps_back_gets_a_copy_said_back(
     assert verdict is not None
     assert (verdict.remux, verdict.back, verdict.discontinuities) == (True, True, discontinuities)
     assert verdict.read_s == pytest.approx(found.plays_s, abs=0.001)
+
+
+def _packets(*dts: int, pts: int | None = 0, size: int = 100) -> list[SimpleNamespace]:
+    """Picture packets at ``dts`` (time base 1/10 s), each shown ``pts`` after its decoding time
+    and 1 long."""
+    return [SimpleNamespace(dts=d, pts=None if pts is None else d + pts, duration=1, size=size,
+                            time_base=Fraction(1, 10)) for d in dts]  # fmt: skip
+
+
+def test_the_first_and_last_pictures_give_the_start_and_end_the_full_pass_finds():
+    ends = timing._Ends()
+    times = list(range(10))
+
+    assert ends.read(_packets(0, 1, 2, 3), times, 0, 3, 10**6)
+    assert ends.read(_packets(6, 7, 8, 9, pts=2), times, None, 10, 10**6, latest=7)
+    assert (ends.start, ends.end, ends.used) == (0.0, 11 * 0.1 + 1 * 0.1, 700)  # as walk() sums
+
+
+@pytest.mark.parametrize(
+    ("packets", "at", "latest", "budget"),
+    [
+        (_packets(0, 2, 3), 0, None, 10**6),  # a packet the index lists is not read
+        (_packets(0, 1, pts=None), 0, None, 10**6),  # no presentation time
+        (_packets(0, 1), 0, None, 10**6),  # the read ends before the entry asked for
+        (_packets(0, 1, 2, size=500), 0, None, 1000),  # more than allowed
+        (_packets(8, 9), None, 6, 10**6),  # a seek that lands after the last keyframe (entry 6)
+        (_packets(5, 6, 7, 8), None, 7, 10**6),  # a time the index does not have
+    ],
+)
+def test_a_read_of_the_first_or_last_pictures_that_is_not_the_index_fails(
+    packets, at, latest, budget
+):
+    times = [0, 1, 2, 3, 4, 6, 7, 8, 9]
+    until = 3 if at == 0 else len(times)
+
+    assert not timing._Ends().read(packets, times, at, until, budget, latest)
+
+
+def _stream(times: list[int], *, frames: int | None = None, kind: str = "video",
+            discard: int | None = None, pos: int = 0) -> SimpleNamespace:  # fmt: skip
+    """A stream with an index entry at each of ``times`` (time base 1/10 s), 10 bytes each."""
+    entries = [SimpleNamespace(timestamp=t, pos=pos + 10 * i, size=10, is_discard=i == discard)
+               for i, t in enumerate(times)]  # fmt: skip
+    return SimpleNamespace(index_entries=entries, frames=len(times) if frames is None else frames,
+                           time_base=Fraction(1, 10), type=kind)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("stream", "why"),
+    [
+        (_stream([0, 1, 2]), ""),
+        (_stream([0, 1, 101], kind="audio"), ""),  # 10 s: a pause the full pass keeps too
+        (_stream([]), "0 entries for 0 packets"),
+        (_stream([0, 1, 2], frames=0), "3 entries for 0 packets"),  # fragmented: no full index
+        (_stream([0, 1, 2], pos=980), "past the end of the file"),
+        (_stream([0, 2, 1]), "go back"),
+        (_stream([0, 1, 102], kind="audio"), "a gap of over 10 s"),
+        (_stream([0, 1, 2], discard=0), "leaves pictures out"),
+        (_stream([0, 1, 2], kind="audio", discard=0), ""),  # sound is read whole either way
+    ],
+)
+def test_an_index_that_cannot_stand_for_the_packets_is_named(stream, why):
+    found = timing._index_doubt(stream, 1000)
+
+    assert why in found if why else found == ""

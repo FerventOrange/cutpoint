@@ -5,7 +5,9 @@ use them (#1978, step 3): the analysis WAV (:func:`write_mix`), the per-track WA
 events and the short windows of the track comparison and the smart tails (:func:`read_window`),
 through :func:`usable`, which says when a source's sound is read with ffmpeg instead. They are
 made in one PyAV pass over the packets (:func:`cutpoint.timing.walk`), which also writes the
-timing map when it is missing, and cached in the source's cache folder::
+timing map when it is missing (of an MP4/MOV it leaves the pictures unread when the file's index
+can stand for them: :func:`cutpoint.timing.from_index`), and cached in the source's cache
+folder::
 
     sound/track-<N>.wav   one per audio track N (ffmpeg's 0:a:N): 32-bit float WAV, RF64 when
                           over 4 GB, at the track's own rate and channel layout
@@ -319,7 +321,11 @@ def _make(
                         # estimate, as of an MPEG-TS)
                         cap = needs[n] if known is not None and seconds > 0 else None
                         writers[stream.index] = _Writer(n, stream, folder, cap)
+                    pictures = _skip_pictures(src, path, media)
                     found = _pass(src, path, media, writers, progress)
+                    if pictures is not None:
+                        both = {s.index: s for s in found.streams} | pictures
+                        found = timing.TimingMap(tuple(both[i] for i in sorted(both)))
                     for w in writers.values():
                         w.close()
                 origin = min((s.start for s in found.streams), default=0.0)
@@ -340,6 +346,25 @@ def _make(
             old.unlink()
     cache.save_json(folder / SIDECAR, files.to_json())
     return files
+
+
+def _skip_pictures(src: Path, path: Path, media: Any) -> dict[int, timing.StreamTiming] | None:
+    """The timing of the picture streams of ``media`` (at ``path``) from the MP4/MOV index
+    (:func:`cutpoint.timing.from_index`), its streams other than sound then left unread by the
+    pass; None: the pass reads every packet (the log says why)."""
+    from av.stream import Discard  # noqa: PLC0415
+
+    pictures, why = timing.from_index(path, media)
+    if pictures is None:
+        logger.debug("%s: sound files: every packet is read: %s", src.name, why)
+        return None
+    for stream in media.streams:
+        if stream.type != "audio":
+            stream.discard = Discard.all
+    logger.debug(
+        "%s: sound files: picture timing from the index, its packets left unread", src.name
+    )
+    return pictures
 
 
 def _needs(streams: Any, seconds: float) -> list[int]:
