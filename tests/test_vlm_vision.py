@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -277,6 +278,7 @@ def _unseeded_cache(src: Source, params: vw.VlmParams, win: vw.Window, **rec: An
     """A description cached before #1871: no ``seed`` in its record."""
     path = layer_cache_path(src.cdir, "vlm", params.key())
     old = {"source": win.source, "start": win.start, "end": win.end, **vw.parse_reply(REPLY)}
+    old["transcript_stamp"] = vw.excerpt_key(src, win.start, win.end, params, [])
     cache.save_json(path, {"windows": {win.key: old | rec}, "params": params.key()})
 
 
@@ -333,6 +335,84 @@ def test_an_old_description_stays_while_no_vision_model_answers(
     assert stats["failed"] == 1 and stats["ok"] == 0
     stored = cache.load_json(layer_cache_path(src.cdir, "vlm", params.key()))
     assert "seed" not in stored["windows"][win.key]  # still old: asked again next time
+
+
+OLD, NEW = 1_700_000_000, 1_700_000_100  # file times (s) of the older and the newer file
+
+
+def said(text: str) -> list[dict[str, Any]]:
+    """Parsed transcript.txt lines of game.mp4: one line, ``text``, inside the window."""
+    return [{"name": "game.mp4", "source": None, "start": 6.0, "end": 8.0, "text": text}]
+
+
+@pytest.mark.parametrize(
+    ("stamped", "now", "transcript_newer", "reused"),
+    [
+        (True, "nice shot", False, True),
+        (True, "what a miss", False, False),
+        (False, "nice shot", False, True),
+        (False, "nice shot", True, False),
+        (False, "nice shot", None, True),  # no cached transcript: nothing shows a change
+    ],
+    ids=[
+        "stamped-same",
+        "stamped-changed",
+        "unstamped-older-transcript",
+        "unstamped-newer",
+        "unstamped-untranscribed",
+    ],
+)
+def test_a_window_described_with_an_old_transcript_is_asked_again(
+    ollama, tmp_path, monkeypatch, stamped, now, transcript_newer, reused
+) -> None:
+    """Results made from an old transcript were reused after the transcript was made again:
+    a window description asked with the transcript excerpt before was reused. One without a
+    stamp (cached before descriptions recorded one) is reused while no cached transcript is
+    newer than its cache file."""
+    video = tmp_path / "game.mp4"
+    video.write_bytes(b"footage")
+    src = Source(video, 60.0, cache.source_dir(video), [])
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: list(JPEGS))
+    win = vw.Window(str(video), 5.0, 20.0, 1.0, ["seed"])
+    params = vw.VlmParams(model=OLLAMA_KEY)
+    sources = {str(video): src}
+    ollama.replies = [REPLY, REPLY]
+    vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, said("nice shot"), {})
+    assert len(ollama.chats) == 1
+    path = layer_cache_path(src.cdir, "vlm", params.key())
+    if not stamped:  # as cached before descriptions recorded the stamp
+        store = cache.load_json(path)
+        del store["windows"][win.key]["transcript_stamp"]
+        cache.save_json(path, store)
+    if transcript_newer is not None:
+        transcript = src.cdir / "transcript-small.json"
+        cache.save_json(transcript, [{"start": 6.0, "end": 8.0, "text": now}])
+        newer, older = (transcript, path) if transcript_newer else (path, transcript)
+        os.utime(newer, (NEW, NEW))
+        os.utime(older, (OLD, OLD))
+    _, stats = vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, said(now), {})
+    assert len(ollama.chats) == (1 if reused else 2)
+    assert (stats["cached"], stats["ok"]) == ((1, 0) if reused else (0, 1))
+
+
+def test_a_window_whose_excerpt_changed_keeps_its_description_while_no_model_answers(
+    ollama, tmp_path, monkeypatch
+) -> None:
+    """A window whose transcript excerpt changed lost its description when no model could ask
+    it again; as one from before the seed (#1871) it is kept, not counted as cached, and no
+    request is made."""
+    video = tmp_path / "game.mp4"
+    video.write_bytes(b"footage")
+    src = Source(video, 60.0, cache.source_dir(video), [])
+    monkeypatch.setattr(vw, "grab_frames", lambda *a, **k: list(JPEGS))
+    win = vw.Window(str(video), 5.0, 20.0, 1.0, ["seed"])
+    params = vw.VlmParams(model=OLLAMA_KEY)
+    sources = {str(video): src}
+    ollama.replies = [REPLY]
+    vw.describe_windows(vision.VisionRater(), sources, [win], params, {}, said("nice shot"), {})
+    results, stats = vw.describe_windows(None, sources, [win], params, {}, said("a miss"), {})
+    assert [r["summary"] for r in results] == [REPLY["summary"]] and len(ollama.chats) == 1
+    assert (stats["cached"], stats["ok"]) == (0, 0)
 
 
 class ScriptedRater:
