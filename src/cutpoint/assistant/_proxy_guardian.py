@@ -19,7 +19,7 @@ from cutpoint import folders, procs
 from cutpoint.assistant import keys
 from cutpoint.assistant.keys import KeyringError
 from cutpoint.assistant.private_files import private_directory, private_file
-from cutpoint.assistant.proxy_credentials import CredentialStore
+from cutpoint.assistant.proxy_credentials import _RECOVERY_FILE, _STAGE_FILE, CredentialStore
 from cutpoint.errors import FolderBusyError
 
 _TERMINATE_TIMEOUT = 3.0
@@ -148,16 +148,37 @@ def output_tail(root: Path) -> str:
     return f"\nCLIProxyAPI output (last lines):\n{text}" if text else ""
 
 
-def _os_error_detail(err: OSError) -> str:
-    """The file names (base names only: the line can end up in a pasted log) and the error
-    numbers of ``err``, or of the OSError it was raised from when it names none (a lock retry
-    that gave up, :func:`cutpoint.cache.retry_locked`), as `` (file a, errno 13, winerror 32)``;
-    "" when there are none (#1941)."""
+# Cutpoint's own fixed file names in the proxy folder, the only ones an error line may show
+_OWN_FILES = frozenset(
+    {CredentialStore(Path())._marker.name, _RECOVERY_FILE, _STAGE_FILE, OUTPUT_FILE}
+)
+
+
+def _file_label(name: str | bytes | os.PathLike[str] | os.PathLike[bytes], stage: str) -> str:
+    """``file <name>`` for one of Cutpoint's own fixed file names (``<name> (temp)`` for its
+    ``.<name>.*`` temporary file); any other file is never named (an auth file is named after
+    the account, an email, which must not reach a pasted log; a folder is never named either):
+    ``an account file`` during ``credential preparation``, else ``another file`` (say the
+    proxy binary at ``daemon start``)."""
+    base = Path(os.fsdecode(name)).name
+    if base in _OWN_FILES:
+        return f"file {base}"
+    own = next((n for n in _OWN_FILES if base.startswith(f".{n}.")), None)
+    if own:
+        return f"file {own} (temp)"
+    return "an account file" if stage == "credential preparation" else "another file"
+
+
+def _os_error_detail(err: OSError, stage: str) -> str:
+    """The files (:func:`_file_label`, worded for ``stage``) and the error numbers of
+    ``err``, or of the OSError it was raised from when it has none (a lock retry that gave up,
+    :func:`cutpoint.cache.retry_locked`), as `` (file a, errno 13, winerror 32)``; "" when
+    there are none (#1941)."""
     cause = err.__cause__
     if err.filename is None and err.errno is None and isinstance(cause, OSError):
         err = cause
     parts = [
-        f"file {Path(os.fsdecode(name)).name}"
+        _file_label(name, stage)
         for name in (err.filename, err.filename2)
         if isinstance(name, (str, bytes, os.PathLike))
     ]
@@ -282,9 +303,11 @@ def main(argv: list[str] | None = None) -> int:
             if parent_gone() or stopping.is_set():
                 return 0
             prepare_attempted = True
+            stage = "credential preparation"
             try:
                 store.prepare()
                 if not (parent_gone() or stopping.is_set()):
+                    stage = "daemon start"
                     child = subprocess.Popen(
                         command,
                         stdin=subprocess.DEVNULL,
@@ -297,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
                     procs.kill_with_parent(child)
                     drain = threading.Thread(target=tail.drain, args=(child.stdout,), daemon=True)
                     drain.start()
+                    stage = "supervision"
                     next_sync = time.monotonic() + _SYNC_INTERVAL
                     sync_failing = False
                     sync_delay = _SYNC_INTERVAL
@@ -318,8 +342,7 @@ def main(argv: list[str] | None = None) -> int:
                 failure = True
                 detail = str(err) if isinstance(err, KeyringError) else type(err).__name__
                 if isinstance(err, OSError):
-                    stage = "credential preparation" if child is None else "supervision"
-                    detail += f" during {stage}{_os_error_detail(err)}"
+                    detail += f" during {stage}{_os_error_detail(err, stage)}"
                 print(
                     "proxy daemon supervision or credential preparation failed: " + detail,
                     file=sys.stderr,

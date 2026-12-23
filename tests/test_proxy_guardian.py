@@ -496,6 +496,55 @@ def _run_in_process(
     return code, daemon, store
 
 
+def _gave_up(home: str) -> OSError:
+    """The PermissionError cache.retry_locked raises after its last try: a message naming the
+    full path, no errno or file name of its own, the locked error as its cause."""
+    cause = OSError(13, "used by another process", rf"{home}/credentials-runtime.json", 32)
+    wrapped = PermissionError(rf"Cannot replace {home}/credentials-runtime.json: it is open")
+    wrapped.__cause__ = cause
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    ("stage", "make", "shown", "hidden"),
+    [
+        (  # restoring an account's auth file: its name is the account's email
+            "credential preparation",
+            lambda home: PermissionError(
+                13,
+                "denied",
+                rf"{home}/auths/.cutpoint-credential-stage",
+                None,
+                rf"{home}/auths/codex-jane.doe@example.com.json",
+            ),
+            ["file .cutpoint-credential-stage", "an account file", "errno 13"],
+            ["jane", "example.com", "Users", "auths"],
+        ),
+        (
+            "credential preparation",
+            _gave_up,
+            ["file credentials-runtime.json", "errno 13"]
+            + (["winerror 32"] if os.name == "nt" else []),
+            ["jane", "Users", "Cannot replace"],
+        ),
+        ("credential preparation", lambda home: OSError("msg"), [], ["msg", "jane"]),
+        (  # a proxy binary that cannot start is no account file
+            "daemon start",
+            lambda home: FileNotFoundError(2, "not found", f"{home}/tools/cli-proxy-api.exe"),
+            ["another file", "errno 2"],
+            ["an account file", "cli-proxy-api", "jane", "tools"],
+        ),
+    ],
+)
+def test_an_os_error_line_names_only_cutpoint_s_own_files(stage, make, shown, hidden) -> None:
+    """#1941: the guardian's error line says which file failed and how, but never a folder or
+    an account file's name (an email), as the line can end up in a pasted log."""
+    detail = guardian._os_error_detail(make(r"C:/Users/jane.doe/.cutpoint/cliproxy"), stage)
+    assert all(part in detail for part in shown), detail
+    assert not any(part in detail for part in hidden), detail
+    assert detail.startswith(" (") if shown else detail == ""
+
+
 LOCKED = KeyringError("the keyring is locked")
 
 
