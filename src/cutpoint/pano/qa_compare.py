@@ -85,13 +85,14 @@ director's projection.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, written
 from cutpoint.pano import boxes as B
 from cutpoint.pano import qa as Q
 
@@ -540,6 +541,12 @@ def run_compare(qa_dir: Path, a: Path, b: Path) -> dict[str, Any]:
             f"{load_report(a)['mode']!r} and {load_report(b)['mode']!r}"
         )
     (r_file, rendered), (p_file, paths) = reps["rendered"], reps["paths"]
+    # recorded without asking in <qa_dir>_qa (Cutpoint's folder) only; elsewhere as the
+    # record helper decides (a folder of the user's gets no record)
+    ours = os.path.normcase(r_file.parent.resolve()) == os.path.normcase(
+        qa_dir.with_name(qa_dir.name + "_qa").resolve()
+    )
+    Q.check_out(r_file.parent, (GAP_FILE,), older=ours)  # before the comparison
     th, th_paths = thresholds(rendered), thresholds(paths)
     fps = float(rendered.get("fps") or 2.0)
     fps_paths = float(paths.get("fps") or 2.0)
@@ -592,7 +599,7 @@ def run_compare(qa_dir: Path, a: Path, b: Path) -> dict[str, Any]:
         "edit": edit,
     }
     out = r_file.parent / GAP_FILE
-    cache.save_json(out, report, indent=1)
+    written.save_recorded(out, cache.json_bytes(report, indent=1), always=ours, by="360 qa")
     report["out_file"] = str(out)
     report["source_mismatch"] = mismatch
     report["fps_mismatch"] = fps_paths != fps

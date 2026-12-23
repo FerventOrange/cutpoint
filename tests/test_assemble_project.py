@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from conftest import needs_ffmpeg, run_json
-from cutpoint import assemble, cli, clips, folders, sources
+from cutpoint import assemble, cli, clips, folders, sources, written
+from cutpoint.config import path_key
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.pano import stitch
@@ -147,7 +148,14 @@ def test_project_mp4_leaves_only_the_final_and_never_touches_clips(project, caps
     assert set(doc["outputs"]) == {"format", "final", "srt", "duration", "clip_count"}
     assert doc["outputs"]["clip_count"] == 2
     assert [w["code"] for w in doc["warnings"]] == ["temporary_clips"]
-    assert _names(project) == ["clips", "final.mp4", "final.srt", "highlights.json"]
+    assert _names(project) == [
+        ".cutpoint-written.json",
+        "clips",
+        "final.mp4",
+        "final.srt",
+        "highlights.json",
+    ]
+    assert _on_disk(project / "final.mp4") and _on_disk(project / "final.srt")
     assert _names(clips) == ["001_old.mp4"]
     assert (clips / "001_old.mp4").read_bytes() == b"earlier clip"
     assert assemble.probe(project / "final.mp4").duration == pytest.approx(4.0, abs=0.3)
@@ -211,7 +219,13 @@ def test_project_timeline_format_keeps_the_clips(project, capsys):
     assert set(doc["outputs"]) == {"format", "fcpxml", "srt", "duration", "clip_count"} | clip_keys
     assert doc["outputs"]["clips_dir"] == str(project / "clips")
     assert doc["warnings"] == []
-    assert _names(project) == ["clips", "final.fcpxml", "final.srt", "highlights.json"]
+    assert _names(project) == [
+        ".cutpoint-written.json",
+        "clips",
+        "final.fcpxml",
+        "final.srt",
+        "highlights.json",
+    ]
     assert len(list((project / "clips").glob("*.mp4"))) == 2
     # A non-empty clips folder needs --force, as for clips
     code, doc = run_json(capsys, ["assemble", "p", "--format", "otio", *NO_SHAPING])
@@ -378,3 +392,63 @@ def test_clips_folders_with_a_manifest_still_assemble(clips_dir, capsys):
     (ui.parent / "project.json").write_text("{}", encoding="utf-8")
     code, doc = run_json(capsys, ["assemble", str(ui), "--format", "otio"])
     assert code == 0 and doc["outputs"]["otio"] == str(ui.parent / "final_ui_2.otio")
+
+
+def _on_disk(path: Path) -> bool:
+    """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
+    the size and time it has on disk."""
+    st = path.stat()
+    stamp = written.recorded(path.parent).get(path_key(path.name, path.parent))
+    return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+# ------------------------------------------------------------- the record of the finals
+@needs_ffmpeg
+@pytest.mark.parametrize("fmt", ["mp4", "fcpxml", "otio"])
+def test_the_final_and_its_srt_are_recorded_as_written_and_a_rerun_replaces_them(
+    clips_dir, capsys, fmt
+):
+    """What project delete relies on: each final is in the record with its size and time."""
+    project = clips_dir.parent
+    (project / "highlights.json").write_text("{}", encoding="utf-8")  # a project folder
+    for _ in range(2):
+        code, doc = run_json(capsys, ["assemble", str(clips_dir), "--format", fmt])
+        assert code == 0, doc
+        assert _on_disk(project / f"final.{fmt}") and _on_disk(project / "final.srt")
+    names = {path_key(n, project) for n in (f"final.{fmt}", "final.srt")}
+    assert set(written.recorded(project)) == names  # one entry each, replaced by the rerun
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("fmt", "error"),
+    [
+        ("mp4", FFmpegError("encode failed")),
+        ("mp4", KeyboardInterrupt()),
+        ("otio", OSError("full")),
+    ],
+)
+def test_a_run_that_fails_records_nothing(clips_dir, monkeypatch, fmt, error):
+    project = clips_dir.parent
+    (project / "highlights.json").write_text("{}", encoding="utf-8")
+
+    def fail(*_a, **_k):
+        raise error
+
+    if fmt == "mp4":
+        monkeypatch.setattr(assemble, "_join", fail)
+    else:
+        import opentimelineio as otio  # noqa: PLC0415
+
+        monkeypatch.setattr(otio.adapters, "write_to_file", fail)
+    with pytest.raises(type(error)):
+        assemble.assemble(clips_dir, join=assemble.JoinOptions(output_format=fmt))
+    assert _names(project) == ["clips", "highlights.json"]  # no final, no .srt, no record
+
+
+@needs_ffmpeg
+def test_a_final_written_outside_a_project_adds_no_record(clips_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert cli.main(["assemble", str(clips_dir), "--out", str(elsewhere / "x.mp4")]) == 0
+    assert _names(elsewhere) == ["x.mp4", "x.srt"]

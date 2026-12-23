@@ -17,6 +17,8 @@ import pytest
 import cutpoint.errors as E
 import cutpoint.events.visual as V
 import cutpoint.ffmpeg_utils as F
+from cutpoint import written
+from cutpoint.config import path_key
 from cutpoint.events.visual import VisualData
 from cutpoint.pano import geometry as G
 from cutpoint.pano import qa
@@ -485,6 +487,11 @@ def test_run_qa_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(F, "probe", lambda p: SimpleNamespace(duration=4.0))
     rep = qa.run_qa(d, json_only=True)
     out = tmp_path / "preview_qa" / "qa.json"
+    st = out.stat()  # recorded as written: <dir>_qa is Cutpoint's folder
+    assert written.recorded(out.parent)[path_key(out.name, out.parent)] == {
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+    }
     data = json.loads(out.read_text(encoding="utf-8"))
     assert set(data) >= {"version", "source_dir", "mode", "thresholds", "clips", "edit"}
     assert data["mode"] == "rendered"
@@ -571,8 +578,10 @@ def test_missing_path_file_is_reported(tmp_path: Path, caplog: pytest.LogCapture
 
 
 def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Also: a QA folder of an older version (no record) is taken over once, with an INFO."""
+    caplog.set_level("INFO", logger="cutpoint")
     d = tmp_path / "preview"
     d.mkdir()
     (d / "001_a.json").write_text(json.dumps({**make_path(), "segment": {"start": 0.0}}))
@@ -593,6 +602,8 @@ def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
     assert rep["skipped"] == [{"file": "001_a.mp4", "error": "decode failed"}]
     assert not (out / "flagged_01.jpg").exists()
     assert json.loads((out / "qa.json").read_text(encoding="utf-8"))["skipped"]
+    assert f"{out} was made by an older version of Cutpoint" in caplog.text
+    assert path_key("qa.json", out) in written.recorded(out)  # recorded from now on
     sub = d / "sub"
     sub.mkdir()
     monkeypatch.chdir(sub)
@@ -941,3 +952,28 @@ def test_a_friends_edge_cut_is_not_hidden_by_a_small_self_box_inside_it() -> Non
     assert qa.edge_candidates(rows, sel, TH).tolist() == [True, False]
     rows[0, 3:7] = [0.04, 0.45, 0.17, 0.85]  # a box the size of the self box: its duplicate
     assert qa.edge_candidates(rows, sel, TH).tolist() == [False, False]
+
+
+def test_a_recorded_qa_json_changed_since_refuses_the_run_before_any_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = tmp_path / "preview"
+    d.mkdir()
+    (d / "001_a.json").write_text(json.dumps({**make_path(), "segment": {"start": 0.0}}))
+    (d / "001_a.mp4").write_bytes(b"")
+    out = tmp_path / "preview_qa"
+    out.mkdir()
+    written.save_recorded(out / "qa.json", b"{}", always=True)
+    qa._save_sheet(out / "flagged_01.jpg", b"jpeg")
+    (out / "qa.json").write_text('{"mine": 1}', encoding="utf-8")  # edited by the user
+
+    def no_work(*_a, **_k):
+        raise AssertionError("no QA may run")
+
+    monkeypatch.setattr(V, "VisualModels", no_work)
+    monkeypatch.setattr(qa, "decode", no_work)
+    monkeypatch.setattr(qa, "ensure_horizon_tracks", no_work)
+    with pytest.raises(E.UserError, match=r"Cannot replace qa\.json in .*not as Cutpoint wrote it"):
+        qa.run_qa(d, json_only=True)
+    assert (out / "qa.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert (out / "flagged_01.jpg").read_bytes() == b"jpeg"  # nothing deleted either

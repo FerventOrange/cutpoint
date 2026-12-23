@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 
 from conftest import set_config
-from cutpoint import paths
+from cutpoint import paths, written
+from cutpoint.config import path_key
 from cutpoint.pano import cli
 from cutpoint.pano import director as D
 from cutpoint.pano import geometry as G
@@ -297,6 +298,11 @@ def test_run_paths_qa_on_a_paths_folder(tmp_path: Path, monkeypatch: pytest.Monk
     assert rep["mode"] == "paths"
     assert Path(rep["out_dir"]) == d.with_name("trial_paths_qa")
     saved = json.loads((Path(rep["out_dir"]) / "qa.json").read_text(encoding="utf-8"))
+    st, out = (Path(rep["out_dir"]) / "qa.json").stat(), Path(rep["out_dir"])
+    assert written.recorded(out)[path_key("qa.json", out)] == {  # <dir>_paths_qa is Cutpoint's
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+    }
     assert saved["mode"] == "paths"
     assert saved["thresholds"]["edge_side_min_area"] == 0.075  # the paths floor, recorded
     assert saved["thresholds"]["edge_min_area"] == TH.edge_min_area

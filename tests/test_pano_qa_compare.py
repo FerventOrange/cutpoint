@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from conftest import run_json, warning_codes
+from cutpoint import written
+from cutpoint.config import path_key
 from cutpoint.pano import qa_compare as QC
 from cutpoint.pano.qa import QAThresholds
 
@@ -496,3 +498,26 @@ def test_size_ratio_of_matched_boxes(tmp_path: Path) -> None:
     assert saved["edit"]["size_ratio"] == {"width": 1.2, "height": 1.2, "pairs": 7}
     assert saved["version"] == QC.GAP_VERSION == 5
     (tmp_path / "edge_gap.json").unlink()
+
+
+def _on_disk(path: Path) -> bool:
+    """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
+    the size and time it has on disk."""
+    st = path.stat()
+    stamp = written.recorded(path.parent).get(path_key(path.name, path.parent))
+    return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_edge_gap_is_recorded_only_in_the_qa_folder_cutpoint_made(tmp_path: Path, ours) -> None:
+    d = tmp_path / "mix"
+    a, b = write_pair(tmp_path, d)
+    if not ours:  # a copy of the rendered qa.json in a folder of the user's
+        mine = tmp_path / "mine"
+        mine.mkdir()
+        a = mine / "qa.json"
+        a.write_bytes((d.with_name("mix_qa") / "qa.json").read_bytes())
+    QC.run_compare(d, a, b)
+    gap = a.parent / QC.GAP_FILE
+    assert gap.is_file()
+    assert _on_disk(gap) if ours else not (a.parent / written.RECORD).exists()

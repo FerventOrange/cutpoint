@@ -47,7 +47,7 @@ from typing import Any
 
 import numpy as np
 
-from cutpoint import cache, folders
+from cutpoint import cache, folders, written
 from cutpoint.pano import boxes as B
 from cutpoint.pano import geometry as G
 from cutpoint.pano import qa as Q
@@ -453,6 +453,7 @@ def run_paths_qa(
     if not items:
         raise FileNotFoundError(f"{qa_dir}: no director paths (manifest.json or *.json paths)")
     out_dir = qa_dir.with_name(qa_dir.name + "_paths_qa")
+    Q.check_out(out_dir, ("qa.json",))  # before any work
     with folders.output_dir(out_dir):  # a failed run leaves no empty folder behind
         t0 = time.perf_counter()
         clips, skipped = [], []
@@ -487,7 +488,9 @@ def run_paths_qa(
             "edit": Q.aggregate_edit(clips),
         }
         report["edit"]["elapsed_s"] = round(time.perf_counter() - t0, 2)
-        cache.save_json(out_dir / "qa.json", report, indent=1)
+        # <dir>_paths_qa is Cutpoint's folder: always recorded
+        raw = cache.json_bytes(report, indent=1)
+        written.save_recorded(out_dir / "qa.json", raw, always=True, by="360 qa")
     report["sheets"] = []
     report["out_dir"] = str(out_dir)
     return report

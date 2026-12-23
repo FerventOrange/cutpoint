@@ -88,7 +88,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from cutpoint import cache
+from cutpoint import cache, folders, written
+from cutpoint.config import path_key
 from cutpoint.pano import boxes as B
 from cutpoint.projectfiles import MANIFEST
 from cutpoint.utils import clip_files
@@ -1226,24 +1227,94 @@ def write_sheets(
         for fr, view in zip(picked, views, strict=True):
             what = "/".join(CAPTION[f] for f in fr["flags"]) or "ok"
             overview.append(_sheet_item(video, stem, fr, what, view))
-    written = []
+    sheets = []
     for name, items, cols, width, per in (
         ("flagged", flagged, 4, 480, 24),
         ("overview", overview, 8, 240, 64),
     ):
         for k in range(0, len(items), per):
-            p = contact_sheet(
-                items[k : k + per], out_dir / f"{name}_{k // per + 1:02d}.jpg", cols, width
-            )
+            out = _free_sheet(out_dir, f"{name}_{k // per + 1:02d}")
+            p = contact_sheet(items[k : k + per], out, cols, width, save=_save_sheet)
             if p is not None:
-                written.append(p)
-    return written
+                sheets.append(p)
+    return sheets
+
+
+def _save_sheet(path: Path, data: bytes) -> None:
+    """Write a sheet of ``360 qa`` into its ``<dir>_qa`` folder (Cutpoint's) and record it."""
+    path.parent.mkdir(parents=True, exist_ok=True)  # as the sheet writer does for others
+    written.save_recorded(path, data, always=True, by="360 qa")
+
+
+def _free_sheet(out_dir: Path, stem: str) -> Path:
+    """``<stem>.jpg`` in ``out_dir``, or ``<stem>-N.jpg`` while that name is taken: after
+    :func:`_clear_sheets`, a sheet still there is the user's and is never written over."""
+    path, n = out_dir / f"{stem}.jpg", 2
+    while os.path.lexists(path):
+        path, n = out_dir / f"{stem}-{n}.jpg", n + 1
+    return path
+
+
+def _ours(path: Path, record: dict[str, dict[str, int]]) -> bool:
+    """Whether ``path`` is as ``360 qa`` wrote it: in ``record`` (:func:`cutpoint.written.recorded`)
+    and unchanged since."""
+    stamp = record.get(path_key(path.name, path.parent))
+    return stamp is not None and folders.owns(folders.entry_stamp(path), stamp)
+
+
+def check_out(out_dir: Path, names: tuple[str, ...], older: bool = True) -> None:
+    """Before a run writes ``names`` into its QA folder ``out_dir``: refuse when one of them is
+    there but not as Cutpoint wrote it (the folder's record says otherwise), so nothing is
+    analysed, written or deleted. A folder an older version made (files, no record) is taken
+    over once: its files are replaced by name and recorded from then on (one INFO line, when
+    ``older``: the folder is a QA folder Cutpoint names, not one of the user's).
+
+    Raises:
+        UserError: Naming the file.
+    """
+    from cutpoint.errors import UserError  # noqa: PLC0415
+
+    if not (out_dir / written.RECORD).is_file():
+        if older and out_dir.is_dir() and any(out_dir.iterdir()):
+            logger.info(
+                "%s was made by an older version of Cutpoint: its QA files are replaced and "
+                "recorded from now on",
+                out_dir,
+            )
+        return
+    record = written.recorded(out_dir)
+    for name in names:
+        path = out_dir / name
+        if os.path.lexists(path) and not _ours(path, record):
+            raise UserError(
+                f"Cannot replace {name} in {out_dir}: not as Cutpoint wrote it (added, changed "
+                "or renamed since?), so it is yours. Nothing was changed. Move or rename it, "
+                "then run again."
+            )
 
 
 def _clear_sheets(out_dir: Path) -> None:
-    """Delete the sheets of an earlier run (also with ``--json-only``: none go stale)."""
-    for old in [*out_dir.glob("flagged_*.jpg"), *out_dir.glob("overview_*.jpg")]:
-        old.unlink()
+    """Delete the sheets of an earlier run (also with ``--json-only``: none go stale): those
+    the folder's record (:mod:`cutpoint.written`) holds and that are unchanged. Any other is
+    the user's (added, or changed since): it stays, with a WARNING, and the new sheet of that
+    name gets a free one (:func:`_free_sheet`). A folder without a record (an older version's)
+    has its sheets deleted by name, as before."""
+    old = [*out_dir.glob("flagged_*.jpg"), *out_dir.glob("overview_*.jpg")]
+    if not (out_dir / written.RECORD).is_file():
+        for f in old:
+            f.unlink()
+        return
+    record = written.recorded(out_dir)
+    for f in old:
+        if _ours(f, record):
+            f.unlink()
+        else:
+            logger.warning(
+                "Kept %s in %s: not as Cutpoint wrote it (added or changed since), so it is "
+                "yours. New sheets take other names.",
+                f.name,
+                out_dir,
+            )
 
 
 def _frame_dt(frames: list[dict[str, Any]]) -> float:
@@ -1261,7 +1332,6 @@ def run_qa(
 ) -> dict[str, Any]:
     """Rendered-frame QA of every clip in ``qa_dir``; writes ``<qa_dir>_qa/``. The
     zero-shot captions are the project's (:func:`cutpoint.activity.project_prompts`)."""
-    from cutpoint import folders  # noqa: PLC0415
     from cutpoint.activity import project_prompts, use_prompts  # noqa: PLC0415
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.events.visual import VisualModels  # noqa: PLC0415
@@ -1273,6 +1343,7 @@ def run_qa(
     if not items:
         raise FileNotFoundError(f"{qa_dir}: no rendered clips (manifest.json or NNN_x.mp4+.json)")
     out_dir = qa_dir.with_name(qa_dir.name + "_qa")
+    check_out(out_dir, ("qa.json",))  # before any long work
     prompts = project_prompts(_project_of(qa_dir))
     logger.debug("360 qa: the %s prompts", prompts.name)
     ensure_horizon_tracks(items, _project_of(qa_dir))
@@ -1310,7 +1381,9 @@ def run_qa(
             "edit": aggregate_edit(clips),
         }
         report["edit"]["elapsed_s"] = round(time.perf_counter() - t0, 1)
-        cache.save_json(out_dir / "qa.json", report, indent=1)
+        # <dir>_qa is Cutpoint's folder: always recorded
+        raw = cache.json_bytes(report, indent=1)
+        written.save_recorded(out_dir / "qa.json", raw, always=True, by="360 qa")
     paths = {it["file"]: it["path"] for it in items if it.get("path")}
     sheets = [] if json_only else write_sheets(qa_dir, out_dir, clips, paths)
     report["sheets"] = [str(p) for p in sheets]

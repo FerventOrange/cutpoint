@@ -324,6 +324,7 @@ Variants:
 | `final.mp4`, `final.srt` | `assemble` (`--format mp4`, the default) | Result and subtitles |
 | `final.fcpxml` or `final.otio`, `final.srt` | `assemble --format fcpxml` or `--format otio` | Timeline referencing the clips (no `final.mp4`) and subtitles |
 | `<name>-final.mp4` (or `.fcpxml` / `.otio`), `<name>-final.srt` | `edit` | Copy of the final video (or timeline) and its subtitles; `<name>` is the first input's name (a file's name without extension, or the folder's name) |
+| `.cutpoint-written.json` | `assemble`, `edit`, `360 qa` (in its `<dir>_qa/` and `<dir>_paths_qa/` folders) | The finals, their `.srt` and timelines (`360 qa`: `qa.json`, sheets, `edge_gap.json`) Cutpoint wrote, each with its size and modification time; never edit it |
 | `.assemble-tmp-<id>/` | `assemble <project>`, `edit --no-keep-clips` | Temporary clips, removed when the run ends; never edit them |
 | `crashes.json`, `telemetry.json`, `mix_segments.json` | action-cam commands; `crashes.json` also `analyze` (action footage) | See the action-cam page |
 | `progress.json` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | Last run: `command`, `argv`, `cwd`, `status` (`done`, `partial`: a step failed or a source was skipped and `resume` re-runs it, `interrupted`, `failed`, `low_memory`), `steps`. A first `analyze` or `edit` writes it only after its first source is transcribed. Read by `resume` |
