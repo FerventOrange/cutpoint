@@ -2,7 +2,8 @@
 they have with sound (#1955), a warning tells when the sound there could not be read, and a
 damaged spot is noticed although that track has full length (#1952). ffmpeg 7 and later fail on
 such a clip, 6.1 leaves the audio stream out: the tests run as the ffmpeg here does and with
-:func:`_as_ffmpeg_7`. In an MPEG-TS/PS with several audio tracks that failure stays one.
+:func:`_as_ffmpeg_7`. In an MPEG-TS/PS with several audio tracks, where it cannot be told whether
+the range has sound, the silent clip gets a warning that says so (#2070).
 
 There, a clip that leaves audio tracks out of the mix has picture and sound in the same place
 as one that mixes them all, also when a left-out track starts first (#1968)."""
@@ -107,15 +108,6 @@ def as_7(request) -> bool:
 
 
 @pytest.fixture
-def fails_on_empty(as_7) -> bool:
-    """Whether the export fails on empty audio, as ffmpeg 7 and later do or as
-    :func:`encode._export` takes a run that left the stream out there (#2057); else 6.1's
-    stream left out gives silence."""
-    major = ffmpeg_utils.ffmpeg_major(ffmpeg_utils.run(["ffmpeg", "-hide_banner", "-version"]))
-    return as_7 or major is None or major >= 7
-
-
-@pytest.fixture
 def runs(as_7, monkeypatch) -> list[list[str]]:
     """The export's ffmpeg runs, flat and 360 (without the check for sound)."""
     calls: list[list[str]] = []
@@ -177,14 +169,13 @@ def test_a_clip_after_the_sound_is_silent(source, tmp_path, runs, ends, ext, fad
 
 @needs_ffmpeg
 @pytest.mark.parametrize("ext", ["ts", "mpg"])
-def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, fails_on_empty, ext):
+def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, unconfirmed, ext):
+    """Silent with a warning on every version, as it cannot be told that there is no sound."""
     src, out = source(ext, (0.0, 4.0), (0.0, 3.0)), tmp_path / "clip.mp4"
-    if fails_on_empty:
-        _check_stops(lambda: _export(src, out, CLIP, 0.1, PEAKS), runs)
-        return
-    assert _export(src, out, CLIP, 0.1, PEAKS) is None
+    got = unconfirmed(lambda: _export(src, out, CLIP, 0.1, PEAKS))
+    assert got == [_unconfirmed_warning("clip.mp4", src)]
     _check_silent(out, 2.0)
-    assert len(runs) == 2
+    assert [any(encode.SILENCE in a for a in r) for r in runs] == [False, True]
 
 
 @needs_ffmpeg
@@ -198,16 +189,27 @@ def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, fai
     ids=["ts", "mpg", "gap-ts"],
 )
 def test_a_clip_before_the_sound_of_several_ts_tracks(
-    source, tmp_path, runs, fails_on_empty, ext, spans, clip
+    source, tmp_path, runs, unconfirmed, ext, spans, clip
 ):
-    """As after it: ffmpeg 7+ stops, also where it writes the clip without its sound (#2057)."""
+    """As after it, also where ffmpeg writes the clip without its sound (#2057)."""
     src, out = source(ext, *spans), tmp_path / "clip.mp4"
-    if fails_on_empty:
-        _check_stops(lambda: _export(src, out, clip), runs)
-        return
-    assert _export(src, out, clip) is None
+    assert unconfirmed(lambda: _export(src, out, clip)) == [_unconfirmed_warning("clip.mp4", src)]
     _check_silent(out, clip[1] - clip[0])
-    assert len(runs) == 2
+    assert [any(encode.SILENCE in a for a in r) for r in runs] == [False, True]
+
+
+@needs_ffmpeg
+def test_clips_of_several_ts_tracks_are_warned_about_each(source, tmp_path, runs, unconfirmed):
+    """One warning per silent clip; none for a clip with sound of the same recording."""
+    src = source("ts", (0.0, 4.0), (0.0, 3.0))
+
+    def export() -> None:
+        for name, clip in (("a.mp4", (1.0, 3.0)), ("b.mp4", CLIP), ("c.mp4", (8.0, 9.0))):
+            assert _export(src, tmp_path / name, clip) is None
+
+    got = unconfirmed(export)
+    assert got == [_unconfirmed_warning(n, src) for n in ("b.mp4", "c.mp4")]
+    assert np.abs(decode_pcm(tmp_path / "a.mp4", sr=16000)).max() > 1000
 
 
 @needs_ffmpeg
@@ -376,6 +378,33 @@ def unread(caplog):
         return found
 
     return get
+
+
+@pytest.fixture
+def unconfirmed(caplog):
+    """``unconfirmed(export)``: the ``sound_unconfirmed`` warnings of ``export()``, the same in
+    the log and --json, and no other sound warning."""
+
+    def get(export) -> list[dict]:
+        caplog.clear()
+        with jsonout.run("clips") as res:
+            export()
+        assert [w for w in res.warnings if w["code"] == "sound_unreadable"] == []
+        found = [w for w in res.warnings if w["code"] == "sound_unconfirmed"]
+        logged = [r.getMessage() for r in caplog.records if "cannot confirm" in r.getMessage()]
+        assert logged == [w["message"] for w in found]
+        return found
+
+    return get
+
+
+def _unconfirmed_warning(clip: str, src: Path) -> dict:
+    message = (
+        f"{clip} is silent: Cutpoint cannot confirm that {src.name} (MPEG-TS/PS with several "
+        "audio tracks) has no sound in its range. Check the clip; if that part of the recording "
+        "is quiet, nothing needs doing"
+    )
+    return {"code": "sound_unconfirmed", "message": message, "files": [str(src)]}
 
 
 def _unread_warning(clip: str, src: Path) -> dict:
@@ -1148,17 +1177,23 @@ def test_sound_is_not_looked_for_in_several_ts_tracks(monkeypatch, tmp_path, con
 
 
 @pytest.mark.parametrize(
-    ("version", "tracks", "stops"),
-    [("9.0.2", 2, True), ("9.0.2", 1, False), ("6.1.1", 2, False)],
-    ids=["9-several-tracks", "9-one-track", "6-several-tracks"],
+    ("version", "tracks", "packets", "stops"),
+    [
+        ("9.0.2", 2, False, False),
+        ("9.0.2", 2, True, True),
+        ("9.0.2", 1, False, False),
+        ("6.1.1", 2, False, False),
+    ],
+    ids=["9-several-tracks", "9-several-tracks-packets", "9-one-track", "6-several-tracks"],
 )
 def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
-    monkeypatch, tmp_path, version, tracks, stops
+    monkeypatch, tmp_path, version, tracks, packets, stops
 ):
     """With picture and sound in graphs of their own, ffmpeg 9.0.2 writes a clip without sound in
     its range with no audio stream instead of failing (#2057). From 7 on that is taken as the
-    failure: it stops where the sound is not looked for, else the clip is exported with silence.
-    6.1 gives silence, as before."""
+    failure: it stops where the sound is not looked for and its tracks have packets there, else
+    the clip is exported with silence, unconfirmed where the sound is not looked for (#2070), on
+    6.1 too."""
     calls: list[bool] = []
 
     def run(args, **_kw):
@@ -1175,11 +1210,17 @@ def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
     monkeypatch.setattr(encode, "sample_rates", lambda _p: [48000] * tracks)
     monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
     monkeypatch.setattr(encode, "probe", lambda p: media_info(p, 2.0, audio_streams=calls[-1]))
+    streams = [{"index": i, "codec_type": "audio" if i else "video"} for i in range(tracks + 1)]
+    found = [{"stream_index": 2, "pts_time": "6.0", "flags": "K__"}] if packets else []
+    monkeypatch.setattr(
+        encode, "ffprobe_json", lambda *_a, **_k: {"streams": streams, "packets": found}
+    )
     info = media_info(tmp_path / "src.ts", LENGTH, container="mpegts", audio_streams=tracks)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    sound = encode.ClipSound()
 
     def export() -> str:
-        out, sound = tmp_path / "clip.mp4", encode.ClipSound()
+        out = tmp_path / "clip.mp4"
         return encode._export(
             info.path, info, *CLIP, out, FMT, False, None, 0.0, "clip.mp4", sound=sound
         )
@@ -1190,6 +1231,7 @@ def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
     else:
         export()
     assert calls == ([False] if stops else [False, True])
+    assert sound.unconfirmed is (tracks > 1 and not stops)
 
 
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):

@@ -544,17 +544,29 @@ class ClipSound:
     has no audio or none in the clip's range."""
 
     silent: bool = False
+    # silent although it could not be told whether the range has sound (_unsure, #2070)
+    unconfirmed: bool = False
 
-    def run(self, once: Callable[[bool], str], heard: Callable[[], bool]) -> str:
+    def run(
+        self,
+        once: Callable[[bool], str],
+        heard: Callable[[], bool],
+        quiet: Callable[[], bool] = lambda: False,
+    ) -> str:
         """``once(False)``, the export as it is; when ffmpeg fails as it does on empty audio and
         ``heard()`` (by :func:`has_sound`) finds none, ``once(True)``, the one with silence.
-        Returns ffmpeg's messages, of both runs."""
+        ``quiet()`` (:func:`_quiet_unconfirmed`) takes that failure for no sound where it cannot
+        be told (``unconfirmed``). Returns ffmpeg's messages, of both runs."""
         text = ""
         if not self.silent:
             try:
                 return once(False)
             except FFmpegError as err:
-                if not _EMPTY_STREAM_RE.search(str(err)) or heard():
+                if not _EMPTY_STREAM_RE.search(str(err)):
+                    raise
+                if quiet():
+                    self.unconfirmed = True
+                elif heard():
                     raise
                 text = f"{err}\n"
             self.silent = True
@@ -583,13 +595,13 @@ UNREAD_EDGE_S = 0.2
 
 def warn_if_unread(
     name: str, src: Path, info: MediaInfo, start: float, end: float, tracks: Sequence[int]
-) -> None:
+) -> bool:
     """Warn that the clip ``name``, ``start``-``end`` of ``src`` (``info``: of the file read for
     it), is silent because its sound could not be read: for a clip that got silence as no sample
     of the audio ``tracks`` was decoded, when they have packets there. A failed check is only
-    logged (DEBUG)."""
+    logged (DEBUG). Returns whether it warned."""
     if not tracks:
-        return
+        return False
     try:
         # ffprobe's parser drops packets without a frame header, but tells the time of each frame
         # where one packet holds many (MPEG-TS/PS)
@@ -598,10 +610,22 @@ def warn_if_unread(
         )
     except (FFmpegError, OSError) as err:
         logger.debug("%s: audio packets not checked: %s", name, err)
-        return
+        return False
     if unread:
         message = f"{name} is silent: its sound in {src.name} could not be read"
         jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
+    return unread
+
+
+def warn_unconfirmed(name: str, src: Path) -> None:
+    """Warn that the clip ``name`` of ``src`` is silent though it could not be confirmed that
+    the recording has no sound there (:attr:`ClipSound.unconfirmed`)."""
+    message = (
+        f"{name} is silent: Cutpoint cannot confirm that {src.name} (MPEG-TS/PS with several "
+        "audio tracks) has no sound in its range. Check the clip; if that part of the recording "
+        "is quiet, nothing needs doing"
+    )
+    jsonout.log_warn("sound_unconfirmed", message, [src], logger=logger)
 
 
 def _has_packets(
@@ -962,7 +986,7 @@ def _export(
         ffmpeg's stderr (check it for read errors; ffmpeg exits 0 after them).
     """
     warn_if_log(src, info, start)
-    sound.silent = info.audio_streams == 0
+    sound.silent, sound.unconfirmed = info.audio_streams == 0, False
 
     def encode(enc: VideoEncoder) -> str:
         return sound.run(
@@ -971,15 +995,17 @@ def _export(
                 silent=silent,
             ),
             lambda: _heard(src, info, start, end, audio_fade, peaks),
+            lambda: _quiet_unconfirmed(src, info, start, end),
         )  # fmt: skip
 
     text = encode_with_fallback(encode, name)
     if not sound.silent and probe(out).audio_streams == 0:
         # ffmpeg 7+ may write no sound instead of failing when it has its own graph (#2057):
-        # then as when it fails (ClipSound.run)
-        if _empty_sound_fails() and _heard(src, info, start, end, audio_fade, peaks):
+        # then as when it fails (ClipSound.run); 6.1 writes none where it has no sound
+        quiet = _quiet_unconfirmed(src, info, start, end)
+        if _empty_sound_fails() and not quiet and _heard(src, info, start, end, audio_fade, peaks):
             raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
-        sound.silent = True
+        sound.silent, sound.unconfirmed = True, quiet
         text += encode_with_fallback(encode, name)
     return text
 
@@ -1041,13 +1067,11 @@ def _heard(
     video: bool = True,
 ) -> bool:
     """Whether a clip may have sound in its range. Each track is read on its own, as ffmpeg fails
-    on all of them when it cannot read one. Not looked for (True) in an MPEG-TS/PS with several
-    tracks, unless placed by its timestamps: ffmpeg places a track read alone elsewhere.
+    on all of them when it cannot read one. Not looked for (True) where :func:`_unsure`.
     ``digits`` as in :func:`_source_audio`, ``video`` as in :func:`has_sound`."""
-    tracks = _clip_tracks(src, info, start, end)
-    placed = clip_window(info, start, end - start, tracks, video).audio
-    if info.audio_streams > 1 and ts_clock(info) and not placed:
+    if _unsure(src, info, start, end, video):
         return True
+    tracks = _clip_tracks(src, info, start, end)
     return any(
         has_sound(
             *_source_audio(
@@ -1057,6 +1081,33 @@ def _heard(
         )
         for i in tracks
     )
+
+
+def _unsure(src: Path, info: MediaInfo, start: float, end: float, video: bool = True) -> bool:
+    """Whether it cannot be told if a clip has sound in its range: in an MPEG-TS/PS with several
+    tracks, unless placed by its timestamps, ffmpeg places a track read alone elsewhere (#1966).
+    ``video`` as in :func:`has_sound`."""
+    if info.audio_streams < 2 or not ts_clock(info):
+        return False
+    tracks = _clip_tracks(src, info, start, end)
+    return not clip_window(info, start, end - start, tracks, video).audio
+
+
+def _quiet_unconfirmed(src: Path, info: MediaInfo, start: float, end: float) -> bool:
+    """Whether a clip that came out without sound is to be taken as one without sound in its
+    range although that cannot be confirmed (:func:`_unsure`, #2070): when its tracks have no
+    packets there (:func:`_has_packets`). Packets there, or a failed check, keep it a failure,
+    as sound may be there."""
+    if not _unsure(src, info, start, end):
+        return False
+    tracks = _clip_tracks(src, info, start, end)
+    try:
+        return not any(
+            _has_packets(info, start, end, tracks, opts) for opts in ((), ("-fflags", "+noparse"))
+        )
+    except (FFmpegError, OSError) as err:
+        logger.debug("%s: audio packets not checked: %s", src.name, err)
+        return False
 
 
 def _silent_place(
@@ -1208,7 +1259,9 @@ def export_clip_checked(
         )
     if sound.silent and info.audio_streams:
         end = rec["end"] if rec else end
-        warn_if_unread(out.name, src, info, start, end, _clip_tracks(src, info, start, end))
+        tracks = _clip_tracks(src, info, start, end)
+        if not warn_if_unread(out.name, src, info, start, end, tracks) and sound.unconfirmed:
+            warn_unconfirmed(out.name, src)
     return rec
 
 
