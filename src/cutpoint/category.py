@@ -207,6 +207,23 @@ VISION_SCHEMA = {
     "properties": {"footage": {"type": "string", "enum": list(VISION_ANSWERS)}},
     "required": ["footage"],
 }
+# Why a source's vision check has no answer (``why_not`` of SourceProbe.vision_check): not
+# needed (the rest decided it, or telemetry, no frames, a 360 frame), off (the footage check
+# turned off: vision is None), or why a check that was needed got none (VC_MISSING), with the hint of the
+# vision_check_missing warning
+VC_NOT_NEEDED, VC_OFF = "not_needed", "off"
+VC_MISSING = {
+    "no_model": "no vision model answered: start Ollama with its vision model, or set up the "
+    "Vision role in the Models tab of cutpoint ui (expected in Cutpoint lite without one)",
+    "bad_url": "the Ollama URL is invalid: fix --ollama-url, OLLAMA_HOST or ollama_url",
+    "consent": "the Vision provider needs your consent: allow it in the Models tab of cutpoint ui",
+    "low_memory": "too little free memory for the vision model: close other programs and run again",
+    "request_failed": "a vision request failed or timed out: check that the model runs, then "
+    "run again",
+    "no_answer": "the vision model gave no usable answer: check the Vision model in the Models "
+    "tab of cutpoint ui",
+    "no_frames": "the frames could not be read: check that the file is reachable and run again",
+}
 
 SCREEN_HANDLERS = ("videohandle",)  # NVIDIA ShadowPlay / the NVIDIA app
 CAMERA_RE = re.compile(
@@ -267,6 +284,13 @@ class SourceProbe:
         data = asdict(self)
         del data["hud_text"], data["screen_anchors"], data["vision"]
         return {"version": VERSION, **data}
+
+    @property
+    def vision_check(self) -> dict[str, Any] | None:
+        """How the vision check went in this run (:func:`vision_record`), set by
+        :func:`probe_source`; None for a probe made otherwise. Run state, not a measure: no
+        field (``replace`` and :meth:`to_json` leave it out)."""
+        return self.__dict__.get("_vision_check")
 
     @classmethod
     def from_json(cls, data: Any) -> SourceProbe | None:
@@ -951,9 +975,14 @@ class FootageVision:
         self._client: Any = None
         self._made = False
         self._ready: bool | None = None  # None: not checked yet
+        self.why_not: str | None = None  # a key of VC_MISSING once the model is not asked
+        self.missed: str | None = None  # why the last ask gave no answer (VC_MISSING)
+        self.sent = False  # the last ask sent its question to the model
+        self.failed: Path | None = None  # the source whose request failed (request_failed)
 
-    def _skip(self, why: str) -> None:
+    def _skip(self, why: str, code: str) -> None:
         self._ready = False
+        self.why_not = code
         logger.info("Footage category: the vision model is not asked (%s)", why)
 
     def client(self) -> Any:
@@ -966,7 +995,7 @@ class FootageVision:
             try:
                 self._client = VisionRater(self._url, self._model)
             except ValueError as err:  # a bad port in OLLAMA_HOST / config.json
-                self._skip(str(err))
+                self._skip(str(err), "bad_url")
         return self._client
 
     def key(self) -> str | None:
@@ -986,12 +1015,16 @@ class FootageVision:
                 if self._explicit:
                     rater.warn_consent()
                     self._ready = False
+                    self.why_not = "consent"
                 else:
                     self._skip(
-                        "the Vision provider needs your consent in the Models tab of cutpoint ui"
+                        "the Vision provider needs your consent in the Models tab of cutpoint ui",
+                        "consent",
                     )
             else:
                 self._ready = rater.available()  # it logs why not (INFO)
+                if not self._ready:
+                    self.why_not = "no_model"
         return rater if self._ready else None
 
     def ready(self) -> bool:
@@ -1003,12 +1036,17 @@ class FootageVision:
         """The model's answer (one of :data:`VISION_ANSWERS`) about :func:`vision_frames` of
         ``io``; None when it is not asked, fails or answers something else. A failed request
         stops the questions of this detection; an unusable reply is no answer for ``io``
-        only."""
+        only. Without an answer, :attr:`missed` says why (a key of :data:`VC_MISSING`);
+        :attr:`sent`: the question went to the model."""
+        self.sent = False
         rater = self._rater()
         if rater is None:
+            self.missed = self.why_not or "no_model"
+            self.sent = io == self.failed  # its question went out in an earlier detection
             return None
         frames = vision_frames(io, duration)
         if len(frames) < 2:
+            self.missed = "no_frames"
             return None
         try:
             reply = rater.ask_json(
@@ -1019,14 +1057,23 @@ class FootageVision:
                 timeout=VISION_TIMEOUT_S,
             )
         except LowMemoryError as err:
-            self._skip(str(err))
+            self._skip(str(err), "low_memory")
+            self.missed = "low_memory"
             return None
+        self.sent = True
         if reply is None:  # logged; a failed request: no more requests in this detection
+            self.missed = "no_answer"
             if rater.last_failure != "reply":
                 self._ready = False
+                self.why_not = self.missed = "request_failed"
+                self.failed = io
             return None
         answer = reply.get("footage")
-        return answer if answer in VISION_ANSWERS else None
+        if answer not in VISION_ANSWERS:
+            self.missed = "no_answer"
+            return None
+        self.missed = None
+        return answer
 
     def close(self) -> None:
         """Free the model's memory for what runs next (only if a request went to it)."""
@@ -1088,9 +1135,15 @@ def _with_vision(
 ) -> SourceProbe:
     """``found`` with :attr:`SourceProbe.vision` when :func:`needs_vision` (with
     ``vision``'s ``every_source``): from :data:`VISION_FILE` (per model), else asked and
-    cached; unchanged without ``vision`` or an answer."""
-    if vision is None or not needs_vision(found, vision.every_source):
-        return found
+    cached; without ``vision`` or an answer, only its :attr:`SourceProbe.vision_check`
+    (always set)."""
+    if vision is None:
+        return _checked(found, vision_record(False, VC_OFF))
+    if not found.telemetry and found.frames < MIN_FRAMES:  # a failed frame read: nothing to send
+        return _checked(found, vision_record(False, "no_frames"))
+    if not needs_vision(found, vision.every_source):
+        return _checked(found, vision_record(False, VC_NOT_NEEDED))
+    answered = vision_record(True, None)
     rec = cache.load_json(cdir / VISION_FILE)
     answers = rec.get("answers") if isinstance(rec, dict) else None
     if (
@@ -1101,18 +1154,21 @@ def _with_vision(
         answers = {}
     key = vision.key()
     if key is None:
-        return found
+        why = getattr(vision, "why_not", None) or "no_model"  # a stand-in may lack it
+        return _checked(found, vision_record(False, why))
     if answers.get(key) not in VISION_ANSWERS:
         if vision.ready():  # a hosted model's id is known once it is checked: look again
             key = vision.key() or key
         if answers.get(key) in VISION_ANSWERS:
-            return replace(found, vision=answers[key])
+            return _checked(replace(found, vision=answers[key]), answered)
         if (shared := _TEXT_OCR.get()) is not None:
             shared.release()  # rebuilt at the next text check; not loaded during the question
         t0 = time.perf_counter()
         answer = vision.ask(io or remap_source(Path(found.path)), found.duration)
         if answer is None:
-            return found
+            why = getattr(vision, "missed", None) or "no_answer"
+            sent = getattr(vision, "sent", True) is True
+            return _checked(found, vision_record(sent, why))
         logger.info(
             "The vision model sees %s in the footage of %s (%.1fs)",
             answer,
@@ -1121,7 +1177,25 @@ def _with_vision(
         )
         answers = {**answers, key: answer}
         cache.save_json(cdir / VISION_FILE, {"version": VISION_VERSION, "answers": answers})
-    return replace(found, vision=answers[key])
+    return _checked(replace(found, vision=answers[key]), answered)
+
+
+def _checked(found: SourceProbe, check: dict[str, Any]) -> SourceProbe:
+    """``found`` (changed in place) with ``check`` as its :attr:`SourceProbe.vision_check`."""
+    found.__dict__["_vision_check"] = check
+    return found
+
+
+def vision_record(asked: bool, why_not: str | None) -> dict[str, Any]:
+    """The ``vision_check`` record of a source: ``asked`` (its question went to the vision
+    model, in this run or a cached one), ``answered`` and ``why_not`` (None when answered;
+    :data:`VC_NOT_NEEDED`, :data:`VC_OFF` or a key of :data:`VC_MISSING`)."""
+    return {"asked": asked, "answered": why_not is None, "why_not": why_not}
+
+
+def check_missing(check: Mapping[str, Any] | None) -> bool:
+    """Whether a ``vision_check`` record is of a needed check that got no answer (not off)."""
+    return isinstance(check, Mapping) and check.get("why_not") in VC_MISSING
 
 
 def probe_sources(
@@ -1211,6 +1285,9 @@ class SourceDecision:
     # the evidence that decided (telemetry, static HUD, HUD text, camera tags, 360 frame,
     # speech, vision, vision + HUD text); None when ambiguous
     decided_by: str | None = None
+    # whether the vision model was asked and answered (:func:`vision_record`); None: the
+    # probe was not made by probe_source
+    vision_check: dict[str, Any] | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -1234,6 +1311,8 @@ class Detection:
             sure sources of the category, most footage first; empty when the detection is
             ambiguous.
         every_source: Decided as ``--vision-detect-all`` asks (:func:`decide`).
+        vision_missing: Paths of the sources whose missing vision answer may have changed
+            the category or style (:func:`_answer_mattered`); not in :meth:`record`.
     """
 
     category: str
@@ -1246,6 +1325,7 @@ class Detection:
     suggest: str | None = None
     decided_by: list[str] = field(default_factory=list)
     every_source: bool = False
+    vision_missing: list[str] = field(default_factory=list, compare=False)
 
     def record(self, emphasis: str, style: str, fallback: str | None) -> dict[str, Any]:
         """The ``detection`` block of highlights.json and of ``--json``."""
@@ -1510,7 +1590,11 @@ def decide(
     if not probes:
         raise ValueError("no sources to detect")
     srcs = [
-        _source(p, None if speech is None else speech.get(p.path), every_source) for p in probes
+        replace(
+            _source(p, None if speech is None else speech.get(p.path), every_source),
+            vision_check=p.vision_check,
+        )
+        for p in probes
     ]
     total = sum(max(s.duration, 1e-3) for s in srcs)
 
@@ -1569,7 +1653,20 @@ def decide(
         suggest=suggest,
         decided_by=sorted(weight, key=lambda k: -weight[k]),
         every_source=every_source,
+        vision_missing=[p.path for p in probes if _answer_mattered(p)],
     )
+
+
+def _answer_mattered(p: SourceProbe) -> bool:
+    """Whether ``p`` needed the vision check, got no answer (:func:`check_missing`) and the
+    answer may have changed its category or style. The line: only a source that the rest
+    leaves unsure without the answer and the speech (gameplay or not, talk or not) counts; a
+    source that camera tags alone make sure General is left out, as the answer could only
+    make it Action, which has the same style, and so is a sure source that only
+    ``--vision-detect-all`` asked about (its ``vision_check`` record still says so)."""
+    if p.telemetry or not check_missing(p.vision_check):
+        return False
+    return _decide(_unseen(p), None).ambiguous
 
 
 def disagreeing(record: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1667,7 +1764,8 @@ def source_speech(
 
 def warn(det: Detection, style: str, fallback: str | None) -> None:
     """Log the decision (``style: gaming (Gameplay: static HUD 0.9%)``), with the
-    ``--json`` warnings ``style_ambiguous`` and ``style_sources_disagree``."""
+    ``--json`` warnings ``style_ambiguous``, ``style_sources_disagree`` and
+    ``vision_check_missing`` (:func:`warn_vision_missing`)."""
     from cutpoint import jsonout  # noqa: PLC0415
 
     logger.info("style: %s (%s: %s)", style, label(det.category), det.reason)
@@ -1693,3 +1791,24 @@ def warn(det: Detection, style: str, fallback: str | None) -> None:
             "Speech covers most of this gameplay: --style %s keeps whole talking points",
             det.suggest,
         )
+    warn_vision_missing(det)
+
+
+def warn_vision_missing(det: Detection) -> None:
+    """One WARNING and the ``--json`` warning ``vision_check_missing`` when sources were
+    decided without a vision answer that may have changed their category or style
+    (:attr:`Detection.vision_missing`): it names them, why and what to do."""
+    from cutpoint import jsonout  # noqa: PLC0415
+
+    missing = [s for s in det.sources if s.path in det.vision_missing]
+    if not missing:
+        return
+    whys = list(dict.fromkeys(str((s.vision_check or {})["why_not"]) for s in missing))
+    names = ", ".join(Path(s.path).name for s in missing)
+    message = (
+        f"The footage category of {len(missing)} source(s) ({names}) was decided without the "
+        f"vision check it needed: {'; '.join(VC_MISSING[w] for w in whys)}. "
+        "Turning the footage check off skips it; --style chooses a style"
+    )
+    logger.warning("%s", message)
+    jsonout.warn("vision_check_missing", message, [s.path for s in missing])
