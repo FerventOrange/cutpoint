@@ -61,18 +61,14 @@ from cutpoint.ui.analysis import (
     detect_all_left_out,
     events_unavailable,
     keep_context,
-    keep_player,
     kept_options,
     preset_problem,
     preset_taken,
     project_context,
-    project_player,
     recorded_context,
     recorded_vision,
     sent_context,
-    sent_players,
     set_style,
-    shown_player,
     stitch_first,
     ui_styles,
 )
@@ -310,19 +306,6 @@ def _analyze_job(r: _JobRequest) -> JobSpec:
 
         prepare = prepare_context
 
-    # the in-game name (--player, already in args): kept with the project like the description
-    player = sent_players(body["player"]) if "player" in body else shown_player(p, meta)
-    if player != project_player(meta):
-        _own(p, META_FILE)  # refuse now, not when the job starts
-        before = prepare
-
-        def prepare_player() -> None:
-            if before:
-                before()
-            keep_player(p, player, undo)
-
-        prepare = prepare_player
-
     roles = (args, str(style))
     return JobSpec(args, prepare=prepare, on_success=on_success, roles=roles)
 
@@ -369,7 +352,6 @@ def _edit_job(r: _JobRequest) -> JobSpec:
     # the analysis's own description, so it repeats; one typed since waits for Analyze again
     if context := recorded_context(hl) if hl else project_context(p, meta, hl):
         args.append(f"--context={context}")
-    args += [f"--player={n}" for n in shown_player(p, meta)]  # the Analyze option, repeated
     # edit analyzes again: with the Analyze options' --skip, or it would run those steps
     if skip := _saved_skip(p, hl):
         args += ["--skip", *skip]

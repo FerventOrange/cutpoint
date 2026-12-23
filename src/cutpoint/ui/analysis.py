@@ -708,18 +708,15 @@ def split_players(text: str) -> list[str]:
     return list(dict.fromkeys(n for part in text.split(",") if (n := part.strip())))
 
 
-def project_player(meta: dict[str, Any]) -> list[str]:
-    """The in-game names the page last sent for the project's analysis (``ui/meta.json``)."""
-    name = meta.get("player")
-    return split_players(name) if isinstance(name, str) else []
-
-
-def shown_player(p: Path, meta: dict[str, Any]) -> list[str]:
-    """The names the next analysis reuses, which the field shows: those of the project's last
-    events run (``events.json``, also from the command line), else the page's own."""
+def shown_player(p: Path) -> list[str]:
+    """The names the field starts with: those the project's last events run recorded
+    (``events.json``, the one record, also from the command line), none when they are
+    ``player_tags`` of config.json (the run used those, the user gave the project none)."""
+    from cutpoint.config import player_tags  # noqa: PLC0415
     from cutpoint.events.cli import recorded_tags  # noqa: PLC0415
 
-    return list(recorded_tags(p)) or project_player(meta)
+    recorded = recorded_tags(p)
+    return [] if recorded == player_tags() else list(recorded)
 
 
 def sent_players(value: object) -> list[str]:
@@ -731,12 +728,6 @@ def sent_players(value: object) -> list[str]:
     if any(len(n) > MAX_PLAYER_CHARS or not n.isprintable() for n in names):
         raise bad(f"player must be names of at most {MAX_PLAYER_CHARS} characters, one by comma")
     return names
-
-
-def keep_player(p: Path, names: list[str], undo: list[Callable[[], None]]) -> None:
-    """In a job's ``prepare``: keep ``names`` as the project's in-game names in ``ui/meta.json``
-    (none: blank), and have ``undo`` put the file back."""
-    _keep(p, undo, lambda: _save_meta(p, {**read_meta(p), "player": ", ".join(names)}))
 
 
 def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
@@ -766,7 +757,7 @@ def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) ->
         else None,
         "recover": st.get("recover") is True,
         "vision_detect_all": _vision_detect_all(p, hl),
-        "player": ", ".join(shown_player(p, meta)) or None,
+        "player": ", ".join(shown_player(p)) or None,
     }
 
 
@@ -979,9 +970,11 @@ def _analyze_args(
     for key, flag in ANALYZE_FLAGS.items():
         if _flag(opts, key):
             args.append(flag)
-    names = sent_players(opts["player"])
-    # one argument each, also with a leading dash; an emptied field forgets a recorded name
-    args += [f"--player={n}" for n in names] or (["--player="] if recorded["player"] else [])
+    # Only a changed field sends names (the command line's own rule decides otherwise: the record
+    # is reused); one argument each, also with a leading dash. An emptied one forgets the record.
+    names, shown = sent_players(opts["player"]), split_players(recorded["player"] or "")
+    if names != shown:
+        args += [f"--player={n}" for n in names] or ["--player="]
     vda = _vision_detect_all_arg(opts["vision_detect_all"])
     if auto:
         args += vda

@@ -79,8 +79,8 @@ def add_player_argument(parser: argparse._ActionsContainer) -> None:
         metavar="TAG",
         help="your in-game name(s), repeatable; credits the HUD kill feed's kills to you "
         "(optional; default: player_tags in config.json, else those of the last run with "
-        '--player; footage without a game HUD ignores it); --player "" forgets the name '
-        "the project kept",
+        "--player; footage without a game HUD ignores it); --player= (empty) forgets the "
+        "name the project kept",
     )
 
 
@@ -272,7 +272,14 @@ def _player_tags(given: Sequence[str], project: Path) -> tuple[str, ...]:
     from cutpoint.config import player_tags  # noqa: PLC0415
 
     names, cleared = player_names(given)
-    return names or player_tags() or (() if cleared else recorded_tags(project))
+    if names or (tags := player_tags()) or cleared:
+        return names or tags
+    if tags := recorded_tags(project):
+        plural = "s" if len(tags) != 1 else ""
+        logging.getLogger(__name__).info(
+            "Reusing %d player tag%s from the last run", len(tags), plural
+        )
+    return tags
 
 
 def _ocr_det_skip(args: argparse.Namespace) -> bool:

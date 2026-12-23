@@ -55,6 +55,8 @@ from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.styles import get_style
 from events_fakes import stub_run_events
 
+_REAL_RUN_EVENTS = pipeline.run_events  # the `run` fixture replaces it by a fake
+
 REAL_CUDA = analyze._cuda
 
 
@@ -1043,6 +1045,33 @@ def test_player_absent_empty_or_a_name_with_and_without_a_record(
             events_cli.run_args(parser.parse_args(argv))
         seen = got[0]
     assert seen == want  # what the OCR read, which run_events writes as settings.ocr.tags
+
+
+@pytest.mark.parametrize("command", ["analyze", "events"])
+@pytest.mark.parametrize(
+    ("flag", "want"),
+    [([], ["Old"]), (["Ash"], ["Ash"]), ([""], [])],
+    ids=["absent", "name", "empty"],
+)
+def test_events_json_records_the_names_the_run_used(home, run, monkeypatch, command, flag, want):
+    """What events.json holds after the run: the flag's names, the earlier record when the flag
+    is left out, none after an explicit empty value (written as `--player=`)."""
+    run.go()  # a project to read
+    write(run.proj / "events.json", json.dumps({"settings": {"ocr": {"tags": ["Old"]}}}))
+    monkeypatch.setattr(pipeline, "run_events", _REAL_RUN_EVENTS)
+    src = SimpleNamespace(
+        path=run.video, name=run.video.name, io_path=run.video, duration=10.0,
+        cdir=run.proj / "cache", audio_parts=[],
+    )  # fmt: skip
+    stub_run_events(monkeypatch, [src], read_highlights=True)
+    if command == "analyze":
+        run.plan = plan(reactions=("audio",))
+        run.go(player=tuple(flag))
+    else:
+        argv = ["events", str(run.proj), "--layers", "audio", "--no-rescore"]
+        assert cli.main([*argv, *(f"--player={n}" for n in flag)]) == 0
+    doc = json.loads((run.proj / "events.json").read_text(encoding="utf-8"))
+    assert doc["settings"]["ocr"]["tags"] == want
 
 
 def test_ocr_options_default_without_an_earlier_events_run(run):

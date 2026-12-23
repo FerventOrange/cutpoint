@@ -283,42 +283,61 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
     assert {k: getattr(a, k) for k in ANALYZE_DEFAULTS} == {**ANALYZE_DEFAULTS, **parsed}
 
 
-def test_the_players_names_are_sent_kept_with_the_project_and_repeated(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("config", "record", "meta", "shown", "field", "sent"),
+    [
+        # a name the project recorded: the field shows it; untouched sends nothing (the
+        # command line's rule decides), changed sends its names, emptied forgets the record
+        ([], ["Ash", "Bo"], None, "Ash, Bo", "Ash, Bo", []),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", " -Cy,, Bo ,Cy", ["-Cy", "Bo", "Cy"]),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", "", [""]),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", None, [""]),
+        # the record is config's own names: nothing is shown, an untouched field sends nothing
+        # (so a changed config applies), a typed name is sent
+        (["Cfg"], ["Cfg"], None, None, "", []),
+        (["Cfg"], ["Cfg"], None, None, "Cy", ["Cy"]),
+        # config changed since: the record is shown, as the command line would reuse it
+        (["Cfg"], ["Old"], None, "Old", "Old", []),
+        # no record (cleared on the command line): a copy in meta.json is not shown or sent
+        ([], [], "Ash", None, "", []),
+    ],
+    ids=["untouched", "changed", "emptied", "null", "config-untouched", "config-typed",
+         "config-moved", "no-meta-copy"],
+)  # fmt: skip
+def test_the_players_names_follow_the_command_lines_rule_in_the_ui(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    home: Path,
+    config: list,
+    record: list,
+    meta: str | None,
+    shown: str | None,
+    field: str | None,
+    sent: list[str],
 ) -> None:
-    """The Analyze dialog's in-game names (comma-separated) go to `analyze --player`, one flag
-    each, stay in ui/meta.json for the next Analyze (even from the big button) and One-Click Edit;
-    an emptied field sends the empty value only while a name is kept."""
-    p, _ = cli_project(tmp_path, style="funny")
+    """The field starts with the names of events.json (the one record) unless they are
+    config.json's `player_tags`; only a changed field sends `--player` (an emptied one `--player=`,
+    to forget the record); Analyze footage and One-Click Edit send none and the CLI decides."""
+    set_config(home, player_tags=config)
+    p, _ = cli_project(
+        tmp_path, style="funny", meta={"style": "funny"} | ({"player": meta} if meta else {})
+    )
+    if record or meta:
+        cache.save_json(p / "events.json", {"settings": {"ocr": {"tags": record}}})
     captured = JobSpy(monkeypatch).args
 
     def run(body: dict) -> list[str]:
         res = client.post("/api/projects/cli/jobs", json=body)
         assert res.status_code == 200, res.text
-        return [a for a in _cli_args(captured[-1]) if a.startswith("--player")]
+        return [
+            a.removeprefix("--player=") for a in _cli_args(captured[-1]) if a.startswith("--player")
+        ]
 
-    def shown() -> object:
-        return client.get("/api/projects/cli").json()["analyze_options"]["player"]
-
-    assert run({"action": "analyze"}) == [] and shown() is None  # nothing without it
-    assert run({"action": "analyze", "player": None}) == []  # emptied with none kept: no flag
-    assert not (p / "ui" / "meta.json").exists()
-    sent = " -Ash, Bo ,,Ash,-Ash "  # split on commas, trimmed, no empty one or duplicate
-    assert run({"action": "analyze", "player": sent}) == [
-        "--player=-Ash",
-        "--player=Bo",
-        "--player=Ash",
-    ]
-    assert json.loads((p / "ui" / "meta.json").read_text("utf-8"))["player"] == "-Ash, Bo, Ash"
-    assert shown() == "-Ash, Bo, Ash"  # the field is filled with what is reused
-    both = ["--player=-Ash", "--player=Bo", "--player=Ash"]
-    assert run({"action": "analyze", "player": shown()}) == both  # untouched
-    assert run({"action": "analyze"}) == both
-    assert run({"action": "edit", "kind": "clips"}) == both
-    assert run({"action": "analyze", "player": "Cy"}) == ["--player=Cy"]  # changed
-    assert run({"action": "analyze", "player": ""}) == ["--player="]  # emptied: forget it
-    assert shown() is None
-    assert run({"action": "edit", "kind": "clips"}) == []
+    assert client.get("/api/projects/cli").json()["analyze_options"]["player"] == shown
+    assert run({"action": "analyze", "player": field}) == sent
+    assert run({"action": "analyze"}) == []  # the big button
+    assert run({"action": "edit", "kind": "clips"}) == []  # One-Click Edit relies on the record
 
 
 @pytest.mark.parametrize("player", [5, ["Ash"], "x" * 101, "Ash\nBo"])

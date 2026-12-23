@@ -23,7 +23,7 @@ Your name is an optional hint, never a requirement: `analyze` and `edit` take `-
 (`cutpoint analyze D:\Videos\Game --out match-night --player YourGameName`, also a field in the
 UI's Analyze dialog), and without it the analysis still finds and ranks the moments. It replaces
 `player_tags` for that run and stays in `events.json`, so a re-analysis and a later `events` use
-it again; `--player ""` forgets it. Footage that is not gameplay ignores it. The name is only matched against the HUD text on
+it again; `--player=` (empty) forgets it. Footage that is not gameplay ignores it. The name is only matched against the HUD text on
 your computer; no model prompt contains it.
 
 With `--style funny`, a moment where you die and someone reacts (laughter, a scream, or speech
