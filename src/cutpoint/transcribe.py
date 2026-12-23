@@ -314,6 +314,26 @@ def suppressed(model: Any) -> list[int]:
         return [-1]
 
 
+# The seed of the sampling faster-whisper falls back to when a 30 s window fails its quality
+# check: the same recording gets the same transcript on every fresh analysis (#2081).
+_SEED = 0
+# ctranslate2 seeds a decoding thread's generator once, at its first draw, from the seed set
+# then; the thread lives as long as the model. So Whisper is loaded again before each further
+# recording it transcribes, for each to start from _SEED (False: the hand check of its cost).
+_RELOAD_PER_RECORDING = True
+
+
+def _seed_sampling() -> None:
+    """``ctranslate2.set_random_seed(_SEED)``; a ctranslate2 that cannot be seeded leaves the
+    sampling unseeded (a DEBUG line), never failing the transcription."""
+    try:
+        import ctranslate2  # noqa: PLC0415 - loaded with faster-whisper already
+
+        ctranslate2.set_random_seed(_SEED)
+    except (ImportError, AttributeError) as err:
+        logger.debug("whisper sampling left unseeded: %s", err)
+
+
 class Transcriber:
     """Lazily-loaded WhisperModel that falls back to CPU int8 on CUDA failure."""
 
@@ -326,6 +346,7 @@ class Transcriber:
         self.language = language
         self._model: Any = None
         self._suppress: list[int] | None = None  # tokens left out of the text (:func:`suppressed`)
+        self._decoded = False  # the loaded model has transcribed (:data:`_RELOAD_PER_RECORDING`)
         self._warned_kept = False
         self._upgrade: bool | None = None  # :meth:`upgrades_fallback`, asked once per run
         # why the model runs on the CPU: "memory" (the GPU short of VRAM) or "cuda_error"
@@ -385,6 +406,11 @@ class Transcriber:
         return self._load()
 
     def _load(self) -> Any:
+        if self._decoded and _RELOAD_PER_RECORDING:
+            # a fresh model for the next recording: its decoding thread is seeded anew (#2081);
+            # the memory guard below runs again, as at the first load
+            logger.debug("Reloading whisper %s for the next recording", self.model_name)
+            self.close()
         if self._model is None:
             # the GPU short of memory (a game, OBS): Whisper runs on the CPU, without --model
             # as the CPU default (small) when it is downloaded
@@ -470,6 +496,10 @@ class Transcriber:
         model = self._load()
         if self._suppress is None:
             self._suppress = suppressed(model)
+        # before the call: the segments come from a generator that decodes as the loop below
+        # draws them, and nothing else in the process samples with ctranslate2 meanwhile
+        _seed_sampling()
+        self._decoded = True  # a failed decode counts too: the next one gets a fresh model
         segments, info = model.transcribe(
             audio,
             language=self.language,
@@ -521,6 +551,7 @@ class Transcriber:
         """Release the model (frees VRAM before e.g. the vision model loads)."""
         self._model = None
         self._suppress = None
+        self._decoded = False
         gc.collect()
 
 

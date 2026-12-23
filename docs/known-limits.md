@@ -18,6 +18,7 @@ limit is fixed.
 ## Talk
 
 - The transcript goes to the dialogue reader as plain lines, so speech that sounds like an instruction to the model can change which talk stretches are marked funny or heated. Nothing else in the analysis is affected. (#1142)
+- A recording gets the same transcript on every fresh analysis only on the same machine with the same GPU driver and library versions, whatever else is analysed with it; another GPU, driver or faster-whisper/ctranslate2 version can give a different one. The first fresh analysis after this fix can also differ once from a transcript cached before it. (#2081)
 
 ## Vision
 
