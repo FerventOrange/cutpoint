@@ -1,7 +1,7 @@
 # Game streams and gameplay recordings
 
-Cutpoint detects gameplay and uses the `gaming` style (`--style auto`, the default). To override
-it, `--style commentary` suits long stream VODs where the talk matters more than the action. `analyze` also runs the sound-event and HUD-text steps (kill feeds, round banners) when the `events`
+Cutpoint detects gameplay and uses the `gaming` style (`--style auto`, the default). Give
+`--style gaming` when detection picks another style. `--style commentary` suits long stream VODs where the talk matters more than the action. `analyze` also runs the sound-event and HUD-text steps (kill feeds, round banners) when the `events`
 extra and models are installed, which re-rank the candidates and let clips run on to the payoff
 after the banter; otherwise those steps are skipped with an INFO line. The optional `events`
 command adds the model descriptions (`vlm` layer) and can force layers.

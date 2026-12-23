@@ -91,7 +91,7 @@ read from the terminal, so they also work under `curl | sh`; with no terminal th
 
 1. Install Ollama, when it is not found (`winget` on Windows, `brew` on macOS; on Linux the
    installer does not ask and prints Ollama's install command). A declined or failed Ollama
-   install never fails the Cutpoint install. Without it, the footage check of `--style auto`
+   install never fails the Cutpoint install. Without it, and without a hosted Vision model allowed in the Models tab, the footage check of `--style auto`
    has no model to ask ([what then happens](#optional-ollama-for-frame-rating-and-ai-chat)).
 2. Run `cutpoint setup` (model weights, about 2.5 GB, 3.5 GB with an NVIDIA GPU). Enter means yes.
 3. Pull the `qwen3.5:9b` model (about 6.6 GB), when Ollama is running. Enter means yes.
@@ -397,9 +397,9 @@ Ollama runs local models. Cutpoint works without it. These features use it:
   detection is unsure about, and camera footage without telemetry, is shown to the vision model.
   `--vision-detect-all` shows it every source. Without a vision model (the installer's Ollama
   question defaults to No), the check cannot ask one and the sources stay as the picture and
-  sound decided them. When unsure sources make up at least half of the footage, auto uses its
-  fallback: the `gaming` style when the footage leans to gameplay, else `action` (`funny` with
-  `--kind funny-moments`), with the `style_ambiguous` warning. Action footage without telemetry
+  sound decided them. When unsure sources make up at least half of the footage of the detected category, auto uses its
+  fallback: the `gaming` style when the footage leans to gameplay, else `action` (`funny` for
+  `--kind funny-moments` either way), with the `style_ambiguous` warning. Action footage without telemetry
   is only recognised by the vision model.
 - `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
   feed labels (vision model; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
