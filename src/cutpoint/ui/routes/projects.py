@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -370,7 +371,12 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
             # the reason, naming the file as the page does (never its absolute path)
             if isinstance(err, OSError) and err.strerror:
                 why = f"ui/review.json cannot be read: {err.strerror}"
-            else:  # read_json's ValueError, retry_locked's PermissionError on Windows
+            elif isinstance(err, OSError):
+                # retry_locked's worded PermissionError (Windows) ends with its own instruction:
+                # that one alone, in the page's words, then what it means for the sequence
+                told = str(err).replace(str(file), "ui/review.json").replace("re-run", "save again")
+                raise bad(f"{told.rstrip('.')}; the sequence was not saved", 409) from err
+            else:  # read_json's ValueError
                 why = str(err).replace(str(file), "ui/review.json")
             raise bad(
                 f"{why.rstrip('.')}. Fix or delete ui/review.json (it keeps the "
@@ -557,18 +563,21 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             )
         except PermissionError as err:
             logger.warning("deleting %s failed: %s", p, err)
-            f = err.filename
-            name = (
-                Path(f[0] if isinstance(f, (list, tuple)) and f else str(f)).name if f else "a file"
+            name = in_use_name(err)
+            what = f" ({valid_text(name)})" if name else ""
+            # remove_items set plan.kept to what is left: the page can say how much stayed
+            return JSONResponse(
+                {"detail": f"A file is in use{what}; close it and try again."}
+                | left(plan, removing),
+                status_code=409,
             )
-            raise bad(
-                f"A file is in use ({valid_text(name)}); close it and try again.", 409
-            ) from err
         except OSError as err:
             logger.warning("deleting %s failed: %s", p, err)
-            raise bad(
-                f"could not delete the project: {valid_text(str(err.strerror or err))}", 500
-            ) from err
+            return JSONResponse(
+                {"detail": f"could not delete the project: {valid_text(str(err.strerror or err))}"}
+                | left(plan, removing),
+                status_code=500,
+            )
         projectdelete.remove_folder(p)
     finally:
         lookups.forget(p)  # before the 409 ends: the media routes check it again
@@ -576,4 +585,48 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             DELETING.discard(p)
         if removing:
             forget_project(app, p)
-    return {"deleted": pid, "kept": len(plan.kept)}
+    return {
+        "deleted": pid,
+        "kept": len(plan.kept),
+        # what stayed, as the dialog listed it (relative to the project folder)
+        "kept_names": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
+    }
+
+
+def left(plan: projectdelete.Plan, removing: bool) -> dict[str, int]:
+    """``{"kept": N}`` for a failed delete's reply once removal started (:func:`remove_items`
+    then set ``plan.kept`` to what is left); empty when the lock failed first: everything is
+    still there, more than ``plan.kept`` counts."""
+    return {"kept": len(plan.kept)} if removing else {}
+
+
+def in_use_name(err: OSError) -> str | None:
+    """The name of the file ``err`` says is in use, else None. A trash call of several paths
+    (send2trash on Windows) gives them all as ``filename``, the first often gone already, and
+    on Windows in their short 8.3 form: one is named only when it is the only one still there,
+    is a file and its long name can be found."""
+    f = err.filename
+    if isinstance(f, (list, tuple)):
+        there = [Path(x) for x in f if isinstance(x, (str, Path)) and os.path.lexists(x)]
+        if len(there) != 1 or there[0].is_dir():  # a folder: some file inside is in use
+            return None
+        name = Path(long_name(str(there[0])) or "").name
+        return name if name and not re.search(r"~\d", name) else None  # still an 8.3 alias
+    return Path(f).name if isinstance(f, (str, os.PathLike)) and f else None
+
+
+def long_name(path: str) -> str | None:
+    """``path`` with its 8.3 short names spelled long (Windows ``GetLongPathNameW``: it reads the
+    folders, opens no handle on the file), else None; ``path`` as is elsewhere."""
+    if os.name != "nt":
+        return path
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    get = ctypes.WinDLL("kernel32").GetLongPathNameW  # type: ignore[attr-defined]
+    get.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    get.restype = ctypes.c_uint32
+    size = get(path, None, 0)
+    buf = ctypes.create_unicode_buffer(size)
+    if not size or not (got := get(path, buf, size)) or got >= size:
+        return None
+    return buf.value
