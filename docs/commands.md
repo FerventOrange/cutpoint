@@ -2238,9 +2238,9 @@ Notes:
   before the clip to 10 s past it, as the audio can be stored behind the picture. Read frame by
   frame, a packet counts for its own duration, or for 1 s when it has no duration or no time of
   its own. Read as stored (one packet may hold many frames but tells the length of one), a
-  packet counts up to the next packet of its track within 1 s (1 s when it is the last), but
-  only as far as the frames of the first read that start in that span go, when it found any:
-  so a clip that starts just after the sound ends, before a pause or at the end of its tracks,
+  packet counts up to the next packet of its track within 1 s (1 s when it is the last or has
+  no duration), but only as far as the frames of the first read that start in that span go,
+  when it found any: so a clip that starts just after the sound ends, before a pause or at the end of its tracks,
   is silent with the warning. When a packet does reach in, or the check fails, the export
   stops on ffmpeg 7 and later, as it did before.
 

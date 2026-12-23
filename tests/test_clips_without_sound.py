@@ -1516,22 +1516,30 @@ def test_a_failed_gpu_encoder_keeps_sound_that_ends_or_starts_in_the_clip(
 
 
 @pytest.mark.parametrize(
-    ("frames", "stops"),
+    ("times", "frames", "stops"),
     [
-        ([], True),
-        ([("4.5", "0.02")], False),
-        ([("4.5", "0.02"), ("4.97", "0.021333")], False),
-        ([("4.5", "0.02"), ("4.99", "0.021333")], True),
-        ([("4.5", None)], True),
+        (("4.5", "7.5"), [], True),
+        (("4.5", "7.5"), [("4.5", "0.02")], False),
+        (("4.5", "7.5"), [("4.5", "0.02"), ("4.97", "0.021333")], False),
+        (("4.5", "7.5"), [("4.5", "0.02"), ("4.99", "0.021333")], True),
+        (("4.5", "7.5"), [("4.5", None)], True),
+        (("4.5",), [], True),
+        (("4.5",), [("4.5", "0.02"), ("4.97", "0.021333")], False),
     ],
-    ids=["no frame", "a frame", "frames to its start", "a frame into it", "a frame without length"],
-)
-def test_the_frames_of_the_parser_tell_how_far_a_pes_reaches(monkeypatch, tmp_path, frames, stops):
+    ids=[
+        "no frame", "a frame", "frames to its start", "a frame into it", "a frame without length",
+        "the last pes", "the last pes with frames to its start",
+    ],
+)  # fmt: skip
+def test_the_frames_of_the_parser_tell_how_far_a_pes_reaches(
+    monkeypatch, tmp_path, times, frames, stops
+):
     """A PES read without the parser, at 4.5 s, reaches up to the next one at 7.5 s, by 1 s at
-    most, unless the parser finds frames that start in that span: then to the end of them."""
+    most (that much when it is the last one, though it tells the duration of one frame), unless
+    the parser finds frames that start in that span: then to the end of them."""
     export, sound, calls = _several_ts_tracks(monkeypatch, tmp_path, True, [])
     pes = [{"stream_index": 1, "pts_time": t, "duration_time": "0.02", "flags": "K__"}
-           for t in ("4.5", "7.5")]  # fmt: skip
+           for t in times]  # fmt: skip
     parsed = [
         {"stream_index": 1, "pts_time": t, "flags": "K__"} | ({"duration_time": d} if d else {})
         for t, d in frames

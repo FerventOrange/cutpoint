@@ -1131,8 +1131,8 @@ def _packets_reach(info: MediaInfo, start: float, end: float, tracks: Sequence[i
     may have sound (:func:`_quiet_unconfirmed`). A frame of the read with the parser reaches for
     its duration, :data:`QUIET_LEAD_S` without one or without a time of its own. A PES of the read
     without it (which may find what the parser drops) reaches up to the next one of its track
-    within :data:`QUIET_LEAD_S` (that much when it is the last one), but no further than the end
-    of the parser's frames that start in that span when there are any: so the last sound before a
+    within :data:`QUIET_LEAD_S` (that much when it is the last one or tells no duration), but no
+    further than the end of the parser's frames that start in that span when there are any: so the last sound before a
     gap or a track's end counts as far as its samples go (#2070)."""
     frames = _audio_packets(info, start, end, tracks, ())
     pes = _audio_packets(info, start, end, tracks, ("-fflags", "+noparse"))
@@ -1140,7 +1140,7 @@ def _packets_reach(info: MediaInfo, start: float, end: float, tracks: Sequence[i
     for index, found in frames.items():
         spans = [(at, at + (QUIET_LEAD_S if dur is None else dur)) for at, dur in found]
         for (at, dur), after in itertools.zip_longest(pes[index], pes[index][1:]):
-            reach = QUIET_LEAD_S if dur is None else dur
+            reach = QUIET_LEAD_S if dur is None or after is None else dur
             if after is not None:
                 reach = max(reach, min(after[0] - at, QUIET_LEAD_S))
             inside = [e for a, e in spans if at <= a < at + reach]
