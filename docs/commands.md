@@ -2385,6 +2385,9 @@ into a clip renamed during review are read from its manifest entry, matched by s
   review), or whose source has no cached transcript, uses its own `.srt` (renamed with it)
   instead. Clips with neither get none; one INFO line (`No subtitles for ...`) names them, and
   with none at all no `.srt` is written.
+- In a project folder, the final, its `.srt` and timelines (and `edit`'s `<name>-final` copies)
+  are listed with their size and modification time in the hidden `.cutpoint-written.json`, as
+  are the files `360 qa` writes into its `_qa` folders; `--out` into another folder adds none.
 
 ### Assemble from a project
 

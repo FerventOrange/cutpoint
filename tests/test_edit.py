@@ -13,7 +13,8 @@ import pytest
 
 import cutpoint.analyze
 from conftest import envelope, remap, set_config
-from cutpoint import cli, edit, progress, styles
+from cutpoint import cli, edit, progress, styles, written
+from cutpoint.config import path_key
 
 
 def test_kind_overrides_replace_the_kind_defaults():
@@ -89,6 +90,7 @@ def test_edit_runs_the_steps_in_order_and_names_the_final(pipeline, home):
     named = project / "My Clip-final.mp4"
     assert named.read_bytes() == b"final video"
     assert named.with_suffix(".srt").read_text(encoding="utf-8").endswith("hi\n\n")
+    assert _on_disk(named) and _on_disk(named.with_suffix(".srt"))
     # nothing next to the source, and the source itself untouched
     assert sorted(p.name for p in video.parent.iterdir()) == ["My Clip.mp4"]
     assert (video.read_bytes(), video.stat().st_mtime_ns) == before
@@ -561,8 +563,8 @@ def test_edit_no_keep_clips_assembles_temporary_clips_and_leaves_none(pipeline, 
     assert assemble_call[1] == (tmp, project / "final.mp4")
     assert not tmp.exists()
     assert sorted(p.name for p in project.iterdir()) == [
-        "My Clip-final.mp4", "My Clip-final.srt", "clips", "final.mp4", "final.srt",
-        "highlights.json",
+        ".cutpoint-written.json", "My Clip-final.mp4", "My Clip-final.srt", "clips",
+        "final.mp4", "final.srt", "highlights.json",
     ]  # fmt: skip
     assert old.read_bytes() == b"old" and list(old.parent.iterdir()) == [old]
     assert [w["code"] for w in doc["warnings"]] == ["temporary_clips"]
@@ -631,3 +633,33 @@ def test_edit_context_reaches_the_shared_vision_client_and_the_analysis(pipeline
     assert (
         pipeline.calls[0][2]["context"] is None and pipeline.calls[0][2]["footage"].context is None
     )
+
+
+def _on_disk(path: Path) -> bool:
+    """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
+    the size and time it has on disk."""
+    st = path.stat()
+    stamp = written.recorded(path.parent).get(path_key(path.name, path.parent))
+    return stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+@pytest.mark.parametrize("link", [True, False])
+def test_the_final_and_its_named_copy_both_match_their_records(tmp_path, monkeypatch, link):
+    """A hard link shares the final's time and a copy keeps it, so stamping the named copy
+    moves neither: both records match their files."""
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "highlights.json").write_text("{}", encoding="utf-8")
+    final = project / "final.mp4"
+    with written.recorded_output(final, by="assemble") as part:  # as assemble writes it
+        part.write_bytes(b"final video")
+    if not link:  # FAT/exFAT, some network shares
+
+        def no_link(_src, _dst):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(edit.os, "link", no_link)
+    named = project / "My Clip-final.mp4"
+    edit._link_or_copy(final, named)
+    assert final.samefile(named) is link
+    assert _on_disk(final) and _on_disk(named)

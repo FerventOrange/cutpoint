@@ -56,7 +56,7 @@ from functools import partial
 from itertools import pairwise
 from pathlib import Path, PurePath
 
-from cutpoint import cache, folders, jsonout, paths, srt
+from cutpoint import cache, folders, jsonout, paths, srt, written
 from cutpoint.clips import ExportOptions, Selection, export_clips
 from cutpoint.config import AUDIO_TRANSITIONS, OUTPUT_FORMATS
 from cutpoint.encode import (
@@ -1594,8 +1594,8 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
 
         peaks = peak_filters(clips_dir, files, infos, join.compress_peaks)
         limit = join.loudnorm or join.compress_peaks != "off"
-        # Written to a temporary name: final.mp4 only appears once complete.
-        with folders.atomic_output(out) as part:
+        # Written to a temporary name: final.mp4 only appears once complete, then recorded
+        with written.recorded_output(out, by="assemble") as part:
             # never over a file of that name: the project folder holds the user's files too
             staged = limit or join.captions
             stage = folders.new_temp(out.parent, f".{out.stem}", ".stage.mp4") if staged else part
