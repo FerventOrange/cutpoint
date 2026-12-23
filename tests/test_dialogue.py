@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -938,9 +939,9 @@ def test_a_run_that_reads_no_dialogue_keeps_the_earlier_stretches_of_its_sources
     report.replace_dialogue(
         tmp_path, [dialogue_event(10, 50), dialogue_event(10, 50, src="b.mp4")], [SRC, "b.mp4"]
     )
-    kept = report.kept_dialogue(tmp_path, [SRC])
+    kept = report.kept_dialogue(tmp_path, [SRC], [])
     assert [e["source"] for e in kept] == [SRC]
-    assert report.kept_dialogue(tmp_path / "nowhere", [SRC]) == []
+    assert report.kept_dialogue(tmp_path / "nowhere", [SRC], []) == []
 
 
 def test_a_replaced_source_loses_its_kept_dialogue(tmp_path):
@@ -948,9 +949,61 @@ def test_a_replaced_source_loses_its_kept_dialogue(tmp_path):
     video.write_bytes(b"old take")
     ev = dialogue_event(10, 50, src=str(video))
     report.replace_dialogue(tmp_path, [ev], [str(video)])
-    assert [e["source"] for e in report.kept_dialogue(tmp_path, [str(video)])] == [str(video)]
+    assert [e["source"] for e in report.kept_dialogue(tmp_path, [str(video)], [])] == [str(video)]
     video.write_bytes(b"another take, other bytes")
-    assert report.kept_dialogue(tmp_path, [str(video)]) == []
+    assert report.kept_dialogue(tmp_path, [str(video)], []) == []
+
+
+OLD, NEW = 1_700_000_000, 1_700_000_100  # file times (s) of the older and the newer file
+
+
+def said(text: str) -> list[dict[str, Any]]:
+    """Parsed transcript.txt lines of a.mp4 (load_transcript_lines): one line, ``text``."""
+    return [{"name": "a.mp4", "source": None, "start": 12.0, "end": 15.0, "text": text,
+             "line": f"[a.mp4 00:12-00:15] {text}"}]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("stamped", "now", "transcript_newer", "kept"),
+    [
+        (True, "hello", False, True),
+        (True, "goodbye", False, False),
+        (False, "hello", False, True),
+        (False, "hello", True, False),
+        (False, "hello", None, True),  # no cached transcript: nothing shows a change
+    ],
+    ids=[
+        "stamped-same",
+        "stamped-changed",
+        "unstamped-older-transcript",
+        "unstamped-newer",
+        "unstamped-untranscribed",
+    ],
+)
+def test_dialogue_read_from_an_old_transcript_is_not_kept(
+    tmp_path, stamped, now, transcript_newer, kept
+):
+    """Results made from an old transcript were reused after the transcript was made again:
+    a run that reads no dialogue kept the stretches marked from the transcript before. One
+    without a stamp (an older events.json) is kept while no cached transcript is newer."""
+    video = write(tmp_path / "a.mp4")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    events = proj / "events.json"
+    report.write_outputs(proj, [str(video)], [dialogue_event(10, 50, src=str(video))], [],
+                         said("hello"), {}, {}, {})  # fmt: skip
+    if not stamped:  # as written before events recorded the stamp
+        doc = json.loads(events.read_text(encoding="utf-8"))
+        assert all(e.pop("transcript_stamp") for e in doc["events"])
+        cache.save_json(events, doc)
+    if transcript_newer is not None:
+        transcript = cache.source_dir(video) / "transcript-small.json"
+        cache.save_json(transcript, [{"start": 12.0, "end": 15.0, "text": now}])
+        newer, older = (transcript, events) if transcript_newer else (events, transcript)
+        os.utime(newer, (NEW, NEW))
+        os.utime(older, (OLD, OLD))
+    out = report.kept_dialogue(proj, [str(video)], said(now))
+    assert [e["source"] for e in out] == ([str(video)] if kept else [])
 
 
 # --------------------------------------------------------------------------- the analyze step

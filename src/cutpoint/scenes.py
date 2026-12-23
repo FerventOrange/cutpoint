@@ -780,7 +780,7 @@ class EdgeCuts:
     curve, up to :data:`LONG_FILE_S` long (:func:`edge_windows`), detected only in windows
     around candidate edges (#730), decoded on the CPU (:func:`_window_cuts`).
 
-    :func:`~cutpoint.analyze.snap` moves an edge to a cut at most :data:`SNAP_REACH_S` away, and
+    :func:`~cutpoint.snap.snap` moves an edge to a cut at most :data:`SNAP_REACH_S` away, and
     the detector needs :data:`SCENE_WARMUP_S` of picture around a cut, so a window reaches
     :data:`WINDOW_PAD_S` either side of an edge. The windows decoded and their cuts are kept in the
     part's cache folder as :data:`SCENE_WINDOWS_FILE` (part-relative time, as :data:`SCENES_FILE`):

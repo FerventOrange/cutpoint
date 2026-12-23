@@ -607,6 +607,7 @@ class SourceInputs:
     voice: dict[str, np.ndarray] | None = None
     visual: Any = None  # cutpoint.events.visual.VisualData
     words: list[dict[str, Any]] | None = None
+    transcript: str | None = None  # words_stamp of ``words`` as read (None: not read)
     hits: list[tuple[float, float, str]] = field(default_factory=list)
     flip: np.ndarray | None = None
     kf_crash: np.ndarray | None = None
@@ -667,6 +668,56 @@ def _telemetry_or_none(read: Callable[[], Any], src: Path, warn: bool = True) ->
         return None, True
 
 
+def words_stamp(words: list[dict[str, Any]] | None) -> str:
+    """A hash of a source's transcript words (:func:`cutpoint.sources.source_words`; None:
+    untranscribed): stored with each crash as ``transcript_stamp``, so a crash found from another
+    transcript than the one cached now is not reused (:func:`transcript_now`)."""
+    return cache.params_hash(words, 16)
+
+
+def transcript_now(src: str, language: str | None) -> str | None:
+    """:func:`words_stamp` of the words :func:`load_inputs` would read for ``src`` now
+    (``language`` as there); None when they cannot be read (the source is not reachable)."""
+    from cutpoint.sources import source_words  # noqa: PLC0415
+
+    try:
+        return words_stamp(source_words(Path(src), language))
+    except OSError:
+        return None
+
+
+def transcript_mtime_ns(src: str | Path) -> int | None:
+    """The modification time (ns) of the newest cached transcript (``transcript-*.json``) in the
+    part folders of ``src`` (:func:`cutpoint.sources.parts`); None without one or when it cannot
+    be read."""
+    from cutpoint.sources import parts  # noqa: PLC0415
+
+    try:
+        times = [
+            f.stat().st_mtime_ns for p in parts(Path(src)) for f in p.cdir.glob("transcript-*.json")
+        ]
+    except OSError:
+        return None
+    return max(times, default=None)
+
+
+def file_mtime_ns(path: Path) -> int | None:
+    """The modification time (ns) of ``path``, None when it cannot be read."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def unstamped_ok(src: str | Path, written_ns: int | None) -> bool:
+    """Whether a result without a transcript stamp (written before results recorded one), in a
+    file last written at ``written_ns``, may be reused: unless the newest cached transcript of
+    ``src`` (:func:`transcript_mtime_ns`) is newer than that file. A source without a cached
+    transcript, or a time that cannot be read, shows no change: reused."""
+    made = transcript_mtime_ns(src)
+    return made is None or written_ns is None or made <= written_ns
+
+
 def load_inputs(
     src: Path,
     duration: float,
@@ -692,6 +743,7 @@ def load_inputs(
     inp.voice = VO.load_voice(src)
     inp.visual = V.load_visual(src)
     inp.words = source_words(src, language)
+    inp.transcript = words_stamp(inp.words)
     if inp.words:
         assert params.words is not None  # with_profile
         inp.hits = keyword_hits(inp.words, dict(params.words))
@@ -1009,6 +1061,7 @@ def score_candidate(inp: SourceInputs, c: dict[str, Any], p: CrashParams) -> dic
         **c,
         "source": str(inp.path),
         "fingerprint": source_fingerprint(inp.path),
+        "transcript_stamp": inp.transcript,
         "name": inp.name,
         "scores": scores,
         "pre_score": round(pre, 3),
@@ -1321,8 +1374,14 @@ def crash_floor(confidences: Iterable[float]) -> float:
 
 
 def load_crashes(project: Path) -> dict[str, Any] | None:
-    """``<project>/crashes.json`` or None."""
-    return cache.load_json(project / CRASHES_FILE)
+    """``<project>/crashes.json`` or None; an object gets ``_file_mtime_ns``, the file's
+    modification time (None when it cannot be read), for crashes written without a transcript
+    stamp (:func:`unstamped_ok`)."""
+    path = project / CRASHES_FILE
+    data = cache.load_json(path)
+    if isinstance(data, dict):
+        data["_file_mtime_ns"] = file_mtime_ns(path)
+    return data
 
 
 def _source_failed(guard: Any, src: Path | str, err: Exception, *, warn: bool = True) -> None:
@@ -1649,6 +1708,7 @@ def detect_project(
     data = {
         "activity": prof and {k: prof.get(k) for k in ("name", "source")},
         "params": {**asdict(p), "key": p.key()},
+        "language": language,  # the transcript language of each crash's ``transcript_stamp``
         "timings": timings,
         "crashes": [{k: v for k, v in c.items() if k != "caption"} for c in cands],
     }
