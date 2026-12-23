@@ -251,11 +251,24 @@ def from_index(path: Path, media: InputContainer) -> tuple[dict[int, StreamTimin
 
 def _index_doubt(stream: Any, size: int) -> str:
     """Why the index of ``stream`` (of a file of ``size`` bytes) cannot stand for its packets
-    ("": it can)."""
+    ("": it can).
+
+    The packets of an MP4/MOV are its index entries, so the index of a sound stream needs no
+    count: its ``frames`` counts samples, not entries, when the sound is PCM. A picture
+    stream's count tells a fragmented MP4 (no full index), whose streams are fragmented alike.
+    A sound index that ends over :data:`AHEAD_S` before the stream does could hide a pause."""
     entries = stream.index_entries
-    if not len(entries) or len(entries) != stream.frames:
+    if not len(entries) or (stream.type == "video" and len(entries) != stream.frames):
         return f"its index has {len(entries)} entries for {stream.frames} packets"
     base = float(stream.time_base)
+    if (
+        stream.type == "audio"
+        and stream.start_time is not None
+        and stream.duration
+        and (stream.start_time + stream.duration - entries[len(entries) - 1].timestamp) * base
+        > AHEAD_S
+    ):
+        return f"its index ends over {AHEAD_S:g} s before the stream does"
     last = None
     for e in entries:
         if e.pos + e.size > size:

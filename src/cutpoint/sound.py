@@ -354,7 +354,11 @@ def _skip_pictures(src: Path, path: Path, media: Any) -> dict[int, timing.Stream
     pass; None: the pass reads every packet (the log says why)."""
     from av.stream import Discard  # noqa: PLC0415
 
-    pictures, why = timing.from_index(path, media)
+    try:
+        pictures, why = timing.from_index(path, media)
+    except Exception as err:  # noqa: BLE001 - only a shortcut: any surprise (a PyAV without
+        # index_entries, say) reads every packet instead, never fails the sound files
+        pictures, why = None, f"the index could not be read ({type(err).__name__}: {err})"
     if pictures is None:
         logger.debug("%s: sound files: every packet is read: %s", src.name, why)
         return None

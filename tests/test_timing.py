@@ -173,12 +173,14 @@ def test_a_read_of_the_first_or_last_pictures_that_is_not_the_index_fails(
 
 
 def _stream(times: list[int], *, frames: int | None = None, kind: str = "video",
-            discard: int | None = None, pos: int = 0) -> SimpleNamespace:  # fmt: skip
+            discard: int | None = None, pos: int = 0, duration: int | None = None,
+            ) -> SimpleNamespace:  # fmt: skip
     """A stream with an index entry at each of ``times`` (time base 1/10 s), 10 bytes each."""
     entries = [SimpleNamespace(timestamp=t, pos=pos + 10 * i, size=10, is_discard=i == discard)
                for i, t in enumerate(times)]  # fmt: skip
     return SimpleNamespace(index_entries=entries, frames=len(times) if frames is None else frames,
-                           time_base=Fraction(1, 10), type=kind)  # fmt: skip
+                           time_base=Fraction(1, 10), type=kind, start_time=0,
+                           duration=duration)  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -193,6 +195,9 @@ def _stream(times: list[int], *, frames: int | None = None, kind: str = "video",
         (_stream([0, 1, 102], kind="audio"), "a gap of over 10 s"),
         (_stream([0, 1, 2], discard=0), "leaves pictures out"),
         (_stream([0, 1, 2], kind="audio", discard=0), ""),  # sound is read whole either way
+        (_stream([0, 1, 2], kind="audio", frames=3072), ""),  # PCM: its frames count samples
+        (_stream([0, 1, 2], kind="audio", duration=102), ""),
+        (_stream([0, 1, 2], kind="audio", duration=103), "ends over 10 s before"),
     ],
 )
 def test_an_index_that_cannot_stand_for_the_packets_is_named(stream, why):

@@ -414,6 +414,10 @@ def _made(src: Path) -> tuple[dict[str, bytes], dict, dict]:
         ("a.mov", ("-timecode", "01:00:00:00"), ""),  # with a timecode (data) track
         ("late.mp4", (), "adelay=500"),
         ("dropout.mp4", (), "aselect='lt(t,5)+gte(t,8)'"),  # 3 s without sound packets
+        # PCM: an index entry per piece of a chunk, while the stream counts samples (#2040 F1)
+        ("pcm.mov", ("-c:a", "pcm_s16le"), ""),
+        ("pcm-be.mp4", ("-c:a", "pcm_s16be"), ""),
+        ("prores.mov", ("-c:v", "prores_ks", "-c:a", "pcm_s24le"), ""),
     ],
 )
 def test_an_mp4_leaves_its_pictures_unread_and_its_files_are_those_of_a_full_read(
@@ -516,3 +520,21 @@ def test_a_cut_an_edited_or_a_large_group_of_pictures_is_read_whole(tmp_path, mo
     monkeypatch.setattr(timing, "ENDS_BYTES", 1000)
     monkeypatch.setattr(timing, "ENDS_SHARE", 0.0)
     assert "groups of pictures are over" in why(src)
+
+
+def test_a_failure_to_read_the_index_reads_every_packet(tmp_path, monkeypatch, caplog):
+    """The index is only a shortcut: an unexpected error in it (a PyAV without
+    ``index_entries``, say) gives the files of the full read, with a debug line saying why."""
+    src = _mp4(tmp_path / "a.mp4")
+    whole = shutil.copy(src, tmp_path / "whole.mp4")
+
+    def fail(path, media):
+        raise AttributeError("'Stream' object has no attribute 'index_entries'")
+
+    monkeypatch.setattr(timing, "from_index", fail)
+    caplog.set_level("DEBUG", logger="cutpoint.sound")
+    failed = _made(src)
+    monkeypatch.setattr(timing, "from_index", lambda p, m: (None, "forced"))
+
+    assert "the index could not be read (AttributeError" in caplog.text
+    assert failed == _made(Path(whole))
