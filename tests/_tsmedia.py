@@ -48,13 +48,15 @@ def make_recording(
     rate: int = 16000,
     codec: str = "mp2",
     quiet: float = 0.0,
+    bframes: bool = True,
 ) -> Path:
     """A recording of ``video_s`` seconds of picture and one sound track per ``(start, end)``,
     each a sine of its own pitch (440 Hz times its number from 1) with ``channels`` at ``rate``
     in ``codec``; its container is the suffix of ``out``; ``off`` shifts its timestamps. A track
     ``(start, None)`` lasts to the end of the picture; ``(0, 0)`` has the whole length with a
     pause from 1 s to 13 s (no packets there). ``quiet``: each track is silent for its first
-    seconds (packets of silence, the sine starts after them)."""
+    seconds (packets of silence, the sine starts after them). ``bframes=False``: a picture
+    without B-frames, so every packet has a dts (for :func:`remux_audio`)."""
     mpg = out.suffix == ".mpg"
     cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
            f"testsrc=size=128x96:rate=10:duration={video_s}"]  # fmt: skip
@@ -69,6 +71,7 @@ def make_recording(
         cmd += ["-filter_complex", ";".join(graph)]
     cmd += ["-map", "0:v", *[a for i in range(len(graph)) for a in ("-map", f"[a{i}]")]]
     cmd += ["-c:v", "mpeg2video" if mpg else "libx264", "-pix_fmt", "yuv420p", "-c:a", codec]
+    cmd += [] if bframes else ["-bf", "0"]
     cmd += ["-ac", str(channels)] if graph else []
     cmd += ["-output_ts_offset", str(off), str(out)]
     subprocess.run(cmd, check=True)
@@ -96,6 +99,34 @@ def damage_timestamps(path: Path, pid: int, nth: int, shift_s: float) -> Path:
         break
     path.write_bytes(data)
     return path
+
+
+def remux(src: Path, dst: Path, *, drop: int | None = None, zero: int | None = None) -> Path:
+    """``src`` stream-copied to ``dst`` with PyAV: stream ``drop`` (its index in ``src``) keeps
+    its track but none of its packets (an empty track), stream ``zero`` has each packet's bytes
+    zeroed (an undecodable one).
+
+    Make ``src`` with ``bframes=False``: with B-frames the picture's first H.264 packets come out
+    of an MKV without a dts, and muxing such a packet asks the muxer to guess one, which it can
+    reject (EINVAL; seen on Windows CI, #1978). A packet without a dts is refused here.
+    """
+    import av  # noqa: PLC0415 - only the tests that remux load it
+
+    with av.open(str(src)) as inp, av.open(str(dst), "w") as out:
+        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
+        for packet in inp.demux():
+            number = packet.stream.index
+            if not packet.size or number == drop:
+                continue
+            if packet.dts is None:
+                raise ValueError(f"{src.name}: a packet of stream {number} has no dts")
+            if number == zero:
+                blank = av.Packet(bytes(packet.size))
+                blank.pts, blank.dts, blank.time_base = packet.pts, packet.dts, packet.time_base
+                packet = blank
+            packet.stream = streams[number]
+            out.mux(packet)
+    return dst
 
 
 def join_parts(out: Path, *parts: Path) -> Path:

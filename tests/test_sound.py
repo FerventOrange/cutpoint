@@ -19,7 +19,7 @@ import av
 import numpy as np
 import pytest
 
-from _tsmedia import join_parts, make_recording
+from _tsmedia import join_parts, make_recording, remux
 from conftest import StubTranscriber, ffmpeg_found
 from cutpoint import analyze, cache, folders, sound, timing, tsrepair
 from cutpoint.ffmpeg_utils import find_tool
@@ -268,21 +268,8 @@ def test_lost_sound_in_a_damaged_mkv_is_a_listed_gap(tmp_path):
 
 
 def test_an_undecodable_track_gets_no_file_and_is_flagged(tmp_path):
-    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)])
-    src = tmp_path / "a.mkv"
-    with av.open(str(good)) as inp, av.open(str(src), "w") as out:
-        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
-        for packet in inp.demux():
-            if not packet.size:
-                continue
-            index = packet.stream.index
-            if index == 2:  # the second track: its bytes zeroed
-                zeroed = av.Packet(bytes(packet.size))
-                zeroed.pts, zeroed.dts = packet.pts, packet.dts
-                zeroed.time_base = packet.time_base
-                packet = zeroed
-            packet.stream = streams[index]
-            out.mux(packet)
+    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)], bframes=False)
+    src = remux(good, tmp_path / "a.mkv", zero=2)  # the second track: its bytes zeroed
 
     files = sound.ensure(src)
 
@@ -297,14 +284,8 @@ def test_an_undecodable_track_gets_no_file_and_is_flagged(tmp_path):
 
 
 def test_a_track_without_packets_is_flagged_empty(tmp_path):
-    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)])
-    src = tmp_path / "a.mkv"
-    with av.open(str(good)) as inp, av.open(str(src), "w") as out:
-        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
-        for packet in inp.demux():
-            if packet.size and packet.stream.index != 2:
-                packet.stream = streams[packet.stream.index]
-                out.mux(packet)
+    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)], bframes=False)
+    src = remux(good, tmp_path / "a.mkv", drop=2)
 
     files = sound.ensure(src)
 

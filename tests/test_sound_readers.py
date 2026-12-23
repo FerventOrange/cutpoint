@@ -17,11 +17,10 @@ import tracemalloc
 import wave
 from pathlib import Path
 
-import av
 import numpy as np
 import pytest
 
-from _tsmedia import make_recording
+from _tsmedia import make_recording, remux
 from conftest import ffmpeg_found
 from cutpoint import analyze, audio_tracks, cache, cacheprune, folders, sound, state, tsrepair
 from cutpoint.ffmpeg_utils import (
@@ -78,20 +77,10 @@ def _ffmpeg_mix(src: Path, dst: Path, tracks: list[int], monkeypatch) -> np.ndar
 
 
 def _without_track(good: Path, dst: Path, index: int, *, zeroed: bool = False) -> Path:
-    """``good`` remuxed without the packets of stream ``index`` (``zeroed``: their bytes 0)."""
-    with av.open(str(good)) as inp, av.open(str(dst), "w") as out:
-        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
-        for packet in inp.demux():
-            if not packet.size or (packet.stream.index == index and not zeroed):
-                continue
-            number = packet.stream.index
-            if number == index:
-                blank = av.Packet(bytes(packet.size))
-                blank.pts, blank.dts, blank.time_base = packet.pts, packet.dts, packet.time_base
-                packet = blank
-            packet.stream = streams[number]
-            out.mux(packet)
-    return dst
+    """``good``'s audio with stream ``index`` empty (``zeroed``: its packets' bytes 0)."""
+    if zeroed:
+        return remux(good, dst, zero=index)
+    return remux(good, dst, drop=index)
 
 
 # --------------------------------------------------------------------------- the clock
@@ -171,7 +160,7 @@ def test_a_late_and_an_empty_track_mix_in_bounded_memory(tmp_path, monkeypatch):
     and the mix of a minute of 48 kHz stereo reads each file a block at a time (the whole
     tracks would be 23 MB each)."""
     good = make_recording(tmp_path / "good.mkv", 60, [(0, None), (30, None), (0, None)],
-                          channels=2, rate=48000)  # fmt: skip
+                          channels=2, rate=48000, bframes=False)  # fmt: skip
     src = _without_track(good, tmp_path / "a.mkv", 3)
     files = sound.ensure(src)
     assert files is not None
@@ -291,7 +280,7 @@ def test_the_track_comparison_records_its_reader_and_is_made_again_once(tmp_path
 
 # --------------------------------------------------------------------------- the fallback
 def _undecodable(tmp_path: Path) -> Path:
-    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)])
+    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)], bframes=False)
     return _without_track(good, tmp_path / "a.mkv", 2, zeroed=True)
 
 
