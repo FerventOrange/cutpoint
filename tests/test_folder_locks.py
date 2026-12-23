@@ -1,0 +1,333 @@
+"""Taking a stale folder lock over (cutpoint.folders.swap_lock): never two holders at once."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from cutpoint import folders, procs
+from cutpoint.errors import FolderBusyError
+
+
+class Killed(BaseException):
+    """A hard kill at that point: nothing after it runs."""
+
+
+def _dead_lock(dst: Path) -> Path:
+    """The lock of ``dst`` left by a process that is gone (:func:`procs.pid_alive` False)."""
+    dst.parent.mkdir()
+    lock = folders.lock_path(dst)
+    rec = {"pid": 4321, "host": socket.gethostname(), "started": "2026-12-01 10:00:00"}
+    lock.write_bytes(json.dumps({**rec, "token": "theirs"}).encode("utf-8"))
+    return lock
+
+
+def _given_up(folder: Path) -> list[bool]:
+    """For each take-over file in ``folder``: whether it is marked given up (no process)."""
+    return [json.loads(c.read_bytes())["pid"] == 0 for c in folder.glob("*.takeover")]
+
+
+def test_threads_taking_stale_locks_over_never_hold_one_lock_together(
+    monkeypatch, tmp_path, caplog
+):
+    """#1928: the take-over moved a lock aside and put it back, replacing a lock another
+    thread had created meanwhile (two holders) or losing it. Threads take the lock in turn;
+    every third take leaves it behind (its removal fails, as after a hard kill), so the others
+    keep taking stale locks over. None may be inside together or find its lock file gone."""
+    work_dir = tmp_path / "work"  # tmp_path is also the isolated home
+    work_dir.mkdir()
+    dst = work_dir / "out"
+    lock = folders.lock_path(dst)
+    local = threading.local()
+    real_unlink = Path.unlink
+
+    def unlink(path, *a, **kw):
+        if path == lock and getattr(local, "leave", False):
+            raise OSError(errno.EIO, "Input/output error")
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    guard = threading.Lock()
+    seen = {"inside": 0, "together": 0, "lost": 0}
+    errors: list[BaseException] = []
+
+    def work(i: int) -> None:
+        for r in range(150):
+            local.leave = (r + i) % 3 == 0
+            try:
+                with folders.swap_lock(dst):
+                    with guard:
+                        seen["together"] += seen["inside"] > 0
+                        seen["inside"] += 1
+                        seen["lost"] += not lock.exists()
+                    time.sleep(0)
+                    with guard:
+                        seen["inside"] -= 1
+            except FolderBusyError:
+                time.sleep(0)
+            except BaseException as err:  # a thread that died would only take fewer turns
+                errors.append(err)
+                raise
+
+    caplog.set_level("INFO")
+    switch = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)  # threads switch often: the windows get hit
+    try:
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+    finally:
+        sys.setswitchinterval(switch)
+    assert not any(t.is_alive() for t in threads)
+    assert errors == []
+    assert seen["together"] == 0
+    assert seen["lost"] == 0
+    assert "left by a cutpoint run that is no longer running" in caplog.text  # taken over
+    # none left of a take-over going on: only given up ones, beside the lock still left
+    assert all(_given_up(work_dir)) and (lock.exists() or _given_up(work_dir) == [])
+
+
+def test_a_take_over_killed_midway_holds_the_lock_back_only_until_it_is_old(monkeypatch, tmp_path):
+    """A run killed during its take-over leaves its take-over file: the stale lock is not
+    taken while that file is fresh (it may be a take-over going on), then it is."""
+    dst = tmp_path / "work" / "out"
+    lock = _dead_lock(dst)
+    stale = lock.read_bytes()
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
+    real_open = os.open
+
+    def killed_open(path, *a, **kw):
+        fd = real_open(path, *a, **kw)
+        if str(path).endswith(".takeover"):
+            os.close(fd)
+            raise Killed
+        return fd
+
+    monkeypatch.setattr(os, "open", killed_open)
+    with pytest.raises(Killed), folders.swap_lock(dst):
+        pytest.fail("locked")
+    monkeypatch.setattr(os, "open", real_open)
+    [claim] = lock.parent.glob("*.takeover")
+
+    with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+        pytest.fail("locked")
+    assert lock.read_bytes() == stale
+
+    old = time.time() - 3600
+    os.utime(claim, (old, old))
+    with folders.swap_lock(dst):
+        assert json.loads(lock.read_bytes())["pid"] == os.getpid()
+    assert list(lock.parent.iterdir()) == []
+
+
+def test_a_take_over_killed_after_removing_the_lock_does_not_block_the_next_one(tmp_path):
+    """A run killed right after it removed the stale lock leaves its take-over file. Locks
+    never written all read the same (empty), so the next one left gets the same take-over
+    file name: that dead run's file is stepped over and the lock is taken over all the same."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    dst = work_dir / "out"
+    lock = folders.lock_path(dst)
+
+    def never_written() -> None:  # left by a run killed before it wrote its record
+        lock.write_bytes(b"")
+        old = time.time() - 3600
+        os.utime(lock, (old, old))
+
+    never_written()
+    child = textwrap.dedent(
+        """
+        import os, sys
+        from pathlib import Path
+        from cutpoint import folders
+        dst = Path(sys.argv[1])
+        lock, real = folders.lock_path(dst), Path.unlink
+        def unlink(path, *a, **kw):
+            real(path, *a, **kw)
+            if path == lock:
+                os._exit(0)  # killed right after removing the stale lock
+        Path.unlink = unlink
+        with folders.swap_lock(dst):
+            pass
+        sys.exit(1)
+        """
+    )
+    subprocess.run([sys.executable, "-c", child, str(dst)], check=True, timeout=120)
+    assert not lock.exists()
+    assert len(list(work_dir.glob("*.takeover"))) == 1
+
+    never_written()
+    with folders.swap_lock(dst):
+        assert json.loads(lock.read_bytes())["pid"] == os.getpid()
+    assert list(work_dir.iterdir()) == []
+
+
+def test_a_take_over_held_up_is_not_stepped_over_while_its_run_is_going(monkeypatch, tmp_path):
+    """Review of #1928: a take-over file counted as a killed run's by its age alone. Thread
+    B, held up in its take-over after reading the lock again (a pause, a sleep, a clock 60 s
+    behind), had its take-over file stepped over by thread C, which took the lock; B then
+    removed C's live lock and took it too: two holders."""
+    dst = tmp_path / "work" / "out"
+    lock = _dead_lock(dst)
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: pid != 4321)
+    paused, resume, b_done, c_settled = (threading.Event() for _ in range(4))
+    real_read = Path.read_bytes
+    b_reads: list[Path] = []
+
+    def read_bytes(path):
+        data = real_read(path)
+        if path == lock and threading.current_thread().name == "B":
+            b_reads.append(path)
+            if len(b_reads) == 2:  # the first reading found it stale; this one is in the take-over
+                paused.set()
+                assert resume.wait(10)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    guard = threading.Lock()
+    inside: list[str] = []
+    held: list[tuple[str, bool, bytes | None, bytes | None]] = []  # name, not alone, lock in, out
+
+    def now() -> bytes | None:
+        return real_read(lock) if lock.exists() else None
+
+    outcome: dict[str, str] = {}
+
+    def run() -> None:
+        name = threading.current_thread().name
+        try:
+            with folders.swap_lock(dst):
+                with guard:
+                    others = bool(inside)
+                    inside.append(name)
+                entry = now()
+                if name == "C":
+                    c_settled.set()
+                    b_done.wait(10)  # holds while B goes on
+                with guard:
+                    inside.remove(name)
+                held.append((name, others, entry, now()))
+            outcome[name] = "held"
+        except FolderBusyError:  # anything else: missing from ``outcome``
+            outcome[name] = "busy"
+        finally:
+            (b_done if name == "B" else c_settled).set()
+
+    b = threading.Thread(target=run, name="B")
+    c = threading.Thread(target=run, name="C")
+    b.start()
+    try:
+        assert paused.wait(10)
+        old = time.time() - 60
+        for claim in lock.parent.glob("*.takeover"):
+            os.utime(claim, (old, old))
+        c.start()
+        assert c_settled.wait(10)
+    finally:
+        resume.set()
+        b.join(10)
+        b_done.set()
+        c.join(10)
+    assert not b.is_alive() and not c.is_alive()
+    assert [(name, others, entry == left) for name, others, entry, left in held] == [
+        ("B", False, True)  # alone, and its lock file stayed its own
+    ]
+    assert outcome == {"B": "held", "C": "busy"}  # B's take-over was going on
+    assert list(lock.parent.iterdir()) == []
+
+
+def test_a_released_lock_never_drops_the_marker_of_the_thread_that_took_it_next(
+    monkeypatch, tmp_path
+):
+    """Found by the stress test above: a release dropped its marker with a get then a del;
+    another thread that took the lock in between had its marker dropped, so its live lock read
+    as left over and was taken over (two holders). The releasing thread here waits between the
+    two (up to 1 s) for the next thread to mark the lock held."""
+    dst = tmp_path / "work" / "out"
+    checked, marked = threading.Event(), threading.Event()
+
+    class PausingGet(dict):
+        def get(self, key, default=None):
+            value = super().get(key, default)
+            if threading.current_thread().name == "holder" and not checked.is_set():
+                checked.set()
+                marked.wait(1)  # the guard keeps "second" out meanwhile: it marks after
+            return value
+
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            if threading.current_thread().name == "second":
+                marked.set()
+
+    monkeypatch.setattr(folders, "_HELD_LOCKS", PausingGet())
+    second_in, second_done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with folders.swap_lock(dst):
+            pass
+
+    def take() -> None:
+        with folders.swap_lock(dst):
+            second_in.set()
+            assert second_done.wait(10)
+
+    holder = threading.Thread(target=hold, name="holder")
+    second = threading.Thread(target=take, name="second")
+    holder.start()
+    try:
+        assert checked.wait(10)  # released: its lock file is gone, its marker not yet
+        second.start()
+        holder.join(10)
+        assert second_in.wait(10)
+        with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+            pytest.fail("locked by the second thread")
+    finally:
+        second_done.set()
+        holder.join(10)
+        second.join(10)
+    assert not folders.lock_path(dst).exists()
+
+
+@pytest.mark.parametrize("failing", ["read", "unlink"])
+def test_a_stale_lock_open_elsewhere_is_left_alone(monkeypatch, tmp_path, failing):
+    """Windows: a file open in another program cannot be read or removed (PermissionError).
+    The lock is then taken for held, never for stale: it stays as it is and the run stops."""
+    dst = tmp_path / "work" / "out"
+    lock = _dead_lock(dst)
+    stale = lock.read_bytes()
+    monkeypatch.setattr(procs, "pid_alive", lambda pid, not_after=None: False)
+    denied = PermissionError(errno.EACCES, "Access is denied")
+    reads = []
+    real_read, real_unlink = Path.read_bytes, Path.unlink
+
+    def read_bytes(path):
+        if path == lock and failing == "read":
+            reads.append(path)
+            if len(reads) > 1:  # the first reading found it stale; now it is open elsewhere
+                raise denied
+        return real_read(path)
+
+    def unlink(path, *a, **kw):
+        if path == lock and failing == "unlink":
+            raise denied
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(FolderBusyError), folders.swap_lock(dst):
+        pytest.fail("locked")
+    assert real_read(lock) == stale
+    assert [p.name for p in lock.parent.iterdir() if p.suffix != ".takeover"] == [lock.name]
+    assert all(_given_up(lock.parent))  # the next run steps over them

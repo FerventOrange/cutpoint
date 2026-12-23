@@ -12,6 +12,7 @@ folder. A staging folder with finished clips is kept as :func:`resume_path` for 
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import shutil
 import socket
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -1278,6 +1280,21 @@ def swap_in(new: Path, dst: Path, old: Iterable[str] = ()) -> None:
 
 _LOCK_UNWRITTEN_S = 30.0  # an empty lock older than this was never written (a hard kill)
 _HELD_LOCKS: dict[str, str] = {}  # path_key -> token of the locks this process holds
+_HELD_GUARD = threading.Lock()  # one compare-and-drop at a time (_hold, _drop_held)
+
+
+def _hold(key: str, token: str) -> None:
+    """Mark the lock (or take-over file) ``key`` as held by this process, the run ``token``."""
+    with _HELD_GUARD:
+        _HELD_LOCKS[key] = token
+
+
+def _drop_held(key: str, token: str) -> None:
+    """Forget that this process holds ``key``, if the run ``token`` still does: another thread
+    may hold it now (a get-then-del without the guard dropped that thread's marker)."""
+    with _HELD_GUARD:
+        if _HELD_LOCKS.get(key) == token:
+            del _HELD_LOCKS[key]
 
 
 def lock_path(dst: Path) -> Path | None:
@@ -1295,11 +1312,29 @@ def _read_lock(lock: Path) -> tuple[bytes, dict[str, Any] | None] | None:
         return None
     except OSError:  # being written or removed right now (Windows): treat as unreadable
         return b"", None
+    return raw, _parse_lock(raw)
+
+
+def _parse_lock(raw: bytes) -> dict[str, Any] | None:
+    """The record in the lock content ``raw``, or None if it is empty or garbled."""
     try:
         rec = json.loads(raw.decode("utf-8"))
     except ValueError:
-        return raw, None
-    return raw, rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None
+        return None
+    return rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None
+
+
+def _lock_record(token: str, pid: int | None = None) -> bytes:
+    """What this process writes into a lock file (and a take-over file) it creates. ``pid``
+    0: a take-over file given up, of no process (stale at once, :func:`procs.pid_alive`)."""
+    return json.dumps(
+        {
+            "pid": os.getpid() if pid is None else pid,
+            "host": socket.gethostname(),
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "token": token,
+        }
+    ).encode("utf-8")
 
 
 def _lock_stale(lock: Path, rec: dict[str, Any] | None) -> bool:
@@ -1352,26 +1387,128 @@ def _busy_error(dst: Path, lock: Path, rec: dict[str, Any] | None) -> FolderBusy
     )
 
 
-def _take_stale(lock: Path, raw: bytes) -> None:
-    """Remove the stale lock ``lock`` whose content was ``raw``.
-
-    It is first renamed to a name of this process, so of two runs that both found it stale,
-    only one removes it; a lock that another run created meanwhile is put back.
-    """
-    moved = lock.with_name(f"{lock.name}.{os.getpid()}.stale")
+def _content(path: Path) -> bytes | None:
+    """The bytes of ``path``, or None if it is gone or cannot be read now (open elsewhere)."""
     try:
-        lock.replace(moved)
-    except OSError:  # another run took it first, or has it open (Windows): try again
-        return
-    try:
-        if moved.read_bytes() == raw:
-            moved.unlink()
-            logger.info("Removed %s, left by a cutpoint run that is no longer running", lock)
-            return
+        return path.read_bytes()
     except OSError:
-        pass
-    with suppress(OSError):  # a fresh lock of another run: give it back
-        moved.rename(lock)
+        return None
+
+
+def _still(lock: Path, raw: bytes) -> bool | None:
+    """Whether ``lock`` still holds ``raw``: False once it is gone or another run's lock,
+    None if it cannot be read now (open elsewhere, Windows: taken for held)."""
+    try:
+        return lock.read_bytes() == raw
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def _claim_stale(claim: Path, content: bytes) -> bool:
+    """Whether the take-over file ``claim`` that holds ``content`` is no run's going on."""
+    return _lock_stale(claim, _parse_lock(content))
+
+
+def _remove_claim(claim: Path) -> None:
+    """Remove the take-over file ``claim`` (best effort: one left is stepped over)."""
+    with suppress(OSError):  # still open elsewhere (Windows)
+        cache.retry_locked(partial(claim.unlink, missing_ok=True), claim, "delete")
+
+
+def _give_up_claim(claim: Path, token: str) -> None:
+    """Mark the take-over file ``claim`` as given up (a record of no process) without removing
+    it: its number stays taken, so no run that stepped over it shares the take-over with one
+    that would create it again (best effort: one left as it is is ours until this process
+    ends, :func:`_lock_stale`)."""
+    with suppress(OSError):
+
+        def rewrite() -> None:
+            with claim.open("r+b") as f:
+                f.write(_lock_record(token, pid=0))
+                f.truncate()
+
+        cache.retry_locked(rewrite, claim, "write")
+
+
+def _take_stale(lock: Path, raw: bytes, rec: dict[str, Any] | None) -> None:
+    """Remove the stale lock ``lock`` whose content was ``raw`` (record ``rec``), if it still is.
+
+    The lock file is never moved (#1928: one moved away and put back could replace a lock
+    another run created meanwhile). Only the run that holds a take-over file
+    ``<lock>.<hash of raw>.<n>.takeover`` removes the lock. It creates the file (O_EXCL) and
+    writes its record into it as into a lock, so a take-over file is judged as a lock is
+    (:func:`_lock_stale`): only a stale one (a run that is gone, one given up, or an empty one
+    older than :data:`_LOCK_UNWRITTEN_S`) is stepped over, to the next number. Right before
+    removing the lock it checks again that its take-over file is still its own and not stepped
+    over, and that the lock is still ``raw``. While the lock may still be ``raw``, no number is
+    freed again (a run that stops marks its file given up); once it is not, the files go. Any
+    error (on Windows a file open elsewhere) leaves the lock alone; :func:`swap_lock` tries
+    again or reports it busy.
+    """
+    stem = f"{lock.name}.{hashlib.sha256(raw).hexdigest()[:12]}"
+    passed: list[Path] = []  # stale take-over files this call stepped over
+    n = 0
+    while True:  # each number is taken once while raw is the lock
+        claim = lock.with_name(f"{stem}.{n}.takeover")
+        try:
+            fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            pass
+        except OSError:  # delete pending or access denied (Windows): taken
+            return
+        try:
+            other = claim.read_bytes()
+        except FileNotFoundError:  # removed meanwhile (raw is no more): try this number again
+            continue
+        except OSError:  # open elsewhere (Windows): being written by another take-over
+            return
+        if not _claim_stale(claim, other):
+            return  # a run still going takes it over (another thread of this one included)
+        passed.append(claim)
+        n += 1
+    token = uuid.uuid4().hex
+    mine = _lock_record(token)
+    key = path_key(str(claim))
+    _hold(key, token)  # before the write, as swap_lock: our other threads wait
+    gone = False
+    try:
+        try:
+            os.write(fd, mine)
+        finally:
+            os.close(fd)
+        if (still := _still(lock, raw)) is not True:
+            gone = still is False
+            return
+        if not _lock_stale(lock, rec):
+            return
+        # Last checks, right before the removal: a pause since (a debugger, a sleep, a clock
+        # step) may have let another run step over this take-over and take the lock
+        if _content(claim) != mine or lock.with_name(f"{stem}.{n + 1}.takeover").exists():
+            return
+        if (still := _still(lock, raw)) is not True:
+            gone = still is False
+            return
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:  # open elsewhere (Windows): left alone
+            return
+        gone = True
+        logger.info("Removed %s, left by a cutpoint run that is no longer running", lock)
+    finally:
+        if gone:  # raw is no more: its take-over files are of no use
+            for path in passed:
+                if (seen := _content(path)) is not None and _claim_stale(path, seen):
+                    _remove_claim(path)
+            if _content(claim) == mine:
+                _remove_claim(claim)
+        elif _content(claim) == mine:
+            _give_up_claim(claim, token)
+        _drop_held(key, token)
 
 
 def _dir_writable(folder: Path) -> bool:
@@ -1439,14 +1576,7 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
     with output_dir(lock.parent):
         token = uuid.uuid4().hex
         key = path_key(str(lock))
-        data = json.dumps(
-            {
-                "pid": os.getpid(),
-                "host": socket.gethostname(),
-                "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "token": token,
-            }
-        ).encode("utf-8")
+        data = _lock_record(token)
         for _ in range(3):
             try:
                 fd = _open_lock(lock)
@@ -1457,7 +1587,7 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 raw, rec = found
                 if not _lock_stale(lock, rec):
                     raise _busy_error(subject or dst, lock, rec) from None
-                _take_stale(lock, raw)
+                _take_stale(lock, raw, rec)
                 continue
             if fd is None:
                 logger.info("Not locking %s: %s is read-only", dst, lock.parent)
@@ -1465,15 +1595,14 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                 return
             # Added before the write, so a thread that reads the written record (our pid)
             # before swap_lock returns finds the lock held, not left over.
-            _HELD_LOCKS[key] = token
+            _hold(key, token)
             try:
                 try:
                     os.write(fd, data)
                 finally:
                     os.close(fd)
             except BaseException:
-                if _HELD_LOCKS.get(key) == token:
-                    del _HELD_LOCKS[key]
+                _drop_held(key, token)
                 raise
             break
         else:
@@ -1494,5 +1623,4 @@ def swap_lock(dst: Path, subject: Path | None = None) -> Iterator[None]:
                         logger.warning("Could not remove %s (%s)", lock, err)
             finally:
                 # Only our own marker: another thread may have taken the lock meanwhile.
-                if _HELD_LOCKS.get(key) == token:
-                    del _HELD_LOCKS[key]
+                _drop_held(key, token)
