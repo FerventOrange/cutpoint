@@ -331,6 +331,22 @@ def test_compare_shows_changes(tmp_path, capsys):
     assert "10 ->" in text and "(-10)" in text and "no longer beats noise" in text
 
 
+def test_compare_lists_a_video_missing_from_one_run_and_exits_3(tmp_path, capsys):
+    def video(name: str, keep: int) -> dict:
+        metric = {"value": keep, "beats_noise": True}
+        return {"video": name, "holdout": False, "metrics": {"keep_top10": metric}}
+
+    run = {"schema": 2, "seed": 7, "runs": 1000, "min_overlap": 0.5}
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({**run, "videos": [video("a.mp4", 3), video("b.mp4", 2)]}))
+    b.write_text(json.dumps({**run, "videos": [video("A.MP4", 1), video("c.mp4", 4)]}))
+    assert me.main(["--compare", str(a), str(b)]) == 3
+    text = capsys.readouterr().out
+    assert "video b.mp4: in A, not in B" in text and "video c.mp4: in B, not in A" in text
+    assert "video a.mp4" not in text and "(-2)" in text  # matched by name, case-insensitive
+    assert me.main(["--compare", str(a), str(a)]) == 0
+
+
 def test_bad_input_is_an_error_exit(tmp_path):
     project = write_project(tmp_path, grid())
     labels = write_labels(tmp_path, video="nothing.mp4", keep=[[0, 10]])

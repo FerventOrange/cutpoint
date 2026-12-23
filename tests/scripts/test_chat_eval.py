@@ -444,12 +444,12 @@ def test_compare_lists_regressions_and_fixes() -> None:
     old = report({"a": "pass", "b": "fail", "c": "pass", "d": "xfail", "gone": "pass"})
     new = report({"a": "flaky", "b": "pass", "c": "pass", "d": "xpass", "new": "fail"})
     assert ce.compare(old, new) == {
-        "ollama:m": {"regressed": ["a"], "fixed": ["b"], "new": ["new"], "gone": ["gone"]}
+        "ollama:m": {"regressed": ["a", "gone"], "fixed": ["b"], "new": ["new"], "gone": ["gone"]}
     }
     other = {"claude:x": report({"a": "fail"})["ollama:m"]}
     assert ce.compare(old, other) == {
         "ollama:m -> claude:x": {
-            "regressed": ["a"],
+            "regressed": ["a", "c", "gone"],
             "fixed": [],
             "new": [],
             "gone": ["b", "c", "d", "gone"],
@@ -464,6 +464,24 @@ def test_compare_mode_exits_1_on_a_regression(tmp_path: Path, capsys) -> None:
     assert ce.main(["--compare", str(a), str(b)]) == 1
     assert "regressed: x" in capsys.readouterr().out
     assert ce.main(["--compare", str(a), str(a)]) == 0
+
+
+def test_compare_mode_exits_1_when_a_passed_case_is_gone(tmp_path: Path, capsys) -> None:
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(report({"x": "pass", "y": "xpass", "z": "fail"})), "utf-8")
+    b.write_text(json.dumps(report({"z": "fail"})), "utf-8")
+    assert ce.main(["--compare", str(a), str(b)]) == 1
+    out = capsys.readouterr().out
+    assert "regressed: x, y" in out and "gone: x, y" in out
+
+
+def test_compare_mode_exits_1_with_no_target_in_common(tmp_path: Path, capsys) -> None:
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    two = {**report({"x": "pass"}), "claude:x": report({"x": "pass"})["ollama:m"]}
+    a.write_text(json.dumps(two), "utf-8")
+    b.write_text(json.dumps({"other:y": report({"x": "pass"})["ollama:m"]}), "utf-8")
+    assert ce.main(["--compare", str(a), str(b)]) == 1
+    assert "no target in common" in capsys.readouterr().out
 
 
 # -- runner ----------------------------------------------------------------------------------------

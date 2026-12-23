@@ -50,7 +50,8 @@ check had found nothing. It is not only that check that changes: ``summary`` fir
 ``fit_to`` send-back, so ``--without fit_to`` stops it too. The same keys name code's repairs
 (``repair_*``) and the proposals code builds from a complete reading in the place of the model's
 (``built_*``: the model's goes through as it gave it when switched off).
-``--compare old.json new.json`` lists the cases that regressed and those fixed.
+``--compare old.json new.json`` lists the cases that regressed (passed, now fail, flaky or gone)
+and those fixed. It exits 1 on a regression or when the reports have no target in common.
 """
 
 from __future__ import annotations
@@ -1166,7 +1167,7 @@ def print_report(name: str, data: dict[str, Any]) -> None:
 # -- compare -------------------------------------------------------------------------------------
 def compare(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
     """Per target name in both reports (or the only one of each): the cases that
-    ``regressed`` (passed, now fail or flaky), were ``fixed``, are ``new`` or ``gone``."""
+    ``regressed`` (passed, now fail, flaky or gone), were ``fixed``, are ``new`` or ``gone``."""
     pairs = [(k, old[k], new[k]) for k in old if k in new]
     if not pairs and len(old) == 1 and len(new) == 1:
         (ko, vo), (kn, vn) = next(iter(old.items())), next(iter(new.items()))
@@ -1180,7 +1181,8 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, lis
                 k
                 for k in cb
                 if k in ca and ca[k]["verdict"] in good and cb[k]["verdict"] in ("fail", "flaky")
-            ],
+            ]
+            + [k for k in ca if k not in cb and ca[k]["verdict"] in good],
             "fixed": [
                 k
                 for k in cb
@@ -1258,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
         old, new = (json.loads(p.read_text("utf-8")) for p in args.compare)
         diff = compare(old, new)
         print_compare(diff)
-        return 1 if any(d["regressed"] for d in diff.values()) else 0
+        return 1 if not diff or any(d["regressed"] for d in diff.values()) else 0
     if not (args.local or args.chat):
         ap.error("give --local, --chat or both (or --compare)")
     if args.runs < 1:

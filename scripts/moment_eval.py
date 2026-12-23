@@ -68,7 +68,10 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
 
 ``--json FILE`` writes the results. ``--compare A.json B.json`` shows, per video and metric, the
 change from A to B, and whether "beats noise" changed, with rows for what the edits contain. It
-warns when the two runs differ in schema, seed, runs or ``--min-overlap``.
+warns when the two runs differ in schema, seed, runs or ``--min-overlap``. A video in one run
+and not the other is listed (``video b.mp4: in A, not in B``) and the command exits 3; a metric
+that dropped does not change the exit code (``scripts/bench.py`` is the gate). Exit codes: 0
+done, 1 error (a file it cannot read), 2 bad arguments, 3 a video missing from A or B.
 """
 
 from __future__ import annotations
@@ -511,6 +514,22 @@ def compare_warnings(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     ]
 
 
+def missing_videos(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """The videos of one run that the other lacks (by name, case-insensitive): ``video <name>:
+    in A, not in B`` or the reverse."""
+    names_a = {v["video"].lower() for v in old["videos"]}
+    names_b = {v["video"].lower() for v in new["videos"]}
+    return [
+        f"video {v['video']}: in A, not in B"
+        for v in old["videos"]
+        if v["video"].lower() not in names_b
+    ] + [
+        f"video {v['video']}: in B, not in A"
+        for v in new["videos"]
+        if v["video"].lower() not in names_a
+    ]
+
+
 def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     """Per video in both runs, the change in each metric value and in "beats noise", and in what
     the edits contain."""
@@ -552,10 +571,18 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def print_compare(diff: list[dict[str, Any]], a: str, b: str, warnings: Sequence[str] = ()) -> None:
+def print_compare(
+    diff: list[dict[str, Any]],
+    a: str,
+    b: str,
+    warnings: Sequence[str] = (),
+    missing: Sequence[str] = (),
+) -> None:
     print(f"\ncompare {a} -> {b}")
     for w in warnings:
         print(f"  WARNING: {w}; the runs are not comparable")
+    for m in missing:
+        print(f"  {m}")
     if not diff:
         print("  no video in both runs")
     for v in diff:
@@ -614,10 +641,15 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as err:
             logger.error("%s", err)
             return 1
+        missing = missing_videos(a, b)
         print_compare(
-            compare(a, b), str(args.compare[0]), str(args.compare[1]), compare_warnings(a, b)
+            compare(a, b),
+            str(args.compare[0]),
+            str(args.compare[1]),
+            compare_warnings(a, b),
+            missing,
         )
-        return 0
+        return 3 if missing else 0  # metric drops exit 0: scripts/bench.py is the gate
     if len(args.project) != len(args.labels):
         ap.error("--project and --labels must be given the same number of times")
     if args.runs < 1:

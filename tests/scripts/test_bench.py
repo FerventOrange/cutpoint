@@ -642,7 +642,8 @@ def test_lite_against_full_gives_deltas_but_no_gate(tmp_path):
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     a.write_text(json.dumps(run_result("A", BASE)))
     b.write_text(json.dumps(run_result("B", worse, "lite")))
-    assert bench.main(["--compare", str(a), str(b)]) == 0  # refused: no gate, no exit 3
+    assert bench.main(["--compare", str(a), str(b)]) == 4  # refused: no gate, not a pass
+    assert bench.main(["--compare", str(a), str(b), "--advice"]) == 0
 
 
 def test_compare_files_exit_3_on_a_failed_gate_unless_advice(tmp_path, capsys):
