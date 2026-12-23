@@ -15,7 +15,7 @@ CUTPOINT_HOME/
   models/          PANNs, CLIP, detector, aesthetic head, Silero VAD
   tools/           CLIProxyAPI binary (subscription models of the Models tab)
   stage/           local copies made by `cutpoint stage`; disposable
-  styles/          your styles (`cutpoint style`) and learned styles from `scripts/refmatch.py` (JSON, editable)
+  styles/          your styles (`cutpoint style`; JSON, editable)
   presets/         HUD presets written by region discovery
   profiles/        activity profiles: discovered by `analyze`, `edit`, `profile` or `crashes`, or made with `cutpoint profile create` (JSON)
   projects/        project folders, unless `projects_dir` says otherwise
@@ -42,7 +42,7 @@ All optional.
 | `CUTPOINT_MODELS_DIR`, `CUTPOINT_TOOLS_DIR` | Model weights; the tested ffmpeg build and the CLIProxyAPI binary |
 | `CUTPOINT_PROJECTS_DIR` | Projects folder (overrides `projects_dir`) |
 | `CUTPOINT_STAGE_DIR` | Folder for `cutpoint stage` copies (overrides `stage_dir`) |
-| `CUTPOINT_STYLES_DIR` | Your styles and learned styles (see [Custom styles](#custom-styles)) |
+| `CUTPOINT_STYLES_DIR` | Your styles (see [Custom styles](#custom-styles)) |
 | `CUTPOINT_FFMPEG`, `CUTPOINT_FFPROBE` | Full paths to ffmpeg and ffprobe, used instead of the tested build (see [ffmpeg lookup](getting-started.md#ffmpeg-lookup)) |
 | `CUTPOINT_VIDEO_ENCODER` | Video encoder for exported clips, assembled videos and rendered 360 clips: `auto` (default), `nvenc`, `amf`, `vaapi` or `cpu`. Overrides `video_encoder` |
 | `CUTPOINT_EXPORT_WORKERS` | Clips `clips` and `edit` export at once: `auto` (default) or a number from 1 to 3. Overrides `export_workers` |
@@ -139,7 +139,7 @@ Local folder for `cutpoint stage` copies. Default `<CUTPOINT_HOME>\stage`.
 
 Your in-game name(s) for game-HUD OCR in `cutpoint events`, so kills and deaths are attributed
 to you. Matching is fuzzy (OCR variants, tight for short tags; see
-[game streams](workflows/game-streams.md)) and ignores `_ . -` and spaces. `cutpoint events --player NAME`
+[game streams](workflows/game-streams.md)) and ignores `_ . -` and spaces. `--player NAME` on `cutpoint events`, `analyze` and `edit`
 overrides it per run. Default: none.
 
 ### ollama_url
@@ -524,9 +524,7 @@ A style whose weights give `scene` 0 (as `funny` and `commentary` do) skips the 
 detection pass of `analyze` on sources up to 30 minutes and detects cuts only around the
 candidate edges, to snap them, decoded on the CPU (see [analyze](commands.md#analyze)).
 
-Learned styles from the development script `scripts/refmatch.py` are schema-1 files with
-`source` `fitted`; they also hold the fit report. Style definitions live in
-`src/cutpoint/styles.py`.
+Style definitions live in `src/cutpoint/styles.py`.
 
 A style file of an older Cutpoint is not used, and `analyze`, `style show`, `style validate` and
 `style list` name the file and what to change (Cutpoint never rewrites it): a file without
@@ -740,7 +738,7 @@ before.
   VLM windows, clamped to 0-3). Unset `payoff`, `tail_s` and `seed` keep the built-in rules.
   Two more fields: `reaction` (points added once per candidate when a reaction follows one of
   the type's events, clamped to 0-12; unset: none) and `styles` (a style name or a list of names;
-  `score` and `reaction` count only in a project with one of these styles, and a learned style
+  `score` and `reaction` count only in a project with one of these styles, and a style of yours
   counts through its base; unset: every style). `styles` gates the points and the VLM
   seed: matching and tail payoffs ignore it. An unknown style name invalidates the entry. When `reaction` applies
   to the project's style, the evidence in `signals.events` gains `<name>_reaction` (0 or 1);

@@ -149,6 +149,7 @@ So do these combinations:
 | `feature_not_computed` | `style create`, `style validate` | A weight names a feature the style's base never measures (for example a telemetry feature over a generic base), so it has no effect |
 | `invalid_style` | `style list` | A file in the styles folder is not a usable style; the message gives the reason. Run `style validate NAME` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources making up more than 10% of the footage look like another category than the project's; the whole project still gets one style. `files` names them: analyze them apart, or give `--style` |
+| `vision_check_missing` | `analyze`, `detect` (so `edit`) | With `--style auto` (the default), sources the other cues leave unsure (gameplay or not, talk or not) were decided without the vision answer, which may have changed their category or style; `files` names them and the message says why (no vision model answered, an invalid Ollama URL, no Vision consent, too little memory, a failed or timed-out request, no usable answer, too few frames) and what to do: start Ollama with its vision model or set up the Vision role in the Models tab of `cutpoint ui`, allow the Vision consent there, or give `--style`. Expected in Cutpoint lite without a vision model. Not given when the footage check was turned off (`--no-vision-detect` or `"vision_detect": false`), or with an explicit `--style`. Each source's `vision_check` in the `detection` block says the same |
 | `ffmpeg_not_tested` | Any command that runs ffmpeg | ffmpeg or ffprobe is not the build Cutpoint is tested with; it is used all the same. The message names the version, the path and the fix. See [ffmpeg and GPU](troubleshooting/ffmpeg-gpu.md#the-warning-not-the-build-cutpoint-is-tested-with) |
 | `torch_no_cuda`, `sdk_needs_nvidia` | `capabilities`, `360 stitch` (the second only) | The warnings of the report, see [GPU troubleshooting](troubleshooting/ffmpeg-gpu.md#torch-and-the-insta360-sdk-in-capabilities) |
 | `exclusions_ignored` | `mix` | Exclusions whose source is relative to the current folder of a drive were ignored |
@@ -186,7 +187,7 @@ So do these combinations:
 | `sequence show` | `sequence` (the `ui/review.json` path), `rows` (each `pos`, `id`, `cli_id`, `source`, `start`, `end`, `planned_start`, `planned_end`, `len`, `edit_from`, `edit_to`, `exact`, `smart_tail`, `speech_aware`, `sticky_start`, `sticky_end`, `label`), `length`, `base_key` |
 | `sequence apply` | `sequence` (the file written, or that would be with `--dry-run`), `dry_run`, `base_key_before`, `base_key` (the new sequence's), `rows` (as `sequence show`, after the ops), `diff` (per row `id`, `label`, `changes`, `before`, `after`), `length_before`, `length` (planned seconds), `adjustments` (a line per range op), `line` (the result line), `notes`, `removed` (ids) |
 | `analyze` | `highlights`, `transcript`, `candidates` (count, visual candidates included), `visual_candidates` (count; action-cam, action and sport), `suggested_top` (when set; the number of moments the default `clips` edit picks), `style`; unless `--style` names a style, `detection` (the `highlights.json` block, see [detect](#detect)) |
-| `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech`, `vision` or `vision + HUD text` (`--vision-detect-all`: the vision answer and the HUD text both saw no game in sure gameplay); empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry) and `speech` (share of the source covered by words, `null` before transcription)), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
+| `detect` | `category` (`gameplay`, `action-cam`, `action`, `talk` or `general`), `ambiguous`, `reason`, `scores` (share of the footage per category), `suggest` (`commentary` for talky gameplay, else `null`), `decided_by` (the evidence that decided the sure sources, most footage first: `telemetry`, `static HUD`, `HUD text`, `camera tags`, `360 frame`, `speech`, `vision` or `vision + HUD text` (`--vision-detect-all`: the vision answer and the HUD text both saw no game in sure gameplay); empty when ambiguous), `sources` (each `path`, `duration`, `category`, `ambiguous`, `reason`, `decided_by` (`null` when ambiguous), `gameplay` (score 0-1, `null` with telemetry), `speech` (share of the source covered by words, `null` before transcription) and `vision_check` (`asked`, `answered` and `why_not`: `null` when answered, `not_needed`, `off`, or why a needed vision check got no answer, see [Vision check](#detect))), `pending` (talk not checked yet: a long source has no transcript), `styles` (`analyze` and `funny-moments`: the style each would use) |
 | `clips` | `clips_dir`, `manifest`, `clips` (each `file`, `srt`, `label`, `source`, `start`, `end`, `score`), `count`, `total_seconds`, `taken_over` (finished clips taken over from a stopped export's `.<folder>.cutpoint-resume`, not encoded again; 0 when none, missing for temporary clips) |
 | `extend` | As `clips` (`taken_over` included), and `seconds` (`{"start", "end"}`) |
 | `assemble` | `format` (`mp4`, `fcpxml` or `otio`); the file written: `final` (the video, `mp4`), or `fcpxml` or `otio` (the timeline); `srt` (`null` if none was written), `duration` (of the video or the timeline), `clip_count`, and `joins` with `--joins` (one `{from, to, transition}` per pair in the file that matched, with the transition used: `cut` or `fade`). From a project with `--format fcpxml\|otio`, also the outputs of `clips` for the kept clips; with `mp4`, no clip paths (warning `temporary_clips`) |
@@ -577,7 +578,7 @@ are blank or 0 and Smart edges is off (extend would have nothing to do); the too
 
 **One-Click Edit** (marked Experimental: it picks and joins moments without your review) has the presets Highlights, Montage, Clips and Funny moments. Make runs
 `cutpoint edit --kind <preset>` in the project's own style, with the Vertical and Compress Audio
-Peaks choices, the vision choice from the Models tab and the description the analysis recorded (`--context`); "Look closer with vision" chosen for one analysis is not repeated. Clips go to `clips` and the video to
+Peaks choices, the vision choices the last analysis recorded (Look closer with vision and Recognize footage with vision model, as `events` and `rerank --analyze` read them, whatever the Models tab says now; the job log says "Look closer with vision: on, Recognize footage with vision model: off, as in the last analysis"; `"vision_detect": false` in `config.json` still turns the footage check off; a project with no recorded choice uses the Models tab), the description the analysis recorded (`--context`) and your in-game name (`--player`). A new Analyze records the Models tab's choice again. Clips go to `clips` and the video to
 `final.mp4` (`clips_vertical` and `final_vertical.mp4` when vertical), with the `<name>-final`
 copy next to it; that export becomes the current one. If earlier clips exist,
 a second run asks before replacing them and passes `--force` only when you confirm. The presets
@@ -607,11 +608,12 @@ keeps a recorded `--recover` the same way. `highlights.json` does not record `--
 keeps it in `ui/analysis.json` for that analysis only; after a command-line re-run it starts
 unticked. Show every video to the vision model can be changed only while the analysis runs in the Auto style (the project's, or the one the style button switches to); it starts ticked when the analysis recorded `settings.vision_detect_all`, unticked for an Auto analysis without it, and before any Auto analysis as [`vision_detect_all`](configuration.md#vision_detect_all) in `config.json` says. An Auto analysis always passes it explicitly, as `--vision-detect-all` or `--no-vision-detect-all`. It cannot be changed, and does nothing, while "Recognize footage with vision model" is off in the Models tab (`--no-vision-detect`; the run then passes no `--vision-detect-all`); the project's choice is kept in `ui/analysis.json`, so the next dialog and One-Click Edit use it as before. 360 projects have no Analysis options (`360 analyze` takes none of these flags).
 
-Above the options, for every style, are two more choices for the analysis, also before the first one:
+Above the options, for every style, are three more choices for the analysis, also before the first one:
 
 | Control | CLI flag |
 |---|---|
 | Describe the footage | `--context=<text>` (none when empty) |
+| Your in-game name(s), comma-separated | `--player=<name>` for each name; an emptied field sends `--player=` (forget the name) only while a name is kept; optional, for kill credit in game footage |
 | Look closer with vision during the analysis | `--vision`; unticked `--no-vision` when [`vision`](configuration.md#vision) is set in `config.json`, else no flag |
 
 The note below the vision box says what the run does. The box changes only the rating. The footage
@@ -627,7 +629,13 @@ recorded later on the command line (`crashes --context`) replaces it. The vision
 run: it always starts as `vision` in `config.json` says, so unticked unless that is `true`. Ticking
 it grants no consent: a hosted Vision model, or an Ollama on another computer, still needs it in the
 Models tab, and without it the rating is skipped with a `vision_consent_needed` warning in the job's
-log. 360 projects have neither (a note says so).
+log. Your in-game name is kept in the project's `events.json` (the one record), not in
+`ui/meta.json`. The field starts with the names the last events run recorded, and is empty while
+`player_tags` in `config.json` has names, because those decide a run that is given no name. An untouched field sends nothing, so the command line's rule
+decides (a name given now, then `player_tags`, then the record); a changed one sends its names, an
+emptied one `--player=` (forget the record). "Analyze footage" and One-Click Edit send none and
+reuse the record. 360 projects have
+none of these (a note says so).
 
 **Refine without analyzing again** is a block of the same dialog, below the options (not when the
 style button opened it). Each button starts its own job, not an analysis:
@@ -1354,7 +1362,7 @@ cutpoint edit <file|folder> [<file|folder> ...] [--kind KIND] [--style STYLE] [-
               [--top N] [--max-total S] [--vertical] [--force] [--no-keep-clips]
               [--format mp4|fcpxml|otio] [--events]
               [--vision | --no-vision] [--vision-top N] [--ollama-url URL]
-              [--ollama-model MODEL] [--context TEXT] [--skip STEP [STEP ...]]
+              [--ollama-model MODEL] [--context TEXT] [--player TAG] [--skip STEP [STEP ...]]
               [--visual-index | --no-visual-index] [--ocr-det-skip | --no-ocr-det-skip]
               [--vision-detect | --no-vision-detect] [--vision-detect-all | --no-vision-detect-all]
               [--compress-peaks off|light|strong] [--lut FILE [--lut-strength 0-1]]
@@ -1387,6 +1395,7 @@ one of them is refused.
 | `--vision` / `--no-vision` | As on `analyze`: rate the default edit and the moments below its cut with Ollama, or not. Default: [`vision`](configuration.md#vision) in `config.json`, else off. They change only the rating: the other vision uses follow `--vision-detect`. `--vision` also makes a missing consent of the footage check a warning. |
 | `--vision-top N`, `--ollama-url`, `--ollama-model` | As on [`analyze`](#analyze): the most moments sent to vision, and the Ollama server and model (also for the VLM layer of `--events`); an invalid port in `--ollama-url` exits 2 (`bad_args`) |
 | `--context TEXT` | As on [`analyze`](#analyze): what the footage is, in the user's words, for the footage question of `--style auto`, the crash step's activity profile and the vision rating, dialogue and `--events` VLM prompts; recorded as `settings.context` |
+| `--player TAG` | As on [`analyze`](#analyze): your in-game name, repeatable and optional, also for the events step of `--events` (`--player=-Name` when it starts with a dash) |
 | `--skip STEP ...` | As on [`analyze`](#analyze): leave out `reactions`, `keyframes`, `crashes` and/or `dialogue`. Give it after the input paths |
 | `--visual-index` / `--no-visual-index` | As on `analyze`: also write the frame embeddings of the AI Chat's visual search for `gaming`, `funny` and `commentary` footage, or not. Default: [`visual_index`](configuration.md#visual_index) in `config.json`, else off |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | As on `analyze`, also for the OCR layer of `--events`. Default: [`ocr_det_skip`](configuration.md#ocr_det_skip) in `config.json`, else off |
@@ -1430,6 +1439,7 @@ A fresh run into an existing project reads the ids from the current `highlights.
 | `--model NAME` | Whisper model. Default `medium` on CUDA, `small` on CPU |
 | `--language en` | Force the transcription language (default: auto-detect). A forced language is transcribed and cached separately (`transcript-<model>-<language>.json`), and `clips`, `extend` and `assemble` subtitle the project from that transcript |
 | `--context TEXT` | What the footage is, in the user's words (`--context "downhill mtb, chest mount, muddy lens"`), given before the analysis. One line, cut to 500 characters, as on [`profile`](#profile); blank text is none. It goes to: the footage question of `--style auto` (a hint in the vision model's prompt; the frames decide, and without a model the detection is unchanged), the crash step's activity profile (as `crashes --context`; `activity.json` records it, with a `context_not_applied` warning when no model could use it), the `--vision` rating prompts, the `dialogue` reader's prompt and the window prompts of the VLM layer of [`events`](#events) (also `edit --events`). It changes no scoring weight. The text is sent only where those steps already send data, under the same consents (a hosted Vision or AI Chat model needs its consent). Recorded as `settings.context` in `highlights.json`: `events`, `rerank` (also `--analyze`) and `cutpoint resume` reuse it, and `crashes`, `profile` and `events` take it for the activity profile while the project has none yet (or with `--refresh-profile`), unless given their own `--context` or `--activity`. `crashes --context` and `profile --context` record their text as `settings.context` in turn, so the project keeps one description. Running `analyze` or `edit` again without `--context` records none (an existing `activity.json` keeps its profile, also in a re-analysis such as `rerank --analyze`). With `--vision`, the text the ratings were made with is recorded as `settings.vision_context` (`null` when rated without text; a file without `settings.vision_context` looks its ratings up under `settings.context`); a plain `rerank` looks the cached ratings up with it, so a later `crashes --context` or `profile --context` does not lose them until the next analysis rates again. The vision, dialogue, VLM-window and footage-question caches are keyed on the text, so a changed text asks the models again; without it the caches and results are as before |
+| `--player TAG` | Your in-game name, as on [`events`](#events): an optional hint, repeatable, so the HUD kill feed's kills count as yours ("your kills", the funny style's death bonus). It replaces [`player_tags`](configuration.md#player_tags) in `config.json`; without it those apply, else the tags of the project's last events run (`settings.ocr.tags` in `events.json`, which an analysis writes too). It is kept there, so a re-analysis (`rerank --analyze`, `resume` replays the option itself) and a later plain `events` use it again. `--player=` (an empty value; `--player ""` is the same where the shell passes empty arguments, which Windows PowerShell 5.1 does not) forgets the recorded name: the run uses none from the project (`player_tags` in `config.json` still applies) and `events.json` is written without it; leaving `--player` out reuses the record. Footage that is not gameplay ignores it. It is matched against the HUD text on this computer and goes into no model prompt (`--player=-Name` when it starts with a dash) |
 | `--skip STEP ...` | Leave out `reactions`, `keyframes`, `crashes` and/or `dialogue` (give it after the input paths). Default: [`analysis.skip`](configuration.md#analysis) in `config.json`, else none |
 | `--visual-index` / `--no-visual-index` | Also write the frame embeddings (the CLIP visual layer, in the `keyframes` step, before the HUD text for `gaming` and `funny`) that the AI Chat's [`look_for`](#ai-chat) searches, for `gaming`, `funny` and `commentary` footage; `action`, `sport` and `action-cam` footage always has them. They change no ranking. Sources with telemetry: the crashes step also reads them, so `crashes.json` can differ; the ranking does not. Like that layer for the other styles it needs the `events` extra and its model files. Without a CUDA GPU it writes the light frame index instead (see the `keyframes` step). Cached per source like the rest: a later run with the option on computes only what is missing, and one with it off leaves what exists. Default: [`visual_index`](configuration.md#visual_index) in `config.json`, else off |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | Gameplay HUD text (the `keyframes` step): skip the text detection of a HUD region that has not changed since detection last ran there, and keep that result. Faster on footage with a still HUD; on two test clips it saved a third and a tenth of the detection calls and lost no event. A read with it is cached apart from one without it, so switching reads the footage again once. Default: [`ocr_det_skip`](configuration.md#ocr_det_skip) in `config.json`, else off |
@@ -1556,7 +1566,7 @@ source's scene cuts. After a re-rank, `sources`, like the step timings, describe
 own pass, usually all `cached`.
 `transcript.txt` has one line per pause or sentence: `[Round1.mp4 00:12:31.4-00:12:38.9] text`.
 
-Visual candidates (`action-cam`, `action` and `sport` styles, and learned styles based on
+Visual candidates (`action-cam`, `action` and `sport` styles, and your styles based on
 them). The scorer ranks scenery and steady motion low, so `analyze` also lists a few of them
 after the scored candidates, from the cached visual layer, action-cam grids and GPS speed
 (no extra decode): entries with `"pool": "visual"`, ids `v001`, `v002`, ... and a `kind`:
@@ -1827,7 +1837,7 @@ unsure; with `--vision-detect` or `"vision_detect": true` (or `--vision`, `"visi
 source only `action` counts: any other answer leaves it General by its camera tags, as re-exports and phone clips carry them
 too. Fast first-person footage (worn or mounted cameras, FPV drone flight) is meant to be `action`. Answers are cached per
 model and host as `category-vision-v3.json` (an older `category-vision-v2.json` is not read: these sources are asked once more). `decided_by` in the result (and the `detect` output)
-names the evidence that decided: `vision` for these sources. `--context TEXT` (also on `analyze`
+names the evidence that decided: `vision` for these sources. Each source's `vision_check` says whether the model was asked in this run (`asked`) and whether there is an answer (`answered`): an answer read from the cache is `asked` `false`, `answered` `true`, also when no model runs now; `why_not` is `null` when it answered, `not_needed` when the rest decided the source (or it has telemetry or a 360 frame), `off` when the footage check was turned off (`--no-vision-detect` or `"vision_detect": false`), and else why the needed check got no answer: `no_model` (no vision model answered: Ollama not running or the model not pulled, no hosted Vision provider), `bad_url`, `consent`, `low_memory`, `request_failed` (a request failed or timed out; the rest of the detection is not asked either), `no_answer` or `no_frames` (also a failed frame read, such as a network drive's timeout: such a source is unsure and named in `vision_check_missing`). Sources the other cues leave unsure get one `vision_check_missing` warning; a source that camera tags alone make General is left out (the answer could only make it Action, the same style), as is a sure source asked only for `--vision-detect-all`. `--context TEXT` (also on `analyze`
 and `edit`) adds the user's words about the footage to the question as a hint; the answer still
 comes from the frames, a source the vision check is not asked about is decided as without it,
 and its answers are cached apart from those without words.
@@ -1914,7 +1924,7 @@ Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash 
 | `--force LAYER ...` | Recompute those layers |
 | `--only GLOB` | Only sources whose file name matches |
 | `--avoid "GLOB@START-END"` | Never decode this range (repeatable). Recorded read errors are always avoided |
-| `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name without `/`, `\`, `:` or NUL, not empty, `.` or `..`; otherwise `bad_args`) and your in-game name(s) |
+| `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name without `/`, `\`, `:` or NUL, not empty, `.` or `..`; otherwise `bad_args`) and your in-game name(s), repeatable. `--player` replaces `player_tags` in `config.json`; without either, the tags of the project's last events run (an `analyze --player` too) are used. Same option as on [`analyze`](#analyze); `--player=` forgets the recorded name |
 | `--discover-regions` / `--no-discover` | Force or disable HUD region discovery (by default only for gameplay, or a named game, without a preset; footage that is not gameplay gets none unless forced or `--game` is given; a preset it has is still used) |
 | `--preset-scope {user,project}` | Where a discovered preset is saved |
 | `--max-windows N`, `--window S`, `--pre S`, `--post S`, `--window-at "GLOB@START-END"` | Model window count and geometry: `--max-windows` 1 or more (default 60; for action-cam one per seed plus riding coverage, 60-150), `--window` more than 0, `--pre` and `--post` 0 or more, a `--window-at` (and `--avoid`) end after its start; a bad value is `bad_args` |
@@ -2384,6 +2394,9 @@ into a clip renamed during review are read from its manifest entry, matched by s
   review), or whose source has no cached transcript, uses its own `.srt` (renamed with it)
   instead. Clips with neither get none; one INFO line (`No subtitles for ...`) names them, and
   with none at all no `.srt` is written.
+- In a project folder, the final, its `.srt` and timelines (and `edit`'s `<name>-final` copies)
+  are listed with their size and modification time in the hidden `.cutpoint-written.json`, as
+  are the files `360 qa` writes into its `_qa` folders; `--out` into another folder adds none.
 
 ### Assemble from a project
 

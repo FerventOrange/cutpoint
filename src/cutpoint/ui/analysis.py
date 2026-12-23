@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from cutpoint import cache, progress, selfcheck, transcribe, utils
 from cutpoint.assistant import providers as ai_providers
@@ -536,7 +536,59 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         return False
 
 
-def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
+# The labels of the two switches, as src/cutpoint/web/index.html words them (a test keeps them equal)
+RATING_LABEL = "Look closer with vision"
+DETECT_LABEL = "Recognize footage with vision model"
+
+
+class RecordedVision(NamedTuple):
+    """The vision choices the project's last analysis recorded (:func:`recorded_vision`)."""
+
+    rating: bool
+    detect: bool
+    config_off: bool  # ``"vision_detect": false`` in config.json turned the detection off now
+
+    def line(self) -> str:
+        """The job line that says they were repeated."""
+        on = {True: "on", False: "off"}
+        if self.config_off:
+            return (
+                f"{RATING_LABEL}: {on[self.rating]}, as in the last analysis; "
+                f"{DETECT_LABEL}: off, as the Models tab says"
+            )
+        return (
+            f"{RATING_LABEL}: {on[self.rating]}, {DETECT_LABEL}: {on[self.detect]}, "
+            "as in the last analysis"
+        )
+
+
+def recorded_vision(hl: dict[str, Any] | None) -> RecordedVision | None:
+    """The rating and the detection's vision the project's analysis recorded, read as ``events``
+    and ``rerank --analyze`` read them (#1903): the rating was on when ``settings.vision_requested``
+    is true (an older file's ``vision_off`` is off); the detection is off when
+    ``settings.vision_detect_off`` or an older file's ``vision_off`` says so
+    (:func:`~cutpoint.events.pipeline.vision_detect_off`), and ``"vision_detect": false`` in
+    config.json always turns it off. None: no recorded choice (a new project, or a file from before
+    analyses recorded one): the Models tab decides."""
+    from cutpoint.events.pipeline import vision_detect_off  # noqa: PLC0415 - heavy import
+
+    st = (hl or {}).get("settings")
+    if not isinstance(st, dict) or not any(
+        k in st for k in ("vision_requested", "vision_detect_off", "vision_off")
+    ):
+        return None
+    recorded_on = not vision_detect_off(None, hl or {})
+    config_off = get_config().vision_detect is False
+    return RecordedVision(
+        rating=st.get("vision_requested") is True,
+        detect=recorded_on and not config_off,
+        config_off=recorded_on and config_off,
+    )
+
+
+def _vision_args(
+    st: dict[str, Any], chosen: bool | None = None, recorded: RecordedVision | None = None
+) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
     the recorded Ollama options. The rating: with no ``vision`` key in config.json no rating flag
@@ -544,14 +596,25 @@ def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
     run only: True passes ``--vision``; False overrides a Settings ``true`` and else changes
     nothing. The detection's vision (the footage check of ``auto``, the HUD map, the feed labels,
     the overlays): ``--no-vision-detect`` with ``"vision_detect": false``, ``--vision-detect``
-    with ``true``, none without the key (on)."""
+    with ``true``, none without the key (on). ``recorded`` (One-Click Edit, #1903): both choices
+    as the last analysis recorded them instead of the Settings values (the detection: only an off,
+    or ``--vision-detect`` when config.json says true)."""
     cfg = get_config()
-    setting = cfg.vision
-    if chosen or (chosen is False and setting):
-        setting = chosen
-    args = [] if setting is None else ["--vision" if setting else "--no-vision"]
-    if cfg.vision_detect is not None:
-        args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
+    if recorded is not None:
+        args = ["--vision" if recorded.rating else "--no-vision"]
+        # an analysis records only an "off": on passes nothing, as the replay paths do, unless
+        # config.json says true (then explicit, as for any other job)
+        if not recorded.detect:
+            args.append("--no-vision-detect")
+        elif cfg.vision_detect is True:
+            args.append("--vision-detect")
+    else:
+        setting = cfg.vision
+        if chosen or (chosen is False and setting):
+            setting = chosen
+        args = [] if setting is None else ["--vision" if setting else "--no-vision"]
+        if cfg.vision_detect is not None:
+            args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
     args.append("--visual-index" if cfg.visual_index else "--no-visual-index")
     vision_top = st.get("vision_top")
     if number_in(vision_top, 1, integer=True) is not None:
@@ -573,7 +636,8 @@ ANALYZE_TEXT_FORMS = {  # what the page may send for them: a model name, a langu
 }
 ANALYZE_FLAGS = {"no_scenes": "--no-scenes", "recover": "--recover"}
 ANALYZE_KEYS = ("model", "language", "max_candidates", "no_scenes", "skip", "must_include_crash",
-                "recover", "vision_detect_all")  # fmt: skip
+                "recover", "vision_detect_all", "player")  # fmt: skip
+MAX_PLAYER_CHARS = 100  # one in-game name
 
 
 def _default_model(st: dict[str, Any]) -> str:
@@ -639,10 +703,38 @@ def _vision_detect_all(p: Path, hl: dict[str, Any] | None) -> bool:
         return False
 
 
+def split_players(text: str) -> list[str]:
+    """Names of a comma-separated field: trimmed, no empty one, in order, no duplicate."""
+    return list(dict.fromkeys(n for part in text.split(",") if (n := part.strip())))
+
+
+def shown_player(p: Path) -> list[str]:
+    """The names the field starts with: those the project's last events run recorded
+    (``events.json``, the one record, also from the command line); none while config.json has
+    ``player_tags``, which decide a run that is given no name."""
+    from cutpoint.config import player_tags  # noqa: PLC0415
+    from cutpoint.events.cli import recorded_tags  # noqa: PLC0415
+
+    return [] if player_tags() else list(recorded_tags(p))
+
+
+def sent_players(value: object) -> list[str]:
+    """A request's in-game names (one comma-separated text); 400 when it is not text, a name is
+    too long or has a control character."""
+    if value is not None and not isinstance(value, str):
+        raise bad("player must be text")
+    names = split_players(value or "")
+    if any(len(n) > MAX_PLAYER_CHARS or not n.isprintable() for n in names):
+        raise bad(f"player must be names of at most {MAX_PLAYER_CHARS} characters, one by comma")
+    return names
+
+
 def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
     """The Analyze options the project's analysis used, as the page sends them: what
     ``highlights.json`` recorded (a model only when not the default), the saved ``--skip`` and
-    ``vision_detect_all`` (:func:`_vision_detect_all`)."""
+    ``vision_detect_all`` (:func:`_vision_detect_all`), and the ``player`` names
+    :func:`shown_player` gives (the record in events.json, empty while config.json has
+    ``player_tags``)."""
     st = (hl or {}).get("settings") or {}
     model = st.get("whisper_model")
     mc = st.get("max_candidates")
@@ -665,6 +757,7 @@ def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) ->
         else None,
         "recover": st.get("recover") is True,
         "vision_detect_all": _vision_detect_all(p, hl),
+        "player": ", ".join(shown_player(p)) or None,
     }
 
 
@@ -877,6 +970,14 @@ def _analyze_args(
     for key, flag in ANALYZE_FLAGS.items():
         if _flag(opts, key):
             args.append(flag)
+    # Only a changed field sends names (the command line's own rule decides otherwise: the record
+    # is reused); one argument each, also with a leading dash. An emptied one forgets the record.
+    # compared with what the page filled the field with, which it sends (an older client: with
+    # the record now)
+    shown_text = body.get("player_shown", recorded["player"])
+    names, shown = sent_players(opts["player"]), sent_players(shown_text)
+    if names != shown:
+        args += [f"--player={n}" for n in names] or ["--player="]
     vda = _vision_detect_all_arg(opts["vision_detect_all"])
     if auto:
         args += vda

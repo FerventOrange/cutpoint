@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 from conftest import link_file, messages
-from cutpoint import cache, cli, config, mix
+from cutpoint import cache, cli, config, mix, written
 from cutpoint.mix import Cand, apply_exclusions
 from cutpoint.pano.repair import _fit_budget, _length_window, plan, repair
 
@@ -135,6 +136,21 @@ def test_plan_ignores_a_crash_tumble_and_stale_previews(tmp_path: Path) -> None:
     assert plan([seg], qa, tmp_path, impacts=[("a.mp4", 14.0)])[1] == []
     assert len(plan([seg], qa, tmp_path)[1]) == 1
     assert plan([seg], qa, tmp_path, qa_time=0.0)[1:3] == ([], 1)
+
+
+@pytest.mark.parametrize(("after_s", "stale"), [(1.5, False), (10.0, True)])
+def test_a_clip_written_just_before_a_recorded_qa_json_is_not_stale(
+    tmp_path: Path, after_s: float, stale: bool
+) -> None:
+    """qa.json's recorded time is rounded down to an even second, so a clip written less than
+    2 s before it can show a later time: only one clearly newer makes the QA stale."""
+    seg, qa = _crash_plan(tmp_path)
+    qa_file = tmp_path / "qa.json"
+    written.save_recorded(qa_file, b"{}", always=True)
+    qa_time = qa_file.stat().st_mtime_ns
+    clip = tmp_path / "001_crash.mp4"
+    os.utime(clip, ns=(qa_time, qa_time + int(after_s * 1e9)))
+    assert plan([seg], qa, tmp_path, qa_time=qa_file.stat().st_mtime)[2] == int(stale)
 
 
 def test_plan_matches_impact_sources_case_insensitively_on_windows(

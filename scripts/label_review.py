@@ -4,20 +4,38 @@
 Usage::
 
     uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-1.mp4 \\
-        --out labels/race-1.json --seed 7 --pad 2
+        --out labels/race-1.json --seed 7 --pad 2 --precut
 
 It serves a page on this computer only (``127.0.0.1``, a free port; the address is printed) and
 runs until Ctrl+C. Open the address in a browser. The page plays each moment's time range of the
 source, ``--pad`` seconds of context before and after it, and says where in the clip the moment
 is. Each clip is cut by ffmpeg into a temporary folder as a 720p H.264/AAC file (as the
-``cutpoint ui`` previews; the next moments are cut ahead), and the folder is removed when the
-script ends. The source is only read.
+``cutpoint ui`` previews), named by its position in the order. The source is only read.
+
+- Without ``--precut`` the clips are cut on one thread as the page needs them: the current
+  moment's and the next ``--ahead`` (default 3) moments'. With ``--precut`` every clip is cut
+  first, with a line per clip (``n of N``, the time so far and an estimate of the rest) and the
+  folder's size at the end, and only then is the address printed, so no moment waits.
+- The folder is removed when the script ends by Ctrl+C, SIGTERM, SIGHUP (POSIX), Ctrl+Break
+  (Windows) or an error, also during ``--precut``; a running ffmpeg is stopped first (asked to
+  stop, then killed after a few seconds). ffmpeg is started as the package starts its own
+  (``ffmpeg_utils._spawn``: its own process group or session; on Windows also a job object
+  that ends it with Python). After a hard kill of the script, or closing the console on
+  Windows (which may end the script before it cleans up), ffmpeg is ended by the job object
+  on Windows; on Linux and macOS the running cut goes on until it finishes that one clip.
+  Either way the folder is left behind and removed at the next start.
+- A folder of an earlier session that was killed hard is removed at the start: only folders
+  named ``cutpoint-label-review-*`` in the system temp folder whose owner file names a process
+  that is no longer running (however old), or, without a readable owner file, that are older
+  than a day. A line says what was removed.
 
 - Keys: K keep, S skip, U unsure, B (or Backspace) back to the moment before, R play again,
   Space play or pause. Buttons do the same. A held key answers once.
 - The order is random, the same for the same pool and ``--seed``. The page shows no moment's
   origin, rank, score, draft label or pool id, and no time in the source: it knows a moment
-  only by its position in the order.
+  only by its position in the order. An answer is taken only for a moment the page has been
+  given (the current one, or one reached before, so Back and a changed answer work); one for a
+  moment further on is refused (409) and nothing is skipped.
 - A cut that takes longer than 120 s, or 20 times the clip's length if that is more, is
   stopped and shown as an error on the page.
 - Every answer is saved at once (an atomic write) to ``--out``, a label file in the
@@ -50,13 +68,16 @@ import http.server
 import importlib.util
 import json
 import logging
+import os
 import random
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,11 +87,16 @@ from cutpoint import cache
 logger = logging.getLogger(__name__)
 
 ANSWERS = ("keep", "skip", "unsure")
-AHEAD = 2  # moments after the current one whose clips are cut ahead
+AHEAD = 3  # moments after the current one whose clips are cut ahead (--ahead)
 CLIP_RE = re.compile(r"^/clip/(\d{1,9})\.mp4$")
 CUT_MIN_S = 120.0  # a cut may take this long, or CUT_PER_S times the clip's length if more
 CUT_PER_S = 20.0
 CLOSE_WAIT_S = 30.0  # close() waits this long for a running cut, then removes the folder
+STOP_FLAG_WAIT_S = 1.0  # a cut that ends with exit 255 waits this long for the stop flag
+STOP_WAIT_S = 3.0  # a stopped ffmpeg gets this long to exit before it is killed
+PREFIX = "cutpoint-label-review-"  # the temporary folders of this script
+OWNER = "owner.json"  # in each folder: the pid and start time of the session that made it
+STALE_S = 24 * 3600.0  # a folder of this script older than this is removed at the start
 CHUNK = 1 << 16
 MAX_BODY = 4096
 
@@ -132,6 +158,9 @@ class Review:
         if out.exists():
             self._resume()
         self.pos = self._next_open(0)
+        # positions the page has been given (view) or answered in an earlier sitting: the only
+        # ones an answer is taken for
+        self.given = {i for i, mid in enumerate(self.order) if mid in self.answers}
 
     def _resume(self) -> None:
         """Take the answers of an earlier sitting from the label file.
@@ -199,6 +228,8 @@ class Review:
         with self.lock:
             done = self.pos >= len(self.order)
             mid = None if done else self.order[self.pos]
+            if not done:
+                self.given.add(self.pos)
             return {
                 "total": len(self.order),
                 "answered": len(self.answers),
@@ -225,11 +256,14 @@ class Review:
 
         Raises:
             KeyError: An unknown moment or answer.
+            NotGiven: The page has not been given this moment (:meth:`view`) yet.
             OSError: The label file could not be written (the answer is not kept).
         """
         if mid not in self.moments or answer not in ANSWERS:
             raise KeyError(mid)
         with self.lock:
+            if self.order.index(mid) not in self.given:
+                raise NotGiven(mid)
             before = self.answers.get(mid)
             self.answers[mid] = answer
             try:
@@ -246,12 +280,20 @@ class Review:
         with self.lock:
             self.pos = max(0, min(self.pos, len(self.order)) - 1)
 
-    def ahead(self) -> list[tuple[str, Range]]:
-        """The tokens and times of the current moment and the :data:`AHEAD` after it, for
-        cutting their clips."""
+    def ahead(self, count: int = AHEAD) -> list[tuple[str, Range]]:
+        """The tokens and times of the current moment and the ``count`` after it, for cutting
+        their clips."""
         with self.lock:
-            last = min(len(self.order), self.pos + 1 + AHEAD)
+            last = min(len(self.order), self.pos + 1 + count)
             return [(str(i), self.moments[self.order[i]]) for i in range(self.pos, last)]
+
+    def everything(self) -> list[tuple[str, Range]]:
+        """The tokens and times of every moment, in the order (for ``--precut``)."""
+        return [(str(i), self.moments[mid]) for i, mid in enumerate(self.order)]
+
+
+class NotGiven(Exception):
+    """An answer for a moment the page has not been given yet."""
 
 
 # -- clips -------------------------------------------------------------------------------------
@@ -262,34 +304,167 @@ def cut_timeout(length: float) -> float:
     return max(CUT_MIN_S, CUT_PER_S * length)
 
 
-def ffmpeg_cutter(info: Any) -> Cutter:
+class CutError(RuntimeError):
+    """A cut failed, took too long, or was stopped."""
+
+
+class ChildCutter:
+    """A cutter that runs ``argv(video, lo, hi, out)`` as a child process that :meth:`stop`
+    ends: in its own process group or session (:func:`cutpoint.procs.isolated_kwargs`, so
+    the console's Ctrl+C reaches only this script, which stops it), in the Windows job object
+    that ends it with Python (:func:`cutpoint.procs.kill_with_parent`): the start of
+    ``ffmpeg_utils._spawn``. No ``preexec_fn`` (a parent-death signal): it makes Python fork
+    the whole process for each cut, which failed with ENOMEM on CI (review round 1, F1) and is
+    unsafe with threads; so on POSIX a hard kill of the script leaves the running cut to
+    finish its clip. A child that runs longer than :func:`cut_timeout` is killed."""
+
+    def __init__(self, argv: Callable[[Path, float, float, Path], list[str]]) -> None:
+        self.argv = argv
+        self.lock = threading.Lock()
+        self.running: set[subprocess.Popen[bytes]] = set()
+        self.stopped = False
+
+    def __call__(self, src: Path, lo: float, hi: float, out: Path) -> None:
+        from cutpoint import procs  # noqa: PLC0415
+
+        with self.lock:  # stop() sees every child that started
+            if self.stopped:
+                raise CutError("the review is stopping")
+            proc = subprocess.Popen(
+                self.argv(src, lo, hi, out),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                **procs.isolated_kwargs(),
+            )
+            self.running.add(proc)
+        limit = cut_timeout(hi - lo)
+        try:
+            procs.kill_with_parent(proc)
+            try:
+                _, err = proc.communicate(timeout=limit)
+            except subprocess.TimeoutExpired:
+                procs.kill_tree(proc, STOP_WAIT_S)
+                proc.communicate()
+                raise CutError(f"the cut took longer than {limit:g} s and was stopped") from None
+        finally:
+            with self.lock:
+                self.running.discard(proc)
+        # Ctrl+Break reaches ffmpeg too (exit 255), maybe before the main thread sets the flag
+        if (
+            self.stopped
+            or _STOPPING.is_set()
+            or (proc.returncode == 255 and _STOPPING.wait(STOP_FLAG_WAIT_S))
+        ):
+            raise CutError("the review is stopping")
+        if proc.returncode != 0:
+            tail = "\n".join(err.decode("utf-8", "replace").strip().splitlines()[-5:])
+            raise CutError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
+
+    def stop(self) -> None:
+        """Start no new child; ask the running ones to stop, kill them after
+        :data:`STOP_WAIT_S` (:func:`cutpoint.procs.kill_tree`), and wait for them."""
+        from cutpoint import procs  # noqa: PLC0415
+
+        with self.lock:
+            self.stopped = True
+            running = list(self.running)
+        for proc in running:
+            try:
+                procs.kill_tree(proc, STOP_WAIT_S)
+                proc.wait(STOP_WAIT_S)
+            except (OSError, subprocess.TimeoutExpired) as err:
+                logger.warning("Could not stop ffmpeg (pid %s): %s", proc.pid, err)
+
+
+def ffmpeg_cutter(info: Any) -> ChildCutter:
     """A cutter that writes 720p H.264/AAC clips of the video ``info`` (its
     :class:`~cutpoint.ffmpeg_utils.MediaInfo`) describes, with the ``cutpoint ui`` preview
     command (:func:`cutpoint.ui.media.proxy_args`: the source's audio tracks mixed, HDR made
-    SDR)."""
+    SDR), the ffmpeg :func:`cutpoint.ffmpeg_utils.run` would start."""
     from cutpoint import ffmpeg_utils  # noqa: PLC0415
     from cutpoint.encode import preview_filter  # noqa: PLC0415
     from cutpoint.ui.media import proxy_args  # noqa: PLC0415
 
     color = preview_filter(info)
 
-    def cut(src: Path, lo: float, hi: float, out: Path) -> None:
-        argv = proxy_args(src, out, info.audio_streams, color=color, lo=lo, hi=hi)
-        ffmpeg_utils.run(argv, timeout=cut_timeout(hi - lo))
+    def argv(src: Path, lo: float, hi: float, out: Path) -> list[str]:
+        args = proxy_args(src, out, info.audio_streams, color=color, lo=lo, hi=hi)
+        # private on purpose: the argv ffmpeg_utils.run would start (the tool found, inputs
+        # staged, protocols limited); there is no public helper that gives it for a Popen child
+        # that can be stopped, and run() blocks
+        # no camera tags in a clip (a timecode, a GPS location): grading needs none. Dropping
+        # the tags is also what keeps a timecode track out: the muxer writes a tmcd track from
+        # the copied timecode tag even when only the first video stream is mapped
+        args[-1:-1] = ["-map_metadata", "-1", "-map_chapters", "-1"]
+        return ffmpeg_utils._command(args[0], args[1:])
 
-    return cut
+    return ChildCutter(argv)
+
+
+def _owner(folder: Path) -> tuple[int, float] | None:
+    """The pid and start time in ``folder``'s owner file; None when it has none (yet)."""
+    try:
+        data = json.loads((folder / OWNER).read_text(encoding="utf-8"))
+        return int(data["pid"]), float(data["started"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def sweep_stale(root: Path | None = None, now: float | None = None) -> list[Path]:
+    """Remove the folders this script left in ``root`` (the system temp folder) when it was
+    killed hard, and return them. Only folders named :data:`PREFIX` ``*`` (not links) are
+    looked at: one with an owner file is removed only when its owner is not running
+    (:func:`cutpoint.procs.pid_alive`; on Windows also a process that got the pid after the
+    recorded start time), however old the folder; one without a readable owner file (the
+    script's earlier version, or a crash before the file was written) only when it was last
+    changed more than :data:`STALE_S` before ``now`` (default: the current time), so a
+    session that is just starting keeps its folder. Anything else is never touched."""
+    from cutpoint import procs  # noqa: PLC0415
+
+    root = Path(tempfile.gettempdir()) if root is None else root
+    now = time.time() if now is None else now
+    removed = []
+    for folder in sorted(root.glob(f"{PREFIX}*")):
+        try:
+            if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+                continue
+            owner = _owner(folder)
+            if owner is None:
+                stale = now - folder.stat().st_mtime > STALE_S
+            else:
+                stale = not procs.pid_alive(owner[0], not_after=owner[1])
+        except OSError:
+            continue
+        if stale:
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                removed.append(folder)
+    return removed
+
+
+def folder_size(folder: Path) -> int:
+    """Bytes of the files in ``folder``."""
+    return sum(p.stat().st_size for p in folder.iterdir() if p.is_file())
 
 
 class Clips:
     """The clips of the moments, by token (:meth:`Review.moment_id`), cut on demand (and
-    ahead, on one background thread) into a temporary folder that :meth:`close` removes."""
+    ahead, on one background thread) into a temporary folder in ``root`` (the system temp
+    folder) that :meth:`close` removes. The folder holds an owner file (:data:`OWNER`) for
+    :func:`sweep_stale`."""
 
-    def __init__(self, video: Path, duration: float, pad: float, cut: Cutter) -> None:
+    def __init__(
+        self, video: Path, duration: float, pad: float, cut: Cutter, root: Path | None = None
+    ) -> None:
         self.video = video
         self.duration = duration
         self.pad = pad
         self.cut = cut
-        self.folder = Path(tempfile.mkdtemp(prefix="cutpoint-label-review-"))
+        self.folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=root))
+        started = time.time()
+        (self.folder / OWNER).write_text(
+            json.dumps({"pid": os.getpid(), "started": started}), encoding="utf-8"
+        )
         self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="label-clips")
         self.lock = threading.Lock()
         self.jobs: dict[str, concurrent.futures.Future[Path]] = {}
@@ -324,14 +499,65 @@ class Clips:
                 if key not in self.jobs:
                     self.jobs[key] = self.pool.submit(self._make, key, moment)
 
+    def precut(self, items: list[tuple[str, Range]]) -> int:
+        """Cut the clips of ``items`` one after another, logging ``n of N``, the time so far
+        and an estimate of the rest (no token, id or time in the source), then the folder's
+        size. A failed cut is logged and tried again when the page asks for it. Returns the
+        number that failed.
+
+        Raises:
+            KeyboardInterrupt: Ctrl+C (or a signal made one); the caller closes.
+        """
+        t0, failed, total = time.monotonic(), 0, len(items)
+        for n, (key, moment) in enumerate(items, 1):
+            with self.lock:
+                job = self.jobs.get(key)
+                if job is None or (job.done() and job.exception() is not None):
+                    job = self.jobs[key] = self.pool.submit(self._make, key, moment)
+            while True:  # a timed wait, so Ctrl+C is handled on Windows too
+                try:
+                    job.result(timeout=0.5)
+                    break
+                except concurrent.futures.TimeoutError:
+                    continue
+                except Exception as err:  # noqa: BLE001 - logged; the page tries again
+                    failed += 1
+                    logger.error("Clip %d of %d could not be cut: %s", n, total, err)
+                    break
+            spent = time.monotonic() - t0
+            logger.info(
+                "Cut clip %d of %d (%.0f s so far, about %.0f s left)",
+                n,
+                total,
+                spent,
+                spent / n * (total - n),
+            )
+        logger.info(
+            "Cut %d clips in %.0f s; %s holds %.1f MB",
+            total - failed,
+            time.monotonic() - t0,
+            self.folder,
+            folder_size(self.folder) / 1e6,
+        )
+        return failed
+
     def close(self) -> None:
-        """Drop the cuts not started, wait at most :data:`CLOSE_WAIT_S` for a running one
-        (ffmpeg itself is killed after :func:`cut_timeout`), and remove the folder."""
+        """Drop the cuts not started, stop a running one (a cutter's ``stop()``, as
+        :meth:`ChildCutter.stop`), wait at most :data:`CLOSE_WAIT_S` for it, and remove the
+        folder."""
         self.pool.shutdown(wait=False, cancel_futures=True)
+        stop = getattr(self.cut, "stop", None)
+        if stop is not None:
+            stop()
         with self.lock:  # the dropped ones are done; wait() would not count them
             running = [job for job in self.jobs.values() if not job.done()]
         concurrent.futures.wait(running, timeout=CLOSE_WAIT_S)
-        shutil.rmtree(self.folder, ignore_errors=True)
+        for _ in range(3):  # Windows: a just-ended ffmpeg can hold its file a moment longer
+            shutil.rmtree(self.folder, ignore_errors=True)
+            if not self.folder.exists():
+                return
+            time.sleep(0.5)
+        logger.warning("Could not remove %s; the next session removes it", self.folder)
 
 
 # -- server ------------------------------------------------------------------------------------
@@ -357,14 +583,17 @@ def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
     return first, last
 
 
-def make_server(review: Review, clips: Clips, port: int = 0) -> http.server.ThreadingHTTPServer:
-    """The review page's server on ``127.0.0.1`` (``port`` 0: a free one); not started."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _handler(review, clips))
+def make_server(
+    review: Review, clips: Clips, port: int = 0, ahead: int = AHEAD
+) -> http.server.ThreadingHTTPServer:
+    """The review page's server on ``127.0.0.1`` (``port`` 0: a free one), cutting the clips
+    of ``ahead`` moments after the current one ahead; not started."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _handler(review, clips, ahead))
     server.daemon_threads = True
     return server
 
 
-def _handler(review: Review, clips: Clips) -> type[http.server.BaseHTTPRequestHandler]:
+def _handler(review: Review, clips: Clips, ahead: int) -> type[http.server.BaseHTTPRequestHandler]:
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -447,6 +676,9 @@ def _handler(review: Review, clips: Clips) -> type[http.server.BaseHTTPRequestHa
                 except KeyError:
                     self._error(400, "unknown moment or answer")
                     return
+                except NotGiven:
+                    self._error(409, "this moment has not been shown yet")
+                    return
                 except OSError as err:
                     logger.error("Could not save %s: %s", review.out, err)
                     self._error(500, f"could not save the answer: {err}")
@@ -469,7 +701,7 @@ def _handler(review: Review, clips: Clips) -> type[http.server.BaseHTTPRequestHa
                     "lead": round(a - lo, 3),
                     "length": round(b - a, 3),
                 }
-                clips.prefetch(review.ahead())
+                clips.prefetch(review.ahead(ahead))
             self._json(200, view)
 
         def _clip(self, token: str) -> None:
@@ -601,8 +833,13 @@ call("/api/state");
 """
 
 
+_STOPPING = threading.Event()  # set once the clean-up runs: a second signal does not cut it short
+
+
 def _interrupt(signum: int, frame: object) -> None:
-    raise KeyboardInterrupt
+    if not _STOPPING.is_set():
+        _STOPPING.set()  # a cut that ffmpeg ends on the same key is a stop, not a failure
+        raise KeyboardInterrupt
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -615,6 +852,18 @@ def main(argv: list[str] | None = None) -> int:
         "--pad", type=float, required=True, help="seconds of context before and after a moment"
     )
     ap.add_argument("--labelled-by", help="who labels, stored as 'labelled_by' (free text)")
+    ap.add_argument(
+        "--precut",
+        action="store_true",
+        help="cut every clip before the page starts (no moment waits; uses more disk)",
+    )
+    ap.add_argument(
+        "--ahead",
+        type=int,
+        default=AHEAD,
+        metavar="N",
+        help=f"clips of the next N moments cut ahead (default {AHEAD})",
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug output")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -624,6 +873,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.pad < 0:
         ap.error("--pad must be 0 or more")
+    if args.ahead < 0:
+        ap.error("--ahead must be 0 or more")
     from cutpoint import ffmpeg_utils  # noqa: PLC0415
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
 
@@ -644,22 +895,37 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError, FFmpegError) as err:
         logger.error("%s", err)
         return 1
-    clips = Clips(args.video, review.duration, args.pad, cut)
     try:
-        server = make_server(review, clips)
+        removed = sweep_stale()
+    except OSError as err:  # the sweep is a courtesy; the review goes on
+        logger.warning("Could not look for old clip folders: %s", err)
+        removed = []
+    if removed:
+        logger.info(
+            "Removed %d clip folder(s) left by an earlier session: %s",
+            len(removed),
+            ", ".join(p.name for p in removed),
+        )
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):  # each cleans up like Ctrl+C
+        if hasattr(signal, name):  # SIGHUP: POSIX; SIGBREAK: Windows (also closing the console)
+            signal.signal(getattr(signal, name), _interrupt)
+    try:
+        clips = Clips(args.video, review.duration, args.pad, cut)
     except OSError as err:
-        clips.close()
-        logger.error("Could not start the page: %s", err)
+        logger.error("Could not make the clip folder: %s", err)
         return 1
-    logger.info(
-        "%d of %d moments answered so far; open http://127.0.0.1:%d/ (Ctrl+C stops)",
-        len(review.answers),
-        len(review.order),
-        server.server_address[1],
-    )
-    if sys.platform != "win32":  # a SIGTERM cleans up like Ctrl+C
-        signal.signal(signal.SIGTERM, _interrupt)
+    server = None
     try:
+        if args.precut:
+            logger.info("Cutting all %d clips first (Ctrl+C stops)", len(review.order))
+            clips.precut(review.everything())
+        server = make_server(review, clips, ahead=args.ahead)
+        logger.info(
+            "%d of %d moments answered so far; open http://127.0.0.1:%d/ (Ctrl+C stops)",
+            len(review.answers),
+            len(review.order),
+            server.server_address[1],
+        )
         server.serve_forever()
     except KeyboardInterrupt:
         logger.info(
@@ -668,8 +934,13 @@ def main(argv: list[str] | None = None) -> int:
             len(review.order),
             args.out,
         )
+    except OSError as err:
+        logger.error("Could not start the page: %s", err)
+        return 1
     finally:
-        server.server_close()
+        _STOPPING.set()
+        if server is not None:
+            server.server_close()
         clips.close()
     return 0
 

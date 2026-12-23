@@ -266,6 +266,7 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
         assert client.get("/api/projects/cli").json()["analyze_options"] == {
             **ANALYZE_DEFAULTS, "model": "large-v3", "language": "de", "max_candidates": 30,
             "no_scenes": True, "recover": True, "skip": [], "vision_detect_all": False,
+            "player": None,
         }  # fmt: skip
     captured = JobSpy(monkeypatch, check=False).args
     if isinstance(body, list):
@@ -280,6 +281,100 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
     assert res.status_code == 200, res.text
     a = cli.build_parser().parse_args(_cli_args(captured[0]))
     assert {k: getattr(a, k) for k in ANALYZE_DEFAULTS} == {**ANALYZE_DEFAULTS, **parsed}
+
+
+@pytest.mark.parametrize(
+    ("config", "record", "meta", "shown", "field", "sent"),
+    [
+        # a name the project recorded: the field shows it; untouched sends nothing (the
+        # command line's rule decides), changed sends its names, emptied forgets the record
+        ([], ["Ash", "Bo"], None, "Ash, Bo", "Ash, Bo", []),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", " -Cy,, Bo ,Cy", ["-Cy", "Bo", "Cy"]),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", "", [""]),
+        ([], ["Ash", "Bo"], None, "Ash, Bo", None, [""]),
+        # the record is config's own names: nothing is shown, an untouched field sends nothing
+        # (so a changed config applies), a typed name is sent
+        (["Cfg"], ["Cfg"], None, None, "", []),
+        (["Cfg"], ["Cfg"], None, None, "Cy", ["Cy"]),
+        # config has names: the field is empty (they decide a run given none), nothing is sent
+        (["Zed"], ["Ash"], None, None, "", []),
+        # no record (cleared on the command line): a copy in meta.json is not shown or sent
+        ([], [], "Ash", None, "", []),
+    ],
+    ids=["untouched", "changed", "emptied", "null", "config-untouched", "config-typed",
+         "config-names", "no-meta-copy"],
+)  # fmt: skip
+def test_the_players_names_follow_the_command_lines_rule_in_the_ui(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    home: Path,
+    config: list,
+    record: list,
+    meta: str | None,
+    shown: str | None,
+    field: str | None,
+    sent: list[str],
+) -> None:
+    """The field starts with the names of events.json (the one record) unless
+    config.json has `player_tags`; only a changed field sends `--player` (an emptied one
+    `--player=`, to forget the record); Analyze footage and One-Click Edit send none and the
+    CLI decides."""
+    set_config(home, player_tags=config)
+    p, _ = cli_project(
+        tmp_path, style="funny", meta={"style": "funny"} | ({"player": meta} if meta else {})
+    )
+    if record or meta:
+        cache.save_json(p / "events.json", {"settings": {"ocr": {"tags": record}}})
+    captured = JobSpy(monkeypatch).args
+
+    def run(body: dict) -> list[str]:
+        res = client.post("/api/projects/cli/jobs", json=body)
+        assert res.status_code == 200, res.text
+        return [
+            a.removeprefix("--player=") for a in _cli_args(captured[-1]) if a.startswith("--player")
+        ]
+
+    assert client.get("/api/projects/cli").json()["analyze_options"]["player"] == shown
+    assert run({"action": "analyze", "player": field}) == sent
+    assert run({"action": "analyze"}) == []  # the big button
+    assert run({"action": "edit", "kind": "clips"}) == []  # One-Click Edit relies on the record
+
+
+@pytest.mark.parametrize(
+    ("record", "shown", "field"),
+    [
+        (["Ash"], None, ""),  # the page showed nothing, a command-line run recorded a name since
+        ([], "Ash", "Ash"),  # the page showed Ash, a command-line run forgot it since
+    ],
+    ids=["recorded-since", "forgotten-since"],
+)
+def test_a_stale_dialog_compares_the_field_with_what_it_showed(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    record: list,
+    shown: str | None,
+    field: str,
+) -> None:
+    """An untouched field of a page filled before the record changed sends no `--player`."""
+    p, _ = cli_project(tmp_path, style="funny")
+    cache.save_json(p / "events.json", {"settings": {"ocr": {"tags": record}}})
+    captured = JobSpy(monkeypatch).args
+    body = {"action": "analyze", "player": field, "player_shown": shown}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
+    assert not [a for a in _cli_args(captured[-1]) if a.startswith("--player")]
+
+
+@pytest.mark.parametrize("player", [5, ["Ash"], "x" * 101, "Ash\nBo"])
+def test_a_bad_player_name_is_refused_before_a_job_starts(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player: object
+) -> None:
+    p, _ = cli_project(tmp_path, style="funny")
+    captured = JobSpy(monkeypatch).args
+    res = client.post("/api/projects/cli/jobs", json={"action": "analyze", "player": player})
+    assert res.status_code == 400 and "player must be" in res.json()["detail"]
+    assert not captured and not (p / "ui" / "meta.json").exists()
 
 
 def _auto_project(tmp_path: Path, **settings: object) -> Path:

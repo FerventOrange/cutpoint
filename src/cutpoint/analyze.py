@@ -2354,14 +2354,20 @@ class _StepHook:
             self.failed.add(step)
 
 
-def _ocr_options(project: Path, *, log: bool = True) -> tuple[tuple[str, ...], str]:
-    """Player tags and HUD game for the OCR layer. Tags: ``player_tags`` in config.json,
-    or when it has none those of the last ``cutpoint events`` run (its ``--player``, kept
-    in events.json). Game: that run's ``--game`` when it was not ``auto``. ``log`` False:
-    no INFO line about what was reused (the OCR prefetch asks before its turn)."""
+def _ocr_options(
+    project: Path, player: Sequence[str] = (), *, log: bool = True
+) -> tuple[tuple[str, ...], str]:
+    """Player tags and HUD game for the OCR layer. Tags: ``player`` (``--player``), else
+    ``player_tags`` in config.json, or when it has none those of the last ``cutpoint events``
+    run (its ``--player``, kept in events.json) unless ``player`` is only an empty value (it
+    forgets them). Game: that run's ``--game`` when it was not
+    ``auto``. ``log`` False: no INFO line about what was reused (the OCR prefetch asks before
+    its turn)."""
     from cutpoint.config import player_tags  # noqa: PLC0415
+    from cutpoint.events.cli import player_names  # noqa: PLC0415
 
-    tags, game = player_tags(), "auto"
+    names, cleared = player_names(player)
+    tags, game = names or player_tags(), "auto"
     doc = cache.load_json(project / EVENTS_JSON)
     settings = doc.get("settings") if isinstance(doc, dict) else None
     prev = settings.get("ocr") if isinstance(settings, dict) else None
@@ -2369,7 +2375,13 @@ def _ocr_options(project: Path, *, log: bool = True) -> tuple[tuple[str, ...], s
         return tags, game
     reused = []
     old = prev.get("tags")
-    if not tags and isinstance(old, list) and old and all(isinstance(t, str) for t in old):
+    if (
+        not tags
+        and not cleared
+        and isinstance(old, list)
+        and old
+        and all(isinstance(t, str) for t in old)
+    ):
         tags = tuple(old)
         reused.append(f"{len(tags)} player tag{'s' if len(tags) != 1 else ''}")
     old_game = prev.get("game")
@@ -2390,12 +2402,14 @@ def _ocr_prefetch(
     cat: str | None = None,
     batch_size: int = 0,
     det_skip: bool = False,
+    player: Sequence[str] = (),
 ) -> contextlib.AbstractContextManager[Any]:
     """The background OCR reader of :mod:`cutpoint.events.ocr_prefetch` when the keyframes
     step will run HUD OCR (the conditions of :func:`plan_layers` with the category ``cat``,
     checked without its log lines, which keep their place) and ``CUTPOINT_ANALYZE_OVERLAP``
     is not ``0``; else a context giving None. ``batch_size``: ``--batch-size`` (its engine
-    is made again every this many sources); ``det_skip``: ``--ocr-det-skip``."""
+    is made again every this many sources); ``det_skip``: ``--ocr-det-skip``; ``player``:
+    ``--player``."""
     gameplay = (cat or layer_category(style)) == category.GAMEPLAY
     if not layers or not gameplay or "keyframes" in skip:
         return contextlib.nullcontext()
@@ -2408,7 +2422,7 @@ def _ocr_prefetch(
 
     if not ocr_prefetch.enabled():
         return contextlib.nullcontext()
-    tags, game = _ocr_options(project, log=False)
+    tags, game = _ocr_options(project, player, log=False)
     params = OcrParams(game=game, player_tags=tags, det_skip=det_skip)
     return ocr_prefetch.OcrPrefetch(project, sources, params, batch_size=batch_size)
 
@@ -2531,6 +2545,7 @@ def _run_layers(
     det_skip: bool = False,
     context: str | None = None,
     vision_detect: bool | None = None,
+    player: Sequence[str] = (),
 ) -> bool:
     """Run the planned event layers on the analysis ``hl`` (not written yet) and write
     events.json, as ``cutpoint events`` would (held back with the other
@@ -2543,7 +2558,8 @@ def _run_layers(
     the ``dialogue`` step before it writes events.json (:func:`_dialogue_reader`); ``det_skip``:
     ``--ocr-det-skip`` (``OcrParams.det_skip``); ``context``: ``--context``, for the crash
     layer's activity profile; ``vision_detect``: ``--vision-detect`` / ``--no-vision-detect``
-    (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`)."""
+    (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`);
+    ``player``: ``--player`` (:func:`_ocr_options`)."""
     from cutpoint.crash import no_visual_reason  # noqa: PLC0415
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.common import pending_highlights  # noqa: PLC0415
@@ -2551,7 +2567,7 @@ def _run_layers(
     from cutpoint.events.pipeline import run_events  # noqa: PLC0415
     from cutpoint.events.vlm_windows import VlmParams  # noqa: PLC0415
 
-    tags, game = _ocr_options(project)
+    tags, game = _ocr_options(project, player)
     why = plan.skipped.get("keyframes") or plan.no_visual
     try:
         with (
@@ -2743,6 +2759,7 @@ def analyze(
     context: str | None = None,
     context_recorded: bool = False,
     vision_detect_all: bool = False,
+    player: Sequence[str] = (),
 ) -> Path:
     """Run the full analysis and write ``out_dir/highlights.json``.
 
@@ -2858,6 +2875,11 @@ def analyze(
             settles sources (:func:`cutpoint.category.decide`), recorded as
             ``settings.vision_detect_all`` (only when on) for a re-analysis and ``cutpoint
             ui``. With ``footage``, its own ``every_source`` decides.
+        player: ``--player``, the user's in-game names: the HUD OCR credits the kill feed's
+            kills to them, as ``cutpoint events --player`` (they replace ``player_tags`` of
+            config.json; none: config.json's, else those of the last events run). Kept in
+            events.json (``settings.ocr.tags``), not in highlights.json. Footage whose analysis
+            does not read a game HUD ignores them.
 
     Returns:
         Path of the written highlights.json.
@@ -2897,6 +2919,7 @@ def analyze(
             context=footage_context(context),
             context_recorded=context_recorded,
             vision_detect_all=footage.every_source if footage is not None else vision_detect_all,
+            player=tuple(player),
         )
         return _analyze(target, style, out_dir, steps, opts=opts)
 
@@ -2940,6 +2963,7 @@ class AnalyzeOptions:
     context: str | None
     context_recorded: bool
     vision_detect_all: bool
+    player: tuple[str, ...]
 
 
 @dataclass
@@ -3000,6 +3024,7 @@ def _analyze(
             start.cat,
             opts.batch_size,
             opts.ocr_det_skip,
+            opts.player,
         ) as prefetch,
     ):
         # ---- 1. transcribe: audio, loudness, Whisper and scene cuts per source
@@ -3518,6 +3543,7 @@ def _run_event_steps(
             # VLM layer still reads it from settings.context)
             context=None if opts.context_recorded else opts.context,
             vision_detect=opts.vision_detect,
+            player=opts.player,
         )
         timings["events_s"] = round(time.perf_counter() - t0, 2)
         free_models()

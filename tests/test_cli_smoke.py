@@ -31,6 +31,37 @@ def test_help_exits_zero(capsys, argv, word):
     assert word in capsys.readouterr().out
 
 
+PLAYER_COMMANDS = {
+    "events": ["events", "p"],
+    "analyze": ["analyze", "a.mp4"],
+    "edit": ["edit", "a.mp4"],
+}
+
+
+@pytest.mark.parametrize("command", PLAYER_COMMANDS)
+@pytest.mark.parametrize(
+    ("flags", "want"),
+    [
+        ([], []),  # optional: nothing changes without it
+        (["--player", "Ash"], ["Ash"]),
+        (["--player", "Ash", "--player", "Bo Peep"], ["Ash", "Bo Peep"]),  # repeatable
+        (["--player=-x"], ["-x"]),  # a leading dash needs the = form, as for --context
+    ],
+)
+def test_player_parses_alike_for_events_analyze_and_edit(command, flags, want):
+    args = cli.build_parser().parse_args([*PLAYER_COMMANDS[command], *flags])
+    assert args.player == want
+
+
+def test_player_has_one_definition_for_events_analyze_and_edit():
+    """The three commands share the --player option's help (events.cli.add_player_argument)."""
+    import argparse  # noqa: PLC0415
+
+    (subs,) = (a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {subs.choices[c]._option_string_actions["--player"].help for c in PLAYER_COMMANDS}
+    assert len(helps) == 1 and "your in-game name(s), repeatable" in helps.pop()
+
+
 def test_paths_command_uses_isolated_home(home, capsys):
     assert cli.main(["paths"]) == 0
     out = capsys.readouterr().out

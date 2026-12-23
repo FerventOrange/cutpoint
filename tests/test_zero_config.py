@@ -5,10 +5,10 @@ Each run must detect the category, succeed as on a lite install, and report the 
 its ``--json`` envelope without warnings nobody expects. Real ffmpeg on tiny generated files
 (``zero_config_fixtures``); the only stub is Whisper (``StubWhisper``: words the test writes;
 the speech coverage and the talk decision are the product's). Lite is simulated (no OCR engine,
-lite edition) and the model-backed analysis steps are skipped, so no model is needed. The
-vision model is off, as in CI without Ollama, so footage the frames leave unsure takes the
-documented fallback (``style_ambiguous``, the General style). The real-footage version is a
-release check, not part of this suite.
+lite edition) and the model-backed analysis steps are skipped, so no model is needed. No
+vision model answers, as in CI without Ollama, so footage the frames leave unsure takes the
+documented fallback (``style_ambiguous``, the General style) and warns
+``vision_check_missing``. The real-footage version is a release check, not part of this suite.
 """
 
 from __future__ import annotations
@@ -28,7 +28,15 @@ from conftest import needs_ffmpeg
 CASES = {
     "gameplay": (fx.screen_capture, "gameplay", "gaming", False, ["static HUD"], []),
     "phone": (fx.phone_video, "general", "action", False, ["camera tags"], []),
-    "untagged": (fx.untagged_video, "general", "action", True, [], ["style_ambiguous"]),
+    # unsure without the vision answer, and no model answered: the answer could change it
+    "untagged": (
+        fx.untagged_video,
+        "general",
+        "action",
+        True,
+        [],
+        ["style_ambiguous", "vision_check_missing"],
+    ),
     # the fake telemetry is no real GPMF: the camera is known, its samples are the stub's
     "action-cam": (fx.action_cam, "action-cam", "action-cam", False, ["telemetry"], []),
 }
@@ -94,5 +102,5 @@ def footage(tmp_path_factory) -> dict[str, Path]:
 @pytest.mark.parametrize("name", CASES)
 def test_footage_is_detected_with_no_style_kind_or_profile(footage, home, capsys, name):
     """``analyze`` and then ``edit`` of the same file, flagless (untagged footage warns
-    ``style_ambiguous``, as documented without a vision model)."""
+    ``style_ambiguous`` and ``vision_check_missing``, as documented without a vision model)."""
     fx.check_flagless(capsys, footage[name], CASES[name])
