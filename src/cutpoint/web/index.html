@@ -803,6 +803,11 @@
           <p id="dAnDescribe" class="hint">Optional. What the footage is, in your own words: the analysis uses it to recognize the footage, tune crash detection and brief the vision and dialogue models.</p>
           <p id="anDescribeWhen" class="hint"></p>
         </div>
+        <div id="playerBox" class="refine-box">
+          <label for="anPlayer">Your in-game name(s)</label>
+          <input id="anPlayer" maxlength="100" autocomplete="off" spellcheck="false" placeholder="e.g. Ash, Ash2" aria-describedby="dAnPlayer">
+          <p id="dAnPlayer" class="hint">Optional. Separate several with commas; credits the kills in a game's kill feed to you.</p>
+        </div>
         <div id="visionBox" class="refine-box">
           <label class="check"><input type="checkbox" id="anVision" aria-describedby="anVisionRun dAnVisionRun"> Look closer with vision during the analysis</label>
           <p id="anVisionRun" class="hint" aria-live="polite"></p>
@@ -843,7 +848,7 @@
           <label class="check"><input type="checkbox" name="anSkip" value="dialogue"> Dialogue (funny or heated talk, gaming)</label>
         </fieldset>
         <p id="anSkipHint" class="hint">Leaves these steps out (--skip). None ticked: analysis.skip in config.json, else none.</p>
-        <p class="hint">One-Click Edit repeats Skip steps and Show every video to the vision model; the other options turn it off for this project, as cutpoint edit does not take them.</p>
+        <p class="hint">One-Click Edit repeats Skip steps, Show every video to the vision model and your in-game name; the other options turn it off for this project, as cutpoint edit does not take them.</p>
         </div>
       </details>
       <!-- Refine the analysis there is, each its own CLI command and its own button (type=button, so Enter in

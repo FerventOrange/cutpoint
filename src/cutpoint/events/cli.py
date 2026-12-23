@@ -14,6 +14,7 @@ import argparse
 import dataclasses
 import logging
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
 from cutpoint import cache, jsonout, projectfiles
@@ -67,6 +68,39 @@ def _frames(text: str) -> int:
     if not 12 <= n <= 16:
         raise argparse.ArgumentTypeError(f"{text!r}: must be from 12 to 16")
     return n
+
+
+def add_player_argument(parser: argparse._ActionsContainer) -> None:
+    """``--player TAG`` of ``events``, ``analyze`` and ``edit``: one definition for all three."""
+    parser.add_argument(
+        "--player",
+        action="append",
+        default=[],
+        metavar="TAG",
+        help="your in-game name(s), repeatable; credits the HUD kill feed's kills to you "
+        "(optional; default: player_tags in config.json, else those of the last run with "
+        '--player; footage without a game HUD ignores it); --player "" forgets the name '
+        "the project kept",
+    )
+
+
+def player_names(given: Sequence[str]) -> tuple[tuple[str, ...], bool]:
+    """``--player`` values as ``(names, cleared)``: the non-blank names in order, and whether an
+    explicit empty value was given without any name (it forgets the recorded names)."""
+    names = tuple(dict.fromkeys(g.strip() for g in given if g.strip()))
+    return names, bool(given) and not names
+
+
+def recorded_tags(project: Path) -> tuple[str, ...]:
+    """The player tags of the project's last events run (``settings.ocr.tags`` in events.json:
+    its ``--player`` or ``player_tags`` of config.json), () without a usable record."""
+    doc = cache.load_json(project / projectfiles.EVENTS_JSON)
+    settings = doc.get("settings") if isinstance(doc, dict) else None
+    prev = settings.get("ocr") if isinstance(settings, dict) else None
+    old = prev.get("tags") if isinstance(prev, dict) else None
+    if isinstance(old, list) and old and all(isinstance(t, str) for t in old):
+        return tuple(old)
+    return ()
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:
@@ -143,13 +177,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
         "lookup: project (<project>/hud_presets), user "
         "(<CUTPOINT_HOME>/presets)",
     )
-    g.add_argument(
-        "--player",
-        action="append",
-        default=[],
-        metavar="TAG",
-        help="your in-game name(s), repeatable (default: player_tags in config.json)",
-    )
+    add_player_argument(g)
     g.add_argument(
         "--ocr-fps",
         type=positive_float,
@@ -237,6 +265,16 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     )
 
 
+def _player_tags(given: Sequence[str], project: Path) -> tuple[str, ...]:
+    """The tags of a run: ``--player``, else ``player_tags`` in config.json, else those of the
+    project's last events run; an explicit empty ``--player`` skips the last run's (and the run
+    writes none into events.json), config.json's still apply."""
+    from cutpoint.config import player_tags  # noqa: PLC0415
+
+    names, cleared = player_names(given)
+    return names or player_tags() or (() if cleared else recorded_tags(project))
+
+
 def _ocr_det_skip(args: argparse.Namespace) -> bool:
     """``--ocr-det-skip`` / ``--no-ocr-det-skip`` as given, else the analysis's
     (``settings.ocr_det_skip`` in highlights.json, so its OCR read is reused; no key: it read
@@ -258,7 +296,7 @@ def run_args(
     """Run ``cutpoint events`` from parsed arguments; returns events.json / events.txt.
     ``ollama_url``, ``ollama_model``: the VLM layer's Ollama (``edit --events``; None: from
     config.json and the environment)."""
-    from cutpoint.config import player_tags, resolve_project_path  # noqa: PLC0415
+    from cutpoint.config import resolve_project_path  # noqa: PLC0415
     from cutpoint.events import pipeline  # noqa: PLC0415 - the heavy part, only when it runs
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
@@ -271,7 +309,7 @@ def run_args(
         fps=args.ocr_fps,
         game=args.game,
         hwaccel=not args.no_hwaccel,
-        player_tags=tuple(args.player) or player_tags(),
+        player_tags=_player_tags(args.player, args.project),
         det_skip=_ocr_det_skip(args),
     )
     vlm = VlmParams(

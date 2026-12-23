@@ -573,7 +573,8 @@ ANALYZE_TEXT_FORMS = {  # what the page may send for them: a model name, a langu
 }
 ANALYZE_FLAGS = {"no_scenes": "--no-scenes", "recover": "--recover"}
 ANALYZE_KEYS = ("model", "language", "max_candidates", "no_scenes", "skip", "must_include_crash",
-                "recover", "vision_detect_all")  # fmt: skip
+                "recover", "vision_detect_all", "player")  # fmt: skip
+MAX_PLAYER_CHARS = 100  # one in-game name
 
 
 def _default_model(st: dict[str, Any]) -> str:
@@ -639,10 +640,47 @@ def _vision_detect_all(p: Path, hl: dict[str, Any] | None) -> bool:
         return False
 
 
+def split_players(text: str) -> list[str]:
+    """Names of a comma-separated field: trimmed, no empty one, in order, no duplicate."""
+    return list(dict.fromkeys(n for part in text.split(",") if (n := part.strip())))
+
+
+def project_player(meta: dict[str, Any]) -> list[str]:
+    """The in-game names the page last sent for the project's analysis (``ui/meta.json``)."""
+    name = meta.get("player")
+    return split_players(name) if isinstance(name, str) else []
+
+
+def shown_player(p: Path, meta: dict[str, Any]) -> list[str]:
+    """The names the next analysis reuses, which the field shows: those of the project's last
+    events run (``events.json``, also from the command line), else the page's own."""
+    from cutpoint.events.cli import recorded_tags  # noqa: PLC0415
+
+    return list(recorded_tags(p)) or project_player(meta)
+
+
+def sent_players(value: object) -> list[str]:
+    """A request's in-game names (one comma-separated text); 400 when it is not text, a name is
+    too long or has a control character."""
+    if value is not None and not isinstance(value, str):
+        raise bad("player must be text")
+    names = split_players(value or "")
+    if any(len(n) > MAX_PLAYER_CHARS or not n.isprintable() for n in names):
+        raise bad(f"player must be names of at most {MAX_PLAYER_CHARS} characters, one by comma")
+    return names
+
+
+def keep_player(p: Path, names: list[str], undo: list[Callable[[], None]]) -> None:
+    """In a job's ``prepare``: keep ``names`` as the project's in-game names in ``ui/meta.json``
+    (none: blank), and have ``undo`` put the file back."""
+    _keep(p, undo, lambda: _save_meta(p, {**read_meta(p), "player": ", ".join(names)}))
+
+
 def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, Any]:
     """The Analyze options the project's analysis used, as the page sends them: what
     ``highlights.json`` recorded (a model only when not the default), the saved ``--skip`` and
-    ``vision_detect_all`` (:func:`_vision_detect_all`)."""
+    ``vision_detect_all`` (:func:`_vision_detect_all`), and the ``player`` the page last sent
+    (``--player``: kept in ``ui/meta.json``, as events.json holds the tags with config.json's)."""
     st = (hl or {}).get("settings") or {}
     model = st.get("whisper_model")
     mc = st.get("max_candidates")
@@ -665,6 +703,7 @@ def analyze_options(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) ->
         else None,
         "recover": st.get("recover") is True,
         "vision_detect_all": _vision_detect_all(p, hl),
+        "player": ", ".join(shown_player(p, meta)) or None,
     }
 
 
@@ -877,6 +916,9 @@ def _analyze_args(
     for key, flag in ANALYZE_FLAGS.items():
         if _flag(opts, key):
             args.append(flag)
+    names = sent_players(opts["player"])
+    # one argument each, also with a leading dash; an emptied field forgets a recorded name
+    args += [f"--player={n}" for n in names] or (["--player="] if recorded["player"] else [])
     vda = _vision_detect_all_arg(opts["vision_detect_all"])
     if auto:
         args += vda

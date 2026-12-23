@@ -139,7 +139,7 @@ Local folder for `cutpoint stage` copies. Default `<CUTPOINT_HOME>\stage`.
 
 Your in-game name(s) for game-HUD OCR in `cutpoint events`, so kills and deaths are attributed
 to you. Matching is fuzzy (OCR variants, tight for short tags; see
-[game streams](workflows/game-streams.md)) and ignores `_ . -` and spaces. `cutpoint events --player NAME`
+[game streams](workflows/game-streams.md)) and ignores `_ . -` and spaces. `--player NAME` on `cutpoint events`, `analyze` and `edit`
 overrides it per run. Default: none.
 
 ### ollama_url

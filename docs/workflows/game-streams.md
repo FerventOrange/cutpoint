@@ -19,6 +19,13 @@ Set `player_tags` in [`config.json`](../configuration.md#player_tags) once inste
 `--player` every time. Your own deaths are told apart from your kills only when your name is set
 this way; without it no event counts as yours.
 
+Your name is an optional hint, never a requirement: `analyze` and `edit` take `--player NAME` too
+(`cutpoint analyze D:\Videos\Game --out match-night --player YourGameName`, also a field in the
+UI's Analyze dialog), and without it the analysis still finds and ranks the moments. It replaces
+`player_tags` for that run and stays in `events.json`, so a re-analysis and a later `events` use
+it again; `--player ""` forgets it. Footage that is not gameplay ignores it. The name is only matched against the HUD text on
+your computer; no model prompt contains it.
+
 With `--style funny`, a moment where you die and someone reacts (laughter, a scream, or speech
 after a pause, within 6 s) gets +8 points, so a friend's warning after the fact ranks higher.
 This needs your name set, as above; other styles are unchanged.

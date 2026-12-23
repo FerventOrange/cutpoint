@@ -1150,6 +1150,13 @@ def test_analyze_gives_the_prefetch_its_batch_size(eligible, tmp_path) -> None:
         assert pre.batch_size == 3
 
 
+def test_analyze_gives_the_prefetch_its_player_tags(eligible, tmp_path) -> None:
+    """`analyze --player`: the background read uses the tags the layers will, or its cache is lost."""
+    args = (get_style("gaming"), [tmp_path / "a.mp4"], (), tmp_path, True)
+    with analyze._ocr_prefetch(*args, player=("Ash",)) as pre:
+        assert pre.params.player_tags == ("Ash",)
+
+
 @pytest.mark.parametrize(("size", "made"), [(0, 1), (1, 2), (2, 1)])
 def test_the_worker_makes_its_engine_again_every_n_sources(fake, monkeypatch, size, made) -> None:
     """The background reader drops its engine at each batch boundary; the next read makes a

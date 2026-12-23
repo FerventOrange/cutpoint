@@ -2710,6 +2710,7 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#analyzeOpts').hidden = p.kind === '360';
   $('#anModel').value = o.model ?? '';
   $('#anLanguage').value = o.language ?? '';
+  $('#anPlayer').value = o.player ?? '';
   $('#anMaxCandidates').value = o.max_candidates ?? '';
   $('#anCrash').value = o.must_include_crash ?? '';
   $('#anCrash').placeholder = crashDefault == null ? '' : `Style (${crashDefault})`;
@@ -2719,7 +2720,8 @@ function fillAnalyzeOptions(p, style = p.style) {
   $('#anVisionDetectAll').checked = !!o.vision_detect_all;
   $('#anVisionDetectAll').disabled = style !== 'auto';
   for (const box of document.querySelectorAll('input[name=anSkip]')) box.checked = !!o.skip?.includes(box.value);
-  $('#analyzeOpts').open = Object.values(analyzeOptions(style)).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
+  // the name is not in the disclosure (it sits with the description), so it does not open it
+  $('#analyzeOpts').open = Object.entries(analyzeOptions(style)).some(([k, v]) => k !== 'player' && (Array.isArray(v) ? v.length > 0 : v != null && v !== false));
 }
 
 /** The Analyze options as the analyze job in ``style`` takes them: every key, blank as null (no flag). */
@@ -2729,6 +2731,7 @@ function analyzeOptions(style) {
   return {
     model: text('#anModel'),
     language: text('#anLanguage'),
+    player: text('#anPlayer'),
     max_candidates: num('#anMaxCandidates'),
     must_include_crash: num('#anCrash'),
     no_scenes: $('#anNoScenes').checked,
@@ -2764,7 +2767,7 @@ function fillRefine(p, style = p.style) {
   const text = $('#anDescribe');
   const apply = $('#anDescribeBtn');
   const why = (id, msg) => { $(id).textContent = msg; };
-  for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox')]) el.hidden = pano; // only the note stays
+  for (const el of [text, $('#dAnDescribe'), $('#describeBox label'), $('#visionBox'), $('#playerBox')]) el.hidden = pano; // only the note stays
   text.value = unsentText(p) ?? r.context ?? '';
   const box = $('#anVision');
   box.checked = r.vision === true;

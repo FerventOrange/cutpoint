@@ -635,6 +635,25 @@ def test_edit_context_reaches_the_shared_vision_client_and_the_analysis(pipeline
     )
 
 
+def test_edit_player_reaches_the_analysis_and_the_events_step(pipeline, monkeypatch):
+    """`edit --player` is analyze's, and the plain events run of `--events` credits the same names
+    (it would read with none and replace what the analysis recorded)."""
+    from cutpoint.events import cli as events_cli  # noqa: PLC0415
+    from cutpoint.events import pipeline as events_pipeline  # noqa: PLC0415
+
+    monkeypatch.setattr(events_pipeline, "preflight", lambda layers: None)
+    monkeypatch.setattr(cutpoint.analyze, "report_highlights", lambda *a: None)
+    ran: list = []
+    monkeypatch.setattr(events_cli, "run_args", lambda args, **kw: ran.append(args.player))
+    argv = ["edit", str(pipeline.video), "--style", "gaming", "--events"]
+    assert cli.main([*argv, "--player", "Ash", "--player=-Bo"]) == 0
+    assert pipeline.calls[0][2]["player"] == ["Ash", "-Bo"] and ran == [["Ash", "-Bo"]]
+    pipeline.calls.clear()
+    ran.clear()
+    assert cli.main([*argv, "--force"]) == 0
+    assert pipeline.calls[0][2]["player"] == [] and ran == [[]]  # nothing without the flag
+
+
 def _on_disk(path: Path) -> bool:
     """Whether the record of ``path``'s folder (:mod:`cutpoint.written`) holds ``path`` with
     the size and time it has on disk."""

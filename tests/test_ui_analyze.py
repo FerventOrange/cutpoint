@@ -266,6 +266,7 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
         assert client.get("/api/projects/cli").json()["analyze_options"] == {
             **ANALYZE_DEFAULTS, "model": "large-v3", "language": "de", "max_candidates": 30,
             "no_scenes": True, "recover": True, "skip": [], "vision_detect_all": False,
+            "player": None,
         }  # fmt: skip
     captured = JobSpy(monkeypatch, check=False).args
     if isinstance(body, list):
@@ -280,6 +281,55 @@ def test_analyze_options_reach_the_analyze_command_line_unchanged(
     assert res.status_code == 200, res.text
     a = cli.build_parser().parse_args(_cli_args(captured[0]))
     assert {k: getattr(a, k) for k in ANALYZE_DEFAULTS} == {**ANALYZE_DEFAULTS, **parsed}
+
+
+def test_the_players_names_are_sent_kept_with_the_project_and_repeated(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Analyze dialog's in-game names (comma-separated) go to `analyze --player`, one flag
+    each, stay in ui/meta.json for the next Analyze (even from the big button) and One-Click Edit;
+    an emptied field sends the empty value only while a name is kept."""
+    p, _ = cli_project(tmp_path, style="funny")
+    captured = JobSpy(monkeypatch).args
+
+    def run(body: dict) -> list[str]:
+        res = client.post("/api/projects/cli/jobs", json=body)
+        assert res.status_code == 200, res.text
+        return [a for a in _cli_args(captured[-1]) if a.startswith("--player")]
+
+    def shown() -> object:
+        return client.get("/api/projects/cli").json()["analyze_options"]["player"]
+
+    assert run({"action": "analyze"}) == [] and shown() is None  # nothing without it
+    assert run({"action": "analyze", "player": None}) == []  # emptied with none kept: no flag
+    assert not (p / "ui" / "meta.json").exists()
+    sent = " -Ash, Bo ,,Ash,-Ash "  # split on commas, trimmed, no empty one or duplicate
+    assert run({"action": "analyze", "player": sent}) == [
+        "--player=-Ash",
+        "--player=Bo",
+        "--player=Ash",
+    ]
+    assert json.loads((p / "ui" / "meta.json").read_text("utf-8"))["player"] == "-Ash, Bo, Ash"
+    assert shown() == "-Ash, Bo, Ash"  # the field is filled with what is reused
+    both = ["--player=-Ash", "--player=Bo", "--player=Ash"]
+    assert run({"action": "analyze", "player": shown()}) == both  # untouched
+    assert run({"action": "analyze"}) == both
+    assert run({"action": "edit", "kind": "clips"}) == both
+    assert run({"action": "analyze", "player": "Cy"}) == ["--player=Cy"]  # changed
+    assert run({"action": "analyze", "player": ""}) == ["--player="]  # emptied: forget it
+    assert shown() is None
+    assert run({"action": "edit", "kind": "clips"}) == []
+
+
+@pytest.mark.parametrize("player", [5, ["Ash"], "x" * 101, "Ash\nBo"])
+def test_a_bad_player_name_is_refused_before_a_job_starts(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player: object
+) -> None:
+    p, _ = cli_project(tmp_path, style="funny")
+    captured = JobSpy(monkeypatch).args
+    res = client.post("/api/projects/cli/jobs", json={"action": "analyze", "player": player})
+    assert res.status_code == 400 and "player must be" in res.json()["detail"]
+    assert not captured and not (p / "ui" / "meta.json").exists()
 
 
 def _auto_project(tmp_path: Path, **settings: object) -> Path:
