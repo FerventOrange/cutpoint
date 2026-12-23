@@ -588,8 +588,9 @@ def retry_locked[T](
                 if winerror == 5
                 else ""
             )
+            # the reason first: a caller may go on after the last sentence
             raise PermissionError(
-                f"Cannot {action} {path}: {_LOCK_HINT}{fix} and re-run.{read_only} ({err.strerror})"
+                f"Cannot {action} {path} ({err.strerror}): {_LOCK_HINT}{fix} and re-run.{read_only}"
             ) from err
     raise AssertionError("unreachable")
 
