@@ -106,8 +106,11 @@ class _Untouchable(Exception):
     empty and never written over."""
 
 
-def _entries(folder: Path) -> list[dict[str, Any]]:
-    """The valid entries of ``folder``'s record, in order: none when it is missing or damaged.
+def _load(folder: Path) -> list[Any] | None:
+    """The raw ``files`` list of ``folder``'s record when it is a version-1 record (a plain file
+    whose JSON has ``version`` 1 and ``files`` a list); None when it is missing or damaged
+    (then a writer may write it over). The one reader of the format: :func:`_entries` and
+    :func:`readable` both use it.
 
     Raises:
         _Untouchable: If it is of a newer version, or is there but cannot be read, or is not a
@@ -116,33 +119,64 @@ def _entries(folder: Path) -> list[dict[str, Any]]:
     path = folder / RECORD
     found = folders.entry_stamp(path)
     if found is None:
-        return []
+        return None
     if not stat.S_ISREG(found[0]):  # a folder, a link: never read through or written over
         raise _Untouchable("not a plain file")
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        return []
+        return None
     except OSError as err:
         raise _Untouchable(str(err)) from None
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError):  # bad JSON or UTF-8, too deep, a huge number: damaged
-        return []
+        return None
     version = data.get("version") if isinstance(data, dict) else None
     if isinstance(version, int) and not isinstance(version, bool) and version > VERSION:
         raise _Untouchable(f"version {version}")
     files = data.get("files") if isinstance(data, dict) else None
     if version != VERSION or not isinstance(files, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for e in files:
-        name = e.get("name") if isinstance(e, dict) else None
-        stamp = _stamp(e.get("stamp")) if isinstance(e, dict) else None
-        if _bare(name) and stamp is not None:
-            by = e.get("by")
-            out.append({"name": name, "stamp": stamp, "by": by if isinstance(by, str) else None})
-    return out
+        return None
+    return files
+
+
+def _entry(raw: Any) -> dict[str, Any] | None:
+    """``raw`` as an entry (a bare ``name`` and a ``stamp``, with ``by``), or None: the one rule
+    for a valid entry, of :func:`_entries` and :func:`readable`."""
+    name = raw.get("name") if isinstance(raw, dict) else None
+    stamp = _stamp(raw.get("stamp")) if isinstance(raw, dict) else None
+    if not _bare(name) or stamp is None:
+        return None
+    by = raw.get("by")
+    return {"name": name, "stamp": stamp, "by": by if isinstance(by, str) else None}
+
+
+def _entries(folder: Path) -> list[dict[str, Any]]:
+    """The valid entries of ``folder``'s record, in order: none when it is missing or damaged.
+    A record whose entries are all invalid is written over like a damaged one (:func:`record`).
+
+    Raises:
+        _Untouchable: See :func:`_load`.
+    """
+    return [e for raw in _load(folder) or [] if (e := _entry(raw)) is not None]
+
+
+def readable(folder: Path) -> bool:
+    """Whether ``folder``'s record is one this version reads: a plain file (a link is never
+    followed) holding a version-1 record whose ``files`` is a list, either empty or with at
+    least one valid entry (its invalid ones are ignored). False when it is missing, damaged
+    (bad JSON or UTF-8, ``files`` not a list, another version, entries none of which is
+    valid), of a newer version, a link or folder, or cannot be read.
+
+    :func:`recorded` is ``{}`` both for a readable record with no entry and for one that is not
+    readable: "not readable" must never be taken as "empty", as the record may list files of
+    Cutpoint's that this version cannot see (a newer version's, say)."""
+    try:
+        files = _load(folder)
+    except (_Untouchable, OSError, ValueError, RecursionError):
+        return False
+    return files is not None and (not files or any(_entry(raw) is not None for raw in files))
 
 
 def recorded(folder: Path) -> dict[str, dict[str, int]]:

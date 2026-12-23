@@ -248,3 +248,70 @@ def test_record_that_is_not_a_plain_file_is_left_alone(tmp_path: Path, kind: str
     assert written.recorded(p) == {}
     assert users.read_bytes() == b'{"mine": 1}'
     assert rec.is_dir() if kind == "folder" else rec.is_symlink()
+
+
+VALID_EMPTY = b'{"version": 1, "files": []}'
+ONE_VALID = json.dumps(
+    {
+        "version": 1,
+        "files": [
+            {"name": "x.mp4"},
+            {"name": "y.mp4", "stamp": {"size": 1, "mtime_ns": 2}},
+            {"name": "../z.mp4", "stamp": {"size": 1, "mtime_ns": 2}},
+        ],
+    }
+).encode()
+
+
+@pytest.mark.parametrize(
+    ("kind", "raw", "expected"),
+    [
+        ("file", VALID_EMPTY, True),  # no entry, still a record of this version
+        # entries none of which is valid: damaged, not empty
+        (
+            "file",
+            b'{"version": 1, "files": [{"name": "x.mp4"}, {"name": "a/b", "stamp": 1}]}',
+            False,
+        ),
+        ("file", ONE_VALID, True),  # the invalid entries are ignored
+        ("missing", b"", False),
+        ("file", b'{"version": 1, "files": [', False),  # bad JSON
+        ("file", b'{"version": 2, "files": []}', False),  # newer
+        ("file", b'{"version": 0, "files": []}', False),
+        ("file", b'{"version": 1, "files": {}}', False),  # files not a list
+        ("link", VALID_EMPTY, False),  # never followed
+        ("folder", b"", False),
+        ("unreadable", VALID_EMPTY, False),
+    ],
+)
+def test_readable_tells_a_valid_record_from_one_that_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, raw: bytes, expected: bool
+) -> None:
+    """``recorded`` is ``{}`` for an empty record and for one that cannot be read alike;
+    ``readable`` tells them apart."""
+    folder = tmp_path / "f"
+    folder.mkdir()
+    path = folder / written.RECORD
+    if kind == "link":
+        (tmp_path / "elsewhere.json").write_bytes(raw)
+        try:
+            path.symlink_to(tmp_path / "elsewhere.json")
+        except OSError:
+            pytest.skip("no symlinks here")
+    elif kind == "folder":
+        path.mkdir()
+    elif kind != "missing":
+        path.write_bytes(raw)
+    if kind == "unreadable":
+        real = Path.read_bytes
+
+        def refuse(self: Path) -> bytes:
+            if self.name == written.RECORD:
+                raise PermissionError(13, "Access is denied", str(self))
+            return real(self)
+
+        monkeypatch.setattr(Path, "read_bytes", refuse)
+    assert written.recorded(folder) == (
+        {"y.mp4": {"size": 1, "mtime_ns": 2}} if raw == ONE_VALID else {}
+    )
+    assert written.readable(folder) is expected
