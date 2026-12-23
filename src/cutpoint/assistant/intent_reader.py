@@ -41,7 +41,6 @@ from collections.abc import Callable
 from typing import Any
 
 from cutpoint import state
-from cutpoint.assistant import intent
 from cutpoint.assistant.intent import BETWEEN, BOUNDS, END, START, Intent
 from cutpoint.assistant.providers import OllamaProvider, Provider, endpoint
 from cutpoint.config import assistant_settings
@@ -169,7 +168,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - pauses: dead_air when it asks to take out pauses, silences or dead air, or to tighten the video or a clip with no amount of time ("tighten it", "tighten clip 2"); every_pause when it asks to cut every pause, word by word, jump cuts or a snappy pace; else none. An amount of time to cut ("tighten it by 20 s") is none.
 - pauses_clips: all when the pauses come out of the whole video or every clip; named when the message names the clips they come out of ("in clip 3", "the intro"); none when pauses is none.
 - edit: it asks to change the sequence or the export. advice: it is a question that asks for an opinion or how something works, not for a change. A request worded as a question ("can you ...?") is an edit, not advice.
-- remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. clear: it asks to empty the whole sequence or start over.
+- remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. A clip named by one time ("the clip at 1:30") is remove, with no range. clear: it asks to empty the whole sequence or start over.
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
 - color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
@@ -419,23 +418,6 @@ def parse(reply: Any) -> Intent | None:
     )
 
 
-def one_time(read: Intent, text: str) -> Intent:
-    """``read`` of ``text`` with a cut range that is one time naming a clip
-    (:func:`intent.names_one_time`) read as that: the clip there is removed, as "remove the clip
-    at 4:10" ("lösche den Clip bei 1:30" was cut 1:30 to 2:00, #1462; the reading had no remove
-    beside it). Any other reading as it is: a range in words stays a range."""
-    span = read.cut_range
-    if span is None or not intent.names_one_time(text, *span):
-        return read
-    return dataclasses.replace(
-        read,
-        cut_range=None,
-        remove=True,
-        trims_time=read.cut_seconds is not None,
-        names_part=read.cut_from is not None,
-    )
-
-
 def _deadline(provider: Provider) -> float:
     """:data:`LOCAL_DEADLINE_S` for an Ollama on this machine (a model that may still be
     loading), else :data:`HOSTED_DEADLINE_S`: hosted models, an Ollama on another machine and
@@ -537,7 +519,6 @@ class IntentReader:
                 self.provider.model,
             )
             return None
-        found = one_time(found, text)
         if found.by_talk == "add":
             box["first"] = found
             one = self._one(text, schema is not None, stopped)

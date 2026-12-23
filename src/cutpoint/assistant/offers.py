@@ -204,8 +204,11 @@ class Offers(TurnHost):
           ops but those that stood in for it (:meth:`_tightened`); when those do not apply, the
           tighten with ``main``'s set_output op alone;
         - one clip removed by the time it plays at (:meth:`_removal_at`, #1462): when ``main``
-          removes another clip or none, code's remove of it after ``main``'s ops but its other
-          removes and those that stood in for it (:meth:`_removed_at`).
+          removes one other clip, code's remove of it after ``main``'s ops but that remove and
+          those that stood in for it (:meth:`_removed_at`). The model chose to remove a clip,
+          code only corrects which: no remove is built where ``main`` has none or removes
+          several clips ("the clip at 1:30 and the one after it"). With no proposal at all,
+          :meth:`_offer_remove_at` fills it in only where the English regexes read the removal.
 
         The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
         read = self.intent
@@ -237,7 +240,8 @@ class Offers(TurnHost):
                 built = self._tightened(tighten, ops)
         elif (sid := self._removal_at()) is not None:
             key, line = "built_remove_at", REMOVED_AT_LINE
-            if {op.get("id") for op in ops if op.get("op") == "remove"} != {sid}:
+            removes = {op.get("id") for op in ops if op.get("op") == "remove"}
+            if len(removes) == 1 and sid not in removes:  # the model's one remove, another clip
                 built = self._removed_at(sid, ops)
         if built is None and (fitted := self._fitted(main, ops)) is not None:
             (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
@@ -254,8 +258,11 @@ class Offers(TurnHost):
         change, share, clip length or time off), no advice or clear, and a message with one
         time, a clock, and no other number (:func:`intent.time_tokens`: "lösche den Clip bei
         1:30"), that names no clip another way (:func:`intent.names_one_clip`, a label of the
-        sequence). The clip playing then in the edit as the turn began (its planned edges);
-        None on a boundary (within 0.05 s), past the end and for anything else."""
+        sequence; a label inside another word errs toward none). The clip playing then in the
+        edit as the turn began (its planned edges); None on a boundary (within 0.05 s), past
+        the end and for anything else. A known limit: the time is read as the edit's, also when
+        the message means the source's ("the part at 3:25 in the source"); telling them apart
+        would take a new English pattern."""
         read = self.intent
         if not read.remove or read.advice or read.clear or read.clear_model:
             return None
@@ -580,10 +587,12 @@ class Offers(TurnHost):
 
     def _offer_remove_at(self) -> bool:
         """The turn ends with no proposal of the model's to a message that removes one clip by
-        its time (:meth:`_removal_at`, #1462): offer code's remove of it, as
-        :meth:`_offer_tighten` its tighten. False when it is not asked, does not apply or its
-        key ``built_remove_at`` is off (the eval hook, :meth:`_built_fires`)."""
-        sid = self._removal_at()
+        its time (:meth:`_removal_at`, #1462): code's remove of it is offered only when the
+        English regexes read the removal too (:func:`intent.wants_removal`: "delete the clip at
+        1:30", not "don't delete ..."). A removal the model alone read (another language) may be
+        wrong ("lösche nicht den Clip bei 1:30"): nothing. False also when the key
+        ``built_remove_at`` is off (the eval hook, :meth:`_built_fires`)."""
+        sid = self._removal_at() if intent.wants_removal(self.text) else None
         main = self._checked_real([{"op": "remove", "id": sid}])[0] if sid is not None else None
         if main is None or not self._built_fires("built_remove_at", {"ops": []}):
             return False

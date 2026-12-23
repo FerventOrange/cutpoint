@@ -1609,41 +1609,39 @@ def test_a_range_to_cut_in_another_language_names_cut_range() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "span", "kept"),
+    ("text", "span"),
     [
-        # one time token, the range from it, the end made up: the clip there goes
-        ("lösche den Clip bei 1:30", (90, 120), None),
-        ("remove the clip at 3:00", (180, 210), None),
-        # ... also for a length in words (the known limit; in English the merge removes none)
-        ("cut from 1:00 for thirty seconds", (60, 90), None),
-        # the end given: a clock, a number in seconds or minutes, the start plus one
-        ("cut 1:00 to 1:30", (60, 90), (60.0, 90.0)),
-        ("schneide 1:30 bis 2:00 raus", (90, 120), (90.0, 120.0)),
-        ("cut 30 seconds from 1:00", (60, 90), (60.0, 90.0)),
-        ("2分から3分を消して", (120, 180), (120.0, 180.0)),
-        # no time token, or the range not from it: the model's range stays
-        ("cut the first thirty seconds", (0, 30), (0.0, 30.0)),
-        ("cut the first 1,5 minutes", (0, 90), (0.0, 90.0)),
-        ("lösche den Clip bei 1:30", (120, 150), (120.0, 150.0)),
-        # two tokens, none the end: never a removal
-        ("cut 1:00 and 1:30", (60, 75), (60.0, 75.0)),
+        # one time read as a range: the reader's slip, which its prompt now names; code keeps it
+        ("lösche den Clip bei 1:30", (90, 120)),
+        # an end in words, a range to the end, after or from one time: the user's range
+        ("cut from 1:00 for thirty seconds", (60, 90)),
+        ("schneide ab 1:00 dreißig Sekunden raus", (60, 90)),
+        ("lösche alles nach 1:30", (90, 600)),
+        ("delete everything after 1:30", (90, 600)),
+        ("cut the dead air at 1:30", (90, 95)),
+        ("cut the first thirty seconds", (0, 30)),
+        # the end given
+        ("cut 1:00 to 1:30", (60, 90)),
+        ("schneide 1:30 bis 2:00 raus", (90, 120)),
+        ("cut 30 seconds from 1:00", (60, 90)),
     ],
 )
-def test_a_cut_range_of_one_time_naming_a_clip_removes_the_clip_there(
-    text: str, span: tuple[float, float], kept: tuple[float, float] | None
-) -> None:
-    """The reader read "lösche den Clip bei 1:30" as a cut of 1:30 to 2:00 (0 of 19 chat turns
-    removed the clip, #1462): the message gives one time, which names a clip. A range in words
-    or with two times stays a range: a removal is the more destructive reading."""
+def test_a_cut_range_the_model_read_is_kept_as_read(text: str, span: tuple[float, float]) -> None:
+    """Code turned a range from one time into the removal of the clip there (#1462), also a
+    range the user gave in words ("schneide ab 1:00 dreißig Sekunden raus" removed a whole
+    clip): only the model tells the two apart, so its range stands and removes no clip."""
     lo, hi = span
     fake = FakeProvider([reply(range_action="cut", range_from=lo, range_to=hi, edit=True)])
     got = IntentReader(fake).read(text)
-    assert got is not None and got.cut_range == kept
-    assert got.remove is (kept is None) and got.names_part is (kept is not None)
-    regex = Intent.from_regex(text)
-    # an English trim verb still holds the model's removal back ("cut from 1:00 for ...")
-    removes = kept is None and (regex.remove or not regex.trim_excluded)
-    assert intent.merge(regex, got).remove is removes
+    assert got is not None and got.cut_range == (float(lo), float(hi)) and not got.remove
+    assert not intent.merge(Intent.from_regex(text), got).remove
+
+
+def test_the_prompt_reads_a_clip_named_by_one_time_as_a_removal() -> None:
+    """A clip at one time is a remove with no range (#1462: "lösche den Clip bei 1:30" was read
+    as a cut of 1:30 to 2:00); the range rule names two times."""
+    assert 'A clip named by one time ("the clip at 1:30") is remove, with no range.' in PROMPT
+    assert "a part of the video named by two times" in PROMPT
 
 
 def test_a_range_to_keep_in_another_language_is_the_keep_range() -> None:

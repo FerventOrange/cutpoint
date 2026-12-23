@@ -1895,37 +1895,6 @@ def time_tokens(text: str) -> tuple[list[float], list[float]]:
     return clocks, numbers
 
 
-def _times(text: str) -> list[float]:
-    """Every time :func:`time_tokens` finds, in seconds: a clock, a number as seconds or
-    minutes."""
-    clocks, numbers = time_tokens(text)
-    return [*clocks, *numbers, *(n * 60 for n in numbers)]
-
-
-def states_end(text: str, start: float, end: float) -> bool:
-    """Whether ``text`` gives the end of a range from ``start`` to ``end`` (seconds), within half
-    a second: a clock there ("1:00 to 1:30"), a number there in seconds or minutes ("2分から3分",
-    "the first 5 minutes"), or ``start`` plus one ("30 seconds from 1:00"). An end the model
-    made up has none: "lösche den Clip bei 1:30" names one clip's time, not 1:30 to 2:00
-    (#1462)."""
-    lengths = _times(text)
-    ends = [*lengths, *(start + n for n in lengths)]
-    return any(abs(end - x) <= 0.5 for x in ends)
-
-
-def names_one_time(text: str, start: float, end: float) -> bool:
-    """Whether a range from ``start`` to ``end`` read in ``text`` is one time that names a clip:
-    the message has one time token (:func:`time_tokens`), the range starts there (within half a
-    second) and the message does not give its end (:func:`states_end`). "lösche den Clip bei
-    1:30" (1:30 to 2:00, #1462) is; "cut the first thirty seconds" (no token) and "cut 1:00 to
-    1:30" (two) are not. A range from one token for a length in words ("cut from 1:00 for
-    thirty seconds") is too: a known limit."""
-    clocks, numbers = time_tokens(text)
-    if len(clocks) + len(numbers) != 1:
-        return False
-    return any(abs(start - x) <= 0.5 for x in _times(text)) and not states_end(text, start, end)
-
-
 def merge(regex: Intent, model: Intent | None) -> Intent:
     """``regex`` (:meth:`Intent.from_regex`) joined with the model's reading
     (:mod:`cutpoint.assistant.intent_reader`; None: no reading, the regexes' alone).

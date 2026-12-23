@@ -507,12 +507,19 @@ def _part_turn(
     exact: tuple[str, ...] = (),
     planner: Any = None,
     extra: tuple[dict[str, Any], ...] = (),
+    labels: dict[str, str] | None = None,
 ) -> tuple[FakeProvider, Any]:
-    """A turn over twelve 50 s clips k1-k12 of A (k1 at 0-50 s of the edit), ``exact`` ones
-    marked exact, read as ``reading`` (None: the regexes alone); ``extra``: moments not in the
-    sequence."""
+    """A turn over twelve 50 s clips k1-k12 of A (k1 at 0-50 s of the edit, at 80-130 s of A),
+    ``exact`` ones marked exact, read as ``reading`` (None: the regexes alone); ``extra``:
+    moments not in the sequence; ``labels``: a clip's label other than its id."""
     rows = [
-        {"id": f"k{n}", "source": A, "start": 80.0 * n, "end": 80.0 * n + 50.0, "label": f"k{n}"}
+        {
+            "id": f"k{n}",
+            "source": A,
+            "start": 80.0 * n,
+            "end": 80.0 * n + 50.0,
+            "label": (labels or {}).get(f"k{n}", f"k{n}"),
+        }
         | ({"exact": True} if f"k{n}" in exact else {})
         for n in range(1, 13)
     ]
@@ -1209,43 +1216,60 @@ def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_r
         assert proposals[0]["suggestions"] == []
 
 
-# "delete the clip at 1:30": the model removed another clip or none in most turns (#1462,
-# in-en-delete-at-1-30); code removes the one playing then (k2 plays at 50-100 s of the edit)
+# "delete the clip at 1:30": the model removed another clip in most turns (#1462,
+# in-en-delete-at-1-30); code corrects its one remove to the clip playing then (k2 plays at
+# 50-100 s of the edit, k5 at 200-250 s)
 REMOVES = intent.Intent(remove=True, edit=True)
 REMOVE_K2 = [{"op": "remove", "id": "k2"}]
+REMOVE_M3 = {"op": "remove", "id": "m3"}
 
 
 @pytest.mark.parametrize(
-    ("text", "model", "code", "off"),
+    ("text", "model", "code", "labels"),
     [
-        # the model wrong: code's remove first, the model's its second choice
-        ("delete the clip at 1:30", [REMOVE_M5], REMOVE_K2, ()),
+        # the model removes one other clip, in any language: code's remove of k2 first
+        ("delete the clip at 1:30", [REMOVE_M5], REMOVE_K2, None),
+        ("lösche den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None),
+        ("lösche nicht den Clip bei 1:30", [REMOVE_M5], REMOVE_K2, None),  # the model's choice
+        ("delete the clip at 1:30", [REMOVE_M5, NAME_M2], [_real([NAME_M2])[0], *REMOVE_K2], None),
+        # a known limit: a source time is read as the edit's (source 3:25 is in k2)
+        (
+            "remove the part at 3:25 in the source",
+            [{"op": "remove", "id": "m2"}],
+            [{"op": "remove", "id": "k5"}],
+            None,
+        ),
+        # the model right, removing none or several, or code cannot tell: the model's stands
+        ("delete the clip at 1:30", [{"op": "remove", "id": "m2"}], None, None),
         (
             "lösche den Clip bei 1:30",
             [{"op": "cut_range", "edit_from": 90, "edit_to": 100}],
-            REMOVE_K2,
-            (),
+            None,
+            None,
         ),
-        ("delete the clip at 1:30", [REMOVE_M5, NAME_M2], [_real([NAME_M2])[0], *REMOVE_K2], ()),
-        # the model right, or code cannot tell: the model's proposal stands
-        ("delete the clip at 1:30", [{"op": "remove", "id": "m2"}], None, ()),
-        ("delete the clip at 1:40", [REMOVE_M5], None, ()),  # on a boundary
-        ("delete the clip at 11:00", [REMOVE_M5], None, ()),  # past the end
-        ("delete the clips at 1:30 and 2:30", [REMOVE_M5], None, ()),  # two times
-        ("delete clip 5 at 1:30", [REMOVE_M5], None, ()),  # a clip named as well
-        ("delete the k5 clip at 1:30", [REMOVE_M5], None, ()),  # by its label
-        ("delete the clip at 1:30", [REMOVE_M5], None, ("built_remove_at",)),  # the eval's switch
+        (
+            "delete the clip at 1:30 and the one after it",
+            [{"op": "remove", "id": "m2"}, REMOVE_M3],
+            None,
+            None,
+        ),
+        ("delete the clip at 1:30 and the one after it", [REMOVE_M3, REMOVE_M5], None, None),
+        ("delete the clip at 1:40", [REMOVE_M5], None, None),  # on a boundary
+        ("delete the clip at 11:00", [REMOVE_M5], None, None),  # past the end
+        ("delete the clips at 1:30 and 2:30", [REMOVE_M5], None, None),  # two times
+        ("delete clip 5 at 1:30", [REMOVE_M5], None, None),  # a clip named as well
+        ("delete the k5 clip at 1:30", [REMOVE_M5], None, None),  # by its label
+        # a label inside an ordinary word ("art" in "start") errs toward building nothing
+        ("delete the clip at 1:30 from the start", [REMOVE_M5], None, {"k7": "art"}),
     ],
 )
-def test_a_clip_removed_by_its_time_gets_code_s_remove_of_the_clip_playing_then(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_clip_removed_by_its_time_gets_code_s_remove_in_the_place_of_the_model_s_other(
     text: str,
     model: list[dict[str, Any]],
     code: list[dict[str, Any]] | None,
-    off: tuple[str, ...],
+    labels: dict[str, str] | None,
 ) -> None:
-    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
-    fake, turn = _part_turn(text, REMOVES, _proposed(*model))
+    fake, turn = _part_turn(text, REMOVES, _proposed(*model), labels=labels)
     if code is not None:
         _code_first(fake, turn, code, model, offers.REMOVED_AT_LINE)
         return
@@ -1254,26 +1278,43 @@ def test_a_clip_removed_by_its_time_gets_code_s_remove_of_the_clip_playing_then(
     assert proposal["ops"] == _real(model) and not proposal.get("suggestions")
 
 
+def test_the_eval_switch_turns_code_s_remove_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"built_remove_at"}))
+    _fake, turn = _part_turn("delete the clip at 1:30", REMOVES, _proposed(REMOVE_M5))
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == _real([REMOVE_M5]) and not proposal.get("suggestions")
+
+
 @pytest.mark.parametrize(
-    ("text", "off", "offered"),
+    ("text", "reading", "offered"),
     [
-        ("delete the clip at 1:30", (), True),
-        ("lösche den Clip bei 1:30", (), True),
-        ("delete the clip at 1:40", (), False),
-        ("delete the clip at 1:30", ("built_remove_at",), False),
+        ("delete the clip at 1:30", REMOVES, True),  # the regexes read the removal too
+        ("lösche den Clip bei 1:30", REMOVES, False),  # the model's alone
+        ("don't delete the clip at 1:30", REMOVES, False),  # the regexes read it negated
+        ("delete the clip at 1:30 and the one at 2:00", REMOVES, False),  # two times
+        (  # a range read: no clip named by its time
+            "delete everything after 1:30",
+            replace(REMOVES, cut_range=(90.0, 600.0)),
+            False,
+        ),
     ],
 )
-def test_a_turn_without_a_proposal_ends_with_code_s_remove_of_the_clip_at_the_time(
-    monkeypatch: pytest.MonkeyPatch, text: str, off: tuple[str, ...], offered: bool
+def test_a_turn_without_a_proposal_gets_code_s_remove_only_where_the_regexes_read_it(
+    monkeypatch: pytest.MonkeyPatch, text: str, reading: intent.Intent, offered: bool
 ) -> None:
-    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+    """Code fills in a removal the model did not propose only where the English regexes read it
+    as well: the model's alone may be wrong ("lösche nicht den Clip bei 1:30", #1462)."""
     reply_ = Reply("Which clip do you mean?", [], {"role": "assistant"})
-    _fake, turn = _part_turn(text, REMOVES, reply_, reply_)
+    _fake, turn = _part_turn(text, reading, reply_, reply_)
     assert turn.status == "done", turn.error
     proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
     assert [p["ops"] for p in proposals] == ([REMOVE_K2] if offered else [])
     if offered:
         assert proposals[0]["summary"].startswith(offers.REMOVED_AT_LINE[:-1])
+        # ... with the eval's switch off, nothing
+        monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset({"built_remove_at"}))
+        _fake, turn = _part_turn(text, reading, reply_, reply_)
+        assert not [e for e in turn.view()["events"] if e["kind"] == "proposal"]
 
 
 # "keep only X to Y": a proposal that misses the range gets the keep_range code builds first, the
