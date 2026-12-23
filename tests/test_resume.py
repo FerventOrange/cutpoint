@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import cutpoint.analyze
-from conftest import envelope, remap, write
+from conftest import envelope, remap, warning_codes, write
 from cutpoint import cache, cli, folders, jsonout, memguard, procs, progress, runstate
 from cutpoint.errors import FolderBusyError
 from cutpoint.ffmpeg_utils import MediaInfo
@@ -399,6 +399,9 @@ def test_resume_of_an_older_no_vision_record_sends_no_frames(
     assert cli.replayed_argv(rec) == expected
     assert cli.main(["resume", "p", "--dry-run"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == f"cutpoint {command_line(expected)}"
+    code, doc = _resume(capsys, "--dry-run")
+    assert code == 0 and doc["outputs"]["resume"]["argv"] == expected
+    assert ("resume_vision_detect_off" in warning_codes(doc)) is (replayed is not None)
 
 
 # -- warnings ---------------------------------------------------------------------------------

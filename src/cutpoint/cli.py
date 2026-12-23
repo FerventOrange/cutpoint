@@ -811,6 +811,13 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     if status == "done":
         logger.info("%s: its last run (%s) finished; nothing to resume", project, rec["command"])
         return 0
+    if argv != [str(t) for t in rec.get("argv") or []]:  # an older --no-vision (#2041)
+        message = (
+            "recorded by cutpoint 0.7.0 or older, whose --no-vision also stopped the detection's "
+            "vision; resuming with --no-vision-detect"
+        )
+        logger.info("%s: %s", project, message)
+        jsonout.warn("resume_vision_detect_off", message, [project / runstate.FILE])
     if missing := runstate.missing_sources(rec):
         message = f"{len(missing)} source(s) of the recorded run are not there now"
         logger.warning("%s: %s", message, ", ".join(missing))

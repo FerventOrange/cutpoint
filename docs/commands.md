@@ -94,6 +94,7 @@ So do these combinations:
 |---|---|---|
 | `resume_sources_changed` | `resume` | Sources of the recorded run are missing now (one found through `source_remap` is not); `files` names them |
 | `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
+| `resume_vision_detect_off` | `resume` | The record is of cutpoint 0.7.0 or older and has `--no-vision`, which then also stopped the detection's vision: the replay adds `--no-vision-detect` (and drops `--vision-detect-all`), and the resumed analysis records it; `files` names `<project>/progress.json` |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
 | `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) stayed in the folder (the message names clips renamed during review); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
