@@ -419,7 +419,7 @@ back counts as unchanged. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
 keep them (a fixed drive that is not a `subst` drive, not set to delete at once, and whose bin has room for all of the project's items on that drive
-together, at most 90% of what its size limit leaves free); in a
+together: 90% of its size limit, less what the bin already holds); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start

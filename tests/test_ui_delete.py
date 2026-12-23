@@ -257,6 +257,25 @@ def test_a_refused_trash_says_whether_anything_went_before(
     assert caught.value.moved is bool(refused_at)
 
 
+def test_a_trash_call_refused_after_its_first_path_went_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2023 review: off Windows send2trash moves the paths of one call one at a time, so a call
+    refused at a later path (on another device, say) has moved the first: that counts as moved."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    real = projectdelete.send2trash.send2trash
+
+    def trash(paths: list[str]) -> None:
+        real(paths[:1])
+        raise projectdelete.send2trash.TrashPermissionError(paths[1])
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    with pytest.raises(projectdelete.NoTrash):
+        projectdelete._trash([p / "final.mp4", p / "highlights.json"], plan)
+    assert plan.moved is True
+
+
 def test_a_chat_request_running_during_delete_leaves_no_planner(ui_client: TestClient) -> None:
     make()
     app = ui_client.app

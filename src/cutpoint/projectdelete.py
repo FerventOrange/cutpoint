@@ -925,6 +925,7 @@ def _trash(paths: list[Path], plan: Plan) -> None:
         send2trash.send2trash([str(p) for p in paths])
         plan.moved = True
     except send2trash.TrashPermissionError as err:
+        _moved_some(paths, plan)
         raise NoTrash(f"the trash refused {err.filename}") from err
     except OSError as err:
         if (
@@ -932,8 +933,15 @@ def _trash(paths: list[Path], plan: Plan) -> None:
             and not isinstance(err, PermissionError)
             and "trash" in str(err).lower()
         ):
+            _moved_some(paths, plan)
             raise NoTrash(str(err)) from err  # a volume without a trash
         raise
+
+
+def _moved_some(paths: list[Path], plan: Plan) -> None:
+    """A trash call that failed may have moved the first of ``paths`` already (off Windows
+    send2trash moves them one at a time)."""
+    plan.moved = plan.moved or any(not os.path.lexists(p) for p in paths)
 
 
 def remove_items(plan: Plan, *, permanent: bool) -> None:
