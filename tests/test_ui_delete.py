@@ -1024,6 +1024,32 @@ def test_macos_volume_without_a_trash_is_a_missing_trash(
     assert not isinstance(err.value, projectdelete.NoTrash) and f.is_file()
 
 
+@pytest.mark.parametrize(
+    ("left", "named"),
+    [
+        (["b.json"], "b.json"),
+        (["b.json", "c.mp4"], None),
+        (["a.mp4", "b.json", "c.mp4"], None),
+        ([], None),
+        (["ui"], None),
+    ],
+    ids=["one-left", "several-left", "none-gone", "all-gone", "a-folder-left"],
+)
+def test_a_list_of_paths_names_only_the_one_still_there(
+    tmp_path: Path, left: list[str], named: str | None
+) -> None:
+    """Windows hand check: a trash call of several paths fails with them all as ``filename``,
+    and the 409 named the first, usually in the bin already. Only the one path still there is
+    named, never a folder (review of #2050: ``ui/`` goes as one path, so a file in use inside
+    it left the folder and the 409 said ``A file is in use (ui)``)."""
+    paths = [tmp_path / n for n in ("a.mp4", "b.json", "c.mp4", "ui")]
+    for x in paths:
+        if x.name in left:
+            x.mkdir() if x.name == "ui" else x.write_text("x")
+    err = PermissionError(None, "The process cannot access the file", [str(x) for x in paths], 32)
+    assert ui_project_routes.in_use_name(err) == named
+
+
 def short_name(path: str) -> str:
     """``path`` in its 8.3 short form, as send2trash's legacy Windows backend passes it."""
     from send2trash.win.legacy import get_short_path_name  # noqa: PLC0415 - Windows only
@@ -1031,19 +1057,16 @@ def short_name(path: str) -> str:
     return get_short_path_name(path)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="only Windows sends a folder's files in one trash call"
+)
 @pytest.mark.parametrize(
-    ("moved", "named"),
-    [
-        ("all-but-last", True),
-        ("all-but-one-short", True),
-        ("first", False),
-        ("none", False),
-        ("all", False),
-    ],
-    ids=["one-left", "one-left-8.3", "several-left", "none-gone", "all-gone"],
+    "moved",
+    ["all-but-last", "all-but-one-short", "first"],
+    ids=["one-left", "one-left-8.3", "several-left"],
 )
 def test_a_trash_call_of_several_paths_names_only_the_file_in_use(
-    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, bin_dir: Path, moved: str, named: bool
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, bin_dir: Path, moved: str
 ) -> None:
     """Windows hand check: send2trash's legacy call raises ``WindowsError(None, msg, <all its
     paths>, 32)``, and the 409 named the first of them, usually in the bin already. A file is
@@ -1066,32 +1089,20 @@ def test_a_trash_call_of_several_paths_names_only_the_file_in_use(
             calls.append([aliased[0]])  # the one that stays
             real([x for x in paths if x != aliased[0]])
             raise PermissionError(None, "The process cannot access the file", given, 32)
-        cut = {"all-but-last": len(paths) - 1, "first": 1, "none": 0, "all": len(paths)}[moved]
-        real(paths[:cut])
+        real(paths[: len(paths) - 1 if moved == "all-but-last" else 1])
         raise PermissionError(None, "The process cannot access the file", paths, 32)
 
-    if moved == "all-but-one-short" and sys.platform != "win32":
-        pytest.skip("8.3 names are Windows only")
     monkeypatch.setattr(projectdelete.send2trash, "send2trash", locked)
     res = ui_client.request("DELETE", "/api/projects/trip")
     assert res.status_code == 409, res.text
     detail = res.json()["detail"]
-    stays = calls[-1][-1]
-    assert Path(calls[0][0]).name not in detail or Path(calls[0][0]).name in Path(stays).name
-    if named:
-        assert detail == f"A file is in use ({Path(stays).name}); close it and try again."
-    else:
+    if moved == "first":
         assert detail == "A file is in use; close it and try again."
+    else:
+        stays = calls[-1][-1]
+        assert detail == f"A file is in use ({Path(stays).name}); close it and try again."
+        assert stays != calls[0][0] or moved == "all-but-one-short"
     assert "~" not in detail and (p / "ui" / "meta.json").is_file()
-
-
-def test_a_folder_left_by_a_trash_call_is_not_named(tmp_path: Path) -> None:
-    """Review of #2050: ``ui/`` goes to the trash as one path, so a file in use inside it left
-    the folder, and the 409 named the folder (``A file is in use (ui)``)."""
-    gone, folder = tmp_path / "final.mp4", tmp_path / "ui"
-    folder.mkdir()
-    err = PermissionError(None, "in use", [str(gone), str(folder)], 32)
-    assert ui_project_routes.in_use_name(err) is None
 
 
 @pytest.mark.parametrize(
