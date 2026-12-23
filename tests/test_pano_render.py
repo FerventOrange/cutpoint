@@ -575,19 +575,24 @@ class TestRenderSegmentGuards:
             monkeypatch.setattr(
                 render, "_source_audio", lambda *_a, **_k: (read, "[1:a:0]anull[a]")
             )
-            window = SimpleNamespace(seek=["-ss", "2.000", "-t", "3.000"], video="setpts=PTS,")
+            seek = ["-copyts", "-ss", "2.000", "-t", "3.000"]
+            window = SimpleNamespace(seek=seek, video="setpts=PTS,")
             monkeypatch.setattr(render, "placed_window", lambda *_a, **_k: window)
-        if empty:
-            monkeypatch.setattr(
-                render, "probe", lambda p: media_info(duration=1.0, audio_streams=0, acodec=None)
-            )
+        if empty:  # a source with audio, but silence (as after the span had none)
+            monkeypatch.setattr(render, "ClipSound", lambda _silent: encode.ClipSound(True))
         self._render(clip, tmp_path)
         args = ffmpeg[0]
-        assert args.count("-filter_complex") == 2 and ("-copyts" in args) == (placed and not empty)
+        assert args.count("-filter_complex") == 2 and ("-copyts" in args) == placed
         picture, sound = (args[i + 1] for i, a in enumerate(args) if a == "-filter_complex")
         assert picture.endswith("[v]") and ":a" not in picture and "[a]" not in picture
         assert sound.endswith("[a]") and "[v]" not in sound and ":V" not in sound
         assert args[args.index("-map") :][:4] == ["-map", "[v]", "-map", "[a]"]
+        assert ("[p0]" in picture) == placed
+        # the silence: an input of its own, or beside -copyts a source in the graph (#1968)
+        assert ("lavfi" in args) == (empty and not placed)
+        assert sound.startswith(
+            encode.SILENCE if empty and placed else "[1:a]" if empty else "[1:a:0]"
+        )
 
     @pytest.mark.parametrize(
         ("version", "heard", "stops"),
@@ -627,6 +632,7 @@ class TestRenderSegmentGuards:
             with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
                 self._render(clip, tmp_path)
             assert not out.exists()
+            assert not list(tmp_path.glob(".g.*part.mp4"))  # folders.part_path, either form
         else:
             self._render(clip, tmp_path)
             assert out.exists()

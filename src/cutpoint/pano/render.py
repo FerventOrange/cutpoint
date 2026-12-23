@@ -465,7 +465,8 @@ def render_segment(
         ``commands``, ``read_error`` (or None).
 
     Raises:
-        FFmpegError: If ffmpeg fails with and without GPU decoding.
+        FFmpegError: If ffmpeg fails with and without GPU decoding, or if ffmpeg 7 or later
+            wrote the clip without its sound although sound may be there (#2057).
     """
     src = src or resolve_source(clip)
     cmd_every = int(cmd_every or pano_cmd_every())
