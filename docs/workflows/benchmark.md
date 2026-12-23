@@ -359,14 +359,15 @@ Each results file records per source what the run was given to rank:
 
 | Field | Meaning |
 |---|---|
-| `transcript_sha256` | sha256 of the transcript analyze read from the run's cache: per video of the source, the `transcript-*.json` file of the model and language its `highlights.json` records, parsed and dumped as canonical JSON (sorted keys, no whitespace), so key order and layout do not change it; the segments' and words' text, times and probabilities as cached |
-| `dialogue_sha256` | The same over every finished `dialogue-*.json` reading of the source (name and content; an unfinished `*.pieces.json` is left out) |
+| `transcript_sha256` | sha256 of the transcript analyze read from the run's cache: per video of the source, all its parts (a recovered read's later parts, which `read_errors.json` links, as analyze reads them), the `transcript-*.json` file of the model and language its `highlights.json` records, parsed and dumped as canonical JSON (sorted keys, no whitespace), so key order and layout do not change it; the segments' and words' text, times and probabilities as cached. A later part without a readable transcript makes it `null`, never a hash of the other parts |
+| `transcript_text_sha256` | The same over the words' text alone, in order: a transcript that differs only in its times has the same one |
+| `dialogue_sha256` | The same over the dialogue reading (file name and content) in each video's cache folder. The run does not record which reading it used, so it is given only when the run read dialogue (no `--skip dialogue`, dialogue stretches in its `events.json`) and each folder holds at most one finished `dialogue-*.json` (an unfinished `*.pieces.json` does not count); with several, or without the step, it is `null` |
 | `transcript_words` | The transcript's number of words |
 | `transcript_reused` | `true` when the variant's transcript was copied from the baseline's cache (`reuse`) |
 
 A hash is `null` when the run's cache has no such file (no speech, no dialogue step), the file
-cannot be read, or the source was given with `--reuse ID=DIR` (the bench does not know that
-folder's cache); the bench then logs one debug note and goes on. A comparison reports them
+cannot be read or has another shape, or the source was given with `--reuse ID=DIR` (the bench
+does not know that folder's cache); the bench then logs one debug note and goes on. A comparison reports them
 under each split's per-source list (see [The report](#the-report)).
 
 A comparison of two separate runs of long sources carries transcription noise: Whisper retries
@@ -419,8 +420,9 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - Per comparison, under the per-source list, whether the two runs scored the same transcripts
   (the fields under [Variants](#variants-a-vs-b)): `transcripts identical on N of M sources (K
   unknown)` and the same for `dialogue readings`, then one line per source where either differs
-  (`- <id> (<bucket>): transcript identical: no, dialogue identical: yes, words 10234 -> 10101,
-  reused no -> yes`). When every labelled source scored in both runs had the same transcript, it
+  (`- <id> (<bucket>): transcript identical: no (same words), dialogue identical: yes, words
+  10234 -> 10234, reused no -> yes`; `(same words)` or `(different words)` tells a change of
+  times alone from one of the words). When every labelled source scored in both runs had the same transcript, it
   says `transcripts identical on every labelled source scored in both runs: ranking differences
   are not transcription noise`. A source is unknown when a results file is from before the
   fields (`unknown: not in this results file; re-run the bench`) or a run recorded no hash.
@@ -428,8 +430,11 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   runs scored different transcripts of <n> labelled source(s) (<ids>): ranking differences on
   them include transcription noise; compare with reuse: ["transcript", "dialogue"] to remove
   it`, and one whose transcript is the same but whose dialogue reading differs gives the same
-  WARNING about different dialogue readings. These warnings never fail the gate or change the
-  exit code. A source without labels whose transcript differs is listed but gives no warning:
+  WARNING about different dialogue readings. When the gate fails and labelled sources scored
+  different transcripts, a line under the failures says so: `- note: <n> labelled source(s)
+  scored different transcripts (<ids>); these failures may be transcription noise; compare with
+  reuse: ["transcript", "dialogue"]`. These warnings and the note never fail the gate or change
+  the exit code. A source without labels whose transcript differs is listed but gives no warning:
   its ranking is not scored. Holdout sources are counted (`<n> labelled holdout source(s)`)
   even without `--holdout`, but named only with it. An old results file gives unknowns and no
   warning.
