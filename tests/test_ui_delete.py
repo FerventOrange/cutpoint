@@ -114,7 +114,7 @@ def test_the_plan_names_the_size_and_what_stays(ui_client: TestClient) -> None:
     assert got["kept_count"] == 3
     assert sorted(got["kept"]) == ["clips/hand-made.mp4", "notes.txt", "staged/"]
     assert got["deleted"] == ["final.mp4", "trip-final.mp4"] and got["deleted_count"] == 2
-    assert got["deleted_clips"] == 3 and got["kept_unrecorded"] is False
+    assert got["deleted_clips"] == 3 and got["kept_unrecorded"] == ""
     assert p.joinpath("highlights.json").is_file()  # a plan removes nothing
 
 
@@ -129,7 +129,9 @@ def test_the_plan_of_an_older_version_counts_no_final_or_clip(ui_client: TestCli
     manifest(p / "clips", ["001_a.mp4"], stamped=False)
     got = ui_client.get("/api/projects/trip/delete-plan").json()
     assert got["deleted_count"] == 0 and got["deleted_clips"] == 0
-    assert got["kept_unrecorded"] is True and any(x.startswith("final.mp4 (") for x in got["kept"])
+    assert got["kept_unrecorded"] == projectdelete.NOT_RECORDED and any(
+        x.startswith("final.mp4 (") for x in got["kept"]
+    )
 
 
 def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient) -> None:
@@ -1091,7 +1093,7 @@ def test_a_list_of_paths_names_only_the_one_still_there(
         ([], None),
         (["a.mp4", "c.mp4"], None),
         (["ui"], None),
-        (["ui", "c.mp4"], "c.mp4"),
+        (["ui", "c.mp4"], None),
         ("raises", None),
     ],
     ids=["one-held", "none-held", "two-held", "folder-held", "folder-and-file-held", "probe-fails"],
@@ -1101,10 +1103,12 @@ def test_of_several_paths_left_the_held_file_is_named(
 ) -> None:
     """Windows hand check: a Recycle Bin delete of a folder's files stops at the first file a
     player holds and leaves the rest, so five paths were left and the 409 named none. The held
-    one is named when exactly one left path is held; a folder is never named; a probe that
-    raises gives no name, never a 500. Runs on every platform: the probe is stubbed (the real
-    one is Windows only, see the next test), the files are plain temp files."""
-    paths = [tmp_path / n for n in ("a.mp4", "b.json", "c.mp4", "ui")]
+    one is named when exactly one left path is held; a folder among the left paths (a file
+    inside it may be held too) gives no name; a probe that raises gives no name, never a 500.
+    Runs on every platform: the probe is stubbed (the real one is Windows only, see the next
+    test), the files are plain temp files and one folder."""
+    folder = ["ui"] if "ui" in held else []  # a folder is among the left paths in two rows
+    paths = [tmp_path / n for n in ("a.mp4", "b.json", "c.mp4", *folder)]
     for x in paths:
         x.mkdir() if x.name == "ui" else x.write_text("x")
 
@@ -1119,9 +1123,19 @@ def test_of_several_paths_left_the_held_file_is_named(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows locks a file against delete")
-def test_is_held_sees_a_file_opened_without_share_delete(tmp_path: Path) -> None:
-    """A real handle, as a player holds a final: opened for reading without FILE_SHARE_DELETE.
-    The probe finds it held, finds a free file and a folder not held, and changes nothing."""
+@pytest.mark.parametrize(
+    ("share", "readonly", "held"),
+    [(0x3, False, True), (0x7, False, False), (0x7, True, False)],
+    ids=["without-share-delete", "full-sharing", "read-only"],
+)
+def test_is_held_sees_a_file_opened_without_share_delete(
+    tmp_path: Path, share: int, readonly: bool, held: bool
+) -> None:
+    """A real handle, as a player holds a final: opened for reading with ``share`` (0x3 is
+    read and write without FILE_SHARE_DELETE, 0x7 adds it). The probe finds only the first held
+    (a read-only file, held with full sharing, is refused DELETE access as access denied: not held), a free file and
+    a folder are not held, and it changes nothing: size, times and attributes of both files
+    are as before."""
     import ctypes  # noqa: PLC0415 - Windows only
     from ctypes import wintypes  # noqa: PLC0415
 
@@ -1138,18 +1152,27 @@ def test_is_held_sees_a_file_opened_without_share_delete(tmp_path: Path) -> None
     busy, free = tmp_path / "busy.mp4", tmp_path / "free.mp4"
     busy.write_text("held")
     free.write_text("free")
-    before = busy.stat().st_mtime_ns
-    # GENERIC_READ, share read and write only (no FILE_SHARE_DELETE), OPEN_EXISTING
-    handle = kernel.CreateFileW(str(busy), 0x80000000, 0x3, None, 3, 0x80, None)
+    if readonly:
+        busy.chmod(0o444)
+
+    def snap(path: Path) -> tuple[int, ...]:
+        st = os.lstat(path)
+        born = getattr(st, "st_birthtime_ns", None) or st.st_ctime_ns
+        return (st.st_size, st.st_atime_ns, st.st_mtime_ns, born, st.st_file_attributes)
+
+    before = snap(busy), snap(free)
+    # GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    handle = kernel.CreateFileW(str(busy), 0x80000000, share, None, 3, 0x80, None)
     assert handle not in (None, ctypes.c_void_p(-1).value)
     try:
-        assert ui_project_routes.is_held(busy) is True
+        assert ui_project_routes.is_held(busy) is held
         assert ui_project_routes.is_held(free) is False
         assert ui_project_routes.is_held(tmp_path) is False
     finally:
         kernel.CloseHandle(handle)
     assert ui_project_routes.is_held(busy) is False  # the probe left no handle behind
-    assert busy.read_text() == "held" and busy.stat().st_mtime_ns == before
+    assert (snap(busy), snap(free)) == before
+    assert busy.read_text() == "held" and free.read_text() == "free"
 
 
 def short_name(path: str) -> str:

@@ -107,13 +107,14 @@ test('damaged projects are named once above what stays, with what to do', async 
 test('a project of an older version: the sentence names no final or clip that stays, and says what to do once', async (t) => {
   const kept = ['final.mp4 (made by an older version of Cutpoint, or not by Cutpoint)', 'final.srt (made by an older version of Cutpoint, or not by Cutpoint)'];
   const { $, start } = await open(t, {
-    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, deleted_clips: 0, kept, kept_count: 2, kept_unrecorded: true } },
+    routes: { 'GET /api/projects/p1/delete-plan': { ...PLAN, deleted: [], deleted_count: 0, deleted_clips: 0, kept, kept_count: 2, kept_unrecorded: 'made by an older version of Cutpoint, or not by Cutpoint' } },
   });
   await start();
   const text = $('#confirmText').textContent;
   assert.match(text, /^Moves the 12 files Cutpoint made for this project to the Recycle Bin or Trash\. Your source videos are not touched\./);
-  assert.equal(text.split('Remove these yourself if you do not want them.').length, 2, 'said once');
-  assert.ok(text.indexOf('Remove these yourself') > text.indexOf('These stay in the project folder:'));
+  const line = 'Files marked "made by an older version of Cutpoint, or not by Cutpoint" are not removed: delete them yourself if you do not want them.';
+  assert.equal(text.split(line).length, 2, 'said once');
+  assert.ok(text.indexOf(line) > text.indexOf('These stay in the project folder:'));
 });
 
 test('only clips go: the sentence names the clips alone', async (t) => {
@@ -123,7 +124,7 @@ test('only clips go: the sentence names the clips alone', async (t) => {
   await start();
   const text = $('#confirmText').textContent;
   assert.match(text, /project, including exported clips, to the Recycle Bin/);
-  assert.ok(!/Remove these yourself/.test(text));
+  assert.ok(!/delete them yourself/.test(text));
 });
 
 test('Delete sends the trash request, closes the project and returns to the start screen', async (t) => {

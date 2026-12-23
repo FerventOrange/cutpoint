@@ -509,15 +509,17 @@ def delete_plan(pid: str):
     """What deleting the project removes (``size`` bytes in ``files`` files; ``deleted``, the
     finals and timelines among them), the names of what stays (``kept``) and the damaged
     projects that keep videos here, each with the reason (``damaged``); each list holds at most
-    :data:`MAX_KEPT_NAMES` entries of its ``*_count``. ``deleted_clips`` counts the exported clips
-    that go (the files of a clips folder, or a clips folder whole) and ``kept_unrecorded`` says
-    a file named like a final or QA file stays because no record lists it, for the dialog's
-    wording."""
+    :data:`MAX_KEPT_NAMES` entries of its ``*_count``. ``deleted_clips`` is non-zero when exported
+    clips go (a count of clip files and whole clips folders, not of clips) and
+    ``kept_unrecorded`` is the reason text of a file named like a final or QA file that stays
+    because no record lists it (empty when none does), for the dialog's wording."""
     p = project_dir(pid)
     plan = projectdelete.make_plan(p, protected_sources(p))
     return {
         "deleted_clips": deleted_clips(plan),
-        "kept_unrecorded": any(projectdelete.NOT_RECORDED in x for x in plan.kept),
+        "kept_unrecorded": projectdelete.NOT_RECORDED
+        if any(projectdelete.NOT_RECORDED in x for x in plan.kept)
+        else "",
         "name": plain_text(str(read_meta(p).get("name") or pid)),
         "size": plan.size,
         "files": plan.files,
@@ -600,9 +602,10 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
 
 
 def deleted_clips(plan: projectdelete.Plan) -> int:
-    """How many items of ``plan`` are exported clips that go: a clips folder that goes whole
-    (:attr:`Plan.stamped`, not a ``<clips>_qa`` folder of QA files) or a file of a clips folder
-    whose ``manifest.json`` goes with it (the folder's other files stayed)."""
+    """How many items of ``plan`` are exported clips that go (a whole folder counts one): a
+    clips folder that goes whole (:attr:`Plan.stamped`, not a ``<clips>_qa`` folder of QA files)
+    or a file of a clips folder whose ``manifest.json`` goes with it (the folder's other files
+    stayed)."""
     items = set(plan.items)
     return sum(
         1
@@ -623,14 +626,17 @@ def in_use_name(err: OSError) -> str | None:
     """The name of the file ``err`` says is in use, else None. A trash call of several paths
     (send2trash on Windows) gives them all as ``filename``, the first often gone already, and
     on Windows in their short 8.3 form: one is named only when it is the only one still there
-    (or, of several, the only plain file :func:`is_held` finds held), is a file and its long
-    name can be found."""
+    (or, of several, the only one :func:`is_held` finds held), is a file and its long name can
+    be found. A folder or a link among several left paths gives no name: a file inside it may
+    be held too, so "exactly one" cannot be known. Any doubt gives no name."""
     f = err.filename
     if isinstance(f, (list, tuple)):
         there = [Path(x) for x in f if isinstance(x, (str, Path)) and os.path.lexists(x)]
         if len(there) > 1:  # the call stopped at the first file in use and left the rest
             try:
-                there = [x for x in there if not x.is_symlink() and x.is_file() and is_held(x)]
+                if any(x.is_symlink() or not x.is_file() for x in there):
+                    return None
+                there = [x for x in there if is_held(x)]
             except Exception:  # noqa: BLE001 - the error handler must never raise
                 return None
         if len(there) != 1 or there[0].is_dir():  # a folder: some file inside is in use

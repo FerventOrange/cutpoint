@@ -5219,7 +5219,8 @@ async function deleteProject() {
     lines.push("Repair or remove the folder of each, or close the program that holds a locked file, then delete this one; otherwise these videos stay and you must remove them by hand.");
   }
   if (plan.kept_count) lines.push('These stay in the project folder:', ...list(kept, plan.kept_count));
-  if (plan.kept_unrecorded) lines.push('Remove these yourself if you do not want them.');
+  // the reason text comes from the server, so the page keeps no second copy of it
+  if (plan.kept_unrecorded) lines.push(`Files marked "${plan.kept_unrecorded}" are not removed: delete them yourself if you do not want them.`);
   if (!(await confirmAction(`Delete project ${plan.name} (${fmtBytes(plan.size)})?`, lines.join('\n'), 'Delete project'))) return;
   const btn = $('#setDelete');
   const label = btn.textContent;
