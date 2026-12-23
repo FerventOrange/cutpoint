@@ -77,7 +77,9 @@ A file with only `reference` ranges (and empty `keep` and `skip`) is fine: it is
 `ref_*` metrics only. The metrics are those of `moment_eval.py` (its docstring explains them):
 `keep_top10`/`keep_top20` and `skip_top10`/`skip_top20` (labels hit by the 10 or 20 best
 candidates), `keep_15`/`keep_30` and `ref_15`/`ref_30` (labels hit when the best candidates fill
-15% or 30% of the video), each against a random control ("beats noise").
+15% or 30% of the video), each against a random control ("beats noise"). `refsec_15`/`refsec_30`
+(the share of the reference seconds covered) are kept in each source's result, but the bench
+neither sums nor gates them.
 
 ### Making keep/skip labels
 
@@ -324,8 +326,13 @@ and prints the comparison (it writes no file); a file that is not a bench result
 error (exit 2). It warns when the editions, schema, overlap rule, seed or number of control runs
 differ. Each results file records per source its category, its `also` list (only when given),
 bucket, holdout flag and the sha256 of its label and menu label files: a source where these differ between the two runs was labelled differently,
-so it is named in a warning and left out of the comparison and the gate. The holdout is
-compared only with `--holdout` (and when both runs viewed it).
+so it is named in a warning and left out of the comparison and the gate. A tune source that A
+scored and that was labelled differently also fails the gate, one line per source, unless
+`--accept-relabel` is given: relabelling is allowed, but it has to be deliberate. A source whose
+holdout flag differs between the runs refuses the gate ("a source's holdout flag differs between
+the runs", deltas only), without naming the source. A holdout source (in either run) is named in
+a warning only with `--holdout`. The holdout is compared only with `--holdout` (and when both
+runs viewed it).
 
 ## The report
 
@@ -344,7 +351,9 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
-  sums and the menu seconds as A -> B), the sources that changed, and the gate verdict.
+  sums, the menu seconds and the short menu labels missed as A -> B), the sources that changed,
+  and the gate verdict. A results file from before the short menu label count shows it as `?`,
+  with a note to re-run the bench.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
@@ -353,7 +362,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
 makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
 verdict and exits 0 either way. A comparison that is refused (different editions, schema or
-overlap rule) gives deltas only, no gate, and exits 0. The gate checks the tune split only; the
+overlap rule, or a holdout flag that differs) gives deltas only, no gate, and exits 0. The gate checks the tune split only; the
 holdout is checked by hand at release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |
@@ -361,15 +370,23 @@ holdout is checked by hand at release. B fails when, over the sources both runs 
 | A source that A scored failed, has no result in B or is missing from B | - |
 | A source is sure-wrong in B and was not in A | - |
 | A bucket's ambiguous rate rose more than the limit | `--gate-ambiguous-pp` (5 points) |
-| A bucket's summed `keep_top20` or `keep_30` fell by more than the larger of N ranges and a share of A's sum | `--gate-keep-drop` (1), `--gate-keep-drop-share` (0.10) |
+| A tune source A scored was labelled differently in B (see [Variants](#variants-a-vs-b)) | `--accept-relabel` (off) |
+| A bucket's summed `keep_top20`, `keep_30` or `ref_30` fell by more than the larger of N ranges and a share of A's sum | `--gate-keep-drop` (1), `--gate-keep-drop-share` (0.10) |
 | A bucket's summed `skip_top20` rose by more than N | `--gate-skip-rise` (1) |
+| The same two rules on the sums over all buckets (`all`), with limits of their own | `--gate-all-keep-drop` (1), `--gate-all-keep-drop-share` (0.10), `--gate-all-skip-rise` (1) |
+| One source's `keep_30` or `ref_30` fell by more than the larger of N ranges and a share of A's value | `--gate-source-drop` (2), `--gate-source-drop-share` (0.25) |
 | A bucket's summed `menu_fp_s` rose by more than the larger of N seconds and a share of A's sum | `--gate-menu-fp-rise` (5), `--gate-menu-fp-rise-share` (0.10) |
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
+| More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
 | Fewer of a bucket's videos beat noise on `keep_30` | - |
 
-`keep_top10`, `keep_15` and `skip_top10` have the same limits as the metrics above, but only give a
-warning with the value of both runs. They never fail the gate: the baseline may have been the
+Each failure is one line naming the bucket or source, the metric, the change and what was
+allowed. The short menu label rule needs the count in both files: a results file from before it
+has none, and the rule is then skipped.
+
+`keep_top10`, `keep_15`, `ref_15` and `skip_top10` have the same limits as the bucket metrics
+above, but only give a warning with the value of both runs. They never fail the gate: the baseline may have been the
 weak or lucky one, so look at both values.
 
 No gate is given (only deltas, with a warning) when the runs are of different editions (lite
-against full), schemas or overlap rules.
+against full), schemas or overlap rules, or when a source's holdout flag differs between them.
