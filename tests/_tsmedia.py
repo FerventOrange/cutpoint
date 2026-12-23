@@ -56,7 +56,8 @@ def make_recording(
     ``(start, None)`` lasts to the end of the picture; ``(0, 0)`` has the whole length with a
     pause from 1 s to 13 s (no packets there). ``quiet``: each track is silent for its first
     seconds (packets of silence, the sine starts after them). ``bframes=False``: a picture
-    without B-frames, so every packet has a dts (for :func:`remux_audio`)."""
+    without B-frames, encoded on one thread so it is the same on every machine (for
+    :func:`remux`)."""
     mpg = out.suffix == ".mpg"
     cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
            f"testsrc=size=128x96:rate=10:duration={video_s}"]  # fmt: skip
@@ -71,7 +72,7 @@ def make_recording(
         cmd += ["-filter_complex", ";".join(graph)]
     cmd += ["-map", "0:v", *[a for i in range(len(graph)) for a in ("-map", f"[a{i}]")]]
     cmd += ["-c:v", "mpeg2video" if mpg else "libx264", "-pix_fmt", "yuv420p", "-c:a", codec]
-    cmd += [] if bframes else ["-bf", "0"]
+    cmd += [] if bframes else ["-bf", "0", "-threads", "1"]
     cmd += ["-ac", str(channels)] if graph else []
     cmd += ["-output_ts_offset", str(off), str(out)]
     subprocess.run(cmd, check=True)
@@ -101,25 +102,48 @@ def damage_timestamps(path: Path, pid: int, nth: int, shift_s: float) -> Path:
     return path
 
 
+def fixed_dts(number: int, pts: int | None, dts: int | None, last: dict[int, int]) -> int:
+    """The dts a packet of stream ``number`` is muxed with: its own, else its ``pts`` (decode
+    order is presentation order in a picture without B-frames, as :func:`remux` requires).
+    ``last`` holds the last dts per stream and is updated.
+
+    Raises:
+        ValueError: With neither a dts nor a pts, or a dts that does not increase strictly in
+            its stream: nothing that would make the muxer guess or refuse reaches it.
+    """
+    if dts is None:
+        if pts is None:
+            raise ValueError(f"a packet of stream {number} has neither a dts nor a pts")
+        dts = pts
+    if number in last and dts <= last[number]:
+        raise ValueError(f"stream {number}: dts {dts} does not follow {last[number]}")
+    last[number] = dts
+    return dts
+
+
 def remux(src: Path, dst: Path, *, drop: int | None = None, zero: int | None = None) -> Path:
     """``src`` stream-copied to ``dst`` with PyAV: stream ``drop`` (its index in ``src``) keeps
     its track but none of its packets (an empty track), stream ``zero`` has each packet's bytes
     zeroed (an undecodable one).
 
-    Make ``src`` with ``bframes=False``: with B-frames the picture's first H.264 packets come out
-    of an MKV without a dts, and muxing such a packet asks the muxer to guess one, which it can
-    reject (EINVAL; seen on Windows CI, #1978). A packet without a dts is refused here.
+    Only for a ``src`` made with ``bframes=False`` (a picture whose codec context reports
+    B-frames is refused): an H.264 packet can still come out of an MKV without a dts (seen with
+    CI's ffmpeg build); it gets its pts as dts (:func:`fixed_dts`), so the muxer never has to
+    guess one, which it can reject (EINVAL; once on Windows CI, #1978).
     """
     import av  # noqa: PLC0415 - only the tests that remux load it
 
     with av.open(str(src)) as inp, av.open(str(dst), "w") as out:
+        for s in inp.streams.video:
+            if getattr(s.codec_context, "has_b_frames", 0):
+                raise ValueError(f"{src.name}: its picture has B-frames; make it bframes=False")
         streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
+        last: dict[int, int] = {}
         for packet in inp.demux():
             number = packet.stream.index
             if not packet.size or number == drop:
                 continue
-            if packet.dts is None:
-                raise ValueError(f"{src.name}: a packet of stream {number} has no dts")
+            packet.dts = fixed_dts(number, packet.pts, packet.dts, last)
             if number == zero:
                 blank = av.Packet(bytes(packet.size))
                 blank.pts, blank.dts, blank.time_base = packet.pts, packet.dts, packet.time_base

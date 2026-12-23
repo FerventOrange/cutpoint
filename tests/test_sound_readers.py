@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from _tsmedia import make_recording, remux
+from _tsmedia import fixed_dts, make_recording, remux
 from conftest import ffmpeg_found
 from cutpoint import analyze, audio_tracks, cache, cacheprune, folders, sound, state, tsrepair
 from cutpoint.ffmpeg_utils import (
@@ -727,3 +727,30 @@ def test_a_cached_wav_of_older_sound_files_makes_them_again(tmp_path, monkeypatc
         assert not analyze._mix_cached(cdir, wav, None)
         _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION})
         assert analyze._mix_cached(cdir, wav, None)
+
+
+# --------------------------------------------------------------------------- the remux helper
+def test_the_remux_gives_every_packet_a_dts_the_muxer_takes():
+    """#1978 (CI on PR #2040): whichever ffmpeg made the fixture, a packet without a dts gets
+    its pts; one without either, or a dts that does not increase in its stream, is refused
+    before the muxer sees it (it would guess, or fail with EINVAL)."""
+    last: dict[int, int] = {}
+    assert fixed_dts(0, 0, None, last) == 0
+    assert fixed_dts(0, 100, None, last) == 100
+    assert fixed_dts(1, 0, -10, last) == -10  # each stream on its own
+    assert fixed_dts(0, 200, 200, last) == 200
+    assert last == {0: 200, 1: -10}
+    with pytest.raises(ValueError, match="neither a dts nor a pts"):
+        fixed_dts(0, None, None, last)
+    with pytest.raises(ValueError, match="does not follow"):
+        fixed_dts(0, 150, None, last)
+    with pytest.raises(ValueError, match="does not follow"):
+        fixed_dts(1, -10, -10, last)
+
+
+def test_the_remux_refuses_a_picture_with_b_frames(tmp_path):
+    """#1978: :func:`remux` takes only fixtures made with ``bframes=False``."""
+    good = make_recording(tmp_path / "good.mkv", 2, [(0, None)])
+
+    with pytest.raises(ValueError, match="B-frames"):
+        remux(good, tmp_path / "a.mkv")
