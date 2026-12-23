@@ -771,12 +771,19 @@ def manifest_entries(folder: Path, files: list[Path]) -> dict[str, dict[str, Any
 
 
 def kept_why(
-    kept: list[str], renamed: dict[str, str], had_manifest: bool, changed: Collection[str] = ()
+    kept: list[str],
+    renamed: dict[str, str],
+    had_manifest: bool,
+    changed: Collection[str] = (),
+    *,
+    in_place: bool = False,
 ) -> str:
     """Why the clips ``kept`` stayed in a folder ``--force`` wrote into: renamed during review or
     in case only (``renamed`` maps them to their exported names, see :func:`manifest_entries`
     on the old manifest.json), listed but ``changed`` since Cutpoint wrote them, else not listed
-    in the old manifest.json, else no readable manifest.json."""
+    in the old manifest.json, else no readable manifest.json. ``in_place`` (``extend`` into its
+    own folder): a renamed clip is also said to be not extended and no longer listed, so no
+    later extend of the folder extends it."""
     if not had_manifest:
         return "not replaced because there is no readable manifest.json"
     cased = [n for n in kept if n in renamed and renamed[n].casefold() == n.casefold()]
@@ -792,6 +799,14 @@ def kept_why(
         whys.append(
             "Cutpoint exported "
             f"{', '.join(f'{n} as {renamed[n]}' for n in cased)} (renamed in case only)"
+        )
+    if in_place and (back := [n for n in kept if n in renamed]):
+        one = len(back) == 1
+        it = "it" if one else "them"
+        whys.append(
+            f"extend kept {'it as it is' if one else 'them as they are'}: not extended, and no "
+            f"longer listed in manifest.json, so a later extend of this folder does not extend "
+            f"{it} either, even under {'its exported name' if one else 'their exported names'}"
         )
     if edited:
         one = len(edited) == 1
@@ -961,10 +976,12 @@ def replace_plan(
     )
 
 
-def warn_kept(out_dir: Path, plan: ReplacePlan, sources_why: str) -> None:
+def warn_kept(
+    out_dir: Path, plan: ReplacePlan, sources_why: str, *, in_place: bool = False
+) -> None:
     """The WARNING and ``--json`` warning (``kept_sources``, ``kept_clips``) naming the files
     ``plan`` kept in ``out_dir``. ``sources_why`` says why a kept source stays; the hint that
-    ``assemble`` includes them follows it after a space."""
+    ``assemble`` includes them follows it after a space. ``in_place``: see :func:`kept_why`."""
     hint = "assemble includes them, so move them out if they are not part of the edit"
     shown = out_dir.absolute()
     if plan.kept_sources:
@@ -972,7 +989,7 @@ def warn_kept(out_dir: Path, plan: ReplacePlan, sources_why: str) -> None:
         logger.warning("%s", message)
         jsonout.warn("kept_sources", message, [out_dir / n for n in plan.kept_sources])
     if plan.kept:
-        why = kept_why(plan.kept, plan.renamed, plan.had_manifest, plan.changed)
+        why = kept_why(plan.kept, plan.renamed, plan.had_manifest, plan.changed, in_place=in_place)
         message = f"Kept {', '.join(plan.kept)} in {shown}: {why}; {hint}"
         logger.warning("%s", message)
         jsonout.warn("kept_clips", message, [out_dir / n for n in plan.kept])

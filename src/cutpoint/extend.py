@@ -20,8 +20,8 @@ after smart tails and event tails, to the final in/out points:
 
 ``cutpoint extend`` re-exports an existing clips folder from its ``manifest.json``
 (source, in and out points, crop, ``--lut`` or ``--color`` grade, format), keeping the exact file names and
-order of the clips *still in the folder*, so renames and deletions made
-during review are respected. Per-clip speech-aware caps come from the
+order of the clips still in the folder under their manifest.json names; a clip renamed or
+deleted during review is not re-exported and is left out of the new manifest.json. Per-clip speech-aware caps come from the
 manifest entry (``speech_max_extend`` / ``speech_max_lead``, set by a
 segment) or ``--clip-override``, which can also set one clip's total padding
 (``extend`` / ``extend_start`` / ``extend_end``); ``--reuse DIR`` copies clips whose result is
@@ -437,7 +437,9 @@ def extend_clips(
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
                 folders.swap_in(work, out_dir, replaced.replace)
-        warn_kept(out_dir, replaced, "a source of these clips is never replaced;")
+        warn_kept(
+            out_dir, replaced, "a source of these clips is never replaced;", in_place=in_place
+        )
         if job.missing:  # only now: a run that stops leaves them listed
             jsonout.log_warn(
                 "missing_clips",
