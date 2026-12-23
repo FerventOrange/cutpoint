@@ -76,7 +76,14 @@ CUT_OVER = 1.5  # a cut_range taking over this many times (and CUT_OFF_S) the ti
 # What code builds from the reading in the place of a proposal that misses it
 # (Proposing._built_from_reading): its key for the eval hook below (the proposal's line is in
 # offers.py)
-BUILT = ("built_keep", "built_cut", "built_shorten", "built_fit", "built_minutes")
+BUILT = (
+    "built_keep",
+    "built_cut",
+    "built_shorten",
+    "built_fit",
+    "built_minutes",
+    "built_tighten",
+)
 # set_output's fields a local model adds unasked (#1821), the only ones code leaves out of a
 # message that names other export settings; never vertical or captions, which a message names in
 # more ways than its words read. On a message that asks no export setting, every field its reading
@@ -501,6 +508,7 @@ class Proposing(Offers):
             "built_shorten": lambda: self._fires("built_shorten", main),
             "built_fit": lambda: self._fires("built_fit", main),
             "built_minutes": lambda: self._fires("built_minutes", main),
+            "built_tighten": lambda: self._fires("built_tighten", main),
         }
         return fires[key]()
 

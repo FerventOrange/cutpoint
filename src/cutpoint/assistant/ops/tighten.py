@@ -134,6 +134,8 @@ def _tighten(
         )
     keep, piece = (DEAD_AIR_BEAT_S, DEAD_AIR_PIECE_S) if dead else (most, MIN_PIECE_S)
     ids = op.get("ids")
+    if ids is None and isinstance(op.get("id"), str):  # a small model's one clip as "id" (#1462)
+        ids = [op["id"]]
     if ids is not None:
         if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids):
             raise OpsError(f"{where}: ids must be a list of moment ids in the sequence")

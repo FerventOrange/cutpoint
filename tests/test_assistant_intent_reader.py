@@ -169,6 +169,13 @@ PARSED = [
     # the pauses, the export and the names
     (answer(pauses="dead_air"), Intent(tightens=True)),
     (answer(pauses="every_pause"), Intent(every_pause=True)),
+    # ... and which clips they come out of (#1462), none beside no pauses
+    (answer(pauses="dead_air", pauses_clips="all"), Intent(tightens=True, pauses_clips="all")),
+    (
+        answer(pauses="every_pause", pauses_clips="named"),
+        Intent(every_pause=True, pauses_clips="named"),
+    ),
+    (answer(pauses_clips="all"), Intent()),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
     # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
@@ -242,6 +249,7 @@ INVALID = [
     answer(change_from="middle"),
     answer(range_action="trim"),
     answer(pauses="all"),
+    answer(pauses="dead_air", pauses_clips="some"),
     answer(length_direction="less"),  # #1833
     answer(length_direction=None),
     answer(length_direction=True),
@@ -308,6 +316,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_from",
         "range_to",
         "pauses",
+        "pauses_clips",
         *FLAGS,
         "settings",
         "subject",
@@ -321,6 +330,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["change_from"]["enum"] == ["any", "start", "end"]
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
+    assert props["pauses_clips"]["enum"] == ["none", "all", "named"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
     assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
     assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
@@ -332,23 +342,26 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "smart_tail",
         "speech_aware",
     ]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 9
     assert SCHEMA["additionalProperties"] is False
 
 
 def test_every_example_and_the_json_only_shape_are_valid_replies() -> None:
     """The prompt's examples and the JSON-only shape carry the current version, so a model
-    that copies them gives a reading (a "v" of another version would fail every one)."""
-    shapes = [
+    that copies them gives a reading (a "v" of another version would fail every one). The
+    examples show pauses_clips only where it is not none (#1462); the shape shows every field."""
+    examples = [
         json.loads(line.split(" -> ", 1)[1])
         for line in PROMPT.splitlines()
         if line.startswith('"') and " -> {" in line
     ]
-    assert len(shapes) >= 10
-    shapes.append(json.loads(JSON_ONLY.split("shape: ", 1)[1]))
-    for shape in shapes:
-        assert shape["v"] == INTENT_VERSION and parse(shape) is not None
-        assert set(shape) == set(intent_reader.FIELDS)
+    assert len(examples) >= 10
+    shape = json.loads(JSON_ONLY.split("shape: ", 1)[1])
+    assert set(shape) == set(intent_reader.FIELDS)
+    for reply in [*examples, shape]:
+        assert reply["v"] == INTENT_VERSION and parse(reply) is not None
+        assert set(intent_reader.FIELDS) - set(reply) <= {"pauses_clips"}
+        assert reply is shape or reply.get("pauses_clips") != "none"
 
 
 def test_the_prompt_asks_for_no_middle_of_a_span() -> None:
@@ -454,6 +467,13 @@ MERGED = [
         Intent(trim_excluded=True, by_talk="add"),
     ),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
+    # which clips are the model's alone (#1462): none beside the regexes' pauses
+    (
+        Intent(tightens=True),
+        Intent(tightens=True, pauses_clips="all"),
+        Intent(tightens=True, pauses_clips="all"),
+    ),
+    (Intent(tightens=True), Intent(pauses_clips="all", unread=("pauses",)), Intent(tightens=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),
     (Intent(), Intent(keep_range=(60, 90)), Intent(keep_range=(60, 90))),

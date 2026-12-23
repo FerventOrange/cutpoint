@@ -1735,7 +1735,9 @@ class Intent:
     - ``keep_range`` (:func:`kept_range`) and ``cut_range`` (the model's alone): a part of the
       edit (edit seconds) to keep or to cut; ``names_part`` (:func:`names_part`, or a range or a
       cut at an end the model read) says a length of the message names a part of the video.
-    - ``tightens`` (:func:`tightens`) and ``every_pause`` (:func:`every_pause`): the pauses.
+    - ``tightens`` (:func:`tightens`) and ``every_pause`` (:func:`every_pause`): the pauses;
+      ``pauses_clips`` (the model's alone, #1462): ``all`` when they come out of every clip,
+      ``named`` when the message names the clips, None when not read.
     - ``shorter`` (:func:`asks_shorter`, or the model's ``length_direction``, #1833): a shorter
       whole edit asked with no amount (an amount makes a target); ``longer`` (the model's) a
       longer one, read but used by nothing yet.
@@ -1772,6 +1774,7 @@ class Intent:
     clip_seconds: float | None = None
     tightens: bool = False
     every_pause: bool = False
+    pauses_clips: str | None = None
     output: bool = False
     color: bool = False
     renames: bool = False
@@ -1900,6 +1903,8 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
       clears, whoever read that, are a new edit of them;
     - adds and keeps: the model's alone (its ``clips``), the regexes' only when its reply left
       ``clips`` out: "make it shorter, I didn't ask you to add clips" asks no add (#1855);
+    - pauses_clips: the model's alone (#1462), None beside the regexes' pauses (its reply left
+      ``pauses`` out);
     - settings: the model's names, to which the regexes' may only add (a setting kept that
       nobody named costs less than one lost; a platform or the settings as a whole name every
       one, :func:`named_settings`); none when the model names none, the regexes' when its reply
@@ -2006,6 +2011,7 @@ def merge(regex: Intent, model: Intent | None) -> Intent:
         clip_seconds=clip,
         tightens=tightens,
         every_pause=every,
+        pauses_clips=model.pauses_clips if given("pauses") else None,
         output=regex.output or model.output,
         color=regex.color or model.color,
         renames=renames,

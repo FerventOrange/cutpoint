@@ -2642,7 +2642,7 @@ sequence row by its `id` from `sequence show`. The ops:
   on; no clip is passed over while one before it could still give. `evenly` takes free room first, then shares the rest by clip length; a clip
   that cannot give its share passes it on.
 - `{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`: cuts the pauses between words inside the
-  clips `ids` (default: all). `mode` `dead_air` (the default) cuts each pause longer than
+  clips `ids` (default: all; `"id"` is taken for one clip). `mode` `dead_air` (the default) cuts each pause longer than
   `max_pause` (default 2 s, 2-10) down to a 1 s beat and leaves no piece under 4 s, so
   exchanges stay whole; `every_pause` shrinks each pause longer than `max_pause` (default 1 s,
   0.6-10) to `max_pause` and leaves no piece under 1.5 s. The summary counts the longer pauses it kept so no piece is under that length. No word is cut and the breaths before and after the words stay; pauses

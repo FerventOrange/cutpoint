@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from assistant_helpers import A, B, FakeProvider, call, run
-from cutpoint.assistant import amounts, edges, intent, ops, proposing, session
+from cutpoint.assistant import amounts, edges, intent, offers, ops, proposing, session
 from cutpoint.assistant.providers import Reply
 from test_assistant_cut_range import PurePlanner
 from test_assistant_output import TimedPlanner
@@ -1115,6 +1115,98 @@ def test_a_cut_range_of_the_part_named_goes_through(
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 1, fake.requests[-1]["messages"][-1]["content"]
     assert _kinds(turn) == ["proposal"]
+
+
+# the pauses of every clip read in full (#1462): code's tighten in the place of the trims a local
+# model answers with, the model's proposal its second choice; clips named are the model's to name
+SPOKEN = [
+    word(80.0 * n + s, 80.0 * n + s + 1) for n in range(1, 13) for s in (1, 3, 5, 10, 12)
+]  # a 4 s pause after 6 s of talk in each clip
+DEAD_AIR_ALL = intent.Intent(tightens=True, pauses_clips="all", edit=True)
+EVERY_ALL = intent.Intent(every_pause=True, pauses_clips="all", edit=True)
+NAME_M2 = {"op": "rename", "id": "m2", "label": "Intro"}
+TRIMS = [{"op": "trim", "id": "m3", "end": 280.0}, {"op": "trim", "id": "m4", "start": 330.0}]
+REMOVE_M5 = {"op": "remove", "id": "m5"}
+
+
+def _pauses_turn(
+    reading: intent.Intent | None, *replies: Reply, text: str = "cut the dead air"
+) -> tuple[FakeProvider, Any]:
+    return _part_turn(text, reading, *replies, planner=_Talk({A: SPOKEN}))
+
+
+@pytest.mark.parametrize(
+    ("text", "reading", "model", "code"),
+    [
+        (
+            "cut the dead air",
+            DEAD_AIR_ALL,
+            [*TRIMS, REMOVE_M5, NAME_M2],  # a remove that stood in for the pauses goes
+            [_real([NAME_M2])[0], {"op": "tighten"}],
+        ),
+        ("cut every pause", EVERY_ALL, TRIMS, [{"op": "tighten", "mode": "every_pause"}]),
+        (
+            "drop clip 5 and take out the silences",  # a removal asked stays
+            replace(DEAD_AIR_ALL, remove=True),
+            [REMOVE_M5, *TRIMS],
+            [{"op": "remove", "id": "k5"}, {"op": "tighten"}],
+        ),
+        ("cut the dead air", DEAD_AIR_ALL, [{"op": "shorten", "seconds": 20}], [{"op": "tighten"}]),
+    ],
+)
+def test_the_pauses_of_every_clip_get_code_s_tighten_first(
+    text: str, reading: intent.Intent, model: list[dict[str, Any]], code: list[dict[str, Any]]
+) -> None:
+    fake, turn = _pauses_turn(reading, _proposed(*model), text=text)
+    _code_first(fake, turn, code, model, offers.TIGHTEN_LINE)
+
+
+@pytest.mark.parametrize(
+    ("reading", "model", "off"),
+    [
+        (replace(DEAD_AIR_ALL, pauses_clips="named"), TRIMS, ()),  # the model names the clips
+        (replace(DEAD_AIR_ALL, pauses_clips=None), TRIMS, ()),  # a reading without the field
+        (DEAD_AIR_ALL, [{"op": "tighten", "ids": ["m3"]}], ()),  # the model's tighten stands
+        (DEAD_AIR_ALL, TRIMS, ("built_tighten",)),  # the eval's switch
+    ],
+)
+def test_a_pauses_proposal_goes_through_unless_every_clip_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+    reading: intent.Intent,
+    model: list[dict[str, Any]],
+    off: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+    fake, turn = _pauses_turn(reading, _proposed(*model))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == _real(model) and proposal["summary"].startswith("Done")
+    assert not proposal.get("suggestions")
+
+
+@pytest.mark.parametrize(
+    ("reading", "off", "offered"),
+    [
+        (DEAD_AIR_ALL, (), True),
+        (DEAD_AIR_ALL, ("built_tighten",), False),
+        (replace(DEAD_AIR_ALL, pauses_clips="named"), (), False),
+    ],
+)
+def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_read(
+    monkeypatch: pytest.MonkeyPatch, reading: intent.Intent, off: tuple[str, ...], offered: bool
+) -> None:
+    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+    text = Reply("There is some dead air in the clips.", [], {"role": "assistant"})
+    _fake, turn = _pauses_turn(reading, text, text)
+    assert turn.status == "done", turn.error
+    proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert [p["ops"] for p in proposals] == ([[{"op": "tighten"}]] if offered else [])
+    if offered:
+        assert proposals[0]["summary"].startswith(
+            "Took the pauses out of every clip (the assistant didn't propose an edit). "
+        ), proposals[0]["summary"]
+        assert proposals[0]["suggestions"] == []
 
 
 # "keep only X to Y": a proposal that misses the range gets the keep_range code builds first, the

@@ -29,6 +29,10 @@ SAME_S = 0.5  # a length read this close to a kept range's edge or length is mad
 KEPT_LINE = "Kept only the part you named."
 CUT_LINE = "Cut the part you named."
 SHORTEN_LINE = "Took the time off the part you named."
+TIGHTEN_LINE = "Took the pauses out of every clip."
+# A proposal's ops that stand in for the pauses asked when the message asks no other time off
+# (Offers._tightened): code's tighten takes their place; a remove only when no removal is asked
+STAND_INS = ("trim", "shorten", "cut_range", "keep_range", "fit_to")
 AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
 PROPOSED = "proposed"  # ... and the model's proposal with them, offered as AS_PROPOSED
@@ -193,7 +197,11 @@ class Offers(TurnHost):
           ``main`` more than :data:`FIT_OFF` off it (a window: outside it) fits to it (a window:
           its nearer end) instead;
         - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
-          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read.
+          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read;
+        - the pauses of every clip, read in full (:meth:`_pauses_asked`, #1462): when ``main``
+          has no tighten (one it has always stands, ids or mode), code's tighten after ``main``'s
+          ops but those that stood in for it (:meth:`_tightened`); when those do not apply, the
+          tighten with ``main``'s set_output op alone.
 
         The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
         read = self.intent
@@ -219,6 +227,10 @@ class Offers(TurnHost):
                 output = [op for op in ops if op.get("op") == "set_output"]
                 built = self._checked_real([*part, *others])[0]
                 built = built or self._checked_real([*part, *output])[0]
+        elif (tighten := self._pauses_asked()) is not None:
+            key, line = "built_tighten", TIGHTEN_LINE
+            if not any(op.get("op") == "tighten" for op in ops):
+                built = self._tightened(tighten, ops)
         if built is None and (fitted := self._fitted(main, ops)) is not None:
             (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
         if built is None and (fixed := self._minutes(ops)) is not None:
@@ -227,6 +239,41 @@ class Offers(TurnHost):
             return None
         logger.info("assistant: the proposal missed the reading; code's proposal first (%s)", key)
         return line, built
+
+    def _pauses_asked(self) -> dict[str, Any] | None:
+        """The ``tighten`` op the reading asks in full (#1462): the pauses
+        (:attr:`intent.Intent.tightens`, or ``every_pause`` with that mode) out of every clip
+        (:attr:`intent.Intent.pauses_clips` all), with no max_pause (the reading has none: the
+        op's defaults) and no other time off asked: no length, change, share, clip length, time
+        taken off or range. None for anything else, an advice question or clips named (the model
+        names them) or not read."""
+        read = self.intent
+        if read.advice or read.pauses_clips != "all" or not (read.tightens or read.every_pause):
+            return None
+        lengths = (read.target_seconds, read.length_change, read.change_factor)
+        cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
+        if any(x is not None for x in (*lengths, *cuts)):
+            return None
+        return {"op": "tighten", "mode": "every_pause"} if read.every_pause else {"op": "tighten"}
+
+    def _tightened(
+        self, tighten: dict[str, Any], ops: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Code's proposal of :meth:`_built_from_reading` for the pauses asked: ``ops`` without
+        those that stood in for ``tighten`` (:data:`STAND_INS`, and a remove when the message
+        asks no removal), then ``tighten``; the adds, moves, names, color and set_output stay.
+        When that does not apply, ``tighten`` with the set_output op alone; None when neither
+        does."""
+        removes = self.intent.remove
+
+        def stands_in(op: dict[str, Any]) -> bool:
+            return op.get("op") in STAND_INS or (op.get("op") == "remove" and not removes)
+
+        others = [op for op in ops if not stands_in(op)]
+        output = [op for op in ops if op.get("op") == "set_output"]
+        return (
+            self._checked_real([*others, tighten])[0] or self._checked_real([tighten, *output])[0]
+        )
 
     def _keeps(self, main: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
         """Whether the proposal ``main`` (its dict ``ops``) keeps the range the message keeps,
@@ -431,7 +478,8 @@ class Offers(TurnHost):
         (``ToolCalls._offer_picked``), the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the export-only one sent back
         (:meth:`_offer_left_out`), the closest one sent back for its length
-        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
+        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the pauses
+        of every clip (:meth:`_offer_tighten`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
         self._keep_wins()
@@ -441,6 +489,7 @@ class Offers(TurnHost):
             or self._offer_left_out()
             or self._offer_fallback()
             or self._offer_keep()
+            or self._offer_tighten()
             # best_talk found nothing to put there: no clear, no fill of other moments
             or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
@@ -458,6 +507,21 @@ class Offers(TurnHost):
         note = self._edge_note(main, MAX_SUMMARY)
         self._noted(main)
         summary = f"Kept only the part you named (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
+    def _offer_tighten(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that asks for the pauses
+        of every clip in full (:meth:`_pauses_asked`, #1462): offer code's tighten, as
+        :meth:`_offer_keep` its keep_range. False when it is not asked, does not apply or its
+        key ``built_tighten`` is off (the eval hook, :meth:`_built_fires`)."""
+        tighten = self._pauses_asked()
+        main = self._checked_real([tighten])[0] if tighten is not None else None
+        if main is None or not self._built_fires("built_tighten", {"ops": []}):
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"{TIGHTEN_LINE[:-1]} (the assistant didn't propose an edit). {note}"
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 
