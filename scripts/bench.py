@@ -1069,8 +1069,9 @@ def transcript_record(
     - Transcript: per video of ``source`` (in order), every part of it
       (:func:`_part_folders`), ``[offset, segments]`` of the transcript analyze reads in the
       part's folder (the model and language its highlights.json records,
-      :func:`cutpoint.sources._transcript_file`). A video without a transcript in its base part
-      (no speech) is left out; a later part without one, or any unreadable one, makes it None.
+      :func:`cutpoint.sources._transcript_file`). A video of one part without a transcript (no
+      speech) is left out; a part of a recovered video (one of several) without one, or any
+      unreadable one, makes it None.
       ``transcript_text_sha256`` covers the words' text alone, in order.
     - Dialogue: which reading the run used is not recorded, so it is hashed (``[name, data]``)
       only when the run read dialogue (no ``--skip dialogue``, dialogue stretches in its
@@ -1099,7 +1100,7 @@ def transcript_record(
         for offset, folder in chain:
             found = transcript_file(folder, language, model) if folder.is_dir() else None
             if found is None:
-                if offset:  # a part the read resumed at has no transcript
+                if offset or len(chain) > 1:  # a part of a recovered read has none
                     notes.append(f"no transcript in the part at {offset:g} s ({folder})")
                     known = False
                 break

@@ -2112,3 +2112,47 @@ def test_a_different_transcript_says_whether_its_words_are_the_same():
     b = run_result("B", heard(BASE, {"g0": "x"}, g0={"transcript_text_sha256": "v"}))
     text = "\n".join(bench.compare_lines(bench.compare_results(a, b, bench.GateRules())))
     assert "transcript identical: no (different words)," in text
+
+
+def two_video_record(tmp_path, second: dict[float, dict[str, str]]) -> dict:
+    """``transcript_record`` of a folder of two videos: ``a.mp4`` with a transcript, ``b.mp4``
+    with ``second`` (offset -> files; each part links the next by ``read_errors.json``)."""
+    folder = tmp_path / "two"
+    folder.mkdir(parents=True)
+    for name in ("a.mp4", "b.mp4"):
+        (folder / name).write_bytes(b"x")
+    src = bench.Source("two", folder, "gameplay", "gameplay-kills", False)
+    root = tmp_path / "cache"
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("CUTPOINT_CACHE_DIR", str(root))
+    try:
+        base = bench.source_cache.source_folder(folder / "a.mp4")
+        base.mkdir(parents=True)
+        (base / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+        offsets = list(second)
+        for i, offset in enumerate(offsets):
+            part = bench.source_cache.source_folder(folder / "b.mp4", offset)
+            part.mkdir(parents=True)
+            for name, text in second[offset].items():
+                (part / name).write_text(text, encoding="utf-8")
+            if i + 1 < len(offsets):
+                link = json.dumps({"resumed_at": offsets[i + 1]})
+                (part / "read_errors.json").write_text(link, encoding="utf-8")
+    finally:
+        monkey.undo()
+    write_highlights(tmp_path / "project")
+    return bench.transcript_record(bench.Variant("base"), src, tmp_path / "project", root)
+
+
+def test_a_recovered_video_without_a_first_part_transcript_makes_the_record_unknown(tmp_path):
+    """Regression (review of #2080): a video whose first part had no transcript was left out
+    though its later parts have one (the product reads them), so the other videos' hash could
+    read as identical."""
+    later = {0.0: {}, 600.0: {"transcript-medium.json": json.dumps(SEGMENTS)}}
+    rec = two_video_record(tmp_path / "later", later)
+    assert rec["transcript_sha256"] is None and rec["transcript_words"] is None
+    silent = two_video_record(tmp_path / "silent", {0.0: {}})  # one part, no speech
+    (tmp_path / "alone").mkdir()
+    alone = record_of(tmp_path / "alone", {"transcript-medium.json": json.dumps(SEGMENTS)})
+    assert silent["transcript_sha256"] == alone["transcript_sha256"] is not None
+    assert silent["transcript_words"] == 2
