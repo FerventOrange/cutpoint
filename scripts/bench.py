@@ -6,7 +6,7 @@ advisory gate verdict. Not part of the package. See ``docs/workflows/benchmark.m
 Usage::
 
     uv run --offline python scripts/bench.py H:/bench/manifest.json
-    uv run --offline python scripts/bench.py manifest.json --variant base: --variant novis:--no-vision
+    uv run --offline python scripts/bench.py manifest.json --variant base: --variant "novis:--no-vision-detect --no-vision"
     uv run --offline python scripts/bench.py manifest.json --holdout
     uv run --offline python scripts/bench.py manifest.json --rehash
     uv run --offline python scripts/bench.py --compare results/A.json results/B.json
