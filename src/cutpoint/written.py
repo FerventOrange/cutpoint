@@ -12,6 +12,11 @@ the rename and the record leaves no entry that matches the new file; a record th
 damaged or of a newer version reads as empty (:func:`recorded`); when the record's lock stays
 busy, or the record cannot be written, nothing is recorded.
 
+Known limit: :func:`record` checks the file against its stamp once more under the lock, then
+writes the record (tens of milliseconds, a flush to disk). A file put at that name in between
+with the same size and exactly the same even-second time is recorded as Cutpoint's; in
+practice that is a copy of the same file with its time kept.
+
 Format::
 
     {"version": 1, "files": [{"name": "final.mp4",
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import stat
 import time
 import unicodedata
@@ -72,13 +78,15 @@ def _stamp(raw: Any) -> dict[str, int] | None:
 
 
 def _bare(name: Any) -> bool:
-    """Whether ``name`` is a bare file name that an entry may have."""
-    return (
-        isinstance(name, str)
-        and name not in ("", ".", "..", RECORD)
-        and "\0" not in name
-        and name == Path(name).name
-    )
+    """Whether ``name`` is a bare file name that an entry may have: also one the file system
+    can take (no NUL, no lone surrogate), so no path operation on it raises ValueError."""
+    if not isinstance(name, str) or name in ("", ".", "..", RECORD) or "\0" in name:
+        return False
+    try:
+        os.fsencode(name)
+    except ValueError:  # UnicodeEncodeError: a lone surrogate
+        return False
+    return name == Path(name).name
 
 
 def _key(name: str, folder: Path) -> str:
@@ -113,7 +121,7 @@ def _entries(folder: Path) -> list[dict[str, Any]]:
         raise _Untouchable(str(err)) from None
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-    except ValueError:  # JSONDecodeError, UnicodeDecodeError: damaged
+    except (ValueError, RecursionError):  # bad JSON or UTF-8, too deep, a huge number: damaged
         return []
     version = data.get("version") if isinstance(data, dict) else None
     if isinstance(version, int) and not isinstance(version, bool) and version > VERSION:
@@ -126,7 +134,8 @@ def _entries(folder: Path) -> list[dict[str, Any]]:
         name = e.get("name") if isinstance(e, dict) else None
         stamp = _stamp(e.get("stamp")) if isinstance(e, dict) else None
         if _bare(name) and stamp is not None:
-            out.append({"name": name, "stamp": stamp, "by": e.get("by")})
+            by = e.get("by")
+            out.append({"name": name, "stamp": stamp, "by": by if isinstance(by, str) else None})
     return out
 
 
@@ -136,10 +145,9 @@ def recorded(folder: Path) -> dict[str, dict[str, int]]:
     record is missing, damaged, of a newer version or not a plain file. Takes no lock: the
     record is replaced atomically."""
     try:
-        entries = _entries(folder)
-    except _Untouchable:
+        return {path_key(e["name"], folder): e["stamp"] for e in _entries(folder)}
+    except (_Untouchable, OSError, ValueError, RecursionError):
         return {}
-    return {path_key(e["name"], folder): e["stamp"] for e in entries}
 
 
 def _write(path: Path, stamp: dict[str, int], by: str) -> None:
@@ -181,11 +189,11 @@ def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
         logger.debug("Not recording %s: its stamp could not be read", path)
         return
     lock_target = path.parent / RECORD
-    if lock_target.is_symlink():  # never lock or write through a link
-        logger.info("Not recording %s: %s is not a plain file", path.name, lock_target)
-        return
     deadline = time.monotonic() + LOCK_WAIT_S
     try:
+        if lock_target.is_symlink():  # never lock or write through a link
+            logger.info("Not recording %s: %s is not a plain file", path.name, lock_target)
+            return
         with ExitStack() as held:
             while True:
                 try:
@@ -197,17 +205,23 @@ def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
                         return
                     time.sleep(_LOCK_POLL_S)
             _write(path, stamp, by)
-    except OSError as err:
+    except (OSError, ValueError, RecursionError) as err:
         logger.info("Not recording %s in %s: %s", path.name, lock_target, err)
 
 
 def _settle(out: Path, stamp: dict[str, int] | None, by: str, always: bool) -> None:
     """Record ``out`` after its rename, only if it still holds ``stamp`` (the stamp taken
-    before the rename) and its folder takes a record (``always`` or :func:`records_here`)."""
-    if not (always or records_here(out.parent)):
-        return
-    if not folders.owns(folders.entry_stamp(out), stamp):
-        logger.debug("Not recording %s: it is not as stamped before the rename", out)
+    before the rename) and its folder takes a record (``always`` or :func:`records_here`).
+    Never raises but for an interrupt: ``out`` is in place, a failure here only leaves it out
+    of the record."""
+    try:
+        if not (always or records_here(out.parent)):
+            return
+        if not folders.owns(folders.entry_stamp(out), stamp):
+            logger.debug("Not recording %s: it is not as stamped before the rename", out)
+            return
+    except (OSError, ValueError) as err:
+        logger.info("Not recording %s: %s", out, err)
         return
     record(out, stamp, by)
 

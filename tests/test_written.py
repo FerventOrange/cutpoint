@@ -4,6 +4,7 @@ while it matches its entry, and every failure leaves it looking like the user's.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import unicodedata
 from pathlib import Path
@@ -12,6 +13,8 @@ import pytest
 
 from cutpoint import folders, written
 from cutpoint.projectfiles import HIGHLIGHTS
+
+_STAMP = {"size": 1, "mtime_ns": 2_000_000_000}
 
 
 def _project(tmp_path: Path) -> Path:
@@ -84,7 +87,14 @@ def test_body_raising_leaves_neither_file_nor_entry(tmp_path: Path) -> None:
         (b"{not json", True),  # damaged: the reader keeps everything, a writer replaces it
         (b'{"version": 1, "files": 3}', True),
         (b'{"version": 2, "files": []}', False),  # newer: never written over
+        (b'{"version": 1, "files": ' + b"[" * 200_000 + b"]" * 200_000 + b"}", True),  # deep
+        (
+            json.dumps({"version": 1, "files": [{"name": "\ud800x", "stamp": _STAMP}]}).encode(),
+            True,
+        ),
+        (json.dumps({"version": 1, "files": [{"name": "a\0b", "stamp": _STAMP}]}).encode(), True),
     ],
+    ids=["bad-json", "no-list", "newer", "deep", "surrogate-name", "nul-name"],
 )
 def test_damaged_or_newer_record(tmp_path: Path, raw: bytes, rewritten: bool) -> None:
     p = _project(tmp_path)
@@ -145,8 +155,9 @@ def test_an_entry_that_is_not_a_bare_name_is_ignored(tmp_path: Path) -> None:
     assert written.recorded(p) == {written.path_key("ok.mp4", p): ok}
 
 
-def test_two_threads_record_both_files(tmp_path: Path) -> None:
+def test_two_threads_record_both_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = _project(tmp_path)
+    monkeypatch.setattr(written, "LOCK_WAIT_S", 60.0)  # 8 flushed writes take turns
     go = threading.Barrier(8)
     errors: list[BaseException] = []
 
@@ -180,3 +191,50 @@ def test_lock_held_elsewhere_records_nothing(
         written.save_recorded(p / "final.mp4", b"x")
     assert (p / "final.mp4").read_bytes() == b"x"
     assert not (p / written.RECORD).exists()
+
+
+@pytest.mark.parametrize("hook", ["record", "records_here"])
+def test_file_replaced_after_the_rename_is_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook: str
+) -> None:
+    """The user's file put at the name right after the rename, of the same size: the check
+    after the rename (``records_here``: before it) or the one under the lock (``record``)
+    leaves it out of the record."""
+    p = _project(tmp_path)
+    out = p / "final.mp4"
+    real = getattr(written, hook)
+
+    def swap_then_real(*args: object, **kwargs: object) -> object:
+        _kind, _size, mtime_ns = folders.entry_stamp(out) or (0, 0, 0)
+        out.write_bytes(b"user")  # same size as Cutpoint's
+        os.utime(out, ns=(mtime_ns, mtime_ns - 2_000_000_000))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(written, hook, swap_then_real)
+    with written.recorded_output(out) as part:
+        part.write_bytes(b"ours")
+    assert out.read_bytes() == b"user"
+    assert not _owned(out)
+    assert not (p / written.RECORD).exists() or "final.mp4" not in _names(p)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "folder"])
+def test_record_that_is_not_a_plain_file_is_left_alone(tmp_path: Path, kind: str) -> None:
+    p = _project(tmp_path)
+    rec = p / written.RECORD
+    users = tmp_path / "notes.json"
+    users.write_bytes(b'{"mine": 1}')
+    if kind == "folder":
+        rec.mkdir()
+    else:
+        try:
+            rec.symlink_to(users)
+        except OSError:
+            pytest.skip("symlinks are not supported here")
+    out = p / "final.mp4"
+    written.save_recorded(out, b"x")
+    assert out.read_bytes() == b"x"
+    assert not _owned(out)
+    assert written.recorded(p) == {}
+    assert users.read_bytes() == b'{"mine": 1}'
+    assert rec.is_dir() if kind == "folder" else rec.is_symlink()
