@@ -425,6 +425,8 @@ def test_360_analyze_plans_paths_into_the_envelope_and_timings(
     assert order == (["analyze", "paths"] if no_events else ["analyze", "events", "paths"])
     assert res.outputs["candidate_paths"] == stats
     assert given[0]["telemetry_fallback"] is False  # 360 stays action-cam (#939)
+    # no vision at all, as before the split: no rating and no frames for the detection
+    assert (given[0]["vision"], given[0]["vision_detect"]) == (False, False)
     timings = json.loads((tmp_path / "pano_timings.json").read_text(encoding="utf-8"))
     assert timings["paths_s"] == 1.5
 

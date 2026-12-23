@@ -174,7 +174,7 @@ def test_a_feed_that_misses_on_one_source_is_discovered_again_for_that_source(oc
 
 
 def test_without_vision_the_feed_is_not_discovered_again_and_feed_quiet_warns(ocr_run):
-    run = ocr_run.run(vision=False)
+    run = ocr_run.run(vision_detect=False)
     assert run.rediscover is None
     assert ocr_run.discovered == []
     assert ocr_run.reads == [("alpha.mp4", GAME), ("beta.mp4", GAME)]

@@ -620,6 +620,11 @@
             Rate frames with vision model
           </label>
           <p id="visionRoleEnabledHint" class="hint"></p>
+          <label class="check">
+            <input type="checkbox" id="visionDetectEnabled" aria-describedby="visionDetectEnabledHint">
+            Recognize footage with vision model
+          </label>
+          <p id="visionDetectEnabledHint" class="hint">Sends a few frames to recognize unsure footage (Auto style), map a game's HUD and read on-screen overlays. On by default. Off: none of these send frames; crash detection and Look closer (events) can still ask the model.</p>
           <label class="field">Provider
             <select id="visionRoleProvider" aria-describedby="visionRoleProviderHint"></select>
           </label>

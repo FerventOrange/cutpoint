@@ -145,23 +145,30 @@ def get_settings():
 
 @secure.put("/settings")
 def put_settings(request: Request, body: dict[str, Any]):
-    """Change the projects folder, the vision and visual index defaults and/or the assistant's provider, model
-    and base URL in ``config.json``. Existing projects stay where they are. A changed
+    """Change the projects folder, the vision rating, detection vision and visual index defaults
+    and/or the assistant's provider, model and base URL in ``config.json``. Existing projects stay where they are. A changed
     assistant is checked at once (reachable, key accepted, tool calls or JSON output):
     ``assistant_check`` is why it cannot answer, or None. Nothing (a key least of all) is
     sent to a hosted provider the user has not agreed to in AI Chat (#504): its check waits
     for the consent, and ``assistant_note`` says so."""
     jobs = request.app.state.jobs
-    if not {"projects_dir", "vision", "visual_index", "assistant", "vision_assistant"} & set(body):
-        raise bad("send projects_dir, vision, visual_index, assistant and/or vision_assistant")
+    keys = {"projects_dir", "vision", "vision_detect", "visual_index", "assistant"}
+    if not {*keys, "vision_assistant"} & set(body):
+        raise bad(
+            "send projects_dir, vision, vision_detect, visual_index, assistant and/or "
+            "vision_assistant"
+        )
     updates: dict[str, Any] = {}
     removals: tuple[str, ...] = ()
-    for flag in ("vision", "visual_index"):
+    for flag in ("vision", "vision_detect", "visual_index"):
         if flag in body:
             updates[flag] = _flag(body, flag)
     if updates.get("vision") is False:  # unticked: back to the default, not "vision": false
         del updates["vision"]
         removals = ("vision",)
+    if updates.get("vision_detect") is True:  # ticked: back to the default (on)
+        del updates["vision_detect"]
+        removals = (*removals, "vision_detect")
     data = config_data()  # an unreadable config.json: refuse before creating the folder
     existing_ast = data.get("assistant")
     existing_ast_prov = existing_ast.get("provider") if isinstance(existing_ast, dict) else None
