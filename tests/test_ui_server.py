@@ -1628,6 +1628,8 @@ def test_a_resumed_analysis_without_a_style_uses_the_default(
         ),
         (CHAT, ["--no-vision"], "auto", True),
         (CHAT, ["--no-vision"], "funny", False),
+        # funny-moments' auto always picks funny: no dialogue step
+        (CHAT, ["--no-vision", "--kind", "funny-moments"], "auto", False),
         (CHAT, ["--no-vision", "--skip", "reactions", "dialogue"], "gaming", False),
         (CHAT, ["--no-vision", "--skip", "reactions"], "gaming", True),
         # no --skip: analysis.skip of config.json decides
