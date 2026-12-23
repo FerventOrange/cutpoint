@@ -211,24 +211,6 @@ profile you or your agent make (`cutpoint profile create`) has a `mix` section; 
 not write one. A project keeps the profile recorded in its `activity.json`: run
 `cutpoint profile <project> --activity NAME` to use a profile made later.
 
-## Learning from your own edit
-
-If you already cut a video from the same footage, the development script
-`scripts/refmatch.py` (from a clone; it was `cutpoint refmatch` and `cutpoint fit`) fits
-scoring weights to it:
-
-```powershell
-uv run python scripts/refmatch.py match trip D:\Videos\trip-cut.mp4 --name my_style
-cutpoint analyze D:\Videos\trip --style my_style --out trip      # re-rank with the learned style
-```
-
-To write or check a style by hand, see `cutpoint style` (`cutpoint style --help`).
-
-Use `scripts/refmatch.py match ... --no-fit` on several projects, then
-`scripts/refmatch.py fit proj1 proj2 --name my_style` to fit one style on all of them. Learned styles are JSON in
-`<CUTPOINT_HOME>\styles\`. The fit is only as good as the edit you teach it: with one or two
-edits, treat the result as a starting point.
-
 ## Limits
 
 - Full telemetry needs GoPro HERO 9-13. The Insta360 X3 gives IMU only (no GPS, speed or lifts).

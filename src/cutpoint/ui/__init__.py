@@ -56,6 +56,8 @@ Trust boundaries:
   frames only: ``vision: false`` in a PUT removes the key (the default) and never writes false;
   a hand-set ``"vision": false`` stays until then. The detection box is its opposite:
   ``vision_detect: true`` removes the key (the default, on), false writes false.
+  One-Click Edit instead passes both as the project's last analysis recorded them (#1903), when
+  it recorded them, and logs that.
   While ``config.json`` is unreadable or holds a value Cutpoint rejects, the project routes answer
   409 naming the file and the error; session, pick and settings keep working.
 * The assistant (``/api/projects/<id>/assistant/...``) takes the token header only, never
