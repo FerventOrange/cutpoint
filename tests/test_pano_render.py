@@ -117,6 +117,11 @@ def _src(projection: str, levelled: bool) -> project.RenderSource:
     return project.RenderSource("sdk", ("in.mp4",), projection, levelled, False, "test")
 
 
+def _sound_graph(args: list[str]) -> str:
+    """The audio graph of a render's command: the second ``-filter_complex`` (#2057)."""
+    return args[args.index("-filter_complex", args.index("-filter_complex") + 1) + 1]
+
+
 def _init_matrix(init: dict) -> np.ndarray:
     return G.rot_r(init["roll"]) @ G.rot_y(init["yaw"]) @ G.rot_p(init["pitch"])
 
@@ -375,7 +380,7 @@ class TestRenderSegmentSendcmd:
         render.render_segment(
             clip, path, 3.0, 4.0, out, src=_src("equirect", True), work_dir=tmp_path
         )
-        assert f"afade=t=out:{fade_out}:" in self._filter(ffmpeg[0])
+        assert f"afade=t=out:{fade_out}:" in _sound_graph(ffmpeg[0])
 
     def test_hdr_source_is_tone_mapped_and_tagged_bt709(self, clip, tmp_path, ffmpeg, monkeypatch):
         """#289: the 360 render converts HLG footage to SDR Rec.709 like a flat export."""
@@ -526,7 +531,7 @@ class TestRenderSegmentGuards:
         )
         self._render(clip, tmp_path)
         args = ffmpeg[0]
-        graph = args[args.index("-filter_complex") + 1]
+        graph = _sound_graph(args)
         assert "[1:a:0]" not in graph and "[1:a]" in graph
         i = args.index("lavfi")
         assert args[i - 1] == "-f" and args[i + 4] == encode.SILENCE
@@ -535,13 +540,13 @@ class TestRenderSegmentGuards:
     def test_a_source_with_audio_still_maps_its_first_track(self, clip, tmp_path, ffmpeg):
         self._render(clip, tmp_path)
         args = ffmpeg[0]
-        assert "[1:a:0]" in args[args.index("-filter_complex") + 1]
+        assert "[1:a:0]" in _sound_graph(args)
         assert "lavfi" not in args
 
     def test_compress_peaks_reaches_the_audio_graph_and_tags_the_clip(self, clip, tmp_path, ffmpeg):
         self._render(clip, tmp_path, peaks=",acompressor=x")
         args = ffmpeg[0]
-        graph = args[args.index("-filter_complex") + 1]
+        graph = _sound_graph(args)
         limiter = encode.limiter_chain(encode.CLIP_LIMIT_DB, encode.has_soxr())
         assert f"{encode.A_FMT},acompressor=x" in graph
         assert limiter in graph and graph.index("acompressor") < graph.index(limiter)
@@ -550,13 +555,82 @@ class TestRenderSegmentGuards:
     def test_no_peaks_no_limiter_and_no_tag(self, clip, tmp_path, ffmpeg):
         self._render(clip, tmp_path)
         args = ffmpeg[0]
-        assert "acompressor" not in args[args.index("-filter_complex") + 1]
+        assert "acompressor" not in _sound_graph(args)
         assert not any(a.startswith("comment=") for a in args)
 
     def test_the_clip_gets_the_edge_keyframes_of_a_flat_export(self, clip, tmp_path, ffmpeg):
         self._render(clip, tmp_path)
         args = ffmpeg[0]
         assert "-force_key_frames" in args
+
+    @pytest.mark.parametrize("placed", [False, True], ids=["plain seek", "placed"])
+    @pytest.mark.parametrize("empty", [False, True], ids=["with sound", "silence"])
+    def test_picture_and_sound_have_graphs_of_their_own(
+        self, clip, tmp_path, ffmpeg, monkeypatch, placed, empty
+    ):
+        """ffmpeg 9.0.2 may never end a render whose picture and sound share a graph (#2057),
+        with the sound placed by its timestamps (-copyts) or not; also the silence's."""
+        if placed:
+            read = ["-copyts", "-ss", "3.000", "-t", "1.000", "-i", LRV]
+            monkeypatch.setattr(
+                render, "_source_audio", lambda *_a, **_k: (read, "[1:a:0]anull[a]")
+            )
+            window = SimpleNamespace(seek=["-ss", "2.000", "-t", "3.000"], video="setpts=PTS,")
+            monkeypatch.setattr(render, "placed_window", lambda *_a, **_k: window)
+        if empty:
+            monkeypatch.setattr(
+                render, "probe", lambda p: media_info(duration=1.0, audio_streams=0, acodec=None)
+            )
+        self._render(clip, tmp_path)
+        args = ffmpeg[0]
+        assert args.count("-filter_complex") == 2 and ("-copyts" in args) == (placed and not empty)
+        picture, sound = (args[i + 1] for i, a in enumerate(args) if a == "-filter_complex")
+        assert picture.endswith("[v]") and ":a" not in picture and "[a]" not in picture
+        assert sound.endswith("[a]") and "[v]" not in sound and ":V" not in sound
+        assert args[args.index("-map") :][:4] == ["-map", "[v]", "-map", "[a]"]
+
+    @pytest.mark.parametrize(
+        ("version", "heard", "stops"),
+        [("9.0.2", True, True), ("9.0.2", False, False), ("6.1.1", True, False)],
+        ids=["7+ sound may be there", "7+ no sound", "6.1"],
+    )
+    def test_a_render_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
+        self, clip, tmp_path, monkeypatch, version, heard, stops
+    ):
+        """With the sound in a graph of its own, ffmpeg 9.0.2 may exit 0 and write a render
+        without its audio stream where the span has no sound (#2057). From 7 on that is taken as
+        the failure it replaces, as in a flat export: it stops where the sound may be there, else
+        the render is made again with silence; on 6.1 (which leaves an empty stream out) silence.
+        Never a clip without an audio stream."""
+        silent: list[bool] = []
+
+        def run(args, cwd=None):
+            silent.append(encode.SILENCE in args)
+            Path(args[-1]).write_bytes(b"x")
+            return ""
+
+        def version_run(args, **_kw):
+            assert "-version" in args
+            return f"ffmpeg version {version} Copyright (c) 2000-2026 the FFmpeg developers"
+
+        monkeypatch.setattr(render, "run", run)
+        monkeypatch.setattr(ffmpeg_utils, "run", version_run)
+        monkeypatch.setattr(encode, "has_sound", lambda *_a, **_k: heard)
+        # the source has its audio; a render has it only with silence
+        monkeypatch.setattr(
+            render,
+            "probe",
+            lambda p: media_info(duration=1.0, audio_streams=int(not silent or silent[-1])),
+        )
+        out = tmp_path / "g.mp4"
+        if stops:
+            with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
+                self._render(clip, tmp_path)
+            assert not out.exists()
+        else:
+            self._render(clip, tmp_path)
+            assert out.exists()
+        assert silent == ([False] if stops else [False, True])
 
     @pytest.mark.parametrize(
         ("tag", "in_range"),
