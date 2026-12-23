@@ -1310,6 +1310,19 @@ def current_export(p: Path) -> dict[str, Any] | None:
     )
 
 
+def _newest_key(mtime_ns: int, name: str) -> tuple[int, tuple[tuple[int, int, str], ...], str]:
+    """Sort key of a final, newest last: its modification time, then, for finals of one time
+    (finals are stamped to an even second, :func:`cutpoint.folders.set_stamp`), its name in
+    natural order: ``final.mp4`` < ``final-2.mp4`` < ``final-10.mp4``, as Cutpoint numbers a
+    name taken (:func:`fresh_name`), so a higher number is newer and a name without one the
+    oldest of its stem; other names of one time keep a fixed order by name."""
+    stem = Path(name).stem
+    parts = tuple(
+        (0, int(c), "") if c.isdigit() else (1, 0, c) for c in re.split(r"(\d+)", stem) if c
+    )
+    return mtime_ns, parts, name
+
+
 def _final_names(p: Path) -> list[str]:
     """Finals in the project folder: the current export's first, then the newest first."""
     exp = current_export(p)
@@ -1324,7 +1337,7 @@ def _final_names(p: Path) -> list[str]:
             ):
                 with contextlib.suppress(OSError):
                     found.append((e.stat().st_mtime_ns, e.name))
-    found.sort(reverse=True)
+    found.sort(key=lambda f: _newest_key(*f), reverse=True)
     names = dict.fromkeys([*first, *(n for _, n in found)])  # in order, no duplicates
     return [n for n in names if (p / n).is_file() and _inside(p, n)]
 

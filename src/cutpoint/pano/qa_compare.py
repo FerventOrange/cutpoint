@@ -85,7 +85,6 @@ director's projection.
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
@@ -541,11 +540,7 @@ def run_compare(qa_dir: Path, a: Path, b: Path) -> dict[str, Any]:
             f"{load_report(a)['mode']!r} and {load_report(b)['mode']!r}"
         )
     (r_file, rendered), (p_file, paths) = reps["rendered"], reps["paths"]
-    # <qa_dir>_qa is Cutpoint's QA folder: an edge_gap.json its record does not list is ours
-    ours = os.path.normcase(r_file.parent.resolve()) == os.path.normcase(
-        qa_dir.with_name(qa_dir.name + "_qa").resolve()
-    )
-    Q.check_out(r_file.parent, (GAP_FILE,), older=ours, starts=False)  # before comparing
+    Q.check_out(r_file.parent, (GAP_FILE,), starts=False)  # before comparing
     th, th_paths = thresholds(rendered), thresholds(paths)
     fps = float(rendered.get("fps") or 2.0)
     fps_paths = float(paths.get("fps") or 2.0)

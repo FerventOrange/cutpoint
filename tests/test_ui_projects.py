@@ -25,6 +25,7 @@ from cutpoint.pano import director as pano_director
 from cutpoint.pano import project as pano_project
 from cutpoint.pano import render as pano_render
 from cutpoint.pano import stitch as pano_stitch
+from cutpoint.ui import projects as ui_projects
 from cutpoint.ui.routes import assistant as assistant_routes
 from cutpoint.utils import find_videos
 from pano_helpers import x3clip
@@ -1663,3 +1664,34 @@ def test_a_project_opened_by_its_other_form_has_the_id_its_jobs_carry(
     assert view["outputs"]
     assert view["outputs"] == same["outputs"]
     assert view["sources"] == same["sources"]
+
+
+T = 1_766_448_000_000_000_000  # an even second, as finals are stamped
+
+
+@pytest.mark.parametrize(
+    ("finals", "newest_first"),
+    [
+        # one time (written within 2 s): -N is newer, -10 after -9, the bare name oldest
+        (
+            [(T, "final_ui_20261223-101500-2.mp4"), (T, "final_ui_20261223-101500.mp4"),
+             (T, "final_ui_20261223-101500-10.mp4"), (T, "final_ui_20261223-101500-9.mp4")],
+            ["final_ui_20261223-101500-10.mp4", "final_ui_20261223-101500-9.mp4",
+             "final_ui_20261223-101500-2.mp4", "final_ui_20261223-101500.mp4"],
+        ),
+        # another stamp in the name: the later one first
+        (
+            [(T, "final_ui_20261223-101502.mp4"), (T, "final_ui_20261223-101500-2.mp4")],
+            ["final_ui_20261223-101502.mp4", "final_ui_20261223-101500-2.mp4"],
+        ),
+        # a later time wins over any name; other names of one time: by name, descending
+        (
+            [(T, "My Clip-final.mp4"), (T + 2_000_000_000, "final.mp4"), (T, "final-2.mp4")],
+            ["final.mp4", "final-2.mp4", "My Clip-final.mp4"],
+        ),
+    ],
+)  # fmt: skip
+def test_finals_of_one_time_are_newest_first_by_their_number(finals, newest_first) -> None:
+    """CI on #2053: two finals stamped to the same even second came back oldest first."""
+    got = sorted(finals, key=lambda f: ui_projects._newest_key(*f), reverse=True)
+    assert [name for _, name in got] == newest_first
