@@ -1017,8 +1017,18 @@ def _not_ours_error(dst: Path, taken: list[str]) -> FileExistsError:
             "folder was copied, synced or made by an older version, or its manifest.json was "
             "changed). Nothing was changed. Rename the folder, or use --out with a new one."
         )
+    try:  # named as spelled on disk where the folder found it in another case or Unicode form
+        disk = [p.name for p in dst.iterdir()]
+    except OSError:  # must not replace the real error
+        disk = []
+
+    def spelled(n: str) -> str:
+        found = [d for d in disk if _fold(d) == _fold(n)]
+        return found[0] if n not in disk and len(found) == 1 else n
+
     return FileExistsError(
-        f"Cannot replace {', '.join(taken)} in {dst}: not as Cutpoint wrote it (added, changed "
+        f"Cannot replace {', '.join(spelled(n) for n in taken)} in {dst}: not as Cutpoint "
+        "wrote it (added, changed "
         "or renamed since?), so it is yours. Nothing was changed. Move or rename it, then run "
         "again."
     )

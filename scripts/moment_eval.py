@@ -68,7 +68,11 @@ pool candidates (``pool: "visual"``) are not ranked, as in :func:`select_moments
 
 ``--json FILE`` writes the results. ``--compare A.json B.json`` shows, per video and metric, the
 change from A to B, and whether "beats noise" changed, with rows for what the edits contain. It
-warns when the two runs differ in schema, seed, runs or ``--min-overlap``.
+warns when the two runs differ in schema, seed, runs or ``--min-overlap``. A video in one run
+and not the other is listed (``video b.mp4: in A, not in B``), so is a name one run has more
+often (``video GX010001.MP4: 2 in A, 1 in B``), and the command exits 3; a metric that dropped
+does not change the exit code (``scripts/bench.py`` is the gate). Exit codes: 0 done, 1 error
+(a file it cannot read), 2 bad arguments, 3 a video missing from A or B.
 """
 
 from __future__ import annotations
@@ -80,6 +84,7 @@ import logging
 import math
 import random
 import sys
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
@@ -511,6 +516,27 @@ def compare_warnings(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     ]
 
 
+def missing_videos(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """The videos one run has more often than the other (by name, case-insensitive, as
+    :func:`compare` matches them): ``video <name>: in A, not in B``, the reverse, or ``video
+    <name>: 2 in A, 1 in B`` when a name repeats (camera names repeat across projects)."""
+    count_a = Counter(v["video"].lower() for v in old["videos"])
+    count_b = Counter(v["video"].lower() for v in new["videos"])
+    shown = {}
+    for v in [*old["videos"], *new["videos"]]:
+        shown.setdefault(v["video"].lower(), v["video"])
+    out = []
+    for key, name in shown.items():
+        na, nb = count_a[key], count_b[key]
+        if not nb:
+            out.append(f"video {name}: in A, not in B")
+        elif not na:
+            out.append(f"video {name}: in B, not in A")
+        elif na != nb:
+            out.append(f"video {name}: {na} in A, {nb} in B")
+    return out
+
+
 def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     """Per video in both runs, the change in each metric value and in "beats noise", and in what
     the edits contain."""
@@ -552,10 +578,18 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def print_compare(diff: list[dict[str, Any]], a: str, b: str, warnings: Sequence[str] = ()) -> None:
+def print_compare(
+    diff: list[dict[str, Any]],
+    a: str,
+    b: str,
+    warnings: Sequence[str] = (),
+    missing: Sequence[str] = (),
+) -> None:
     print(f"\ncompare {a} -> {b}")
     for w in warnings:
         print(f"  WARNING: {w}; the runs are not comparable")
+    for m in missing:
+        print(f"  {m}")
     if not diff:
         print("  no video in both runs")
     for v in diff:
@@ -614,10 +648,15 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as err:
             logger.error("%s", err)
             return 1
+        missing = missing_videos(a, b)
         print_compare(
-            compare(a, b), str(args.compare[0]), str(args.compare[1]), compare_warnings(a, b)
+            compare(a, b),
+            str(args.compare[0]),
+            str(args.compare[1]),
+            compare_warnings(a, b),
+            missing,
         )
-        return 0
+        return 3 if missing else 0  # metric drops exit 0: scripts/bench.py is the gate
     if len(args.project) != len(args.labels):
         ap.error("--project and --labels must be given the same number of times")
     if args.runs < 1:

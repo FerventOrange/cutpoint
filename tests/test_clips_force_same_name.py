@@ -585,6 +585,37 @@ def test_a_clip_renamed_in_case_only_is_not_missing(project, blind, encoded, mon
     assert [n for n in _names(two) if n.endswith(".mp4")] == ["001_A.mp4", "002_b.mp4"]
 
 
+@pytest.mark.parametrize(
+    ("new", "kind"),
+    [("my best.mp4", "renamed during review"), ("001_A.mp4", "renamed in case only")],
+)
+def test_in_place_the_warning_says_a_renamed_clip_is_not_extended(
+    project, blind, encoded, monkeypatch, two, new, kind
+):
+    """The kept_clips warning read as if the renamed clip were part of the new edit: it says it
+    was not extended and is no longer listed, so a later run does not extend it either, even
+    renamed back (which it must not promise)."""
+    blind(two)
+    monkeypatch.setattr(config, "folds_case", lambda _folder: True)
+    (two / "001_a.mp4").rename(two / new)
+    doc = _in_place_json(project)
+    [warning] = [w for w in doc["warnings"] if w["code"] == "kept_clips"]
+    assert warning["files"] == [str(two / new)]
+    assert (
+        f"Cutpoint exported {new} as 001_a.mp4 ({kind}); extend kept it as it is: not "
+        "extended, and no longer listed in manifest.json, so a later extend of this folder "
+        "does not extend it either, even under its exported name; assemble includes them"
+    ) in warning["message"]
+    assert _entries(two) == ["002_b.mp4"]
+    before = (two / new).read_bytes()
+    (two / new).rename(two / "001_a.mp4")
+    encoded.names.clear()
+    _in_place_json(project)
+    assert encoded.names == ["002_b.mp4"]
+    assert _entries(two) == ["002_b.mp4"]
+    assert (two / "001_a.mp4").read_bytes() == before
+
+
 def test_a_file_in_another_case_where_no_run_finished_the_clip_is_kept(
     project, blind, encoded, monkeypatch, two
 ):

@@ -96,7 +96,7 @@ So do these combinations:
 | `resume_clips_kept` | `resume` | The record is a `partial` `edit` whose clips were already exported: they are kept and come from the ranking before the failed step; to export them again run `clips <project> --force` (or `assemble <project>`); `files` names the project |
 | `resume_vision_detect_off` | `resume` | The record is of cutpoint 0.7.0 or older and has `--no-vision`, which then also stopped the detection's vision: the replay adds `--no-vision-detect` (and drops `--vision-detect-all`), and the resumed analysis records it; `files` names `<project>/progress.json` |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | The run replaced the `progress.json` of an interrupted or `low_memory` run with a different command or options; `files` names `<project>/progress.json` |
-| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) stayed in the folder (the message names clips renamed during review); `assemble` includes them |
+| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files that are not as Cutpoint wrote them (not listed in the old manifest, or changed since export) stayed in the folder (the message names clips renamed during review; `extend` in place says they were not extended and are no longer listed in its `manifest.json`, so a later `extend` of the folder does not extend them either, even under their exported names); `assemble` includes them |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced |
 | `join_unmatched` | `assemble` with `--joins` | A pair in the joins file is not two clips next to each other in this order; `files` names the two clips. That join uses `--transition` |
 | `sequence_joins_dropped` | `assemble <project> --sequence` | The `joins` saved in `ui/review.json` are invalid (an old format, an unknown transition, a duplicate pair, a value that is no list), as `cutpoint ui` would refuse them: none of them is used, so every join takes `--transition`. The message gives the reason and names each join dropped (`a → b`, or `from → to`); `files` names `ui/review.json`. Set the joins again in `cutpoint ui`, or fix the file; `--joins` replaces them |
@@ -2270,7 +2270,11 @@ cutpoint extend projects/my-edit/clips                      # speech boundaries 
   someone else names files on your machine.
 - An `.mp4` in the folder without a manifest entry is not re-exported; the WARNING says
   whether it is a source of the clips, a clip renamed during review (recognised by its size,
-  naming its exported name), or added by hand.
+  naming its exported name), or added by hand. In place (`--out <clips_dir> --force`) the
+  `kept_clips` WARNING names such files instead. For a clip renamed during review or in case
+  only, it says that `extend` kept the file as it is, did not extend it and no longer lists it
+  in `manifest.json`, so a later `extend` of the folder does not extend it either, even under
+  its exported name; `assemble` still includes it, as every `.mp4` in the folder.
 - **Subtitles.** Each re-exported clip gets its `.srt` for the new range, as `clips` writes it,
   and the manifest records it (`srt`). An `.srt` the target folder's manifest lists for a
   re-exported clip is replaced (removed if the source has no cached transcript); one it does
