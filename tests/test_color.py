@@ -350,7 +350,7 @@ def test_hdr_export_with_vaapi_converts_before_the_upload(monkeypatch):
 @pytest.mark.parametrize("tags", [BT709, FULL_BT709, {"color_space": "bt709"}, {**SD, **BT709}])
 def test_bt709_export_command_is_unchanged(monkeypatch, tags):
     args = _export_args(monkeypatch, media_info(**tags))
-    assert args[args.index("-filter_complex") + 1].startswith(f"[0:V:0]{TODAY}[v];")
+    assert args[args.index("-filter_complex") + 1] == f"[0:V:0]{TODAY}[v]"
     assert not {"-color_primaries", "-color_trc", "-colorspace"} & set(args)
     assert args[args.index("-color_range") : args.index("-color_range") + 3] == [
         "-color_range", "tv", "-fps_mode",
@@ -362,7 +362,7 @@ def test_bt601_export_converts_and_tags_the_output_bt709(monkeypatch, tags, matr
     args = _export_args(monkeypatch, media_info(**tags))
     graph = args[args.index("-filter_complex") + 1]
     conv = f"colorspace=all=bt709:iall={matrix}:irange=tv:range=tv:fast=1"
-    assert graph.startswith(f"[0:V:0]{TODAY.replace('format=', conv + ',format=')}[v];")
+    assert graph == f"[0:V:0]{TODAY.replace('format=', conv + ',format=')}[v]"
     i = args.index("-color_range")
     assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]
 
@@ -370,7 +370,7 @@ def test_bt601_export_converts_and_tags_the_output_bt709(monkeypatch, tags, matr
 def test_untagged_hd_export_is_only_tagged_bt709(monkeypatch):
     args = _export_args(monkeypatch, media_info())
     graph = args[args.index("-filter_complex") + 1]
-    assert graph.startswith(f"[0:V:0]{TODAY.replace('format=', encode.TAG_BT709 + ',format=')}[v];")
+    assert graph == f"[0:V:0]{TODAY.replace('format=', encode.TAG_BT709 + ',format=')}[v]"
     i = args.index("-color_range")
     assert args[i : i + 8] == ["-color_range", "tv", *encode.BT709_TAGS]
 

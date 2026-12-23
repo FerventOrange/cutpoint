@@ -108,7 +108,9 @@ def as_7(request) -> bool:
 
 @pytest.fixture
 def fails_on_empty(as_7) -> bool:
-    """Whether the export's run fails on empty audio; else it leaves the stream out."""
+    """Whether the export fails on empty audio, as ffmpeg 7 and later do or as
+    :func:`encode._export` takes a run that left the stream out there (#2057); else 6.1's
+    stream left out gives silence."""
     major = ffmpeg_utils.ffmpeg_major(ffmpeg_utils.run(["ffmpeg", "-hide_banner", "-version"]))
     return as_7 or major is None or major >= 7
 
@@ -182,6 +184,29 @@ def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, fai
         return
     assert _export(src, out, CLIP, 0.1, PEAKS) is None
     _check_silent(out, 2.0)
+    assert len(runs) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "spans", "clip"),
+    [
+        ("ts", ((6.5, 8.0), (6.5, 8.0)), (1.0, 3.0)),
+        ("mpg", ((6.5, 8.0), (6.5, 8.0)), (1.0, 3.0)),
+        ("ts", ((0.0, 3.0), (8.0, LENGTH)), (4.5, 6.5)),
+    ],
+    ids=["ts", "mpg", "gap-ts"],
+)
+def test_a_clip_before_the_sound_of_several_ts_tracks(
+    source, tmp_path, runs, fails_on_empty, ext, spans, clip
+):
+    """As after it: ffmpeg 7+ stops, also where it writes the clip without its sound (#2057)."""
+    src, out = source(ext, *spans), tmp_path / "clip.mp4"
+    if fails_on_empty:
+        _check_stops(lambda: _export(src, out, clip), runs)
+        return
+    assert _export(src, out, clip) is None
+    _check_silent(out, clip[1] - clip[0])
     assert len(runs) == 2
 
 
@@ -911,7 +936,9 @@ def test_only_a_left_out_track_that_starts_first_changes_the_export(
     monkeypatch, tmp_path, container, kept, starts, placed
 ):
     """It is not read either: what ffmpeg writes is the clip alone, so it stops at its end and
-    holds nothing of the rest of the source in memory. One run each, without ffprobe."""
+    holds nothing of the rest of the source in memory. One run each, without ffprobe. Picture and
+    sound never share a graph, with or without ``-copyts``: ffmpeg 9.0.2 may then never end, also
+    for a clip without sound in its range (#2057)."""
     calls: list[list[str]] = []
     info = media_info(
         tmp_path / "v", LENGTH, container=container, audio_streams=len(starts),
@@ -941,11 +968,14 @@ def test_only_a_left_out_track_that_starts_first_changes_the_export(
         assert ("-copyts" in args) == ("PTS-(" in graph) == placed
         at = args.index("-i")
         assert (args[at - 4 : at + 2] == plain) != placed
-        # ffmpeg 9.0.2 may hang with either beside -copyts
+        # ffmpeg 9.0.2 may hang with a lavfi input beside -copyts, and with picture and sound
+        # in one graph (#2057)
         assert not ("-copyts" in args and "lavfi" in args)
-        assert args.count("-filter_complex") == (
-            2 if "-copyts" in args and "-vn" not in args else 1
-        )
+        assert args.count("-filter_complex") == (1 if "-vn" in args else 2)
+        if "-vn" not in args:
+            at = args.index("-filter_complex")
+            assert args[at + 1].endswith("[v]") and "[a]" not in args[at + 1]
+            assert args[at + 3].endswith("[a]") and "[v]" not in args[at + 3]
     clip, silent, loudness = calls
     assert clip.count("-map") == 2
     assert loudness[-1] == "-"
@@ -1115,6 +1145,51 @@ def test_sound_is_not_looked_for_in_several_ts_tracks(monkeypatch, tmp_path, con
     monkeypatch.setattr(encode, "run", lambda *_a, **_k: pytest.fail("a process was started"))
     info = media_info(tmp_path / "src", container=container, audio_streams=2)
     assert encode._heard(info.path, info, *CLIP, 0.0, "") is True
+
+
+@pytest.mark.parametrize(
+    ("version", "tracks", "stops"),
+    [("9.0.2", 2, True), ("9.0.2", 1, False), ("6.1.1", 2, False)],
+    ids=["9-several-tracks", "9-one-track", "6-several-tracks"],
+)
+def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
+    monkeypatch, tmp_path, version, tracks, stops
+):
+    """With picture and sound in graphs of their own, ffmpeg 9.0.2 writes a clip without sound in
+    its range with no audio stream instead of failing (#2057). From 7 on that is taken as the
+    failure: it stops where the sound is not looked for, else the clip is exported with silence.
+    6.1 gives silence, as before."""
+    calls: list[bool] = []
+
+    def run(args, **_kw):
+        if "-version" in args:
+            return f"ffmpeg version {version} Copyright (c) 2000-2026 the FFmpeg developers"
+        if "framecrc" in args:
+            raise FFmpegError(EMPTY_AUDIO)
+        calls.append(encode.SILENCE in args)
+        return ""
+
+    for module in (encode, ffmpeg_utils):
+        monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(encode, "export_tracks", lambda _s, n, *_a, **_k: tuple(range(n)))
+    monkeypatch.setattr(encode, "sample_rates", lambda _p: [48000] * tracks)
+    monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
+    monkeypatch.setattr(encode, "probe", lambda p: media_info(p, 2.0, audio_streams=calls[-1]))
+    info = media_info(tmp_path / "src.ts", LENGTH, container="mpegts", audio_streams=tracks)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+
+    def export() -> str:
+        out, sound = tmp_path / "clip.mp4", encode.ClipSound()
+        return encode._export(
+            info.path, info, *CLIP, out, FMT, False, None, 0.0, "clip.mp4", sound=sound
+        )
+
+    if stops:
+        with pytest.raises(FFmpegError, match=encode._EMPTY_STREAM_RE.pattern):
+            export()
+    else:
+        export()
+    assert calls == ([False] if stops else [False, True])
 
 
 def test_a_failed_gpu_encoder_on_a_clip_without_sound(gpu, monkeypatch, tmp_path):
