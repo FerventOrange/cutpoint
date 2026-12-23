@@ -173,6 +173,19 @@ def test_writes_only_from_the_page(served, tmp_path: Path) -> None:
 
 
 @pytest.mark.network
+def test_an_answer_goes_to_the_moment_its_token_names(served, tmp_path: Path) -> None:
+    """The answer is saved for the token in the request, not for the moment shown."""
+    r, port = served
+    assert r.view()["position"] == 1
+    origin = f"http://127.0.0.1:{port}"
+    body = {"token": 2, "answer": "skip"}
+    assert request(port, "POST", "/api/answer", body, Origin=origin)[0] == 200
+    assert r.answers == {r.order[2]: "skip"}
+    data = json.loads((tmp_path / "labels.json").read_text(encoding="utf-8"))
+    assert data["skip"] == [list(r.moments[r.order[2]])] and data["keep"] == []
+
+
+@pytest.mark.network
 def test_clips_are_served_in_byte_ranges(served) -> None:
     r, port = served
     path = f"/clip/{r.view()['moment']['token']}.mp4"
@@ -195,7 +208,7 @@ def test_close_does_not_wait_for_a_hung_or_dropped_cut(tmp_path: Path, monkeypat
 
     clips = lr.Clips(tmp_path / "clip-a.mp4", 600.0, 0.0, cut)
     clips.prefetch([(str(i), (i + 1.0, i + 2.0)) for i in range(3)])
-    started.wait(10)
+    assert started.wait(10)
     release.set()  # the running cut ends; the two queued ones are dropped
     t0 = time.monotonic()
     clips.close()
@@ -203,12 +216,20 @@ def test_close_does_not_wait_for_a_hung_or_dropped_cut(tmp_path: Path, monkeypat
     assert not clips.folder.exists()
 
     monkeypatch.setattr(lr, "CLOSE_WAIT_S", 0.2)
-    hung = threading.Event()
-    clips = lr.Clips(tmp_path / "clip-a.mp4", 600.0, 0.0, lambda *_: hung.wait(30))
+    started2, hung = threading.Event(), threading.Event()
+
+    def hang(*_) -> None:
+        started2.set()
+        hung.wait(30)
+
+    clips = lr.Clips(tmp_path / "clip-a.mp4", 600.0, 0.0, hang)
     clips.prefetch([("0", (1.0, 2.0))])
     try:
+        assert started2.wait(10)
+        t0 = time.monotonic()
         clips.close()
-        assert not clips.folder.exists()
+        assert time.monotonic() - t0 < 10  # the cut hangs for 30 s
+        assert not hung.is_set() and not clips.folder.exists()
     finally:
         hung.set()
 

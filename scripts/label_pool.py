@@ -22,8 +22,8 @@ not depend on one variant's candidates and include real skips:
   replacement), so they look like them and are never longer than ``--max-moment``. They never
   share time with a pooled candidate moment or with each other; lower-ranked candidates (past
   ``--top``) are not avoided. Their number is ``--random-share`` of the whole pool (0.25: one
-  in four moments), rounded. When a length no longer fits the free time another drawn length is tried; when none
-  fits, fewer random windows are made and the script says so.
+  in four moments), rounded. When a length no longer fits the free time another drawn length
+  is tried; when none fits, fewer random windows are made and the script says so.
 - The same projects, options and ``--seed`` give the same pool.
 
 The pool file (keep it out of the repository: it describes private footage)::
