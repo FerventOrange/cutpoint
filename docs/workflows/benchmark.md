@@ -77,9 +77,12 @@ A file with only `reference` ranges (and empty `keep` and `skip`) is fine: it is
 `ref_*` metrics only. The metrics are those of `moment_eval.py` (its docstring explains them):
 `keep_top10`/`keep_top20` and `skip_top10`/`skip_top20` (labels hit by the 10 or 20 best
 candidates), `keep_15`/`keep_30` and `ref_15`/`ref_30` (labels hit when the best candidates fill
-15% or 30% of the video), each against a random control ("beats noise"). `refsec_15`/`refsec_30`
-(the share of the reference seconds covered) are kept in each source's result, but the bench
-neither sums nor gates them.
+15% or 30% of the video), each against a random control ("beats noise"; "cannot be judged" when
+even hitting every label would not beat the control's 95th percentile, as with one or two
+labels). `refsec_15`/`refsec_30` (the share of the reference seconds covered) are kept in each
+source's result, but the bench neither sums nor gates them. Each source's result also has
+`auc_keep_skip`, the keep-vs-skip AUC of the ranking (see [Paired test](#paired-test)), and
+`candidate_mean_s`, the mean length of the ranked candidates.
 
 ### Making keep/skip labels
 
@@ -373,7 +376,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   listed.
 - Per variant, ranking per bucket: `keep_top10`, `keep_top20`, `skip_top10`, `skip_top20`,
   `keep_15`, `keep_30`, `ref_30`, each summed over the labelled videos as hits/labels, and how
-  many videos' `keep_30` beats noise.
+  many videos' `keep_30` beats noise (with how many cannot be judged). This count is not gated.
 - Per variant, the default edit (clips) / highlights (180 s) per bucket: over the labelled
   videos, how many keeps, skips and references the default edit contains (what plain `clips`
   exports; moment_eval's `edit`) and the same for the 180 s highlights edit (`edit_highlights`),
@@ -384,8 +387,9 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
   sums, the default and highlights edits, the menu seconds and the short menu labels missed as
-  A -> B), the sources that changed, and the gate verdict. A results file from before the short
-  menu label count shows it as `?`, with a note to re-run the bench.
+  A -> B), the sources that changed, the [paired test](#paired-test) and the gate verdict. A
+  results file from before the short menu label count shows it as `?`, and one from before
+  `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
@@ -412,14 +416,15 @@ release. B fails when, over the sources both runs scored:
 | A bucket's summed `menu_fp_s` rose by more than the larger of N seconds and a share of A's sum | `--gate-menu-fp-rise` (5), `--gate-menu-fp-rise-share` (0.10) |
 | A bucket's `menu_recall` fell by more than N | `--gate-menu-recall-drop` (0.05) |
 | More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
-| Fewer of a bucket's videos beat noise on `keep_30` | - |
+| The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (32) |
+| With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05), `--gate-paired-category-videos` (3) |
 
 Each failed limit is one line naming the bucket or source, the metric, the change and what was
 allowed. The short menu label rule needs the count in both files: a results file from before it
 has none, so it shows `?` for that rule and passes it; re-run old baselines before trusting it.
 The edit rules read the edits each results file already stores per labelled video, so older
 files are gated without a re-run; a video whose edits are missing in either file is left out of
-them (shown as `?`).
+them (shown as `?`). The edits' references are reported, not gated.
 
 The 180 s highlights edit (`edit_highlights_keep`, `edit_highlights_skip`) has the same limits
 as the default edit but only gives a warning: what users get by default is the `clips` edit.
@@ -430,3 +435,75 @@ weak or lucky one, so look at both values.
 
 No gate is given (only deltas, with a warning) when the runs are of different editions (lite
 against full), schemas or overlap rules, or when a source's holdout flag differs between them.
+
+### Paired test
+
+The paired test compares the order of variant A's and variant B's moments on the same labelled
+videos, rather than each against random placement:
+
+- Per video, `auc_keep_skip` is the keep-vs-skip AUC (Mann-Whitney) of the 20 best candidates,
+  the same top 20 as `keep_top20`, in both runs. Each keep and skip range is placed at the rank
+  of the best-ranked of those 20 that hits it (the overlap rule); a range none of them hits is
+  below every rank, even when a candidate below rank 20 hits it. A (keep, skip) pair scores 1
+  when the keep is placed higher, 0.5 when one candidate is the best to hit both, and 0
+  otherwise, including when neither is hit. So returning fewer candidates can never raise the
+  AUC, candidates after rank 20 never change it, and dropping a candidate that hits a skip
+  still raises it. 1 puts every keep above every skip; 0.5 is chance when every range is hit.
+  Two limits remain. A list of fewer than 20 candidates can gain by adding candidates up to 20:
+  that is real retrieval, which `keep_top20` rewards too. And one long candidate in the top 20
+  that hits a keep and a skip ties them at 0.5: the mean candidate length line shows such a
+  change, and `skip_top20` counts the skip.
+- A video takes part when both runs ranked it and it has at least 3 keep and 3 skip ranges
+  (`--gate-paired-min-keeps`, `--gate-paired-min-skips`). Its difference is d = B's AUC minus
+  A's.
+- The report prints `Paired (n=11 videos, 214 graded): mean delta AUC +0.031 [-0.004, +0.066],
+  p=0.09`: the mean of d, its 95% interval (2000 bootstrap resamples of the videos, seeded with
+  the runs' `--seed`) and the two-sided p of a paired sign-flip test (exact up to 16 videos,
+  10,000 random flips above). Below it come the per-video change in the `keep_30` share (hits /
+  keeps), which is reported only and never gated, the mean d per category with its number of
+  videos, and the mean candidate length of each variant. Grades can favour long moments, so a
+  gain that comes with much longer candidates may be a length effect.
+- **No-harm**, in every comparison: B has to show that it is not worse by more than 0.03
+  (`--gate-paired-harm-margin`): the interval's low end must not be below -0.03. This is a
+  non-inferiority test, so a wide interval counts against B as well as a clear regression. A
+  change that leaves every video's AUC as it was always shows no harm.
+  - From 32 qualifying videos on (`--gate-paired-block-videos`), a violation fails the gate.
+  - With 6 to 31, the numbers are printed and a violation is a warning only, for example
+    `WARNING: no harm not shown (lower end -0.120 < -0.030); a warning while fewer than 32
+    videos are graded, ...`. The other gate rules decide and the exit code does not change. The
+    reason: with fewer videos the interval is so wide that most changes with no real effect
+    could not show no harm either (see the table below).
+- **Claimed gain**, only with `--claim-gain` (for example a ranking change or a default that is
+  meant to help), judged in full from 6 videos on, whatever the no-harm size. The gate fails
+  unless the observed mean is at least 0.05 (`--gate-paired-gain`), p is below 0.05
+  (`--gate-paired-alpha`) and no category with at least 3 qualifying videos
+  (`--gate-paired-category-videos`) has a mean below -0.03. A smaller category is listed with its
+  number of videos and marked "too few to judge". Without `--claim-gain`, a category below -0.03
+  is a warning only.
+- **Not enough labels to judge**: fewer than 6 such videos (`--gate-paired-min-videos`). The
+  report says so. Without `--claim-gain` this is advisory and the other gate rules decide; with
+  it, the gate fails. A results file from before `auc_keep_skip` is treated the same way, with
+  "not in this results file; re-run the bench".
+
+How much the test can see. These shares are simulated with the bench's own code (2000 trials
+per row, per-video differences drawn from a normal distribution with a spread of 0.07 AUC around
+the true mean); they are not measured on real grades:
+
+| qualifying videos | the interval contains the true mean | a change with no real effect shows no harm | a true +0.05 passes a claimed gain | a true +0.08 passes | a change with no real effect wrongly passes a claim | no-harm |
+|---|---|---|---|---|---|---|
+| 6 | 0.86 | 0.29 | 0.18 | 0.43 | 0.011 | warning |
+| 10 | 0.90 | 0.34 | 0.45 | 0.87 | 0.010 | warning |
+| 15 | 0.91 | 0.43 | 0.51 | 0.95 | 0.004 | warning |
+| 32 | 0.93 | 0.69 | 0.50 | 0.99 | 0.000 | blocks |
+
+- A true gain of exactly 0.05 passes a claimed gain about half the time at any number of videos,
+  because the rule needs the observed mean to reach 0.05. Only a larger true gain passes
+  reliably.
+- With 6 videos only six positive differences can pass: one unchanged video already gives
+  p = 0.0625 (five videos are never enough).
+- At small numbers the 95% interval covers the true mean less often than 95% of the time (86% at
+  6 videos, 90% at 10). That makes no-harm slightly easier to pass there.
+- So with few videos the test can catch a large loss and confirm a large gain, but it cannot
+  tell a small loss from no change: "no harm not shown" below 32 videos usually means "too few
+  labels", not "worse". Today only a few labelled sources have 3 keeps and 3 skips, so the
+  paired test usually reports "not enough labels to judge".
