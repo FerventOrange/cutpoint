@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -566,20 +567,15 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
             what = f" ({valid_text(name)})" if name else ""
             # remove_items set plan.kept to what is left: the page can say how much stayed
             return JSONResponse(
-                {
-                    "detail": f"A file is in use{what}; close it and try again.",
-                    "kept": len(plan.kept),
-                },
+                {"detail": f"A file is in use{what}; close it and try again."}
+                | left(plan, removing),
                 status_code=409,
             )
         except OSError as err:
             logger.warning("deleting %s failed: %s", p, err)
             return JSONResponse(
-                {
-                    "detail": "could not delete the project: "
-                    f"{valid_text(str(err.strerror or err))}",
-                    "kept": len(plan.kept),
-                },
+                {"detail": f"could not delete the project: {valid_text(str(err.strerror or err))}"}
+                | left(plan, removing),
                 status_code=500,
             )
         projectdelete.remove_folder(p)
@@ -597,12 +593,40 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
     }
 
 
+def left(plan: projectdelete.Plan, removing: bool) -> dict[str, int]:
+    """``{"kept": N}`` for a failed delete's reply once removal started (:func:`remove_items`
+    then set ``plan.kept`` to what is left); empty when the lock failed first: everything is
+    still there, more than ``plan.kept`` counts."""
+    return {"kept": len(plan.kept)} if removing else {}
+
+
 def in_use_name(err: OSError) -> str | None:
     """The name of the file ``err`` says is in use, else None. A trash call of several paths
-    (send2trash on Windows) gives them all as ``filename``, the first often gone already: one is
-    named only when it is the only one still there."""
+    (send2trash on Windows) gives them all as ``filename``, the first often gone already, and
+    on Windows in their short 8.3 form: one is named only when it is the only one still there,
+    is a file and its long name can be found."""
     f = err.filename
     if isinstance(f, (list, tuple)):
-        left = [x for x in f if isinstance(x, (str, os.PathLike)) and os.path.lexists(x)]
-        return Path(left[0]).name if len(left) == 1 else None
+        there = [Path(x) for x in f if isinstance(x, (str, Path)) and os.path.lexists(x)]
+        if len(there) != 1 or there[0].is_dir():  # a folder: some file inside is in use
+            return None
+        name = Path(long_name(str(there[0])) or "").name
+        return name if name and not re.search(r"~\d", name) else None  # still an 8.3 alias
     return Path(f).name if isinstance(f, (str, os.PathLike)) and f else None
+
+
+def long_name(path: str) -> str | None:
+    """``path`` with its 8.3 short names spelled long (Windows ``GetLongPathNameW``: it reads the
+    folders, opens no handle on the file), else None; ``path`` as is elsewhere."""
+    if os.name != "nt":
+        return path
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    get = ctypes.WinDLL("kernel32").GetLongPathNameW  # type: ignore[attr-defined]
+    get.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    get.restype = ctypes.c_uint32
+    size = get(path, None, 0)
+    buf = ctypes.create_unicode_buffer(size)
+    if not size or not (got := get(path, buf, size)) or got >= size:
+        return None
+    return buf.value
