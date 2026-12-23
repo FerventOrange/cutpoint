@@ -1,6 +1,7 @@
 """``scripts/refmatch.py`` (formerly ``cutpoint refmatch`` / ``fit``): the ``mask_friends``
-search (soft and hard mask only; friends no longer lift it), cached thumbnails and audio, and
-check-frame cleanup."""
+search (soft and hard mask only; friends no longer lift it), cached thumbnails and audio,
+check-frame cleanup, and cross-validation by ride (``--ride``, a label-free fold budget, an
+in-sample default baseline)."""
 
 from __future__ import annotations
 
@@ -69,6 +70,7 @@ def test_log_fit_reads_a_preset_saved_with_a_bom(tmp_path: Path, caplog) -> None
     with caplog.at_level("INFO", logger=refmatch.logger.name):
         refmatch._log_fit(rep, {"speed": 1.0})
     assert "speed      1.00 -> 2.00" in caplog.text
+    assert "default, in-sample (tuned on these references): P 0.50" in caplog.text
     assert "Saved learned preset" in caplog.text
 
 
@@ -311,8 +313,8 @@ def test_cross_validation_chooses_the_mask_on_each_training_fold(
         return real(ctx, keys, thresholds, *a, **k)
 
     monkeypatch.setattr(refmatch, "_train", spy)
-    two = [*syn_feats(), {**syn_feats()[0], "source": "syn2.mp4"}]
-    data = [refmatch.FitData(Path("p"), SYN_RESULT, two)]
+    # two projects = two rides: one ride alone is never cross-validated
+    data = [refmatch.FitData(Path(n), SYN_RESULT, syn_feats()) for n in ("p", "q")]
     refmatch.fit_weights(
         data, features=["airtime", "carve"], thresholds=(0, 5), folds=2, save=False, cross=False
     )
@@ -326,3 +328,145 @@ def test_npy_cache_write_is_atomic(tmp_path: Path) -> None:
     refmatch._save_npy(path, np.arange(5, dtype=np.uint8))
     assert np.load(path).tolist() == [0, 1, 2, 3, 4]
     assert [p.name for p in tmp_path.iterdir()] == ["x.npy"]  # no temp file left
+
+
+# --------------------------------------------------------------------------- cross-validation by ride
+def ride_data(i: int, n_rides: int, src: str) -> refmatch.FitData:
+    """Ride ``i`` filmed as ``src``: positives at 50/150/250 s. ``airtime`` peaks on them in
+    every ride; ``cue<i>`` peaks on them in ride ``i`` only and is noise in the other rides;
+    ``noise`` is noise everywhere. Noise is drawn per 1 s bin (the fit's grain), so it is as
+    spread as the bumps; the same ride gives the same grids whatever the source name (a second
+    camera, the worst case)."""
+    rng = np.random.default_rng(100 + i)
+    noise = lambda: rng.random(SYN_N // 10).repeat(10)  # noqa: E731
+    feats = {f"cue{j}": bumps([50, 150, 250]) if j == i else noise() for j in range(n_rides)}
+    feats |= {"airtime": bumps([50, 150, 250]), "noise": noise()}
+    d = {**syn_feats()[0], "source": src, "features": feats}
+    res = {
+        **SYN_RESULT,
+        "positives": [{**sp, "source": src} for sp in SYN_RESULT["positives"]],
+        "shots": [{**s, "source": src} for s in SYN_RESULT["shots"]],
+    }
+    return refmatch.FitData(Path(f"r{i}-{src}"), res, [d])
+
+
+def duplicate_rides(n: int = 3) -> tuple[list[refmatch.FitData], list[str | None]]:
+    """``n`` rides, each one in two projects (two cameras), and the ``--ride`` mapping."""
+    data = [ride_data(i, n, cam) for i in range(n) for cam in ("camA.mp4", "camB.mp4")]
+    return data, [f"r{i}" for i in range(n) for _ in range(2)]
+
+
+FIT_KW = {"thresholds": (0,), "folds": 3, "save": False, "cross": False}
+
+
+def test_same_ride_in_two_projects_mapped_together_is_scored_near_chance() -> None:
+    """``cue<i>`` only predicts ride i itself, so a model trained on other rides cannot rank
+    ride i: an honest CV AUC is about 0.5. Held out separately, the twin camera of the test
+    ride sits in training and the same data read 0.76 (0.95 with the old per-file folds and
+    finer noise); mapped to one ride it is 0.57 here. The bound 0.7: the null AUC's standard
+    error is about 0.03 (90 distinct positive and 810 negative bins; the twins are copies),
+    plus a small upward bias from chance non-negative weights on a test ride's own cue; 0.7
+    keeps several standard errors of room while staying below the leaky 0.76."""
+    data, rides = duplicate_rides()
+    cues = [f"cue{j}" for j in range(3)]
+    rep = refmatch.fit_weights(data, features=cues, rides=rides, **FIT_KW)
+    assert rep["cv"]["rides"] == 3 and rep["cv"]["folds_used"] == 3
+    assert rep["cv"]["warning"] is None
+    assert rep["auc"]["learned_cv"] < 0.7
+
+
+def test_a_feature_that_predicts_every_ride_still_scores_well_across_rides() -> None:
+    data, rides = duplicate_rides()
+    rep = refmatch.fit_weights(data, features=["airtime", "noise"], rides=rides, **FIT_KW)
+    assert rep["auc"]["learned_cv"] > 0.9
+    assert rep["features"]["noise"]["auc"] < 0.6  # and noise is not read as predictive
+
+
+def test_every_file_of_a_project_shares_a_fold(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[set[tuple[int, int]]] = []
+    real = refmatch._train
+
+    def spy(ctx, keys, *a, **k):
+        seen.append(set(keys))
+        return real(ctx, keys, *a, **k)
+
+    monkeypatch.setattr(refmatch, "_train", spy)
+    files = [*syn_feats(), {**syn_feats()[0], "source": "syn2.mp4"}]
+    data = [refmatch.FitData(Path(n), SYN_RESULT, files) for n in ("p", "q", "s")]
+    refmatch.fit_weights(data, features=["airtime", "carve"], **FIT_KW)
+    folds = seen[1:]  # the first call is the final fit on every key
+    assert len(folds) == 3
+    for train in folds:
+        for di in range(3):
+            assert {(di, 0), (di, 1)} <= train or not {(di, 0), (di, 1)} & train, train
+
+
+def test_fold_budget_does_not_read_the_test_positives() -> None:
+    """The budget is the edit's duration times the test sources' share of the footage
+    seconds: adding positives to the test source leaves it as it was."""
+    files = [*syn_feats(), {**syn_feats()[0], "source": "syn2.mp4", "duration": 100.0}]
+    more = {
+        **SYN_RESULT,
+        "positives": [*SYN_RESULT["positives"], {"source": SYN_SRC, "start": 0.0, "end": 40.0}],
+    }
+
+    def budget(result: dict[str, object]) -> float:
+        ev = refmatch.evaluate(
+            Path("p"), result, {"airtime": 1.0}, {SYN_SRC}, friends_strong=False, feats=files
+        )
+        return ev["budget_s"]
+
+    assert budget(SYN_RESULT) == budget(more) == round(30.0 * 300 / 400, 1)
+    assert refmatch.fold_budget(more, files, {"syn2.mp4"}) == 30.0 * 100 / 400
+    assert refmatch.fold_budget(more, files, None) == 30.0  # in-sample: the whole edit
+
+
+def test_one_ride_gives_no_cross_validated_score(caplog: pytest.LogCaptureFixture) -> None:
+    """Two files of one project are one ride: nothing can be held out."""
+    files = [*syn_feats(), {**syn_feats()[0], "source": "syn2.mp4"}]
+    data = [refmatch.FitData(Path("p"), SYN_RESULT, files)]
+    with caplog.at_level("WARNING", logger=refmatch.logger.name):
+        rep = refmatch.fit_weights(data, features=["airtime", "carve"], **FIT_KW)
+    assert rep["auc"]["learned_cv"] is None
+    assert rep["cv_at_edit_duration"] is None
+    assert rep["cv"]["rides"] == 1 and rep["cv"]["folds_used"] == 0
+    assert "cannot cross-validate" in rep["cv"]["warning"]
+    assert "cannot cross-validate" in caplog.text
+    assert rep["at_edit_duration"]["learned_in_sample"]["moments_hit"] == 3  # still reported
+
+
+def test_fewer_rides_than_folds_is_warned() -> None:
+    data = [refmatch.FitData(Path(n), SYN_RESULT, syn_feats()) for n in ("p", "q")]
+    rep = refmatch.fit_weights(data, features=["airtime", "carve"], **FIT_KW)
+    assert rep["cv"]["folds_used"] == 2
+    assert "fewer rides (2) than folds (3)" in rep["cv"]["warning"]
+
+
+def test_the_default_baseline_is_labelled_in_sample() -> None:
+    data, rides = duplicate_rides(2)
+    rep = refmatch.fit_weights(
+        data, features=["airtime", "noise"], rides=rides, **{**FIT_KW, "folds": 2, "cross": True}
+    )
+    label = "in-sample (tuned on these references)"
+    assert label == refmatch.BASELINE_LABEL
+    for part in ("auc", "at_edit_duration", "cv_at_edit_duration"):
+        assert rep[part]["default_label"] == label, part
+    assert rep["cross_project"]
+    for c in rep["cross_project"]:
+        assert c["default_label"] == label
+        assert c["train"][:2] != c["test"][:2]  # a ride's twin camera is not "cross-project"
+
+
+def test_fit_command_maps_projects_to_rides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = {}
+    monkeypatch.setattr(refmatch, "resolve_project_path", lambda x: tmp_path / x)
+    monkeypatch.setattr(refmatch, "run_fit", lambda projects, **k: seen.update(k))
+    argv = ["fit", "pA", "pA2", "pB", "--ride", "pA=r1", "--ride", "pA2=r1", "--no-save"]
+    assert refmatch.main(argv) == 0
+    assert seen["rides"] == {tmp_path / "pA": "r1", tmp_path / "pA2": "r1"}
+    with pytest.raises(SystemExit):
+        refmatch.main(["fit", "pA", "--ride", "pZ=r1"])  # not a project being fitted
+    with pytest.raises(SystemExit):
+        refmatch.main(["fit", "pA", "--ride", "pA"])
