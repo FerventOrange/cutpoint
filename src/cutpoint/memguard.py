@@ -63,7 +63,7 @@ NEEDS: dict[str, tuple[float, float]] = {
     # CLIP ViT-L/14 (crash dense check, light frame index): loading it on the CPU peaked at
     # 3.5 GB above the process's own (#989)
     "clip": (3.5, 1.0),
-    "visual": (2.5, 1.5),  # CLIP ViT-L/14 + Faster R-CNN v2
+    "visual": (4.0, 1.5),  # CLIP ViT-L/14 + Faster R-CNN v2
     "ocr": (1.0, 0.0),  # RapidOCR, CPU only
     "vlm": (7.0, 7.0),  # Ollama reported no size: qwen3.5:9b takes about 6.6 GB
 }
