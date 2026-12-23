@@ -51,6 +51,7 @@ from cutpoint.color import COLOR_VERSION, AutoGrade
 from cutpoint.config import path_key, remap_source, source_path
 from cutpoint.crop import Crop, parse_spec
 from cutpoint.encode import (
+    ClipSound,
     Grade,
     Lut,
     OutputFormat,
@@ -873,7 +874,9 @@ def _render(
     pano_recs: list[tuple[str, dict[str, Any] | None]] = []
     reused = 0
 
-    def export(plan: ExtendPlan) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    def export(
+        plan: ExtendPlan,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool, str | None]:
         return _export_one(
             plan,
             work,
@@ -900,7 +903,7 @@ def _render(
         pool = parallel.pool([lambda p=p: export(p) for p in job.plans], workers)
     with pool or nullcontext():
         for i, plan in enumerate(job.plans):
-            read_err, pano_rec, copied = pool.result(i) if pool is not None else export(plan)
+            read_err, pano_rec, copied, said = pool.result(i) if pool is not None else export(plan)
             reused += copied
             pano_recs.append((plan.name, pano_rec))
             end = plan.end
@@ -919,6 +922,7 @@ def _render(
                     read_err,
                     sub,
                     peaks.get(plan.name, ("", None, "")),
+                    said,
                 )
             )
     subs.report(len(job.plans))
@@ -938,12 +942,13 @@ def _export_one(
     audio_fade: float,
     reuse: _Reuse | None,
     peak: str = "",
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool, str | None]:
     """Write one clip of :func:`_render` into ``work``: copied unchanged from ``reuse``,
     taken over from an interrupted run (``resume``), rendered as a 360 clip, or exported.
 
     Returns:
-        ``(read error record or None, 360 record or None, whether it was copied)``.
+        ``(read error record or None, 360 record or None, whether it was copied, manifest
+        "sound" or None)``: the sound of the export, or as the copied clip's entry has it.
     """
     name, e, src, info = plan.name, plan.entry, plan.src, plan.info
     start, end = plan.start, plan.end
@@ -961,12 +966,14 @@ def _export_one(
     ):
         with folders.atomic_output(work / name) as part:
             shutil.copy2(reuse.dir / name, part)
+        said = reuse.by_file[name].get("sound")  # the same file: as its entry has it
+        said = said if isinstance(said, str) else None
         if resume is not None:
-            resume.add(name, None)
+            resume.add(name, None, sound=said)
         logger.info("  %s: unchanged, copied from %s", name, reuse.dir.name)
-        return None, pano_rec, True
+        return None, pano_rec, True, said
     if resume is not None and name in resume.taken:
-        return resume.taken[name], pano_rec, False
+        return resume.taken[name], pano_rec, False, resume.sound.get(name)
     if pano is not None and pano_rec:
         old = Path(pano_rec["path_file"]) if pano_rec.get("path_file") else None
         render = pano.export if resume is None else partial(resume.export_pano, pano)
@@ -982,7 +989,8 @@ def _export_one(
             grade=grade,
             peaks=peak,
         )
-        return read_err, pano_rec, False
+        return read_err, pano_rec, False, None
+    sound = ClipSound()
     read_err = export_clip_checked(
         src,
         info,
@@ -995,10 +1003,12 @@ def _export_one(
         exact_fade(e, audio_fade),
         peak,
         grade,
+        sound=sound,
     )
+    said = "unconfirmed" if sound.unconfirmed else None  # warned sound_unconfirmed
     if resume is not None:
-        resume.add(name, read_err)
-    return read_err, pano_rec, False
+        resume.add(name, read_err, sound=said)
+    return read_err, pano_rec, False, said
 
 
 def _clip_entry(
@@ -1011,9 +1021,11 @@ def _clip_entry(
     read_err: dict[str, Any] | None,
     sub: str | None,
     peak: tuple[str, float | None, str] = ("", None, ""),
+    sound: str | None = None,
 ) -> dict[str, Any]:
     """Log the re-exported clip and return its new manifest entry (``end``: its out point,
-    before a read error; ``peak``: its peak filter, makeup gain and preset, as :func:`_peak_plan`)."""
+    before a read error; ``peak``: its peak filter, makeup gain and preset, as :func:`_peak_plan`;
+    ``sound``: its manifest ``sound``, the old entry's is dropped)."""
     name, e, src, start, rec = plan.name, plan.entry, plan.src, plan.start, plan.rec
     moved = any((speech_recs.get(name) or {}).get(k, {}).get("moved") for k in ("start", "end"))
     logger.info(
@@ -1029,7 +1041,8 @@ def _clip_entry(
         " speech-adjusted" if moved else "",
     )
     p0, p1 = plan.keep
-    return {k: v for k, v in e.items() if k not in ("read_from", "srt", *PEAK_KEYS)} | {
+    dropped = ("read_from", "srt", "sound", *PEAK_KEYS)
+    return {k: v for k, v in e.items() if k not in dropped} | {
         "size": file_size(work / name),
         **({"read_from": str(src)} if str(src) != e["source"] else {}),
         "start": start,
@@ -1048,6 +1061,7 @@ def _clip_entry(
         **({"pano": pano_rec} if pano_rec else {}),
         **({"read_error": read_err} if read_err else {}),
         **({"srt": sub} if sub else {}),
+        **({"sound": sound} if sound else {}),
     }
 
 

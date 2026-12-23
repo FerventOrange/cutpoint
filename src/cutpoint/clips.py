@@ -50,6 +50,7 @@ from cutpoint.config import export_workers as configured_workers
 from cutpoint.crop import Crop, detect, parse_spec, project_crop
 from cutpoint.encode import (
     GRADE_KEYS,
+    ClipSound,
     Grade,
     Lut,
     OutputFormat,
@@ -681,6 +682,8 @@ class RenderResult:
         read_error: Read-error record (manifest ``read_error``), or None.
         pano: 360 render record (manifest ``pano``), or None.
         srt: Name of the subtitles written next to the clip (manifest ``srt``), or None.
+        sound: Manifest ``sound`` (``"unconfirmed"``: exported silent with a
+            ``sound_unconfirmed`` warning, #2079), or None.
     """
 
     out: Path
@@ -688,6 +691,7 @@ class RenderResult:
     read_error: dict[str, Any] | None = None
     pano: dict[str, Any] | None = None
     srt: str | None = None
+    sound: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1145,8 +1149,8 @@ class _ExportPool:
                 raise
 
     def result(self, i: int) -> Any:
-        """The result of job ``i``: the read-error record of an encode (see
-        :func:`export_clip_checked`).
+        """The result of job ``i``: of an encode, its read-error record (see
+        :func:`export_clip_checked`) and its manifest ``sound``.
 
         Raises:
             BaseException: The first failure of any encode; a KeyboardInterrupt of this
@@ -1238,9 +1242,10 @@ def render_clips(
     subs = subs or srt.ClipSubtitles()
     audio_fade = options.audio_fade
 
-    def encode(plan: ClipPlan) -> dict[str, Any] | None:
+    def encode(plan: ClipPlan) -> tuple[dict[str, Any] | None, str | None]:
         if resume is not None and plan.name in resume.taken:
-            return resume.taken[plan.name]
+            return resume.taken[plan.name], resume.sound.get(plan.name)
+        sound = ClipSound()
         read_err = export_clip_checked(
             plan.src,
             plan.info,
@@ -1253,10 +1258,12 @@ def render_clips(
             exact_fade(plan.entry, audio_fade),
             plan.peak,
             plan.grade,
+            sound=sound,
         )
+        said = "unconfirmed" if sound.unconfirmed else None  # warned sound_unconfirmed
         if resume is not None:
-            resume.add(plan.name, read_err)
-        return read_err
+            resume.add(plan.name, read_err, sound=said)
+        return read_err, said
 
     pool = None
     if workers > 1 and not any(p.pano for p in plans):
@@ -1266,7 +1273,7 @@ def render_clips(
         for i, plan in enumerate(plans):
             m, end = plan.entry, plan.end
             out = out_dir / plan.name
-            pano_rec = None
+            pano_rec = said = None
             if plan.pano:
                 if pano is None:
                     raise ValueError(f"{plan.name}: 360 plan needs a PanoExporter")
@@ -1283,13 +1290,13 @@ def render_clips(
                     peaks=plan.peak,
                 )
             else:
-                read_err = pool.result(i) if pool is not None else encode(plan)
+                read_err, said = pool.result(i) if pool is not None else encode(plan)
             if read_err and read_err["end"] < end:
                 end = read_err["end"]
             _log_render(plan, end, read_err)
             folders.protect_direct(out.with_suffix(".srt"), subs.protected)
             sub = subs.write(out, m["source"], plan.start, end)
-            results.append(RenderResult(out, end, read_err, pano_rec, sub))
+            results.append(RenderResult(out, end, read_err, pano_rec, sub, said))
     subs.report(len(plans))
     return results
 
@@ -1391,6 +1398,7 @@ def _entry(
         **({"pano": res.pano} if res.pano else {}),
         **({"read_error": res.read_error} if res.read_error else {}),
         **({"srt": res.srt} if res.srt else {}),
+        **({"sound": res.sound} if res.sound else {}),
     }
 
 
