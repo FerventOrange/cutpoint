@@ -394,6 +394,9 @@ def _record(stamp: tuple[int, int, int]) -> dict[str, int]:
     return {"size": stamp[1], "mtime_ns": stamp[2]}
 
 
+owns = _own  # public name, for cutpoint.written and its readers
+
+
 def recorded_stamps(folder: Path) -> dict[str, Any]:
     """The stamps Cutpoint recorded in ``folder``'s manifest.json (:func:`save_manifest`), by
     :func:`~cutpoint.config.path_key` of the name: its clips, their ``.srt`` and the manifest
