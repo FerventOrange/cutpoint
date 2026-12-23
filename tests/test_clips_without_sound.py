@@ -189,6 +189,29 @@ def test_a_clip_after_the_sound_of_several_ts_tracks(source, tmp_path, runs, fai
 
 @needs_ffmpeg
 @pytest.mark.parametrize(
+    ("ext", "spans", "clip"),
+    [
+        ("ts", ((6.5, 8.0), (6.5, 8.0)), (1.0, 3.0)),
+        ("mpg", ((6.5, 8.0), (6.5, 8.0)), (1.0, 3.0)),
+        ("ts", ((0.0, 3.0), (8.0, LENGTH)), (4.5, 6.5)),
+    ],
+    ids=["ts", "mpg", "gap-ts"],
+)
+def test_a_clip_before_the_sound_of_several_ts_tracks(
+    source, tmp_path, runs, fails_on_empty, ext, spans, clip
+):
+    """As after it: ffmpeg 7+ stops, also where it writes the clip without its sound (#2057)."""
+    src, out = source(ext, *spans), tmp_path / "clip.mp4"
+    if fails_on_empty:
+        _check_stops(lambda: _export(src, out, clip), runs)
+        return
+    assert _export(src, out, clip) is None
+    _check_silent(out, clip[1] - clip[0])
+    assert len(runs) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
     ("ext", "clip"),
     [("mp4", (1.0, 1.4)), ("mkv", (10.0, 12.0)), ("ts", (1.0, 3.0)), ("ts", (10.0, 12.0))],
 )
