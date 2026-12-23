@@ -536,6 +536,11 @@ def _subscription_roles(args: list[str], style: object) -> bool:
         return False
 
 
+# The labels of the two switches, as src/cutpoint/web/index.html words them (a test keeps them equal)
+RATING_LABEL = "Look closer with vision"
+DETECT_LABEL = "Recognize footage with vision model"
+
+
 class RecordedVision(NamedTuple):
     """The vision choices the project's last analysis recorded (:func:`recorded_vision`)."""
 
@@ -548,11 +553,11 @@ class RecordedVision(NamedTuple):
         on = {True: "on", False: "off"}
         if self.config_off:
             return (
-                f"vision rating: {on[self.rating]}, as in the last analysis; footage check: off, "
-                "as the Models tab says"
+                f"{RATING_LABEL}: {on[self.rating]}, as in the last analysis; "
+                f"{DETECT_LABEL}: off, as the Models tab says"
             )
         return (
-            f"vision rating: {on[self.rating]}, footage check: {on[self.detect]}, "
+            f"{RATING_LABEL}: {on[self.rating]}, {DETECT_LABEL}: {on[self.detect]}, "
             "as in the last analysis"
         )
 
@@ -592,11 +597,17 @@ def _vision_args(
     nothing. The detection's vision (the footage check of ``auto``, the HUD map, the feed labels,
     the overlays): ``--no-vision-detect`` with ``"vision_detect": false``, ``--vision-detect``
     with ``true``, none without the key (on). ``recorded`` (One-Click Edit, #1903): both choices
-    as the last analysis recorded them instead of the Settings values."""
+    as the last analysis recorded them instead of the Settings values (the detection: only an off,
+    or ``--vision-detect`` when config.json says true)."""
     cfg = get_config()
     if recorded is not None:
         args = ["--vision" if recorded.rating else "--no-vision"]
-        args.append("--vision-detect" if recorded.detect else "--no-vision-detect")
+        # an analysis records only an "off": on passes nothing, as the replay paths do, unless
+        # config.json says true (then explicit, as for any other job)
+        if not recorded.detect:
+            args.append("--no-vision-detect")
+        elif cfg.vision_detect is True:
+            args.append("--vision-detect")
     else:
         setting = cfg.vision
         if chosen or (chosen is False and setting):

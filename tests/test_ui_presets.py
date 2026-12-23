@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 from conftest import set_config, write
 from cutpoint import cache, edit, ui
 from cutpoint.assistant import session as ai_session
+from cutpoint.ui.analysis import DETECT_LABEL, RATING_LABEL
 from cutpoint.ui.jobs import Job
+from cutpoint.ui.routes import jobs as routes_jobs
 from ui_helpers import (
     JobSpy,
     _after,
@@ -59,27 +61,37 @@ def test_a_preset_passes_vertical_compress_peaks_and_the_settings_vision(
     assert "--force" not in args
 
 
-ON_ON = "vision rating: on, footage check: on, as in the last analysis"
-OFF_OFF = "vision rating: off, footage check: off, as in the last analysis"
+ON_ON = (
+    "Look closer with vision: on, Recognize footage with vision model: on, as in the last analysis"
+)
+OFF_ON = (
+    "Look closer with vision: off, Recognize footage with vision model: on, as in the last analysis"
+)
+OFF_OFF = "Look closer with vision: off, Recognize footage with vision model: off, as in the last analysis"
 
 
 @pytest.mark.parametrize(
     ("recorded", "config", "flags", "line"),
     [
-        # the last analysis wins over the Models tab, both choices (#1903)
-        ({"vision_requested": True}, {}, ["--vision", "--vision-detect"], ON_ON),
-        ({"vision_requested": False}, {"vision": True}, ["--no-vision", "--vision-detect"],
-         "vision rating: off, footage check: on, as in the last analysis"),
+        # the last analysis wins over the Models tab; a recorded "on" detection passes no flag
+        # (as the replay paths), unless config.json says true; an off is always explicit (#1903)
+        ({"vision_requested": True}, {}, ["--vision"], ON_ON),
+        ({"vision_requested": False}, {}, ["--no-vision"], OFF_ON),  # analysed with defaults
+        ({"vision_requested": False}, {"vision": True}, ["--no-vision"], OFF_ON),
+        ({"vision_requested": True}, {"vision_detect": True}, ["--vision", "--vision-detect"],
+         ON_ON),
         ({"vision_requested": False, "vision_detect_off": True}, {"vision": True},
          ["--no-vision", "--no-vision-detect"], OFF_OFF),
         # an older file's --no-vision meant both off
         ({"vision_off": True}, {"vision": True}, ["--no-vision", "--no-vision-detect"], OFF_OFF),
         # "vision_detect": false in config.json always wins; a recorded off stays off
         ({"vision_requested": True}, {"vision_detect": False}, ["--vision", "--no-vision-detect"],
-         "vision rating: on, as in the last analysis; footage check: off, as the Models tab says"),
+         "Look closer with vision: on, as in the last analysis; "
+         "Recognize footage with vision model: off, as the Models tab says"),
         ({"vision_requested": True, "vision_detect_off": True}, {"vision_detect": True},
          ["--vision", "--no-vision-detect"],
-         "vision rating: on, footage check: off, as in the last analysis"),
+         "Look closer with vision: on, Recognize footage with vision model: off, "
+         "as in the last analysis"),
         # no recorded choice (a new project): the Models tab, no line
         ({}, {"vision": True, "vision_detect": False}, ["--vision", "--no-vision-detect"], None),
         ({}, {}, [], None),
@@ -111,6 +123,22 @@ def test_a_preset_repeats_the_vision_choice_the_last_analysis_recorded(
     else:
         assert before is not None and before(job) is None
         assert [ln.split(" ", 2)[2] for ln in job.logs] == [line]
+
+
+def test_the_vision_line_uses_the_pages_labels_and_is_logged_on_the_proxy_path_too(
+    client: TestClient, home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    html = _web("index.html")
+    assert RATING_LABEL in html and DETECT_LABEL in html  # the UI's own words, never drifting
+    monkeypatch.setattr(routes_jobs, "_subscription_roles", lambda *_: True)
+    monkeypatch.setattr(routes_jobs, "proxy_error", lambda *_, **__: None)
+    cli_project(tmp_path, settings={"vision_requested": True}, style="funny")
+    spy = JobSpy(monkeypatch)
+    res = client.post("/api/projects/cli/jobs", json={"action": "edit", "kind": "clips"})
+    assert res.status_code == 200, res.text
+    job = Job("cli", "edit")
+    assert spy.calls[0]["before"](job) is None
+    assert [ln.split(" ", 2)[2] for ln in job.logs] == [ON_ON]
 
 
 def test_analyze_keeps_the_models_tab_vision_choice_over_the_recorded_one(
