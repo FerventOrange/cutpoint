@@ -261,6 +261,8 @@ def test_locked_final_video_names_the_file(monkeypatch, tmp_path):
 @pytest.mark.usefixtures("no_sleep")
 def test_non_lock_permission_error_is_reraised_unchanged(monkeypatch, tmp_path, winerror):
     out = tmp_path / "final.mp4"
+    # without a winerror it is POSIX's: on Windows os.replace always has one
+    monkeypatch.setattr(folders.cache, "_ON_WINDOWS", False)
 
     def replace(self, target):
         err = PermissionError(13, "denied")
