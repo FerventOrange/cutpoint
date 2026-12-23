@@ -1110,34 +1110,54 @@ def _quiet_unconfirmed(src: Path, info: MediaInfo, start: float, end: float) -> 
         return False
     tracks = _clip_tracks(src, info, start, end)
     try:
-        return not any(
-            _packets_reach(info, start, end, tracks, opts) for opts in ((), ("-fflags", "+noparse"))
-        )
+        return not _packets_reach(info, start, end, tracks)
     except (FFmpegError, OSError, IndexError, ValueError) as err:
         logger.debug("%s: audio packets not checked: %s", src.name, err)
         return False
 
 
 # How far (s) before a clip the packet read of _packets_reach starts, and how far a packet may
-# reach into the time before the next one of its stream when ffprobe tells less: an MPEG-TS/PS PES
-# read without the parser holds several frames but has the duration of one
+# reach when ffprobe tells less: an MPEG-TS/PS PES read without the parser holds several frames
+# but has the duration of one
 QUIET_LEAD_S = 1.0
 # How far (s) past a clip it goes on: it stops at the first packet of any stream past that, and
 # the audio is muxed behind the picture (0.6 s in ffmpeg's MPEG-PS, 2.8 s with -muxdelay 3)
 QUIET_SLACK_S = 10.0
 
 
-def _packets_reach(
-    info: MediaInfo, start: float, end: float, tracks: Sequence[int], options: Sequence[str]
-) -> bool:
-    """Whether ffprobe, with ``options``, finds a packet of the audio ``tracks`` whose samples may
-    reach into a clip: from its time for its duration, or up to the next packet of its stream
-    when that comes within :data:`QUIET_LEAD_S` (that much when it tells none). Unlike
+def _packets_reach(info: MediaInfo, start: float, end: float, tracks: Sequence[int]) -> bool:
+    """Whether a packet of the audio ``tracks`` has samples that may reach into a clip. Unlike
     :func:`_has_packets`, also at the clip's ends, as here a packet is the evidence that the clip
-    may have sound (:func:`_quiet_unconfirmed`). Every stream is read, as ffprobe seeks by the
-    first one read (with the audio alone, it may land after the clip where a track ended); to
-    :data:`QUIET_SLACK_S` past the clip. A packet without a time has that of the one before it in
-    its stream; without one, IndexError."""
+    may have sound (:func:`_quiet_unconfirmed`). A frame of the read with the parser reaches for
+    its duration, :data:`QUIET_LEAD_S` without one or without a time of its own. A PES of the read
+    without it (which may find what the parser drops) reaches up to the next one of its track
+    within :data:`QUIET_LEAD_S` (that much when it is the last one), but no further than the end
+    of the parser's frames that start in that span when there are any: so the last sound before a
+    gap or a track's end counts as far as its samples go (#2070)."""
+    frames = _audio_packets(info, start, end, tracks, ())
+    pes = _audio_packets(info, start, end, tracks, ("-fflags", "+noparse"))
+    first, last = info.fstart + start, info.fstart + end
+    for index, found in frames.items():
+        spans = [(at, at + (QUIET_LEAD_S if dur is None else dur)) for at, dur in found]
+        for (at, dur), after in itertools.zip_longest(pes[index], pes[index][1:]):
+            reach = QUIET_LEAD_S if dur is None else dur
+            if after is not None:
+                reach = max(reach, min(after[0] - at, QUIET_LEAD_S))
+            inside = [e for a, e in spans if at <= a < at + reach]
+            spans.append((at, max(inside) if inside else at + reach))
+        if any(at <= last and until > first for at, until in spans):
+            return True
+    return False
+
+
+def _audio_packets(
+    info: MediaInfo, start: float, end: float, tracks: Sequence[int], options: Sequence[str]
+) -> dict[int, list[tuple[float, float | None]]]:
+    """The (time, duration) of each packet ffprobe, with ``options``, finds of the audio
+    ``tracks`` around a clip, by stream, from :data:`QUIET_LEAD_S` before it to
+    :data:`QUIET_SLACK_S` past it. Every stream is read, as ffprobe seeks by the first one read
+    (with the audio alone, it may land after the clip where a track ended). A packet without a
+    time has that of the one before it in its stream and no duration; without one, IndexError."""
     first, last = info.fstart + start, info.fstart + end
     data = ffprobe_json(
         info.path,
@@ -1157,16 +1177,11 @@ def _packets_reach(
         if index not in used or "D" in p.get("flags", ""):
             continue
         pts, dur = p.get("pts_time", "N/A"), p.get("duration_time", "N/A")
-        at = spans[index][-1][0] if pts == "N/A" else float(pts)  # IndexError: no time yet
-        spans[index].append((at, None if dur == "N/A" else float(dur)))
-    for packets in spans.values():
-        for (at, dur), after in itertools.zip_longest(packets, packets[1:]):
-            reach = QUIET_LEAD_S if dur is None else dur
-            if after is not None:
-                reach = max(reach, min(after[0] - at, QUIET_LEAD_S))
-            if at <= last and at + reach > first:
-                return True
-    return False
+        if pts == "N/A":
+            spans[index].append((spans[index][-1][0], None))  # IndexError: no time yet
+        else:
+            spans[index].append((float(pts), None if dur == "N/A" else float(dur)))
+    return spans
 
 
 def _silent_place(
