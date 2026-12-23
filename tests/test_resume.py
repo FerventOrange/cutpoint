@@ -935,6 +935,16 @@ def test_resume_replays_an_analysis_with_its_context(project, monkeypatch):
     assert got == ["downhill mtb, chest mount"]
 
 
+@pytest.mark.parametrize("command", ["analyze", "edit"])
+def test_resume_replays_an_analysis_with_its_player(project, monkeypatch, command):
+    got: list = []
+    monkeypatch.setattr(cli, f"_cmd_{command}", lambda a: got.append(a.player))
+    argv = [command, "videos/a.mp4", "--out", "p", "--player", "Ash", "--player=-Bo"]
+    _record(project, command=command, argv=argv)
+    assert cli.main(["resume", "p"]) == 0
+    assert got == [["Ash", "-Bo"]]
+
+
 def test_the_replayed_run_reads_the_files_the_heal_restored(project, monkeypatch, capsys):
     """A save a kill stopped midway: the replayed command takes the lock and repairs it
     before it reads highlights.json."""

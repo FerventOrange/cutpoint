@@ -15,7 +15,7 @@ import argparse
 import logging
 import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -54,17 +54,23 @@ def edit_name(target: Path) -> str:
 
 
 def _events_namespace(
-    project: Path, layers: tuple[str, ...] | None, ocr_det_skip: bool = False
+    project: Path,
+    layers: tuple[str, ...] | None,
+    ocr_det_skip: bool = False,
+    player: Sequence[str] = (),
 ) -> argparse.Namespace:
     """``cutpoint events <project>`` arguments with every default, as the CLI parses them;
     ``layers`` (not None) is its ``--layers``, ``ocr_det_skip`` its ``--ocr-det-skip`` (the
-    analysis's, so the OCR layer reuses its read)."""
+    analysis's, so the OCR layer reuses its read), ``player`` its ``--player`` (the analysis's)."""
     from cutpoint.events.cli import add_arguments  # noqa: PLC0415
 
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     det_skip = "--ocr-det-skip" if ocr_det_skip else "--no-ocr-det-skip"
-    return parser.parse_args([str(project), *(["--layers", *layers] if layers else []), det_skip])
+    names = [f"--player={name}" for name in player]  # one argument, also with a leading dash
+    return parser.parse_args(
+        [str(project), *(["--layers", *layers] if layers else []), det_skip, *names]
+    )
 
 
 def _action_cam(
@@ -118,6 +124,7 @@ def run_edit(
     keep_clips: bool = True,
     output_format: str = "mp4",
     context: str | None = None,
+    player: Sequence[str] = (),
 ) -> Path:
     """Analyze ``inputs`` into ``project``, export clips and assemble them as ``kind`` says.
 
@@ -139,6 +146,7 @@ def run_edit(
     without compressing twice, and the final keeps the grade.
     ``context`` is analyze's (``--context``, #1068; also the hint of this run's footage
     question).
+    ``player`` is analyze's (``--player``), also for ``events``.
 
     ``keep_clips`` False exports the clips into a temporary folder in ``project``, removed
     after the join (also on a failure or Ctrl+C), and leaves the clips folder alone.
@@ -200,9 +208,12 @@ def run_edit(
                 ocr_det_skip=bool(ocr_det_skip),
                 footage=footage,
                 context=context,
+                player=player,
             )
         if events:
-            _run_events(project, steps, event_layers, ollama_url, ollama_model, ocr_det_skip)
+            _run_events(
+                project, steps, event_layers, ollama_url, ollama_model, ocr_det_skip, player
+            )
         srt = (project / to.final_name).with_suffix(".srt")
         before = file_stamp(srt)  # an earlier run's final.srt is not this run's subtitles
         final = _export_and_join(
@@ -306,6 +317,7 @@ def _run_events(
     ollama_url: str | None,
     ollama_model: str | None,
     ocr_det_skip: bool | None,
+    player: Sequence[str] = (),
 ) -> None:
     """``cutpoint events`` on ``project`` (``layers``: see :func:`_events_namespace`), as the
     ``keyframes`` step, and the report of the re-ranked highlights."""
@@ -314,7 +326,7 @@ def _run_events(
 
     with steps.step("keyframes", detail="describing moments with the VLM"):
         run_args(
-            _events_namespace(project, layers, bool(ocr_det_skip)),
+            _events_namespace(project, layers, bool(ocr_det_skip), player),
             ollama_url=ollama_url,
             ollama_model=ollama_model,
         )
