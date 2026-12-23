@@ -1317,6 +1317,239 @@ def test_an_odd_answer_is_no_answer(stub_rater):
         assert vision.ask(Path("a.mp4"), 60.0) is None
 
 
+# ------------------------------------------------------- the vision_check record and its warning
+MISSING = "vision_check_missing"
+# ffprobe's container tags per kind of source (category._metadata reads them)
+SOURCE_TAGS = {
+    "unsure": {},  # untagged, no HUD: the rest cannot tell
+    "unread": {},  # untagged, and its frame read failed (a network drive's timeout)
+    "camera": {"format": {"tags": {"com.apple.quicktime.software": "x"}}},  # a phone's tags
+    "game": {
+        "streams": [
+            {
+                "codec_type": "video",
+                "width": 640,
+                "height": 360,
+                "disposition": {"attached_pic": 0},
+                "tags": {"handler_name": "VideoHandle"},
+            }
+        ]
+    },
+}
+SOURCE_FRAMES = {"unsure": UNSURE, "camera": UNSURE, "game": GAME, "unread": {"frames": 2}}
+
+
+@pytest.fixture
+def sources(faked_probe, monkeypatch):
+    """``make(name, kind)``: a source ``<name>.mp4`` beside ``faked_probe``'s whose probe is of
+    ``kind`` (:data:`SOURCE_TAGS`: unsure, camera tags alone, sure gameplay); the HUD text
+    check finds nothing (Cutpoint lite, no screen text)."""
+    from cutpoint import ffmpeg_utils  # noqa: PLC0415
+
+    kinds: dict[str, str] = {}
+
+    def make(name: str, kind: str) -> str:
+        src = faked_probe.src.with_name(f"{name}.mp4")
+        src.write_bytes(b"x")
+        kinds[src.name] = kind
+        return str(src)
+
+    def frame_probe(io, duration):
+        fields = SOURCE_FRAMES[kinds[Path(io).name]]
+        return {k: v for k, v in fields.items() if k != "handler"}
+
+    monkeypatch.setattr(
+        ffmpeg_utils, "ffprobe_json", lambda io, **k: SOURCE_TAGS[kinds[Path(io).name]]
+    )
+    monkeypatch.setattr(category, "_frame_probe", frame_probe)
+    monkeypatch.setattr(category, "ocr_installed", lambda: False)
+    monkeypatch.setattr(
+        category,
+        "anchor_probe",
+        lambda *a: {"version": category.ANCHOR_VERSION, "frames": 8, "anchors": []},
+    )
+    return make
+
+
+def detect_json(capsys, *argv: str) -> dict:
+    """The ``--json`` envelope of ``cutpoint detect ARGV``."""
+    assert cli.main(["detect", *argv, "--json"]) == 0
+    return envelope(capsys.readouterr().out)
+
+
+def missing_warnings(doc: dict) -> list[dict]:
+    return [w for w in doc["warnings"] if w["code"] == MISSING]
+
+
+@pytest.mark.parametrize(
+    ("kw", "expect"),
+    [
+        ({"available": False}, (False, "no_model")),  # Ollama down, the model not pulled
+        ({"consent": "vision-v2:openai@api.openai.com"}, (False, "consent")),
+        ({"bad_url": True}, (False, "bad_url")),  # a bad port in OLLAMA_HOST / config.json
+        ({"reply": category.LowMemoryError("Not enough memory")}, (False, "low_memory")),
+        ({"reply": None, "failure": "request"}, (True, "request_failed")),
+        ({"reply": {"footage": "a racing game"}}, (True, "no_answer")),
+        ({"frames": 1}, (False, "no_frames")),
+        ({"reply": {"footage": "other"}}, (True, None)),  # answered: the model cannot tell
+    ],
+    ids=[
+        "no_model",
+        "consent",
+        "bad_url",
+        "low_memory",
+        "request_failed",
+        "no_answer",
+        "no_frames",
+        "answered",
+    ],
+)
+def test_the_vision_check_record_says_why_an_unsure_source_got_no_answer(
+    sources, stub_rater, capsys, monkeypatch, kw, expect
+):
+    """``detect --json`` records per source whether the vision model was asked and answered,
+    and why not; an unsure source without an answer is named by ``vision_check_missing``
+    with the reason's hint."""
+    from cutpoint import vision  # noqa: PLC0415
+
+    kw = dict(kw)
+    if kw.pop("bad_url", False):
+
+        def bad_url(url=None, model=None):
+            raise ValueError("invalid port in OLLAMA_HOST")
+
+        monkeypatch.setattr(vision, "VisionRater", bad_url)
+    if (frames := kw.pop("frames", None)) is not None:
+        monkeypatch.setattr(category, "vision_frames", lambda io, d: [b"jpg"] * frames)
+    stub_rater.kw = {"reply": {"footage": "gameplay"}, **kw}
+    src = sources("a", "unsure")
+    doc = detect_json(capsys, src)
+    asked, why = expect
+    [rec] = doc["outputs"]["sources"]
+    assert rec["vision_check"] == {"asked": asked, "answered": why is None, "why_not": why}
+    warned = missing_warnings(doc)
+    if why is None:
+        assert warned == []
+    else:
+        [w] = warned
+        assert w["files"] == [src] and category.VC_MISSING[why] in w["message"]
+
+
+def test_after_a_failed_request_the_next_source_is_not_asked(sources, stub_rater, capsys):
+    """#1479: a failed request stops the questions of the detection; the source after it
+    records that it was not asked, and why."""
+    stub_rater.kw = {"reply": None, "failure": "request"}
+    first, second = sources("a", "unsure"), sources("b", "unsure")
+    doc = detect_json(capsys, first, second)
+    assert [s["vision_check"] for s in doc["outputs"]["sources"]] == [
+        {"asked": True, "answered": False, "why_not": "request_failed"},
+        {"asked": False, "answered": False, "why_not": "request_failed"},
+    ]
+    [rater] = stub_rater.raters
+    assert len(rater.asks) == 1
+    [w] = missing_warnings(doc)
+    assert w["files"] == [first, second]
+
+
+def test_a_second_detection_with_the_same_client_keeps_the_failed_request_asked(
+    sources, stub_rater
+):
+    """``edit --events`` detects twice with one client: after a failed request in the first,
+    the second still records that source as asked; the sources after it were not."""
+    stub_rater.kw = {"reply": None, "failure": "request"}
+    paths = [Path(sources("a", "unsure")), Path(sources("b", "unsure"))]
+    with category.footage_vision() as fv:
+        category.detect(paths, shared=fv)
+        _probes, det = category.detect(paths, shared=fv)
+    assert [s.vision_check for s in det.sources] == [
+        {"asked": True, "answered": False, "why_not": "request_failed"},
+        {"asked": False, "answered": False, "why_not": "request_failed"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("same_client", "asked"),
+    [(False, False), (True, True)],
+    ids=["cached-model-down", "same-run"],
+)
+def test_a_cached_answer_is_asked_only_if_its_question_went_out_in_this_run(
+    sources, stub_rater, same_client, asked
+):
+    """An answer read from the cache is recorded as answered, and as asked only when its
+    question went out in this run (``edit``'s second detection); with the model down in a
+    later run it is not asked."""
+    paths = [Path(sources("a", "unsure"))]
+    with category.footage_vision() as fv:
+        category.detect(paths, shared=fv)  # answered and cached
+        if not same_client:
+            stub_rater.kw = {"available": False}
+            with category.footage_vision() as later:
+                _probes, det = category.detect(paths, shared=later)
+        else:
+            _probes, det = category.detect(paths, shared=fv)
+    [src] = det.sources
+    assert src.vision_check == {"asked": asked, "answered": True, "why_not": None}
+
+
+@pytest.mark.parametrize(
+    ("kinds", "argv", "whys", "warned"),
+    [
+        # several unsure sources: one warning naming them all
+        (["unsure", "unsure"], [], ["no_model", "no_model"], [0, 1]),
+        # camera tags alone decide General: the answer could only make it Action, same style
+        (["unsure", "camera"], [], ["no_model", "no_model"], [0]),
+        (["camera"], [], ["no_model"], []),
+        (["game"], [], ["not_needed"], []),  # sure without the model
+        (["unsure"], ["--no-vision-detect"], ["off"], []),  # the footage check turned off
+        (["unread"], [], ["no_frames"], [0]),  # too few frames read: unsure, nothing to send
+        # sure gameplay asked only because of --vision-detect-all
+        (["game"], ["--vision-detect-all"], ["no_model"], []),
+    ],
+    ids=["two-unsure", "unsure-and-camera", "camera", "sure", "off", "unread", "detect-all-sure"],
+)
+def test_one_vision_check_missing_warning_names_the_sources_the_answer_could_change(
+    sources, capsys, caplog, kinds, argv, whys, warned
+):
+    """No vision model (the tests' default): every source keeps its ``vision_check`` record,
+    and one WARNING (one ``--json`` warning) names only the sources the rest left unsure."""
+    srcs = [sources(f"s{i}", kind) for i, kind in enumerate(kinds)]
+    with caplog.at_level(logging.WARNING):
+        doc = detect_json(capsys, *srcs, *argv)
+    checks = [s["vision_check"] for s in doc["outputs"]["sources"]]
+    assert [c["why_not"] for c in checks] == whys
+    assert not any(c["asked"] or c["answered"] for c in checks)
+    lines = [r for r in caplog.records if "vision check it needed" in r.getMessage()]
+    if warned:
+        [w] = missing_warnings(doc)
+        assert w["files"] == [srcs[i] for i in warned]
+        assert len(lines) == 1
+    else:
+        assert missing_warnings(doc) == [] and lines == []
+
+
+def test_an_old_detection_record_without_vision_check_is_read_as_before():
+    """Pre-1.0 project files must not crash: a highlights.json written before ``vision_check``
+    is read by the readers of its ``detection`` block as one with it."""
+    from cutpoint.ui import analysis  # noqa: PLC0415
+
+    probes = [probe("cam.mp4", 600.0, telemetry=True), probe("game.mp4", 400.0, **GAME)]
+    rec = json.loads(json.dumps(category.decide(probes).record("hype", "action-cam", None)))
+    assert all("vision_check" in s for s in rec["sources"])
+    old = {
+        **rec,
+        "sources": [{k: v for k, v in s.items() if k != "vision_check"} for s in rec["sources"]],
+    }
+    hl = {"style": "action-cam", "settings": {"style_requested": "auto"}}
+    meta = {"style": "auto"}
+    assert category.disagreeing(old) == [
+        {k: v for k, v in s.items() if k != "vision_check"} for s in category.disagreeing(rec)
+    ]
+    assert [s["path"] for s in category.disagreeing(old)] == ["game.mp4"]
+    view = analysis.detected_view(meta, {**hl, "detection": old})
+    assert view == analysis.detected_view(meta, {**hl, "detection": rec})
+    assert view is not None and view["category"] == ACTION_CAM
+
+
 def test_hud_text_alone_leaves_untagged_footage_unsure():
     """#513: a podcast's fixed cameras show fixed signs and labels: text anchors with no static
     HUD and no recorder tags. That alone is unsure gameplay, so the vision model is asked, as
