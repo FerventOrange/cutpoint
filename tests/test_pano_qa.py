@@ -592,6 +592,7 @@ def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
     out.mkdir()
     (out / "flagged_01.jpg").write_bytes(b"old")
     (out / "flagged_notes.jpg").write_bytes(b"mine")  # not a name 360 qa gives: stays
+    (out / "flagged_01-1.jpg").write_bytes(b"mine")  # 360 qa numbers from -2: stays
     (out / "edge_gap.json").write_bytes(b"{}")  # compared the old qa.json: goes with it
 
     def boom(video, fps, size):
@@ -607,6 +608,7 @@ def test_run_qa_skips_failing_clip_resolves_dot_and_clears_sheets(
     assert not (out / "flagged_01.jpg").exists()
     assert not (out / "edge_gap.json").exists()
     assert (out / "flagged_notes.jpg").read_bytes() == b"mine"
+    assert (out / "flagged_01-1.jpg").read_bytes() == b"mine"
     assert "Kept flagged_notes.jpg" in caplog.text
     assert json.loads((out / "qa.json").read_text(encoding="utf-8"))["skipped"]
     assert f"{out} was made by an older version of Cutpoint" in caplog.text
@@ -992,20 +994,10 @@ def _old_report(d: Path, mode: str) -> bytes:
     return json.dumps(rep).encode("utf-8")
 
 
-@pytest.mark.parametrize(
-    ("state", "steps"),
-    [
-        ("older", ["qa", "compare"]),  # an older version's folder, `360 qa` first
-        ("older", ["compare", "qa", "compare"]),  # the same, `--compare` first
-        ("late_record", ["compare"]),  # a record without the edge_gap.json written before it
-    ],
-)
-def test_qa_and_compare_take_over_cutpoints_unrecorded_reports_in_either_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, state, steps
-) -> None:
-    """Review F1 (#2053): whichever ran first after the upgrade, the other refused the file an
-    older Cutpoint wrote, for good."""
-    caplog.set_level("INFO", logger="cutpoint")
+@pytest.fixture
+def qa_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A preview folder with an empty ``<dir>_qa`` and a ``--paths`` report; ``run(step)``
+    runs ``360 qa`` (``"qa"``, decoding fails: no clip) or ``--compare`` (``"compare"``)."""
     d = tmp_path / "preview"
     d.mkdir()
     (d / "001_a.json").write_text(json.dumps({**make_path(), "segment": {"start": 0.0}}))
@@ -1014,23 +1006,50 @@ def test_qa_and_compare_take_over_cutpoints_unrecorded_reports_in_either_order(
     paths.parent.mkdir()
     paths.write_bytes(_old_report(d, "paths"))
     out.mkdir()
-    if state == "older":
-        (out / "qa.json").write_bytes(_old_report(d, "rendered"))
-        (out / "flagged_01.jpg").write_bytes(b"old sheet")
-    else:
-        written.save_recorded(out / "qa.json", _old_report(d, "rendered"), always=True)
-    (out / "edge_gap.json").write_bytes(b"{}")  # unrecorded
 
     def boom(video, fps, size):
         raise E.FFmpegError("decode failed")
 
     monkeypatch.setattr(V, "VisualModels", Models)
     monkeypatch.setattr(qa, "decode", boom)
-    for step in steps:  # none refuses
+
+    def run(step: str) -> None:
         if step == "qa":
             qa.run_qa(d, json_only=True)
         else:
             QC.run_compare(d, out / "qa.json", paths)
+
+    return SimpleNamespace(d=d, out=out, run=run)
+
+
+@pytest.mark.parametrize(
+    ("state", "steps", "refused"),
+    [
+        ("older", ["qa", "compare"], None),  # an older version's folder, `360 qa` first
+        ("older", ["compare", "qa", "compare"], None),  # the same, `--compare` first
+        ("late_record", ["compare"], "edge_gap.json"),  # left out of a record: the user's
+    ],
+)
+def test_qa_and_compare_take_over_an_older_folder_in_either_order(
+    qa_pair, caplog, state, steps, refused
+) -> None:
+    """Review F1 (#2053): whichever ran first after the upgrade, the other refused the file an
+    older Cutpoint wrote, for good. A report a record leaves out stays the user's (F5)."""
+    caplog.set_level("INFO", logger="cutpoint")
+    out = qa_pair.out
+    if state == "older":
+        (out / "qa.json").write_bytes(_old_report(qa_pair.d, "rendered"))
+        (out / "flagged_01.jpg").write_bytes(b"old sheet")
+    else:
+        written.save_recorded(out / "qa.json", _old_report(qa_pair.d, "rendered"), always=True)
+    (out / "edge_gap.json").write_bytes(b"{}")  # unrecorded
+    if refused:
+        with pytest.raises(E.UserError, match=f"Cannot replace {refused}"):
+            qa_pair.run(steps[0])
+        assert (out / refused).read_bytes() == b"{}"
+        return
+    for step in steps:  # none refuses
+        qa_pair.run(step)
     for name in ("qa.json", "edge_gap.json"):
         st, stamp = (out / name).stat(), written.recorded(out).get(path_key(name, out))
         assert stamp == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}, name
@@ -1039,4 +1058,28 @@ def test_qa_and_compare_take_over_cutpoints_unrecorded_reports_in_either_order(
         "edge_gap.json",
         "qa.json",
     ]
-    assert "older version of Cutpoint" in caplog.text or "before the folder's record" in caplog.text
+    assert "older version of Cutpoint" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("edited", "between", "refusing"),
+    [
+        ("edge_gap.json", "qa", "compare"),
+        ("qa.json", "compare", "qa"),
+    ],
+)
+def test_a_report_the_user_edited_stays_theirs_after_the_other_command_runs(
+    qa_pair, edited, between, refusing
+) -> None:
+    """Review F5 (#2053): the other command's record write drops the edited file's entry; the
+    file must still never be replaced."""
+    qa_pair.run("qa")
+    qa_pair.run("compare")  # both reports written and recorded
+    path = qa_pair.out / edited
+    mine = json.dumps({**json.loads(path.read_text(encoding="utf-8")), "note": "mine"})
+    path.write_text(mine, encoding="utf-8")  # still a report --compare reads
+    qa_pair.run(between)
+    with pytest.raises(E.UserError, match=f"Cannot replace {edited} in .*so it is yours"):
+        qa_pair.run(refusing)
+    assert path.read_text(encoding="utf-8") == mine
+    assert path_key(edited, qa_pair.out) not in written.recorded(qa_pair.out)  # entry dropped

@@ -1263,7 +1263,7 @@ def _ours(path: Path, record: dict[str, dict[str, int]]) -> bool:
 
 
 # the sheets 360 qa names (flagged_01.jpg; flagged_01-2.jpg next to a sheet of the user's)
-SHEET_NAME = re.compile(r"(?:flagged|overview)_\d{2,}(?:-\d+)?\.jpg")
+SHEET_NAME = re.compile(r"(?:flagged|overview)_\d{2,}(?:-(?:[2-9]|[1-9]\d+))?\.jpg")
 GAP_NAME = "edge_gap.json"  # what `360 qa --compare` writes next to the rendered qa.json
 
 
@@ -1273,14 +1273,13 @@ def check_out(
     """Before a run writes the reports ``names`` into ``out_dir``: refuse when one of them is
     the user's, so nothing is analysed, written or deleted.
 
-    In a QA folder Cutpoint names (``older``: ``<dir>_qa``, ``<dir>_paths_qa``), a report is
-    the user's only when the folder's record lists it and it changed since. One the record
-    does not list (the folder has no record: an older version made it; or the record was made
-    after the report was written, or could not be written then) is Cutpoint's: it is replaced
-    and recorded from now on (one INFO line). Elsewhere (a folder of the user's), one with a
-    record that does not hold the report as it is, is the user's; without a record nothing is
-    checked. ``starts``: this run starts the record of a folder without one (``360 qa``, not
-    ``--compare``, which only adds to a record that is there).
+    In a folder with a record, a report is Cutpoint's only while the record lists it
+    unchanged; any other (changed, copied in, or left out of the record) is the user's and
+    the run is refused. A folder without a record is not checked: an older version's QA
+    folder is taken over once (its reports replaced, recorded from then on), and one INFO
+    line says so when ``older`` (a QA folder Cutpoint names, ``<dir>_qa``, ``<dir>_paths_qa``)
+    and ``starts`` (this run starts the record: ``360 qa``, not ``--compare``, which only adds
+    to a record that is there) and the folder holds files.
 
     Raises:
         UserError: Naming the file.
@@ -1299,14 +1298,6 @@ def check_out(
     for name in names:
         path = out_dir / name
         if not os.path.lexists(path) or _ours(path, record):
-            continue
-        if older and path_key(name, out_dir) not in record:
-            logger.info(
-                "%s in %s was written before the folder's record: it is replaced and recorded "
-                "from now on",
-                name,
-                out_dir,
-            )
             continue
         raise UserError(
             f"Cannot replace {name} in {out_dir}: not as Cutpoint wrote it (added, changed "
