@@ -221,8 +221,6 @@ def test_a_bad_setting_is_still_a_one_line_error_without_a_traceback(monkeypatch
 def test_captions_filter_escapes_the_ass_file_name(tmp_path, monkeypatch):
     """A231: ``--out "best, part 2.mp4"`` put an unescaped ``,`` in the filter chain."""
     stage, out = tmp_path / "stage.mp4", tmp_path / "best, part 2.mp4"
-    ass = out.with_suffix(".ass")
-    ass.write_text("x", "utf-8")
     seen: list[str] = []
 
     class Enc:
@@ -236,8 +234,8 @@ def test_captions_filter_escapes_the_ass_file_name(tmp_path, monkeypatch):
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 3.0))
     monkeypatch.setattr(assemble, "run", lambda *a, **k: None)
     monkeypatch.setattr(assemble, "encode_with_fallback", lambda fn, name: fn(Enc()))
-    assemble.post_process(stage, out, False, [(0.0, 1.0, "hi")], ass=ass)
-    assert seen == [r"ass=best\, part 2.ass"]
+    assemble.post_process(stage, out, False, [(0.0, 1.0, "hi")])
+    assert seen == [r"ass=.best\, part 2.ass"]  # a temporary file, removed afterwards
 
 
 @pytest.mark.parametrize(
