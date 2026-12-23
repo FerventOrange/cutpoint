@@ -536,7 +536,8 @@ def test_a_held_highlights_json_keeps_the_project_partly_deleted(
         assert res.status_code == 409, res.text
         assert res.json()["partly_deleted"] is True and target.is_file()
         (entry,) = ui_client.get("/api/projects").json()["projects"]
-        assert "highlights.json" in entry["partly_deleted"]["kept"]
+        kept = entry["partly_deleted"]["kept"]
+        assert f"highlights.json ({projectdelete.IN_USE})" in kept
         assert ui_client.get("/api/projects/trip").status_code == 409
     finally:
         close()
