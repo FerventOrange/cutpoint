@@ -152,6 +152,7 @@ class Plan:
     stamped: set[Path] = field(default_factory=set)
     kept_paths: list[Path] = field(default_factory=list)  # the path of each of ``kept``
     project: Path | None = None
+    moved: bool = False  # set by remove_items: something went to the trash
 
     @property
     def size(self) -> int:
@@ -910,18 +911,19 @@ def _trash_unchanged(files: list[Path], plan: Plan) -> None:
     just before it goes. On Windows they go in one call, all checked just before it (one call
     per file is slow there): one changed while the call moves those before it goes too."""
     if sys.platform == "win32":
-        _trash([f for f in files if _unchanged(f, plan)])
+        _trash([f for f in files if _unchanged(f, plan)], plan)
         return
     for f in files:  # send2trash moves one path at a time here anyway
         if _unchanged(f, plan):
-            _trash([f])
+            _trash([f], plan)
 
 
-def _trash(paths: list[Path]) -> None:
+def _trash(paths: list[Path], plan: Plan) -> None:
     if not paths:
         return
     try:
         send2trash.send2trash([str(p) for p in paths])
+        plan.moved = True
     except send2trash.TrashPermissionError as err:
         raise NoTrash(f"the trash refused {err.filename}") from err
     except OSError as err:
@@ -960,7 +962,7 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
         NoTrash: The trash cannot be trusted with them (:func:`trash_blocker`), checked before any
             is moved, or refused them (``TrashPermissionError``; on macOS the plain error for a
             volume without a trash); nothing is lost: what went before is in the trash, the rest
-            is where it was.
+            is where it was. Its ``moved`` is True when something went to the trash before.
         OSError: A path could not be deleted (a file in use, say); other items may be gone.
     """
     if not permanent:
@@ -973,6 +975,9 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
             raise NoTrash(why)
     try:
         _remove_all(plan, permanent=permanent)
+    except NoTrash as err:
+        err.moved = plan.moved  # the trash refused part-way: what went before is gone here
+        raise
     finally:
         _count_left(plan)
 
@@ -992,7 +997,7 @@ def _remove_all(plan: Plan, *, permanent: bool) -> None:
                 _clear(item, plan, trash=not permanent)
             else:
                 parts, _ = _parts(item, plan)
-                _trash(parts)
+                _trash(parts, plan)
         elif item not in plan.dirs:
             if permanent:
                 _unlink(item, plan)

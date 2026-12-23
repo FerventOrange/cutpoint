@@ -195,9 +195,10 @@ def test_a_project_made_again_under_the_same_name_keeps_nothing_of_the_deleted_o
         (OSError(5, "I/O error"), 500, True),
         (PermissionError(13, "Access is denied", "final.mp4"), 409, True),
         (projectdelete.NoTrash("the trash refused final.mp4"), 409, False),
+        (projectdelete.NoTrash("the trash refused final.mp4"), 409, True),
         (None, 200, True),
     ],
-    ids=["os-error", "file-in-use", "no-trash", "deleted"],
+    ids=["os-error", "file-in-use", "no-trash", "no-trash-after-a-move", "deleted"],
 )
 def test_a_delete_that_fails_half_way_forgets_the_project(
     ui_client: TestClient,
@@ -207,7 +208,8 @@ def test_a_delete_that_fails_half_way_forgets_the_project(
     forgotten: bool,
 ) -> None:
     """A delete that failed after removing files kept this run's state of the project, so a
-    project made again under the name saw the deleted one's; a refused trash removed nothing."""
+    project made again under the name saw the deleted one's. A trash refused before anything
+    moved removed nothing; one refused after a move (#2023: a trash call per folder) did."""
     p = make()
     app = ui_client.app
     app.state.planners[p] = object()
@@ -218,8 +220,10 @@ def test_a_delete_that_fails_half_way_forgets_the_project(
         if error is None:
             real(plan, permanent=permanent)
             return
-        if not isinstance(error, projectdelete.NoTrash):  # raised before any file goes
+        if forgotten:  # a file went before the error
             (p / "final.mp4").unlink()
+            if isinstance(error, projectdelete.NoTrash):
+                error.moved = True  # as remove_items sets it
         raise error
 
     monkeypatch.setattr(projectdelete, "remove_items", fail)
@@ -228,6 +232,29 @@ def test_a_delete_that_fails_half_way_forgets_the_project(
     assert (p not in app.state.planners) is forgotten
     assert (str(p) not in app.state.sources.kept) is forgotten
     assert not ui.DELETING
+
+
+@pytest.mark.parametrize("refused_at", [0, 1])
+def test_a_refused_trash_says_whether_anything_went_before(
+    monkeypatch: pytest.MonkeyPatch, refused_at: int
+) -> None:
+    """#2023 review: the trash now takes several calls, so one refused part-way follows files
+    that went: the route must then forget what it kept for the project."""
+    p = make()
+    plan = projectdelete.make_plan(p)
+    real = projectdelete.send2trash.send2trash
+    calls: list[int] = []
+
+    def trash(paths: list[str]) -> None:
+        calls.append(1)
+        if len(calls) > refused_at:
+            raise projectdelete.send2trash.TrashPermissionError(paths[0])
+        real(paths)
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    with pytest.raises(projectdelete.NoTrash) as caught:
+        projectdelete.remove_items(plan, permanent=False)
+    assert caught.value.moved is bool(refused_at)
 
 
 def test_a_chat_request_running_during_delete_leaves_no_planner(ui_client: TestClient) -> None:

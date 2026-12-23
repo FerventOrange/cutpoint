@@ -397,7 +397,7 @@ saved again) stays, listed as "changed since Cutpoint wrote it". A clips folder 
 `manifest.json` has no such record (made by an older version of Cutpoint) or was changed stays
 whole, with that reason. Everything else stays: staged footage copies, clips you added
 by hand, `hud_presets` (you may have calibrated them), unknown files and folders, and anything that
-is or holds a source video of any project. A source another project names through a share of
+is or holds a source video of any project. On Windows, a source another project names through a share of
 this computer (`\\localhost`, `\\127.0.0.1`, its name) is compared as the file it is; one named
 through a drive's share of any other computer (`\\<computer>\D$\...`) also keeps the file at
 that path on this computer's drive, as Cutpoint cannot tell without asking the network whether
@@ -414,11 +414,12 @@ as one item each, only if they hold nothing else just before. If the trash stops
 went is in the trash and the rest stays where it is; `ui/` goes last, so the project stays in
 the list and you can delete it again. A file you put
 into `ui/` or another of Cutpoint's own folders before you click Delete goes with it: those
-folders are Cutpoint's by name, and a file replaced by one of the same size with its time set
+folders are Cutpoint's by name. A file replaced by one of the same size with its time set
 back counts as unchanged. The project folder is removed only once it is empty. A
 symlink or junction is never followed, and your source videos are never touched. The files go to
 the Recycle Bin / Trash. On Windows Cutpoint first checks that the Recycle Bin of the drive will
-keep them (a fixed drive that is not a `subst` drive, not set to delete at once, big enough for the largest item); in a
+keep them (a fixed drive that is not a `subst` drive, not set to delete at once, and whose bin has room for all of the project's items on that drive
+together, at most 90% of what its size limit leaves free); in a
 container there is no trash. If the trash cannot be used, the page asks a second time before
 deleting them for good. It is refused (409) while a job, an analysis or export, a preview
 render or an AI Chat turn is running on the project. After deleting, the page shows the start
