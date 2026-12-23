@@ -73,17 +73,26 @@ def manifest(folder: Path, clips: list[str], *, stamped: bool = True) -> None:
         write(folder / "manifest.json", json.dumps(data))
 
 
+def recorded(path: Path, text: str = "x") -> Path:
+    """``path`` written as Cutpoint writes a final or a QA file: recorded in its folder's
+    ``.cutpoint-written.json`` (:mod:`cutpoint.written`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written.save_recorded(path, text.encode(), always=True, by="test")
+    return path
+
+
 def make(name: str = "trip") -> Path:
-    """A project with Cutpoint's result files, one clips folder and a few files of the user's."""
+    """A project with Cutpoint's result files (its finals recorded as Cutpoint writes them), one
+    clips folder and a few files of the user's."""
     p = ui.projects_dir() / name
     write(p / "ui" / "meta.json", json.dumps({"name": "My Trip"}))
     write(p / "ui" / "proxy" / "a.mp4", "x" * 1000)
     write(p / "highlights.json", '{"sources": []}')
     write(p / "transcript.txt", "hello")
     write(p / "progress.json", "{}")
-    write(p / "final.mp4", "v" * 500)
-    write(p / "final.srt")
-    write(p / "trip-final.mp4")
+    recorded(p / "final.mp4", "v" * 500)
+    recorded(p / "final.srt")
+    recorded(p / "trip-final.mp4")
     write(p / "clips" / "001_a.mp4", "c" * 100)
     write(p / "clips" / "001_a.srt")
     write(p / "clips" / "002_b.mp4")
@@ -392,8 +401,8 @@ def test_a_file_added_to_a_qa_folder_after_the_plan_stays() -> None:
     path, so a file added between the plan and the removal went with it; the folder is now
     re-listed and only the QA files go when anything else is in it."""
     p = make()
-    write(p / "clips_qa" / "qa.json", "{}")
-    write(p / "clips_qa" / "flagged_01.jpg")
+    recorded(p / "clips_qa" / "qa.json", "{}")
+    recorded(p / "clips_qa" / "flagged_01.jpg")
     plan = projectdelete.make_plan(p)
     assert p / "clips_qa" in plan.items  # it was to go whole
     write(p / "clips_qa" / "added.txt", "mine")
@@ -412,8 +421,8 @@ def test_a_file_added_while_the_folders_go_stays_with_its_folder(
     Cutpoint recorded now go one by one, also to the trash, then the folder with ``os.rmdir``,
     which leaves it when anything else is in it."""
     p = make()
-    write(p / "clips_qa" / "qa.json", "{}")
-    write(p / "clips_qa" / "flagged_01.jpg")
+    recorded(p / "clips_qa" / "qa.json", "{}")
+    recorded(p / "clips_qa" / "flagged_01.jpg")
     plan = projectdelete.make_plan(p)
     assert {p / "clips", p / "clips_qa"} <= set(plan.items)  # both were to go whole
     added = p / "clips_qa" / "added.txt"
@@ -1315,8 +1324,8 @@ def test_a_job_for_a_folder_deleted_after_it_was_resolved_is_refused(
 
 def test_qa_folders_go_and_hud_presets_stay_with_a_reason(ui_client: TestClient) -> None:
     p = make()
-    write(p / "clips_qa" / "qa.json", "{}")
-    write(p / "clips_qa" / "flagged_01.jpg")
+    recorded(p / "clips_qa" / "qa.json", "{}")
+    recorded(p / "clips_qa" / "flagged_01.jpg")
     write(p / "clips_qa" / "mine.txt")
     write(p / "hud_presets" / "game.json", "{}")
     plan = ui_client.get("/api/projects/trip/delete-plan").json()
@@ -1369,7 +1378,8 @@ def agents_project_files() -> list[str]:
 
 
 def test_every_project_file_agents_md_names_is_deleted_with_the_project() -> None:
-    """A file the table lists but the delete does not know keeps the project folder (#1085)."""
+    """A file the table lists but the delete does not know keeps the project folder (#1085).
+    The finals there go as Cutpoint writes them: recorded in ``.cutpoint-written.json``."""
     names = agents_project_files()
     assert {"highlights.json", "highlights.before-rerank.json"} <= set(names)  # all rows read
     assert len(names) > 15
@@ -1382,6 +1392,10 @@ def test_every_project_file_agents_md_names_is_deleted_with_the_project() -> Non
             name = name.replace(k, v)
         if name.endswith("/"):
             write(p / name / "a.mp4")
+        elif projectdelete.FINAL_FILE.fullmatch(name):
+            recorded(p / name, "{}")
+        elif name == projectfiles.WRITTEN:
+            assert (p / name).is_file()  # written with the finals above it in the table
         else:
             write(p / name, "{}")
     clips = sorted(f.name for f in (p / "clips").iterdir() if f.suffix != ".json")

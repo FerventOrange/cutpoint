@@ -1,13 +1,19 @@
 """Delete a project's own files (``cutpoint ui``, Settings > Delete this project).
 
 Only what Cutpoint wrote goes: the result files and folders of a project folder (:data:`OWN_FILES`,
-:data:`OWN_DIRS`, the finals and their subtitles and timelines, the hidden temporary, backup,
-resume and lock names of a run) and, in each clips folder whose ``manifest.json`` Cutpoint wrote,
-the manifest and the clips and ``.srt`` it lists, each only while its size and modification
-time are those the manifest recorded when Cutpoint wrote it; in each ``<clips>_qa`` folder the
-QA report and sheets. A clip or ``.srt`` changed since stays, listed with the reason, and so
-does a whole clips folder whose manifest has no such record (an older version's) or was
-changed. Everything else stays: staged footage copies, clips added by hand, HUD presets
+:data:`OWN_DIRS`, the hidden temporary, backup, resume and lock names of a run); the finals and
+their subtitles and timelines that its record of the files it wrote (``.cutpoint-written.json``,
+:mod:`cutpoint.written`) lists, each only while its size and modification time are those
+recorded, and then that record, last; in each clips folder whose ``manifest.json`` Cutpoint
+wrote, the manifest and the clips and ``.srt`` it lists, each only while its size and
+modification time are those the manifest recorded when Cutpoint wrote it; in each
+``<clips>_qa`` folder the QA report and sheets its record lists, likewise. A final, clip,
+``.srt`` or QA file changed since stays, listed with the reason, and so does a file named like a
+final that no record lists (:data:`NOT_RECORDED`: an older version's, or the user's), a whole
+clips folder whose manifest has no such record (an older version's) or was changed, and a whole
+``<clips>_qa`` folder with no record (:data:`OLD_QA`). Folders and files are looked up in a
+record by their real names as the folder lists them, never by the names the record holds.
+Everything else stays: staged footage copies, clips added by hand, HUD presets
 (``hud_presets``, which a user may have calibrated), unknown files and folders, and anything that
 is, or holds, a source video of a project (:class:`Sources`). A symlink or junction is never
 followed; it stays (and with it the folder that holds it). The project folder itself goes only
@@ -37,14 +43,14 @@ import socket
 import stat
 import sys
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
 import send2trash
 
-from cutpoint import cache, config, folders, planning, runstate, winvol
+from cutpoint import cache, config, folders, planning, runstate, winvol, written
 from cutpoint.projectfiles import (
     ACTIVITY,
     CRASHES,
@@ -86,7 +92,6 @@ OWN_FILES = frozenset(
         MIX_EXCLUDE,
         PANO,
         PANO_TIMINGS,
-        WRITTEN,  # the record of the finals (cutpoint.written)
     }
 )
 OWN_DIRS = frozenset(
@@ -102,10 +107,20 @@ OWN_DIRS = frozenset(
 )
 # Kept with a reason: discovered presets (``cutpoint events``) that the user is told to edit
 KEPT_DIRS = {"hud_presets": "HUD presets you may have edited"}
-# ``assemble``'s final.* / final_<x>.* and ``edit``'s <name>-final.*, with their subtitles
-# (.srt, .ass) and timelines (.fcpxml, .otio) of the same name
+# The names older versions gave ``assemble``'s final.* / final_<x>.* and ``edit``'s
+# <name>-final.*, with their subtitles (.srt, .ass) and timelines (.fcpxml, .otio): only for the
+# reason a file that no record lists stays (:data:`NOT_RECORDED`); none goes by its name
 FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio|srt|ass)")
+# of the recorded files that go, those :attr:`Plan.deleted` names
 FINAL_VIDEO = re.compile(r".*\.(?:mp4|fcpxml|otio)")
+# The lock of the record (cutpoint.written: folders.swap_lock) and the temp file a write of it
+# killed hard leaves (cache.atomic_path: <name>.<pid>.<host>.<8 of tempfile's alphabet>.tmp)
+RECORD_OWN = re.compile(
+    re.escape(f".{WRITTEN}.cutpoint-lock")
+    + "|"
+    + re.escape(WRITTEN)
+    + r"\.\d+\.[0-9a-f]{8}\.[a-z0-9_]{8}\.tmp"
+)
 # Hidden names a run leaves in the project folder: .assemble-tmp-<id>, the staging, backup,
 # resume and lock names of folders.py (.<name>.cutpoint-tmp|bak|resume|lock), the save marker of
 # cache.SAVING (.<name>.cutpoint-saving), .<stem>.part.<ext> and the <name>.<8 hex>.bak backups
@@ -121,7 +136,8 @@ KEPT_RANKING = re.compile(
 )
 LOCK_FILE = re.compile(r"\.(.+)\.cutpoint-lock")
 RUN_LOCK = f".{runstate.LOCK_NAME}.cutpoint-lock"  # held by the delete itself, never in the plan
-# What ``360 qa`` writes into ``<clips>_qa`` (cutpoint.pano.qa, qa_compare)
+# What ``360 qa`` writes into ``<clips>_qa`` (cutpoint.pano.qa, qa_compare): only for the reason
+# a file that the folder's record does not list stays (:data:`NOT_RECORDED`)
 QA_FILE = re.compile(r"qa\.json|edge_gap\.json|(?:flagged|overview)_\d+\.jpg")
 
 
@@ -146,8 +162,9 @@ class Plan:
     damaged: list[str] = field(default_factory=list)
     # every file that goes, in ``items`` or inside one of them, with its
     # :func:`~cutpoint.folders.entry_stamp`: the clips, ``.srt`` and manifests as their manifest
-    # recorded them, the QA reports and sheets of a ``<clips>_qa`` folder and the other files as
-    # the plan found them. One changed since stays (:func:`remove_items`)
+    # recorded them, the finals and the QA reports and sheets of a ``<clips>_qa`` folder as
+    # their record (:mod:`cutpoint.written`) has them and the other files as the plan found
+    # them. One changed since stays (:func:`remove_items`)
     own: dict[Path, tuple[int, int, int]] = field(default_factory=dict)
     # the folders that go, in ``items`` or inside one of them: each only once it is empty
     dirs: set[Path] = field(default_factory=set)
@@ -215,27 +232,81 @@ def _listed(folder: Path) -> list[Path]:
         return []
 
 
-def _only(folder: Path, pattern: re.Pattern[str]):
-    """:func:`_walk` for a folder of which only the files matching ``pattern`` go; the folder
-    goes as one path when nothing else is in it."""
+CHANGED = "changed since Cutpoint wrote it"
+UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+# a file named like a final or a QA file that no record lists (cutpoint.written)
+NOT_RECORDED = "made by an older version of Cutpoint, or not by Cutpoint"
+# a ``<clips>_qa`` folder whose record lists nothing: missing (an older version's), damaged, of
+# a newer version, or every file it listed changed
+OLD_QA = "made by an older version of Cutpoint, or its files were changed"
+
+
+def _is_record(path: Path) -> bool:
+    """``path`` is the name of its folder's record (:data:`cutpoint.written.RECORD`)."""
+    return config.path_key(path.name, path.parent) == config.path_key(WRITTEN, path.parent)
+
+
+def _record_keys(folder: Path, children: list[Path], stamps: Collection[str]) -> dict[Path, str]:
+    """The key in ``stamps`` (by :func:`~cutpoint.config.path_key`) of each of ``children``,
+    the entries ``folder`` lists, that has one. HFS+ lists a name decomposed that was recorded
+    composed (#1914); the other form counts only while the recorded one is not there too (then
+    it is a file of its own). Only real names are looked up: a recorded name that no entry has
+    (``x.mp4.``, a short name) finds nothing, so nothing goes for it."""
+    keys = {config.path_key(c.name, folder) for c in children}
+    composed = {_nfc(k): k for k in stamps}
+    found: dict[Path, str] = {}
+    for child in children:
+        key: str | None = config.path_key(child.name, folder)
+        if key not in stamps:
+            key = composed.get(_nfc(key))
+            key = None if key in keys else key
+        if key is not None:
+            found[child] = key
+    return found
+
+
+def _matches(path: Path, recorded: dict[str, int]) -> tuple[int, int, int] | None:
+    """The :func:`~cutpoint.folders.entry_stamp` of ``path`` while it is a plain file with the
+    size and time ``recorded`` (:func:`cutpoint.folders.owns`), else None."""
+    stamp = folders.entry_stamp(path)
+    return stamp if stamp is not None and folders.owns(stamp, recorded) else None
+
+
+def _qa_folder(
+    folder: Path,
+) -> tuple[list[Path], list[tuple[Path, str | None]], dict[Path, tuple[int, int, int]]]:
+    """:func:`_clips_folder` for a ``<clips>_qa`` folder of ``360 qa``: the files its record
+    (:func:`cutpoint.written.recorded`) lists go, each only while it matches its entry, then the
+    record and its lock and a killed write's temp file (:data:`RECORD_OWN`). A file the record
+    does not list stays (:data:`NOT_RECORDED` for a QA file's name), and one changed since
+    (:data:`CHANGED`); a folder whose record lists nothing stays whole (:data:`OLD_QA`)."""
+    if not (stamps := written.recorded(folder)):
+        return [], [(folder, OLD_QA)], {}
     try:
         children = sorted(folder.iterdir())
     except OSError:
-        return [], [folder]
+        return [], [(folder, None)], {}
+    keys = _record_keys(folder, children, stamps)
     items: list[Path] = []
-    kept: list[Path] = []
+    kept: list[tuple[Path, str | None]] = []
+    own: dict[Path, tuple[int, int, int]] = {}
     for child in children:
-        if pattern.fullmatch(child.name):
-            i, k = _walk(child)
-            items += i
-            kept += k
+        stamp = folders.entry_stamp(child)
+        if stamp is None:
+            continue  # gone already
+        if not stat.S_ISREG(stamp[0]) or _is_link(child):  # a folder or link: never followed
+            kept.append((child, None))
+        elif _is_record(child) or RECORD_OWN.fullmatch(child.name):
+            items.append(child)  # the record goes last (_remove_all, _clear)
+            own[child] = stamp
+        elif (key := keys.get(child)) is None:
+            kept.append((child, NOT_RECORDED if QA_FILE.fullmatch(child.name) else None))
+        elif mine := _matches(child, stamps[key]):
+            items.append(child)
+            own[child] = mine
         else:
-            kept.append(child)
-    return ([folder] if not kept else items), kept
-
-
-CHANGED = "changed since Cutpoint wrote it"
-UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
+            kept.append((child, CHANGED))
+    return ([folder] if not kept else items), kept, own
 
 
 def _clips_folder(
@@ -247,18 +318,13 @@ def _clips_folder(
     while its size and mtime are those the manifest recorded
     (:func:`~cutpoint.folders.recorded_stamps`); one that is not stays (:data:`CHANGED`). A
     manifest without them (an older version's, or changed) keeps the whole folder
-    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses its report and sheets."""
+    (:data:`UNSTAMPED`). A ``<clips>_qa`` folder of ``360 qa`` loses the files its record lists
+    (:func:`_qa_folder`)."""
     manifest = folder / MANIFEST
-    if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
-        items, left = _only(folder, QA_FILE)
-        # each report and sheet is stamped like a clip: :func:`remove_items` removes only those
-        # (a file added since the plan stays, and with it the folder)
-        own = {
-            c: stamp
-            for c in _listed(folder)
-            if QA_FILE.fullmatch(c.name) and c.is_file() and (stamp := folders.entry_stamp(c))
-        }
-        return items, [(k, None) for k in left], own
+    if folder.name.endswith("_qa") and (
+        (folder / "qa.json").is_file() or os.path.lexists(folder / WRITTEN)
+    ):
+        return _qa_folder(folder)
     if (
         not manifest.is_file()
         or _is_link(manifest)
@@ -271,19 +337,12 @@ def _clips_folder(
         children = sorted(folder.iterdir())
     except OSError:
         return [], [(folder, None)], {}
-    keys = {config.path_key(c.name, folder) for c in children}
-    # HFS+ lists a name decomposed that the manifest recorded composed (#1914); the other form
-    # counts only while the recorded one is not there too (then it is a file of its own)
-    composed = {_nfc(k): k for k in stamps}
+    keys = _record_keys(folder, children, stamps)
     items: list[Path] = []
     kept: list[tuple[Path, str | None]] = []
     own: dict[Path, tuple[int, int, int]] = {}
     for child in children:
-        key: str | None = config.path_key(child.name, folder)
-        if key not in stamps:
-            key = composed.get(_nfc(key))
-            key = None if key in keys else key
-        if key is None:
+        if (key := keys.get(child)) is None:
             kept.append((child, None))
         elif (stamp := folders.entry_stamp(child)) and folders._own(stamp, stamps[key]):
             items.append(child)
@@ -526,11 +585,24 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     its source folder, and every one while the sources of a project are unknown
     (:attr:`Sources.unknown`). Such a listing also finds the previews and temporary videos in
     Cutpoint's own folders (:data:`OWN_DIRS`, :data:`HIDDEN_OWN`) below a ``--recursive``
-    source; those go, or no project under it could be deleted."""
+    source; those go, or no project under it could be deleted.
+
+    The finals, their subtitles and timelines go only as the project folder's record lists
+    them (:func:`cutpoint.written.recorded`), each looked up by the name the folder lists and
+    only while it matches its entry; one changed since stays (:data:`CHANGED`), one named like
+    a final that the record does not list too (:data:`NOT_RECORDED`), and so does every one a
+    record lists that is damaged or of a newer version (it reads as empty). The record itself,
+    a plain file, goes last (Cutpoint's own: removing it only makes files look like the
+    user's); a link or folder of its name stays."""
     plan = Plan(project=project)
     protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
-    for entry in sorted(project.iterdir()):
+    stamps = written.recorded(project)
+    entries = sorted(project.iterdir())
+    keys = _record_keys(project, entries, stamps)
+    finals: dict[Path, tuple[int, int, int]] = {}  # the recorded files that go, as recorded
+    record: Path | None = None
+    for entry in entries:
         if entry.name == RUN_LOCK:
             continue
         if _is_link(entry):
@@ -548,15 +620,25 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
                 left = []
                 if items == [entry]:
                     plan.stamped.add(entry)
+        elif _is_record(entry):
+            record = entry  # placed last
+            continue
         elif (
             entry.name in OWN_FILES
-            or FINAL_FILE.fullmatch(entry.name)
             or KEPT_RANKING.fullmatch(entry.name)
             or HIDDEN_OWN.fullmatch(entry.name)
+            or RECORD_OWN.fullmatch(entry.name)
         ):
             items, left = _walk(entry)
+        elif (key := keys.get(entry)) is None:
+            kept.append((entry, NOT_RECORDED if FINAL_FILE.fullmatch(entry.name) else None))
+            continue
+        elif mine := _matches(entry, stamps[key]):
+            items, left = [entry], []
+            finals[entry] = mine
         else:
-            items, left = [], [entry]
+            kept.append((entry, CHANGED))
+            continue
         kept += [(k, None) for k in left]
         listed = entry.name not in OWN_DIRS and not HIDDEN_OWN.fullmatch(entry.name)
         for item in items:
@@ -564,6 +646,13 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
                 kept.append((item, why))
             else:
                 plan.items.append(item)
+                if item in finals:
+                    plan.own[item] = finals[item]  # as recorded: checked again just before it goes
+    if record is not None:
+        if why := _why_kept(record, protected, listed=True):
+            kept.append((record, why))
+        else:
+            plan.items.append(record)  # last: a delete that stops part-way leaves it
     for item in plan.items:
         if item in plan.stamped:
             plan.dirs.add(item)
@@ -572,7 +661,7 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         files, size = _measure(item)
         plan.files += files
         plan.sizes.append(size)
-        if item.parent == project and FINAL_VIDEO.fullmatch(item.name):
+        if item in finals and FINAL_VIDEO.fullmatch(item.name):
             plan.deleted.append(item.name)
     if any(why == MAY_USE for _, why in kept):
         plan.damaged = protected.unknown
@@ -858,16 +947,18 @@ def _clear(folder: Path, plan: Plan, *, trash: bool = False) -> None:
     (checked just before it goes), or with ``trash`` send them to the trash
     (:func:`_trash_unchanged`: on Windows in one call, all checked just before it); then
     ``folder`` and its recorded folders go, each with ``os.rmdir``: a folder with anything else
-    in it, added since the plan say, stays."""
+    in it, added since the plan say, stays. The folder's record (:mod:`cutpoint.written`) goes
+    last, by itself: a removal that stops part-way leaves it for the next try."""
     files: list[Path] = []
-    for child in _listed(folder):
+    for child in sorted(_listed(folder), key=_is_record):
         if _real_dir(child, plan):
             _clear(child, plan, trash=trash)
         elif not trash:
             _unlink(child, plan)
         else:
             files.append(child)
-    _trash_unchanged(files, plan)
+    _trash_unchanged([f for f in files if not _is_record(f)], plan)
+    _trash_unchanged([f for f in files if _is_record(f)], plan)
     with contextlib.suppress(OSError):
         cache.retry_locked(  # Windows may hold a file just deleted in it for a moment (145)
             partial(os.rmdir, folder),
@@ -960,10 +1051,12 @@ def remove_items(plan: Plan, *, permanent: bool) -> None:
     other folder of the plan (``ui/``, Cutpoint's other own folders) goes to the trash as one
     entry while it still holds only what the plan recorded, unchanged: it is listed again just
     before (a file added after that goes with it); otherwise only those files go. A link or
-    junction is never followed. The project's ``ui/`` goes last: its ``meta.json`` keeps the
-    project listed, so one that stops part-way can be deleted again. The trash is first checked
-    by :func:`trash_blocker`, for the project folder as spelled first, which sums the sizes per
-    volume. :attr:`Plan.kept` is set also when a removal fails part-way.
+    junction is never followed. A folder's record of the files Cutpoint wrote
+    (:mod:`cutpoint.written`) goes after the files it lists, by itself, so a removal that stops
+    part-way leaves it for the next try. The project's ``ui/`` goes last: its ``meta.json``
+    keeps the project listed, so one that stops part-way can be deleted again. The trash is
+    first checked by :func:`trash_blocker`, for the project folder as spelled first, which sums
+    the sizes per volume. :attr:`Plan.kept` is set also when a removal fails part-way.
 
     Known limits: a file replaced by one of the same size with its modification time set back
     counts as unchanged (the stamp is kind, size and time); on Windows the files of a folder go
@@ -998,10 +1091,15 @@ def _remove_all(plan: Plan, *, permanent: bool) -> None:
     files: list[Path] = []  # files at the top of the plan: one trash call for those in a row
     ui = plan.project / UI_DIR if plan.project else None
 
-    def last(item: Path) -> bool:  # ui/meta.json keeps the project listed, to delete it again
-        return ui is not None and (item == ui or ui in item.parents)
+    def last(item: Path) -> tuple[bool, bool]:
+        # ui/meta.json keeps the project listed, to delete it again; before it each record, once
+        # what it lists is gone (it is needed to delete that again)
+        return ui is not None and (item == ui or ui in item.parents), _is_record(item)
 
     for item in sorted(plan.items, key=last):
+        if _is_record(item) and item not in plan.dirs:
+            _trash_unchanged(files, plan)  # by itself, after the files it lists
+            files = []
         if _real_dir(item, plan):
             _trash_unchanged(files, plan)
             files = []

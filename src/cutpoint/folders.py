@@ -953,6 +953,11 @@ def entry_stamp(path: Path) -> tuple[int, int, int] | None:
     return stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns
 
 
+# The step :func:`set_stamp` (and :func:`save_manifest`) round a recorded time down to: a whole,
+# even second, which FAT keeps. Two files recorded within it can share a time.
+STAMP_ROUNDING_S = 2.0
+
+
 def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
     """Set the mtime of the file ``path`` to ``mtime_ns`` (default: its own, rounded down to a
     whole, even second, which FAT's 2 s steps keep exactly), flush it to disk and return its

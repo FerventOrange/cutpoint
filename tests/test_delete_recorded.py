@@ -1,0 +1,309 @@
+"""Delete a project: the finals and QA files go only as Cutpoint recorded them when it wrote them
+(``.cutpoint-written.json``, :mod:`cutpoint.written`), never by their names."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import write
+from cutpoint import cache, folders, projectdelete, written
+from cutpoint.projectdelete import CHANGED, NOT_RECORDED, OLD_QA
+from cutpoint.projectfiles import WRITTEN
+
+MODES = pytest.mark.parametrize("permanent", [False, True], ids=["trash", "permanent"])
+
+
+@pytest.fixture(autouse=True)
+def bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in Recycle Bin inside tmp_path: no test ever trashes a real file."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+
+    def fake(paths: list[str]) -> None:
+        for p in paths:
+            shutil.move(p, bin_ / f"{len(list(bin_.iterdir()))}-{Path(p).name}")
+
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", fake)
+    monkeypatch.setattr(projectdelete, "trash_blocker", lambda items: None)
+    return bin_
+
+
+def project(tmp_path: Path) -> Path:
+    p = tmp_path / "trip"
+    write(p / "ui" / "meta.json", json.dumps({"name": "Trip"}))
+    write(p / "highlights.json", '{"sources": []}')
+    return p
+
+
+def recorded(path: Path, text: str = "x") -> Path:
+    """``path`` written as Cutpoint writes a final or a QA file, recorded in its folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written.save_recorded(path, text.encode(), always=True, by="test")
+    return path
+
+
+def delete(p: Path, *, permanent: bool) -> projectdelete.Plan:
+    plan = projectdelete.make_plan(p)
+    projectdelete.remove_items(plan, permanent=permanent)
+    projectdelete.remove_folder(p)
+    return plan
+
+
+def names(folder: Path) -> list[str]:
+    return sorted(f.name for f in folder.iterdir()) if folder.exists() else []
+
+
+@MODES
+def test_a_file_of_yours_named_like_a_final_stays(
+    tmp_path: Path, bin_dir: Path, permanent: bool
+) -> None:
+    """Bug: project delete removed every file named like a final, so the user's own
+    ``wedding-final.mp4`` went to the trash (or for good). Only recorded finals go now."""
+    p = project(tmp_path)
+    recorded(p / "final.mp4", "video")
+    recorded(p / "final.srt", "1")
+    write(p / "wedding-final.mp4", "mine")
+    write(p / "Final.mp4", "mine too")
+    write(p / "final.ass", "old captions")  # .ass is never recorded
+    plan = projectdelete.make_plan(p)
+    assert plan.deleted == ["final.mp4"]
+    assert f"wedding-final.mp4 ({NOT_RECORDED})" in plan.kept
+    assert f"final.ass ({NOT_RECORDED})" in plan.kept
+    assert "Final.mp4" in plan.kept
+    projectdelete.remove_items(plan, permanent=permanent)
+    projectdelete.remove_folder(p)
+    assert names(p) == ["Final.mp4", "final.ass", "wedding-final.mp4"]
+    assert (p / "wedding-final.mp4").read_text(encoding="utf-8") == "mine"
+    assert not any("wedding" in f.name for f in bin_dir.iterdir())
+    assert len(plan.kept) == 3  # counted from the disk
+
+
+@MODES
+def test_recorded_finals_go_with_their_srt_and_timeline(tmp_path: Path, permanent: bool) -> None:
+    p = project(tmp_path)
+    for name in ("final.mp4", "final.srt", "final.fcpxml", "trip-final.mp4", "final-2.mp4"):
+        recorded(p / name)
+    plan = delete(p, permanent=permanent)
+    assert plan.deleted == ["final-2.mp4", "final.fcpxml", "final.mp4", "trip-final.mp4"]
+    assert plan.kept == [] and not p.exists()
+
+
+def test_an_old_project_keeps_its_finals_and_its_folder(tmp_path: Path) -> None:
+    """No record (an older version made them): every final stays, listed with the reason."""
+    p = project(tmp_path)
+    for name in ("final.mp4", "final.srt", "trip-final.mp4"):
+        write(p / name)
+    plan = projectdelete.make_plan(p)
+    assert plan.deleted == []
+    assert plan.kept == [
+        f"{n} ({NOT_RECORDED})" for n in ("final.mp4", "final.srt", "trip-final.mp4")
+    ]
+    projectdelete.remove_items(plan, permanent=True)
+    projectdelete.remove_folder(p)
+    assert names(p) == ["final.mp4", "final.srt", "trip-final.mp4"] and len(plan.kept) == 3
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_a_recorded_final_you_changed_stays(tmp_path: Path, change: str) -> None:
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4", "video")
+    st = final.stat()
+    if change == "size":
+        final.write_text("re-encoded", encoding="utf-8")
+        os.utime(final, ns=(st.st_atime_ns, st.st_mtime_ns))
+    else:
+        os.utime(final, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    plan = delete(p, permanent=True)
+    assert plan.kept == [f"final.mp4 ({CHANGED})"] and plan.deleted == []
+    assert names(p) == ["final.mp4"]
+
+
+@MODES
+def test_a_final_replaced_after_the_plan_stays(tmp_path: Path, permanent: bool) -> None:
+    """The stamp is checked again right before the final goes."""
+    p = project(tmp_path)
+    final = recorded(p / "final.mp4", "video")
+    plan = projectdelete.make_plan(p)
+    assert final in plan.items
+    write(p / "final.mp4", "yours")  # saved over by the user, same name
+    projectdelete.remove_items(plan, permanent=permanent)
+    assert final.read_text(encoding="utf-8") == "yours"
+    assert plan.kept == [f"final.mp4 ({CHANGED})"]
+
+
+@pytest.mark.parametrize("damage", ["damaged", "newer"])
+def test_a_record_that_cannot_be_read_keeps_every_final(tmp_path: Path, damage: str) -> None:
+    p = project(tmp_path)
+    recorded(p / "final.mp4")
+    record = p / WRITTEN
+    if damage == "damaged":
+        record.write_bytes(record.read_bytes()[:-3])
+    else:
+        record.write_text(json.dumps(json.loads(record.read_text()) | {"version": 2}))
+    plan = delete(p, permanent=True)
+    assert plan.kept == [f"final.mp4 ({NOT_RECORDED})"]
+    assert names(p) == ["final.mp4"]
+
+
+@MODES
+def test_the_record_goes_last_and_stays_when_the_delete_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    """The record goes after the files it lists, by itself, before ``ui/``: a delete that stops
+    part-way leaves it, so the next one still finds those finals Cutpoint's."""
+    p = project(tmp_path)
+    recorded(p / "final.mp4")
+    recorded(p / "zz-final.mp4")  # sorts after the record's name
+    order: list[list[str]] = []
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+    fail = {"zz-final.mp4"}
+
+    def gone(names_: list[str]) -> None:
+        if fail & set(names_):
+            raise OSError(5, "I/O error", names_[0])
+        order.append(names_)
+
+    def unlink(self: Path, *a, **k) -> None:
+        gone([self.name])
+        real_unlink(self, *a, **k)
+
+    def trash(paths: list[str]) -> None:
+        gone([Path(x).name for x in paths])
+        real_trash(paths)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    plan = projectdelete.make_plan(p)
+    with pytest.raises(OSError, match="I/O"):
+        projectdelete.remove_items(plan, permanent=permanent)
+    assert (p / WRITTEN).is_file()  # left for the next try
+    again = projectdelete.make_plan(p)
+    assert p / "zz-final.mp4" in again.items and again.deleted == ["zz-final.mp4"]
+    fail.clear()
+    order.clear()
+    projectdelete.remove_items(again, permanent=permanent)
+    flat = [n for call in order for n in call]
+    assert [WRITTEN] in order  # by itself
+    assert flat.index(WRITTEN) > flat.index("zz-final.mp4")
+    assert flat.index(WRITTEN) < flat.index("meta.json" if permanent else "ui")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows takes no name ending in a dot")
+def test_a_record_entry_with_no_such_file_removes_none_of_another_name(tmp_path: Path) -> None:
+    """Only the names the folder lists are looked up: ``x.mp4.`` in the record (Windows would
+    open ``x.mp4`` under it) never makes ``x.mp4`` go, even with the very same size and time."""
+    p = project(tmp_path)
+    odd = recorded(p / "x.mp4.", "video")
+    st = odd.stat()
+    odd.unlink()
+    write(p / "x.mp4", "video")
+    os.utime(p / "x.mp4", ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert folders.owns(folders.entry_stamp(p / "x.mp4"), written.recorded(p)["x.mp4."])
+    plan = delete(p, permanent=True)
+    assert plan.kept == ["x.mp4"] and names(p) == ["x.mp4"]
+
+
+@pytest.mark.parametrize("blind", [True, False])
+def test_a_final_recorded_in_another_case_goes_only_where_case_does_not_count(
+    tmp_path: Path, case_insensitive, blind: bool
+) -> None:
+    p = project(tmp_path)
+    if blind:
+        case_insensitive(p)
+    upper = recorded(p / "FINAL.MP4")
+    upper.rename(p / "final.mp4")  # as a case-blind folder lists the same file
+    plan = delete(p, permanent=True)
+    assert names(p) == ([] if blind else ["final.mp4"])
+    assert plan.kept == ([] if blind else [f"final.mp4 ({NOT_RECORDED})"])
+
+
+def test_a_record_that_is_a_link_is_kept_and_not_followed(tmp_path: Path) -> None:
+    p = project(tmp_path)
+    elsewhere = recorded(tmp_path / "elsewhere" / "final.mp4")  # a record that would match
+    shutil.copy2(elsewhere, p / "final.mp4")
+    try:
+        (p / WRITTEN).symlink_to(tmp_path / "elsewhere" / WRITTEN)
+    except OSError:
+        pytest.skip("no symlinks here")
+    plan = delete(p, permanent=True)
+    assert plan.kept == [WRITTEN, f"final.mp4 ({NOT_RECORDED})"]
+    assert names(p) == [WRITTEN, "final.mp4"]
+    assert (tmp_path / "elsewhere" / WRITTEN).is_file()
+
+
+def test_the_records_lock_and_a_killed_writes_temp_file_go(tmp_path: Path) -> None:
+    p = project(tmp_path)
+    recorded(p / "final.mp4")
+    write(p / f".{WRITTEN}.cutpoint-lock", "{}")
+    write(p / f"{WRITTEN}.4242.{cache.host_tag()}.ab_c1234.tmp", "{")
+    write(p / f"{WRITTEN}.mine.tmp")  # not a name Cutpoint writes
+    plan = delete(p, permanent=False)
+    assert plan.kept == [f"{WRITTEN}.mine.tmp"]
+
+
+@MODES
+def test_a_qa_folder_loses_only_its_recorded_unchanged_files(
+    tmp_path: Path, permanent: bool
+) -> None:
+    p = project(tmp_path)
+    qa = p / "clips_qa"
+    recorded(qa / "qa.json", "{}")
+    recorded(qa / "flagged_01.jpg")
+    sheet = recorded(qa / "overview_01.jpg")
+    write(qa / "overview_02.jpg")  # an older run's sheet the record does not list
+    write(qa / "notes.txt", "mine")
+    sheet.write_text("edited in Paint", encoding="utf-8")
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == [
+        "clips_qa/notes.txt",
+        f"clips_qa/overview_01.jpg ({CHANGED})",
+        f"clips_qa/overview_02.jpg ({NOT_RECORDED})",
+    ]
+    assert names(qa) == ["notes.txt", "overview_01.jpg", "overview_02.jpg"]
+
+
+@MODES
+@pytest.mark.parametrize("name", ["clips_qa", "clips_paths_qa"])
+def test_a_qa_folder_without_a_record_stays_whole(
+    tmp_path: Path, name: str, permanent: bool
+) -> None:
+    """An older version's QA folder: its files are no longer stamped when the delete is planned."""
+    p = project(tmp_path)
+    write(p / name / "qa.json", "{}")
+    write(p / name / "flagged_01.jpg")
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == [f"{name}/ ({OLD_QA})"]
+    assert names(p / name) == ["flagged_01.jpg", "qa.json"]
+
+
+@MODES
+def test_a_qa_folder_with_its_record_goes_whole_record_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    p = project(tmp_path)
+    qa = p / "clips_qa"
+    recorded(qa / "qa.json", "{}")
+    recorded(qa / "flagged_01.jpg")
+    seen: list[str] = []
+    real_unlink, real_trash = Path.unlink, projectdelete.send2trash.send2trash
+
+    def unlink(self: Path, *a, **k) -> None:
+        seen.append(self.name)
+        real_unlink(self, *a, **k)
+
+    def trash(paths: list[str]) -> None:
+        seen.extend(Path(x).name for x in paths)
+        real_trash(paths)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(projectdelete.send2trash, "send2trash", trash)
+    plan = delete(p, permanent=permanent)
+    assert plan.kept == [] and not p.exists()
+    qa_files = [n for n in seen if n in {"qa.json", "flagged_01.jpg", WRITTEN}]
+    assert qa_files[-1] == WRITTEN and len(qa_files) == 3
