@@ -90,6 +90,10 @@ BUSY_TEXT = "Analysis is running on this project; wait for it to finish"
 EXPORT_BUSY_TEXT = "An export is running on this project; wait for it to finish"
 CLIPS_BUSY_TEXT = "An export or join is using these clips; wait for it to finish"
 OTHER_BUSY_TEXT = "Another run is using this project; wait for it to finish"
+# The key of ``ui/meta.json`` that marks a partly deleted project (cutpoint.projectdelete
+# _write_marker), and what every route but the list, Delete and Show folder answers for one
+MARKER_KEY = "partly_deleted"
+PARTLY_DELETED_TEXT = "This project is partly deleted: only Delete is available"
 RESUME_CHECK_S = 60.0  # seconds ``cutpoint resume --dry-run`` may take (it starts the CLI)
 
 

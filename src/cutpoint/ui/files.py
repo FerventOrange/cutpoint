@@ -5,18 +5,51 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Any, overload
 
 from cutpoint import cache, runstate
 from cutpoint.projectfiles import HIGHLIGHTS, check_candidates
-from cutpoint.ui.common import ANALYSIS_FILE, UI_DIR, bad
+from cutpoint.ui.common import ANALYSIS_FILE, MARKER_KEY, MAX_KEPT_NAMES, META_FILE, UI_DIR, bad
 from cutpoint.utils import file_stamp
 
 
 def read_meta(p: Path) -> dict[str, Any]:
     meta = _load(p, f"{UI_DIR}/meta.json")
     return meta if isinstance(meta, dict) else {}
+
+
+def partly_deleted(p: Path) -> dict[str, Any] | None:
+    """The marker a delete that had to keep something of Cutpoint's left in ``p``'s own
+    ``ui/meta.json`` (:func:`cutpoint.projectdelete._write_marker`), for display only:
+    ``{"at": str | None, "kept": [str, ...], "kept_total": int}``, ``kept`` cut at
+    :data:`MAX_KEPT_NAMES` (as the delete reply cuts its ``kept_names``) and ``kept_total`` the
+    count of its text lines. None when the file has no marker, and when ``highlights.json`` is a
+    plain file in ``p``: an analysis written since makes it a normal project again. Any other
+    shape reads as a marker with what of it is text. Never raises; nothing decides a file
+    operation from it."""
+    try:
+        if stat.S_ISREG(os.lstat(p / HIGHLIGHTS).st_mode):
+            return None
+    except OSError:
+        pass  # not there (or not readable): the marker decides
+    try:
+        meta = _load(p, META_FILE)  # None when a link takes it outside the folder
+    except (ValueError, RecursionError):  # a JSON nested too deep
+        return None
+    mark = meta.get(MARKER_KEY) if isinstance(meta, dict) else None
+    if mark is None:
+        return None
+    mark = mark if isinstance(mark, dict) else {}
+    kept = mark.get("kept")
+    lines = [x for x in kept if isinstance(x, str)] if isinstance(kept, list) else []
+    at = mark.get("at")
+    return {
+        "at": at if isinstance(at, str) else None,
+        "kept": lines[:MAX_KEPT_NAMES],
+        "kept_total": len(lines),
+    }
 
 
 def picked_inputs(meta: dict[str, Any]) -> list[str]:

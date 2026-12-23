@@ -494,6 +494,7 @@ def test_the_reply_counts_what_is_left(
         "deleted": "trip",
         "kept": 1,
         "kept_names": [f"clips/001_a.mp4 ({projectdelete.CHANGED})"],
+        "partly_deleted": False,  # a changed clip is the user's: it does not keep it listed
     }
     assert [f.relative_to(p).as_posix() for f in p.rglob("*")] == ["clips", "clips/001_a.mp4"]
 
@@ -590,7 +591,12 @@ def test_a_folder_that_cannot_be_removed_stays_and_is_counted(
     monkeypatch.setattr(os, "rmdir", rmdir)
     res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
     assert res.status_code == 200, res.text
-    assert res.json() == {"deleted": "trip", "kept": 1, "kept_names": ["clips/"]}
+    assert res.json() == {
+        "deleted": "trip",
+        "kept": 1,
+        "kept_names": ["clips/"],
+        "partly_deleted": True,  # an own folder that could not go keeps it listed (#2067)
+    }
     assert (p / "clips").is_dir() and not list((p / "clips").iterdir())
 
 
@@ -628,17 +634,22 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     assert res.json() == {
         "detail": f"A file is in use ({target.name}); close it and try again.",
         "kept": len(plans[-1].kept),
+        "partly_deleted": True,
     }
     assert target.is_file() and plans[-1].partly_deleted  # #2067: ui/meta.json is the marker
     assert failing in plans[-1].kept and "ui/meta.json" not in plans[-1].kept
     marker = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
     assert marker["partly_deleted"]["kept"] == plans[-1].kept
-    assert ui_client.get("/api/projects/trip").status_code == 200  # still listed
+    assert [x["id"] for x in ui_client.get("/api/projects").json()["projects"]] == ["trip"]
+    # only Delete is available, but where highlights.json stayed: that reads as a normal project
+    opened = ui_client.get("/api/projects/trip").status_code
+    assert opened == (200 if failing == "highlights.json" else 409)
     monkeypatch.setattr(Path, "unlink", real)
     assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
         "deleted": "trip",
         "kept": 0,
         "kept_names": [],
+        "partly_deleted": False,
     }
     assert not p.exists()
 
@@ -1603,7 +1614,9 @@ def test_a_recursive_source_above_the_projects_keeps_videos_and_nothing_else(
         "trip-final.mp4",
         "ui",
     ]
-    assert ui_client.get("/api/projects/trip").status_code == 200  # partly deleted (#2067)
+    # partly deleted (#2067): listed, and only Delete is available
+    assert "trip" in [x["id"] for x in ui_client.get("/api/projects").json()["projects"]]
+    assert ui_client.get("/api/projects/trip").status_code == 409
 
 
 def test_a_source_above_the_projects_that_is_not_recursive_keeps_nothing() -> None:

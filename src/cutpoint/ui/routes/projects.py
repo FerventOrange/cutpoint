@@ -43,6 +43,7 @@ from cutpoint.ui.files import (
     highlights_bytes,
     highlights_of,
     highlights_version,
+    partly_deleted,
     read_meta,
 )
 from cutpoint.ui.picker import folder_opener
@@ -93,11 +94,25 @@ def list_projects():
             # a command-line 360 project (pano.json, no UI meta) is not listed
             if not d.is_dir() or ((d / PANO).exists() and not (d / UI_DIR / "meta.json").is_file()):
                 continue
-            project_dir(d.name)  # listed only if it opens: the same name, folder and link rules
+            # listed only if it opens: the same name, folder and link rules
+            project_dir(d.name, partly=True)
         except HTTPException:
             continue
         except OSError as err:  # one unreadable entry must not fail the whole list
             logger.debug("skipping %s: %s", d.name, err)
+            continue
+        if (mark := partly_deleted(d)) is not None:
+            # what a delete kept (#2067): its name and kind and the marker, nothing of the
+            # analysis or the runs, whose files are gone
+            meta = read_meta(d)
+            found.append(
+                {
+                    "id": d.name,
+                    "name": plain_text(str(meta.get("name") or d.name)),
+                    "kind": "360" if meta.get("kind") == "360" else "video",
+                    "partly_deleted": mark | {"kept": [valid_text(x) for x in mark["kept"]]},
+                }
+            )
             continue
         run = run_state(d, (d / HIGHLIGHTS).is_file())
         found.append(
@@ -433,8 +448,9 @@ def put_target(request: Request, pid: str, body: dict[str, Any]):
 @owned.post("/projects/{pid}/reveal")
 def reveal_folder(pid: str, target: str = "sources"):
     """Show a project folder in the file manager: its videos, latest clips, final or the
-    project folder itself (path from the project; ``target`` only picks which)."""
-    p = project_dir(pid)
+    project folder itself (path from the project; ``target`` only picks which). It opens a
+    partly deleted project's folder too: it changes nothing."""
+    p = project_dir(pid, partly=True)
     if target == "sources":
         folder = source_folder(p)
         if folder is None:
@@ -512,10 +528,13 @@ def delete_plan(pid: str):
     :data:`MAX_KEPT_NAMES` entries of its ``*_count``. ``deleted_clips`` is non-zero when exported
     clips go (a count of clip files and whole clips folders, not of clips) and
     ``kept_unrecorded`` is the reason text of a file named like a final or QA file that stays
-    because no record lists it (empty when none does), for the dialog's wording."""
-    p = project_dir(pid)
+    because no record lists it (empty when none does), for the dialog's wording.
+    ``partly_deleted``: the delete would keep something of Cutpoint's, so the project would stay
+    listed as partly deleted. A partly deleted project has its plan as any other: a fresh one."""
+    p = project_dir(pid, partly=True)
     plan = projectdelete.make_plan(p, protected_sources(p))
     return {
+        "partly_deleted": plan.will_be_partly_deleted,
         "deleted_clips": deleted_clips(plan),
         "kept_unrecorded": projectdelete.NOT_RECORDED
         if any(projectdelete.NOT_RECORDED in x for x in plan.kept)
@@ -536,16 +555,21 @@ def delete_plan(pid: str):
 def delete_project(request: Request, pid: str, body: dict[str, Any] | None = None):
     """Delete the project's own files (:mod:`cutpoint.projectdelete`) to the Recycle Bin /
     Trash, or for good with ``permanent``. 409 with ``code`` ``no_trash`` when the trash
-    cannot be trusted with them, for the page to ask before it sends ``permanent``."""
+    cannot be trusted with them, for the page to ask before it sends ``permanent``.
+
+    ``partly_deleted``: something of Cutpoint's stayed, so the project stays listed with only
+    Delete (:func:`~cutpoint.ui.files.partly_deleted`); ``marker`` ``"failed"`` with
+    ``marker_reason`` when that mark could not be written (the files that stayed are then the
+    user's to remove). A partly deleted project is deleted as any other, from a fresh plan."""
     app, jobs, lookups = request.app, request.app.state.jobs, request.app.state.lookups
     permanent = _flag(body or {}, "permanent")
-    p = project_dir(pid)
+    p = project_dir(pid, partly=True)
     protected = protected_sources(p)  # before the lock: a slow path must not hold it
     # The mark and the check run under the jobs lock, the move (it can take long) after it:
     # once marked, project_dir answers 409 and start_job refuses a request that resolved the
     # folder before, so nothing starts on the project while its files go.
     with jobs.lock:
-        p = project_dir(pid)  # again: a delete that ran first may have removed it
+        p = project_dir(pid, partly=True)  # again: a delete that ran first may have removed it
         DELETING.add(p)  # every other route on the project answers 409 meanwhile
     removing = False  # files may have gone: what this run keeps for the project is stale
     try:
@@ -598,6 +622,7 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         "kept": len(plan.kept),
         # what stayed, as the dialog listed it (relative to the project folder)
         "kept_names": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
+        **marked(plan),
     }
 
 
@@ -615,11 +640,22 @@ def deleted_clips(plan: projectdelete.Plan) -> int:
     )
 
 
-def left(plan: projectdelete.Plan, removing: bool) -> dict[str, int]:
-    """``{"kept": N}`` for a failed delete's reply once removal started (:func:`remove_items`
-    then set ``plan.kept`` to what is left); empty when the lock failed first: everything is
-    still there, more than ``plan.kept`` counts."""
-    return {"kept": len(plan.kept)} if removing else {}
+def left(plan: projectdelete.Plan, removing: bool) -> dict[str, Any]:
+    """``{"kept": N, "partly_deleted": ...}`` (:func:`marked`) for a failed delete's reply once
+    removal started (:func:`remove_items` then set ``plan.kept`` to what is left and the
+    marker); empty when the lock failed first: everything is still there, more than
+    ``plan.kept`` counts."""
+    return {"kept": len(plan.kept), **marked(plan)} if removing else {}
+
+
+def marked(plan: projectdelete.Plan) -> dict[str, Any]:
+    """What a delete reply says of the marker (:func:`cutpoint.projectdelete.remove_items`):
+    ``partly_deleted``, and ``marker`` ``"failed"`` with its ``marker_reason`` when it could not
+    be written."""
+    out: dict[str, Any] = {"partly_deleted": plan.partly_deleted}
+    if plan.marker_error:
+        out |= {"marker": "failed", "marker_reason": valid_text(plan.marker_error)}
+    return out
 
 
 def in_use_name(err: OSError) -> str | None:
