@@ -1529,7 +1529,7 @@ def run_overlays(
         force: Ignore the cached samples, answers and reads.
         hwaccel: Decode on the GPU when it works.
         avoid: Ranges per source path that are not read (unreadable parts).
-        vision: False (``--no-vision``): no frame goes to the model; as without a vision
+        vision: False (``--no-vision-detect``): no frame goes to the model; as without a vision
             client, the events of an earlier run are kept.
     """
     kinds = tuple(kinds)
@@ -1539,7 +1539,10 @@ def run_overlays(
     if not run:
         return _kept_all(sources, kinds), stats | {"skipped": "not run: earlier events kept"}
     if not vision:
-        logger.info('Vision is off (--no-vision or "vision": false): overlays not read')
+        logger.info(
+            'Vision is off for detection (--no-vision-detect or "vision_detect": false): '
+            "overlays not read"
+        )
         return _kept_all(sources, kinds), stats | {"skipped": "vision off"}
     rater = getattr(calls, "rater", None)
     if calls is None or rater is None:

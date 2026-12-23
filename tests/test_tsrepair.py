@@ -377,7 +377,7 @@ def test_json_envelope_carries_the_warning_code(media, scans, monkeypatch, capsy
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     src = media["back"]
 
-    code = cli.main(["detect", str(src), "--no-vision", "--json"])
+    code = cli.main(["detect", str(src), "--no-vision-detect", "--json"])
 
     assert code == 0
     envelope = json.loads(capsys.readouterr().out)

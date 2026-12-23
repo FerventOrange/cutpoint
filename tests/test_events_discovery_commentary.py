@@ -185,3 +185,32 @@ def test_unsure_gameplay_source_in_a_commentary_project_discovers(
     game = _src(tmp_path, "game.mp4")
     hl = {**COMMENTARY, "detection": {"sources": [_entry(tmp_path, "game.mp4", "gameplay", True)]}}
     assert _discovery_sources(monkeypatch, tmp_path, [game], hl) == [[game]]
+
+
+@pytest.mark.parametrize(
+    ("settings", "project", "found"),
+    [
+        ({}, "general", False),
+        ({"reranked": {"from": "x"}}, "general", True),
+        # a gameplay project reads the HUD of every source, so discovery runs as before
+        ({}, "gameplay", True),
+    ],
+)
+def test_funny_moments_on_unsure_general_footage_discovers_only_after_a_rerank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict, project: str, found: bool
+) -> None:
+    """funny-moments planned gameplay layers (HUD OCR, discovery) on any footage: the detection
+    picks ``funny`` for every category, so an unsure source that leans to general gets no
+    discovery from the style alone; a re-rank by the user still decides."""
+    clip = _src(tmp_path, "clip.mp4")
+    hl = {
+        "style": "funny",
+        "style_base": "funny",
+        "settings": settings,
+        "detection": {
+            "emphasis": "funny",
+            "category": project,
+            "sources": [_entry(tmp_path, "clip.mp4", "general", True)],
+        },
+    }
+    assert _discovery_sources(monkeypatch, tmp_path, [clip], hl) == ([[clip]] if found else [])

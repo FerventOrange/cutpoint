@@ -24,12 +24,14 @@ from cutpoint.config import (
     vision_assistant_settings,
     vision_detect_all_default,
 )
+from cutpoint.kinds import KINDS
 from cutpoint.pano import stitch as pano_stitch
 from cutpoint.projectfiles import ACTIVITY, CRASHES
 from cutpoint.segments import MAX_SEGMENTS
 from cutpoint.styles import (
     ACTION_CAM,
     AUTO,
+    FUNNY,
     HYPE,
     Style,
     auto_fallback,
@@ -506,23 +508,30 @@ def detected_view(meta: dict[str, Any], hl: dict[str, Any] | None) -> dict[str, 
 
 def _subscription_roles(args: list[str], style: object) -> bool:
     """Whether an analyze/edit job with ``args`` on ``style`` has a role on a subscription
-    provider (#832): Vision (rating on) or the AI Chat model of the ``dialogue`` step (open-list
-    styles; ``auto`` may pick one; not when ``--skip`` names it, ``analysis.skip`` when there is
-    none). An explicit ``--ollama-url`` or ``--ollama-model`` wins over both."""
+    provider (#832): Vision (rating on, or ``auto``'s footage check with the detection's vision
+    on) or the AI Chat model of the ``dialogue`` step (open-list styles; ``auto`` may pick one,
+    but not for ``--kind funny-moments``, which always picks ``funny``; not when ``--skip`` names
+    it, ``analysis.skip`` when there is none). An explicit ``--ollama-url`` or ``--ollama-model``
+    wins over both."""
     if any(a.startswith(("--ollama-url", "--ollama-model")) for a in args):
         return False
     try:
-        setting = get_config().vision  # unset: only ``auto`` asks the vision model (unsure footage and camera footage without telemetry)
-        rating = "--vision" in args or (
-            "--no-vision" not in args and (setting is True or (setting is None and style == AUTO))
+        cfg = get_config()
+        rating = "--vision" in args or ("--no-vision" not in args and cfg.vision is True)
+        detect = "--vision-detect" in args or (
+            "--no-vision-detect" not in args and cfg.vision_detect is not False
         )
-        if rating and ai_providers.is_subscription(vision_assistant_settings().provider):
+        uses_vision = rating or (detect and style == AUTO)
+        if uses_vision and ai_providers.is_subscription(vision_assistant_settings().provider):
             return True
         given = any(a == "--skip" or a.startswith("--skip=") for a in args)
         skipped = _values(args, "--skip") if given else analysis_skip()
         if "dialogue" in skipped or not ai_providers.is_subscription(assistant_settings().provider):
             return False
-        return style == AUTO or get_style(str(style)).open_list
+        if style == AUTO:  # funny emphasis (funny-moments): always funny, no dialogue step
+            kind = KINDS.get(next(iter(_values(args, "--kind")), ""))
+            return kind is None or kind.emphasis != FUNNY
+        return get_style(str(style)).open_list
     except (ValueError, TypeError, AttributeError):  # an invalid config.json or style: the job says
         return False
 
@@ -530,16 +539,19 @@ def _subscription_roles(args: list[str], style: object) -> bool:
 def _vision_args(st: dict[str, Any], chosen: bool | None = None) -> list[str]:
     """Vision options for an analysis: the Settings values now (explicit, so the job and the page
     agree even if config.json changes before the CLI reads it), including the visual index, and
-    the recorded Ollama options. With no ``vision`` key in config.json no vision flag is passed:
-    the CLI default asks the vision model about unsure sources and camera-tagged sources without
-    telemetry. ``chosen``: the Analyze dialog's "Look closer with vision" (#1068), for this run
-    only: True passes ``--vision``; False overrides a Settings ``true`` and else changes nothing
-    (it does not turn off the default's footage check)."""
+    the recorded Ollama options. The rating: with no ``vision`` key in config.json no rating flag
+    is passed (off). ``chosen``: the Analyze dialog's "Look closer with vision" (#1068), for this
+    run only: True passes ``--vision``; False overrides a Settings ``true`` and else changes
+    nothing. The detection's vision (the footage check of ``auto``, the HUD map, the feed labels,
+    the overlays): ``--no-vision-detect`` with ``"vision_detect": false``, ``--vision-detect``
+    with ``true``, none without the key (on)."""
     cfg = get_config()
     setting = cfg.vision
     if chosen or (chosen is False and setting):
         setting = chosen
     args = [] if setting is None else ["--vision" if setting else "--no-vision"]
+    if cfg.vision_detect is not None:
+        args.append("--vision-detect" if cfg.vision_detect else "--no-vision-detect")
     args.append("--visual-index" if cfg.visual_index else "--no-visual-index")
     vision_top = st.get("vision_top")
     if number_in(vision_top, 1, integer=True) is not None:
@@ -610,7 +622,8 @@ def kept_options(p: Path, hl: dict[str, Any] | None) -> tuple[list[str], bool]:
 
 def _vision_detect_all(p: Path, hl: dict[str, Any] | None) -> bool:
     """``--vision-detect-all`` as the project's analysis used it (``settings.vision_detect_all``):
-    on when recorded or when that run's ``--no-vision`` turned it off (saved by the UI), off for an auto analysis without it; with no auto analysis yet
+    on when recorded or when that run's ``--no-vision-detect`` left it out (saved by the UI), off
+    for an auto analysis without it; with no auto analysis yet
     ``vision_detect_all`` in config.json (off when config.json is unreadable)."""
     st = (hl or {}).get("settings") or {}
     if (
@@ -784,11 +797,15 @@ def refine_state(p: Path, meta: dict[str, Any], hl: dict[str, Any] | None) -> di
     """What the page's "Describe the footage" and "Look closer with vision" need: whether the
     crash step applies (``crash_step``), the project's description (``context``), ``vision`` in
     config.json (None: not set; a run that leaves the box unticked passes ``--no-vision`` only
-    when it is set) and why the events extra's steps cannot run here (``unavailable``)."""
+    when it is set), whether the detection's vision is on (``vision_detect``: not
+    ``"vision_detect": false``) and why the events extra's steps cannot run here
+    (``unavailable``)."""
+    cfg = get_config()
     return {
         "crash_step": crash_step_runs(p, meta, hl),
         "context": project_context(p, meta, hl),
-        "vision": get_config().vision,
+        "vision": cfg.vision,
+        "vision_detect": cfg.vision_detect is not False,
         "unavailable": events_unavailable(),
     }
 
@@ -806,6 +823,16 @@ def _note_warnings(job: Job) -> None:
         ):
             files = [f for f in w.get("files") or [] if isinstance(f, str)]
             job.note("WARNING", f"{msg} ({', '.join(files)})" if files else msg)
+
+
+def detect_all_left_out(args: list[str]) -> bool:
+    """Take ``--vision-detect-all`` out of ``args`` (in place) when they have
+    ``--no-vision-detect``, which the CLI refuses with it; True when it was there (the UI saves
+    that choice, :func:`~cutpoint.ui.projects.unrecorded_options`)."""
+    if "--no-vision-detect" not in args or "--vision-detect-all" not in args:
+        return False
+    args.remove("--vision-detect-all")
+    return True
 
 
 def _vision_detect_all_arg(value: object) -> list[str]:
