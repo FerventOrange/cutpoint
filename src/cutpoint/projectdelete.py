@@ -127,6 +127,8 @@ class NoTrash(OSError):
     """The Recycle Bin / Trash cannot take the files (none on this drive or here, say); nothing
     is lost: the files are still there, or in the trash."""
 
+    moved: bool = False  # set by remove_items: some files went to the trash before the refusal
+
 
 @dataclass
 class Plan:
