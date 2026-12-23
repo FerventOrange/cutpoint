@@ -182,6 +182,14 @@ def _measure(path: Path) -> tuple[int, int]:
     return files, size
 
 
+def _listed(folder: Path) -> list[Path]:
+    """The entries of ``folder`` now; none if it cannot be listed."""
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        return []
+
+
 def _only(folder: Path, pattern: re.Pattern[str]):
     """:func:`_walk` for a folder of which only the files matching ``pattern`` go; the folder
     goes as one path when nothing else is in it."""
@@ -218,7 +226,14 @@ def _clips_folder(
     manifest = folder / MANIFEST
     if folder.name.endswith("_qa") and (folder / "qa.json").is_file():
         items, left = _only(folder, QA_FILE)
-        return items, [(k, None) for k in left], {}
+        # each report and sheet is stamped like a clip, so :func:`_unchanged` re-lists the folder
+        # before it goes whole (a file added since the plan stays)
+        own = {
+            c: stamp
+            for c in _listed(folder)
+            if QA_FILE.fullmatch(c.name) and c.is_file() and (stamp := folders.entry_stamp(c))
+        }
+        return items, [(k, None) for k in left], own
     if (
         not manifest.is_file()
         or _is_link(manifest)
