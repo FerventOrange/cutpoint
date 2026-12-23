@@ -395,7 +395,7 @@ size of what will be deleted, lists the files that stay, and has Cancel focused.
 Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`, `events.*`,
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders; the finals, their `.srt` and timelines that Cutpoint recorded
-when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while a final it lists stays; a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)"); in each clips folder the clips its `manifest.json` lists
+when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while an unchanged final it lists stays (a source of another project, say); a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)"); in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest; and in each `<clips>_qa` and `<clips>_paths_qa` folder the
 files `360 qa` recorded there (`qa.json`, the sheets, `edge_gap.json`) and its record. Each final, clip, `.srt`, timeline and QA file goes only while its size and modification time are the ones
 Cutpoint recorded when it wrote it. A final, clip, `.srt` or QA file you changed since (trimmed, re-encoded,

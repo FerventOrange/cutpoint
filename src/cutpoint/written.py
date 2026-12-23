@@ -141,35 +141,42 @@ def _load(folder: Path) -> list[Any] | None:
     return files
 
 
+def _entry(raw: Any) -> dict[str, Any] | None:
+    """``raw`` as an entry (a bare ``name`` and a ``stamp``, with ``by``), or None: the one rule
+    for a valid entry, of :func:`_entries` and :func:`readable`."""
+    name = raw.get("name") if isinstance(raw, dict) else None
+    stamp = _stamp(raw.get("stamp")) if isinstance(raw, dict) else None
+    if not _bare(name) or stamp is None:
+        return None
+    by = raw.get("by")
+    return {"name": name, "stamp": stamp, "by": by if isinstance(by, str) else None}
+
+
 def _entries(folder: Path) -> list[dict[str, Any]]:
     """The valid entries of ``folder``'s record, in order: none when it is missing or damaged.
+    A record whose entries are all invalid is written over like a damaged one (:func:`record`).
 
     Raises:
         _Untouchable: See :func:`_load`.
     """
-    out: list[dict[str, Any]] = []
-    for e in _load(folder) or []:
-        name = e.get("name") if isinstance(e, dict) else None
-        stamp = _stamp(e.get("stamp")) if isinstance(e, dict) else None
-        if _bare(name) and stamp is not None:
-            by = e.get("by")
-            out.append({"name": name, "stamp": stamp, "by": by if isinstance(by, str) else None})
-    return out
+    return [e for raw in _load(folder) or [] if (e := _entry(raw)) is not None]
 
 
 def readable(folder: Path) -> bool:
     """Whether ``folder``'s record is one this version reads: a plain file (a link is never
-    followed) holding a version-1 record whose ``files`` is a list, its entries maybe none.
-    False when it is missing, damaged (bad JSON or UTF-8, ``files`` not a list, another
-    version), of a newer version, a link or folder, or cannot be read.
+    followed) holding a version-1 record whose ``files`` is a list, either empty or with at
+    least one valid entry (its invalid ones are ignored). False when it is missing, damaged
+    (bad JSON or UTF-8, ``files`` not a list, another version, entries none of which is
+    valid), of a newer version, a link or folder, or cannot be read.
 
     :func:`recorded` is ``{}`` both for a readable record with no entry and for one that is not
     readable: "not readable" must never be taken as "empty", as the record may list files of
     Cutpoint's that this version cannot see (a newer version's, say)."""
     try:
-        return _load(folder) is not None
+        files = _load(folder)
     except (_Untouchable, OSError, ValueError, RecursionError):
         return False
+    return files is not None and (not files or any(_entry(raw) is not None for raw in files))
 
 
 def recorded(folder: Path) -> dict[str, dict[str, int]]:

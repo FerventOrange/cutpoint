@@ -15,7 +15,10 @@ from conftest import write
 from cutpoint import cache, config, folders, projectdelete, written
 from cutpoint.projectdelete import (
     CHANGED,
+    HELD_RECORD,
     NOT_RECORDED,
+    ODD_QA,
+    ODD_RECORD,
     OLD_QA,
     UNREADABLE_QA,
     UNREADABLE_RECORD,
@@ -134,15 +137,21 @@ def test_a_recorded_final_you_changed_stays(tmp_path: Path, change: str) -> None
 
 
 @MODES
-def test_a_final_replaced_after_the_plan_stays(tmp_path: Path, permanent: bool) -> None:
-    """The stamp is checked again right before the final goes."""
+@pytest.mark.parametrize("size", ["same", "other"])
+def test_a_final_replaced_after_the_plan_stays(tmp_path: Path, permanent: bool, size: str) -> None:
+    """The stamp is checked again right before the final goes: by its size, and by its time
+    alone when the size is the same."""
     p = project(tmp_path)
     final = recorded(p / "final.mp4", "video")
+    st = final.stat()
     plan = projectdelete.make_plan(p)
     assert final in plan.items
-    write(p / "final.mp4", "yours!")  # saved over by the user, same name
+    text = "yours" if size == "same" else "yours, longer"  # saved over by the user, same name
+    write(final, text)
+    later = st.st_mtime_ns + 4_000_000_000  # beyond the 2 s rounding of a recorded time
+    os.utime(final, ns=(st.st_atime_ns, later if size == "same" else st.st_mtime_ns))
     projectdelete.remove_items(plan, permanent=permanent)
-    assert final.read_text(encoding="utf-8") == "yours!"
+    assert final.read_text(encoding="utf-8") == text
     assert plan.kept == [f"final.mp4 ({CHANGED})"]
 
 
@@ -153,11 +162,16 @@ def unreadable(record: Path, damage: str) -> None:
         record.write_bytes(record.read_bytes()[:-3])
     elif damage == "newer":
         record.write_text(json.dumps(data | {"version": 2}), encoding="utf-8")
-    else:
+    elif damage == "files not a list":
         record.write_text(json.dumps(data | {"files": {"final.mp4": 1}}), encoding="utf-8")
+    else:  # every entry unusable: a name with a folder, a stamp of the wrong shape
+        bad = [{**e, "name": "a/" + e["name"]} for e in data["files"]] + [{"name": "x", "stamp": 1}]
+        record.write_text(json.dumps(data | {"files": bad}), encoding="utf-8")
 
 
-DAMAGE = pytest.mark.parametrize("damage", ["damaged", "newer", "files not a list"])
+DAMAGE = pytest.mark.parametrize(
+    "damage", ["damaged", "newer", "files not a list", "no usable entry"]
+)
 
 
 @MODES
@@ -287,17 +301,31 @@ def test_a_final_recorded_in_another_case_goes_only_where_case_does_not_count(
     assert plan.kept == ([] if blind else [f"final.mp4 ({NOT_RECORDED})"])
 
 
-def test_a_record_that_is_a_link_is_kept_and_not_followed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["link", "folder"])
+@pytest.mark.parametrize("where", ["project", "qa"])
+def test_a_record_that_is_not_a_plain_file_is_kept_and_not_followed(
+    tmp_path: Path, kind: str, where: str
+) -> None:
     p = project(tmp_path)
-    elsewhere = recorded(tmp_path / "elsewhere" / "final.mp4")  # a record that would match
-    shutil.copy2(elsewhere, p / "final.mp4")
-    try:
-        (p / WRITTEN).symlink_to(tmp_path / "elsewhere" / WRITTEN)
-    except OSError:
-        pytest.skip("no symlinks here")
+    folder = p if where == "project" else p / "clips_qa"
+    final = "final.mp4" if where == "project" else "qa.json"
+    elsewhere = recorded(tmp_path / "elsewhere" / final)  # a record that would match
+    folder.mkdir(exist_ok=True)
+    shutil.copy2(elsewhere, folder / final)
+    if kind == "folder":
+        (folder / WRITTEN).mkdir()
+    else:
+        try:
+            (folder / WRITTEN).symlink_to(tmp_path / "elsewhere" / WRITTEN)
+        except OSError:
+            pytest.skip("no symlinks here")
     plan = delete(p, permanent=True)
-    assert plan.kept == [WRITTEN, f"final.mp4 ({NOT_RECORDED})"]
-    assert names(p) == [WRITTEN, "final.mp4"]
+    if where == "project":
+        shown = f"{WRITTEN}{'/' if kind == 'folder' else ''}"
+        assert plan.kept == [f"{shown} ({ODD_RECORD})", f"final.mp4 ({NOT_RECORDED})"]
+    else:
+        assert plan.kept == [f"clips_qa/ ({ODD_QA})"]
+    assert names(folder) == [WRITTEN, final]
     assert (tmp_path / "elsewhere" / WRITTEN).is_file()
 
 
@@ -388,7 +416,10 @@ def test_a_final_another_project_uses_keeps_the_record_for_a_later_delete(
     assert plan.deleted == []
     projectdelete.remove_items(plan, permanent=permanent)
     assert names(p) == [WRITTEN, "final.mp4"]
-    assert sorted(plan.kept) == [WRITTEN, "final.mp4 (used as a source by project Other)"]
+    assert sorted(plan.kept) == [
+        f"{WRITTEN} ({HELD_RECORD})",
+        "final.mp4 (used as a source by project Other)",
+    ]
     plan = delete(p, permanent=permanent)  # the other project is gone
     assert plan.deleted == ["final.mp4"] and not p.exists()
 

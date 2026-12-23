@@ -251,13 +251,29 @@ def test_record_that_is_not_a_plain_file_is_left_alone(tmp_path: Path, kind: str
 
 
 VALID_EMPTY = b'{"version": 1, "files": []}'
+ONE_VALID = json.dumps(
+    {
+        "version": 1,
+        "files": [
+            {"name": "x.mp4"},
+            {"name": "y.mp4", "stamp": {"size": 1, "mtime_ns": 2}},
+            {"name": "../z.mp4", "stamp": {"size": 1, "mtime_ns": 2}},
+        ],
+    }
+).encode()
 
 
 @pytest.mark.parametrize(
     ("kind", "raw", "expected"),
     [
         ("file", VALID_EMPTY, True),  # no entry, still a record of this version
-        ("file", b'{"version": 1, "files": [{"name": "x.mp4"}]}', True),  # bad entry ignored
+        # entries none of which is valid: damaged, not empty
+        (
+            "file",
+            b'{"version": 1, "files": [{"name": "x.mp4"}, {"name": "a/b", "stamp": 1}]}',
+            False,
+        ),
+        ("file", ONE_VALID, True),  # the invalid entries are ignored
         ("missing", b"", False),
         ("file", b'{"version": 1, "files": [', False),  # bad JSON
         ("file", b'{"version": 2, "files": []}', False),  # newer
@@ -295,5 +311,7 @@ def test_readable_tells_a_valid_record_from_one_that_is_not(
             return real(self)
 
         monkeypatch.setattr(Path, "read_bytes", refuse)
-    assert written.recorded(folder) == {}
+    assert written.recorded(folder) == (
+        {"y.mp4": {"size": 1, "mtime_ns": 2}} if raw == ONE_VALID else {}
+    )
     assert written.readable(folder) is expected

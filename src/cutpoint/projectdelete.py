@@ -244,6 +244,24 @@ OLD_QA = "made by an older version of Cutpoint, or its files were changed"
 # newer version. It stays, listed, with the files it may list: nothing Cutpoint cannot read goes
 UNREADABLE_RECORD = "Cutpoint cannot read this record (damaged, or written by a newer version)"
 UNREADABLE_QA = "Cutpoint cannot read its record (damaged, or written by a newer version)"
+# a record kept because an unchanged file it lists stays (a source of another project, say)
+HELD_RECORD = "lists files of Cutpoint's that stay; a later delete needs it"
+# a link, folder or other entry of the record's name: never followed, read or removed
+ODD_RECORD = "not a plain file; Cutpoint does not follow or remove it"
+ODD_QA = "its record is not a plain file; Cutpoint does not follow or remove it"
+
+
+def _plain(path: Path) -> bool:
+    """``path`` itself (a link is not followed) is a plain file."""
+    found = folders.entry_stamp(path)
+    return found is not None and stat.S_ISREG(found[0]) and not _is_link(path)
+
+
+def _old_qa_reason(record: Path) -> str:
+    """Why a ``<clips>_qa`` folder whose record lists nothing it can use stays whole."""
+    if not os.path.lexists(record):
+        return OLD_QA
+    return UNREADABLE_QA if _plain(record) else ODD_QA
 
 
 def _unreadable(record: Path) -> bool:
@@ -296,7 +314,7 @@ def _qa_folder(
     if not stamps and not written.readable(folder):  # stays whole, its record with it
         return (
             [],
-            [(folder, UNREADABLE_QA if _unreadable(folder / WRITTEN) else OLD_QA)],
+            [(folder, _old_qa_reason(folder / WRITTEN))],
             {},
         )
     try:
@@ -624,6 +642,9 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     for entry in entries:
         if entry.name == RUN_LOCK:
             continue
+        if _is_record(entry) and not _plain(entry):
+            kept.append((entry, ODD_RECORD))
+            continue
         if _is_link(entry):
             items, left = [], [entry]
         elif entry.is_dir():
@@ -673,14 +694,14 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     for item in [i for i in plan.items if _is_record(i) and i.parent in held]:  # a <clips>_qa one
         plan.items.remove(item)
         plan.own.pop(item, None)
-        kept.append((item, None))
+        kept.append((item, HELD_RECORD))
     if record is not None:
         if why := _why_kept(record, protected, listed=True):
             kept.append((record, why))
         elif _unreadable(record):
             kept.append((record, UNREADABLE_RECORD))
         elif project in held:
-            kept.append((record, None))
+            kept.append((record, HELD_RECORD))
         else:
             plan.items.append(record)  # last: a delete that stops part-way leaves it
     for item in plan.items:
