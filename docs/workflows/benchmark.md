@@ -79,6 +79,67 @@ A file with only `reference` ranges (and empty `keep` and `skip`) is fine: it is
 candidates), `keep_15`/`keep_30` and `ref_15`/`ref_30` (labels hit when the best candidates fill
 15% or 30% of the video), each against a random control ("beats noise").
 
+### Making keep/skip labels
+
+Three development scripts make and check label files for one analysed source (#1392). Keep
+their pool, label and result files out of the repository, like the footage. The options shown
+are examples; every option without a default must be given.
+
+1. `scripts/label_pool.py` picks the moments to judge: the `--top` best candidates of each
+   `--project` (one analysed project folder per variant, ranked as `moment_eval.py` ranks
+   them), overlapping or touching ones merged into one moment, plus random windows from the
+   rest of the source. A merged moment longer than `--max-moment` seconds is split into the
+   fewest equal pieces that are each at most that long; each piece is judged on its own and
+   keeps the origins of the merged moment, and one exactly that long is not split. The random
+   windows are `--random-share` of the whole pool, take their lengths from the candidate
+   moments after the split (so none is longer than `--max-moment`), and never share time with
+   a pooled candidate moment (the top `--top` of each project) or with each other.
+   Lower-ranked candidates are not avoided, so a random window may overlap one. The same input
+   and `--seed` give the same pool. The pool file lists each moment's start,
+   end and where it came from (project and rank, or random). An existing pool file is not
+   overwritten.
+
+   ```powershell
+   uv run --offline python scripts/label_pool.py --video race-night.mp4 --project runs/base/race-night --project runs/novis/race-night --top 30 --max-moment 30 --random-share 0.25 --seed 7 --out pool.json
+   ```
+
+2. `scripts/label_review.py` serves a review page on `127.0.0.1` (a free port; it prints the
+   address) until Ctrl+C. The page plays each moment with `--pad` seconds before and after
+   (ffmpeg cuts 720p clips into a temporary folder, removed at the end; the source is only
+   read) in a random order set by `--seed`, and shows no origin, rank, score or time in the
+   source. Keys: K keep, S skip, U unsure, B back, R play again, Space play or pause; a held
+   key answers once. A cut that takes longer than 120 s (or 20 times the clip's length, if
+   more) is stopped and shown as an error. Each answer is saved at once to
+   `--out`, a label file of the format above with `keep` and `skip` ranges, plus `unsure`
+   ranges, `labelled_by` (with `--labelled-by`) and the review state (`review`), which the
+   bench ignores. Run the same command again to go on where you stopped. A file at `--out`
+   that is not the review of this pool and seed is refused, and so is a `--labelled-by` other
+   than the one the file has. A label file whose answers so far are all unsure cannot be read
+   by the bench or `label_agree.py` until it has one keep or skip.
+
+   ```powershell
+   uv run --offline python scripts/label_review.py --pool pool.json --video footage/race-night.mp4 --out labels/race-night.json --seed 7 --pad 2 --labelled-by owner
+   ```
+
+3. `scripts/label_agree.py` compares two label files of one pool, such as a draft against the
+   owner's. Each moment takes a file's keep, skip or unsure label when ranges of that list hit
+   it by the overlap rule (`--min-overlap`, default 0.5). Over the moments both files call keep
+   or skip it gives the counts, the agreement share, Cohen's kappa, and the draft's keep
+   precision and recall against the owner, each with a 95% bootstrap interval over the moments
+   (`--runs`, default 1000, `--seed`, default 7) and the number of resamples where it was not
+   defined, and the coverage: the moments compared as a share of the moments the owner calls
+   keep or skip. With `--min-agreement`, `--min-kappa`, `--min-keep-precision`,
+   `--min-keep-recall` or `--min-coverage` it gives a verdict: ACCEPT when every given
+   threshold is met, else REJECT, which exits 3. Any threshold needs `--min-coverage` and
+   `--judge`: the metrics are held to their value (`--judge estimate`) or to the interval's
+   lower end (`--judge lower`; a metric not defined in more than 2.5% of the resamples has
+   none and fails), and the coverage to its value. `--judge` without a threshold is an error.
+   `--json FILE` also writes the results.
+
+   ```powershell
+   uv run --offline python scripts/label_agree.py --pool pool.json --owner labels/race-night.json --draft drafts/race-night.json --min-kappa 0.6 --min-coverage 0.9 --judge lower
+   ```
+
 ## Menu-time labels
 
 A source may also have a menu-time label file (`menus`): where the footage shows menus, lobbies
