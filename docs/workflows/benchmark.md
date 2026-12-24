@@ -359,9 +359,10 @@ The bench lists what it copied in `bench-seeded.json` in the variant's cache (fi
 sha256 per cache folder). A run of that variant without `reuse` (or without a kind in it)
 removes the copies of the kinds it no longer reuses that still match the list, with one log line
 (`removed N transcript file(s) copied from the baseline ...`), so the run makes its own; a file
-the variant made itself since is left alone. A cache seeded before the list existed has none:
-there a file equal (sha256) to the baseline's file of the same name counts as copied, and only
-while the baseline's cache is still there. A transcript copied in an earlier run and still in
+the variant made itself since is left alone. Only the bench's own
+records say a file was copied: the list, or for a cache seeded before it existed the variant's
+previous job stamp (`runs/<variant>/<id>.stamp.json`, its `reuse` key) with the same sha256. A
+file in neither is the variant's own and stays, even when it equals the baseline's. A transcript copied in an earlier run and still in
 the cache is recorded as `transcript_reused: true`.
 
 Each results file records per source what the run was given to rank:

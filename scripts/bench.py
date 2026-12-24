@@ -968,41 +968,47 @@ def is_seeded(marker: dict[str, dict[str, Any]], f: Path) -> bool:
     return entry is not None and entry == _file_fingerprint(f)
 
 
-def drop_seeded(variant: Variant, source: Source, baseline_cache: Path, cache: Path) -> int:
-    """Remove from the variant's own ``cache`` the baseline's files of the kinds the variant
-    does not reuse, so its run makes its own (a cache is keyed on the source, not the code, and
-    would read them again); returns how many. A file goes when the marker lists it with the
-    bytes copied, or, for a cache seeded before the marker, when it equals (sha256) the
-    baseline's file of the same name; a file the variant made since is left alone. The marker
-    forgets every file of those kinds it lists."""
+def drop_seeded(variant: Variant, source: Source, cache: Path, stamp_path: Path) -> int:
+    """Remove from the variant's own ``cache`` the files the bench copied from the baseline's of
+    the kinds the variant does not reuse, so its run makes its own (a cache is keyed on the
+    source, not the code, and would read them again); returns how many. Only the bench's own
+    records say a file was copied: the marker lists it with the bytes copied, or the variant's
+    previous job stamp (``stamp_path``) lists it with the sha256 copied (a cache seeded before
+    the marker). Any other file is the variant's own and stays, whatever it holds. The marker
+    forgets every file of those kinds it lists for this source, also one that is gone."""
     kinds = [k for k in REUSE_KINDS if k not in variant.reuse]
     if not kinds:
         return 0
-    recursive = "--recursive" in variant.args
+    patterns = [p for k in kinds for p in REUSE_KINDS[k]]
     marker = load_seeded(cache)
-    before = dict(marker)
+    try:
+        stamped = json.loads(stamp_path.read_text(encoding="utf-8")).get("reuse")
+    except (OSError, ValueError, AttributeError):
+        stamped = None
+    stamped = stamped if isinstance(stamped, dict) else {}
+    folders = _cache_folders(source, cache, "--recursive" in variant.args)
     removed = 0
-    pairs = zip(
-        _cache_folders(source, baseline_cache, recursive),
-        _cache_folders(source, cache, recursive),
-        strict=True,
-    )
-    for src_dir, dst_dir in pairs:
-        for kind in kinds:
-            for pattern in REUSE_KINDS[kind]:
-                for f in sorted(dst_dir.glob(pattern)) if dst_dir.is_dir() else []:
-                    key = f"{dst_dir.name}/{f.name}"
-                    if key in marker:
-                        mine = is_seeded(marker, f)
-                    else:  # seeded before the marker: the baseline's own bytes
-                        theirs = file_sha256(src_dir / f.name)
-                        mine = theirs is not None and theirs == file_sha256(f)
-                    marker.pop(key, None)
-                    if mine:
-                        f.unlink()
-                        removed += 1
-    if marker != before:
-        save_seeded(cache, marker)
+    for folder in folders:
+        for pattern in patterns:
+            for f in sorted(folder.glob(pattern)) if folder.is_dir() else []:
+                key = f"{folder.name}/{f.name}"
+                copied = (key in marker and is_seeded(marker, f)) or (
+                    key not in marker and key in stamped and stamped[key] == file_sha256(f)
+                )
+                if copied:
+                    f.unlink()
+                    removed += 1
+    names = {f.name for f in folders}
+    forgotten = {
+        k: v
+        for k, v in marker.items()
+        if not (
+            k.partition("/")[0] in names
+            and any(fnmatch.fnmatch(k.partition("/")[2], p) for p in patterns)
+        )
+    }
+    if forgotten != marker:
+        save_seeded(cache, forgotten)
     return removed
 
 
@@ -3074,7 +3080,11 @@ def run_bench(
                 project = bench / "runs" / variant.name / source.id
                 failed = None
                 own_cache = vcache.resolve() != base_cache.resolve()
-                if own_cache and (n := drop_seeded(variant, source, base_cache, vcache)):
+                if own_cache and (
+                    n := drop_seeded(
+                        variant, source, vcache, project.with_name(project.name + STAMP_SUFFIX)
+                    )
+                ):
                     logger.info(
                         "%s / %s: removed %d transcript file(s) copied from the baseline "
                         "from %s's cache: this run makes its own",

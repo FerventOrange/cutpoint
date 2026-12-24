@@ -2089,6 +2089,9 @@ def test_a_copy_still_in_the_cache_is_recorded_as_a_reused_transcript(tmp_path):
     assert not bench.is_seeded(marker, f)
 
 
+NOSTAMP = Path("no-such.stamp.json")
+
+
 def seeded_pair(tmp_path, reuse=("transcript", "dialogue")):
     """A folder source with a transcript and a dialogue file in the baseline's cache for each
     of its two videos, seeded into the variant's cache; returns (source, base, mine, variant)."""
@@ -2111,46 +2114,89 @@ def test_the_marker_covers_every_video_and_source_and_survives_merging(tmp_path)
     assert bench.seed_cache(variant, other, base, mine)  # a.mp4 is one of the two videos
     assert len(bench.load_seeded(mine)) == 4
     assert not list(mine.glob("*.tmp"))  # written atomically
-    dropped = bench.drop_seeded(bench.Variant("v"), other, base, mine)
+    dropped = bench.drop_seeded(bench.Variant("v"), other, mine, NOSTAMP)
     assert dropped == 2 and len(bench.load_seeded(mine)) == 2  # the other video keeps its own
     assert (folder.name + "/transcript-medium.json") not in bench.load_seeded(mine)
 
 
 def test_without_reuse_every_seeded_file_goes_but_a_file_the_variant_made_stays(tmp_path):
-    src, base, mine, _ = seeded_pair(tmp_path)
+    src, _, mine, _ = seeded_pair(tmp_path)
     own = next(iter(bench._cache_folders(src, mine, True))) / "transcript-medium.json"
     own.write_text("made by the variant", encoding="utf-8")
-    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, base, mine) == 3
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, mine, NOSTAMP) == 3
     assert own.read_text(encoding="utf-8") == "made by the variant"
     assert bench.load_seeded(mine) == {}
-    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, base, mine) == 0
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, mine, NOSTAMP) == 0
 
 
 def test_reusing_one_kind_removes_only_the_copies_of_the_other_kind(tmp_path):
-    src, base, mine, _ = seeded_pair(tmp_path)
+    src, _, mine, _ = seeded_pair(tmp_path)
     variant = bench.Variant("v", ["--recursive"], reuse=["transcript"])
-    assert bench.drop_seeded(variant, src, base, mine) == 2  # the dialogue files
+    assert bench.drop_seeded(variant, src, mine, NOSTAMP) == 2  # the dialogue files
     names = {p.name for f in bench._cache_folders(src, mine, True) for p in f.iterdir()}
     assert names == {"transcript-medium.json"}
     assert len(bench.load_seeded(mine)) == 2
     assert (
-        bench.drop_seeded(bench.Variant("v", reuse=["transcript", "dialogue"]), src, base, mine)
+        bench.drop_seeded(bench.Variant("v", reuse=["transcript", "dialogue"]), src, mine, NOSTAMP)
         == 0
     )
 
 
-def test_a_cache_seeded_before_the_marker_is_judged_by_the_baselines_bytes(tmp_path):
-    src, base, mine, _ = seeded_pair(tmp_path)
-    (mine / bench.SEEDED_MARKER).unlink()
+def test_a_cache_seeded_before_the_marker_is_known_by_the_previous_stamp_only(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
     folders = bench._cache_folders(src, mine, True)
+    stamp = tmp_path / "v.stamp.json"
+    copied = {
+        f"{f.name}/{p.name}": bench.file_sha256(p) for f in folders for p in sorted(f.iterdir())
+    }
+    stamp.write_text(json.dumps({"reuse": copied}), encoding="utf-8")
+    (mine / bench.SEEDED_MARKER).unlink()
     (folders[0] / "transcript-medium.json").write_text("changed", encoding="utf-8")
     plain = bench.Variant("v", ["--recursive"])
-    assert bench.drop_seeded(plain, src, base, mine) == 3  # the changed one is the variant's
+    assert bench.drop_seeded(plain, src, mine, stamp) == 3  # the changed one is the variant's
     assert (folders[0] / "transcript-medium.json").exists()
-    shutil.rmtree(base)  # without the baseline's cache nothing can be told
-    seeded_pair_files = [f for d in folders for f in d.iterdir()]
-    assert bench.drop_seeded(plain, src, base, mine) == 0
-    assert [f for d in folders for f in d.iterdir()] == seeded_pair_files
+    assert bench.drop_seeded(plain, src, mine, stamp) == 0
+    stamp.write_text(json.dumps({"variant": 1}), encoding="utf-8")  # the run without reuse
+    assert bench.drop_seeded(plain, src, mine, stamp) == 0
+
+
+def test_an_own_transcript_equal_to_the_baselines_is_never_removed(tmp_path, fake_run, monkeypatch):
+    """Two code versions, each with its own cache and no ``reuse``: the same audio gives the same
+    transcript bytes (#2084), and they are the variant's own."""
+    manifest = reuse_manifest(tmp_path, reuse=())
+    folder = baseline_cache_files(manifest, [])
+    (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    mine = branch_folder(manifest)
+    mine.mkdir(parents=True)
+    (mine / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    src = bench.Source("a", manifest.parent / "footage" / "a.mp4", "gameplay", "x", False)
+    stamp = tmp_path / "none.stamp.json"
+    for _ in range(3):
+        assert (
+            bench.drop_seeded(bench.Variant("branch"), src, manifest.parent / "cache-b", stamp) == 0
+        )
+    assert (mine / "transcript-medium.json").exists()
+    assert not (manifest.parent / "cache-b" / bench.SEEDED_MARKER).exists()
+    for _ in range(3):
+        assert bench.main([str(manifest), *ARGV, "--rerun"]) == 0
+        branch = branch_result(manifest)
+        assert branch["transcript_reused"] is False
+        assert branch["transcript_sha256"] is not None
+        assert (mine / "transcript-medium.json").exists()
+
+
+def test_a_marker_entry_whose_file_is_gone_is_forgotten(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
+    folders = bench._cache_folders(src, mine, True)
+    gone = folders[0] / "transcript-medium.json"
+    text = gone.read_text(encoding="utf-8")
+    gone.unlink()  # pruned, or deleted by hand
+    plain = bench.Variant("v", ["--recursive"])
+    assert bench.drop_seeded(plain, src, mine, NOSTAMP) == 3
+    assert bench.load_seeded(mine) == {}
+    gone.write_text(text, encoding="utf-8")  # the variant's own, the same bytes
+    assert not bench.is_seeded(bench.load_seeded(mine), gone)
+    assert bench.drop_seeded(plain, src, mine, NOSTAMP) == 0 and gone.exists()
 
 
 def heard(sources, tx=None, **over):
