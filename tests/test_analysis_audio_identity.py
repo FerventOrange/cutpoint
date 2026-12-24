@@ -145,8 +145,9 @@ def _ffmpegs_chain(clocked: sound.Clocked, numbers: list[int]) -> np.ndarray:
 
     done = [0] * len(feeds)
     for step in range(1, 10 * SECONDS + 20):  # 0.1 s of every track at a time, in time order
-        for j, (buf, t, data, first) in enumerate(feeds):
-            upto = min(len(data), max(0, round(step / 10 * t.rate) - max(first, 0)))
+        for j, (buf, t, data, first) in enumerate(feeds):  # in frames of 1024, as AAC's
+            upto = max(0, round(step / 10 * t.rate) - max(first, 0))
+            upto = min(len(data), -(-upto // 1024) * 1024)
             while done[j] < upto:
                 m = min(1024, upto - done[j])
                 block = np.ascontiguousarray(data[done[j] : done[j] + m]).reshape(1, -1)
