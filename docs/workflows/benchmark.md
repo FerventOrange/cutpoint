@@ -364,6 +364,9 @@ Each results file records per source what the run was given to rank:
 | `dialogue_sha256` | The same over the dialogue reading (file name and content) in each video's cache folder. The run does not record which reading it used, so it is given only when the run read dialogue (no `--skip dialogue`, dialogue stretches in its `events.json`) and each folder holds at most one finished `dialogue-*.json` (an unfinished `*.pieces.json` does not count); with several, or without the step, it is `null` |
 | `transcript_words` | The transcript's number of words |
 | `transcript_reused` | `true` when the variant's transcript was copied from the baseline's cache (`reuse`) |
+| `audio16k_pcm_sha256` | sha256 of the analysis audio (`audio16k.wav`) the run's analysis read from its cache: per video of the source, all its parts as for `transcript_sha256`, each WAV's format (channels, sample width, rate) and PCM frames, not the file, so a header that differs (ffmpeg writes a LIST chunk the sound files' writer does not) does not change it. `reuse` copies no analysis audio: each run extracts its own, also when it reuses the transcript. Any part of a recovered video without a readable WAV makes it `null`; a video of one part without one (no audio) is left out |
+| `audio16k_frames` | The analysis audio's number of frames (16 kHz samples), all parts |
+| `audio16k_reader` | Which reader made it, as `audio16k-clock.json` says: `sound files` (the record names the sound files, which only a WAV made from them gets), `ffmpeg` (any other record), both joined by ` + ` when the parts differ; `null` when a part has no readable record (a cache from before it) |
 
 A hash is `null` when the run's cache has no such file (no speech, no dialogue step), the file
 cannot be read or has another shape, or the source was given with `--reuse ID=DIR` (the bench
@@ -376,6 +379,13 @@ can give another transcript, and the ranking follows it. Measured once, on one m
 72-minute source: the same commit run twice gave `keep_top20` 8 and 4, and failed the gate
 against itself. So answer ranking questions with `reuse: ["transcript", "dialogue"]`, and
 compare separate runs only to ask whether a change moves the transcript itself.
+
+A change that alters the analysis audio is benchmarked twice: with a shared transcript (`reuse`,
+its own effect on scoring) and with each side's own transcript (what users get). The shared
+transcript hides what the audio does through Whisper: on one real recording, 579 of 45.5 million
+samples of `audio16k.wav` that differed changed the transcript and all but one of the top 20
+(#2100). The comparison prints per source whether the analysis audio and the transcript were
+identical.
 
 The first variant is the baseline; each other one is compared against it. Without variants
 there is one, `base`. `--compare A.json B.json` compares two earlier results files the same way
@@ -438,6 +448,21 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   its ranking is not scored. Holdout sources are counted (`<n> labelled holdout source(s)`)
   even without `--holdout`, but named only with it. An old results file gives unknowns and no
   warning.
+- The same for the analysis audio: `analysis audio identical on N of M sources (K unknown); it
+  differs on D`, and a source whose analysis audio differs is listed too, each listed line ending
+  `analysis audio identical: no (frames 43680000 -> 43680000, read by ffmpeg -> sound files)`
+  (`yes`, or `unknown` for an old results file or a run without the WAV). Three WARNINGs, on
+  labelled sources only, that never fail the gate or change the exit code: the analysis audio
+  differs and either run reused the transcript (`the ranking was compared with a shared
+  transcript, but this change alters the analysis audio of <n> labelled source(s) (<ids>): also
+  run the comparison with each side's own transcript: users get that one`); it differs and both
+  runs' own transcripts differ (`... the transcript differs because the analysis audio does, and
+  ranking differences on them follow both`); it is the same and both runs' own transcripts
+  differ (`the same analysis audio gave two transcripts of <n> labelled source(s) (<ids>):
+  speech recognition is not repeatable here, unless this change alters speech recognition`,
+  which the fixed seed of #2084 should prevent). The last two are not given when the two
+  variants' `--model` or `--language` differ, or a results file does not record its args: their
+  transcripts differ on purpose.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
