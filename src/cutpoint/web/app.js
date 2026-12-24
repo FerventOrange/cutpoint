@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, soundNote, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -4566,16 +4566,19 @@ function renderExport() {
   // The "Latest export ..." facts are advanced (.adv); warnings and guidance always show
   const latest = (rest) => h('span', { class: 'adv', text: `Latest export (${clips.dir ?? 'folder'}) has ${clips.clips.length} clips${rest}` });
   const say = (text) => (text ? h('span', { text }) : null);
+  // Clips written silent because their sound could not be confirmed: visible text with the advice
+  const silent = clips ? soundNote(clips.clips) : '';
+  const sound = silent ? h('span', { class: 'sound-note', text: ` ${silent}` }) : null;
   const show = (...parts) => st.replaceChildren(...parts.filter(Boolean)); // no 360 or Color note: say() gives null
   if (!p) show();
   else if (picks() === 'auto') {
     if (!p.highlights?.candidates?.length) show(say('Analyze the footage to export automatic picks.'));
-    else if (clips) show(latest('.'), say(`${note} Automatic picks export the best moments of the analysis.`));
+    else if (clips) show(latest('.'), say(`${note} Automatic picks export the best moments of the analysis.`), sound);
     else show(say('Nothing exported yet. Automatic picks export the best moments of the analysis.'));
   } else if (!S.segments.length) show(say('Add moments to the sequence to export them.'));
   else if (!clips) show(say('Nothing exported yet. Exporting saves the sequence first.'));
-  else if (exportMatches()) show(latest(' and matches this sequence.'), say(note));
-  else show(latest('.'), say(` The latest export differs from this sequence.${note} Export again to update it.`));
+  else if (exportMatches()) show(latest(' and matches this sequence.'), say(note), sound);
+  else show(latest('.'), say(` The latest export differs from this sequence.${note} Export again to update it.`), sound);
   renderBusy();
 }
 

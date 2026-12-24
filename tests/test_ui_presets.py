@@ -511,8 +511,12 @@ def test_export_state_shows_the_color_note_from_the_manifest(
     p = ui.project_dir(pid)
     (p / "clips_ui_1").mkdir()
     entry = {"method": "auto", "strength": 1.0, "skip": "veto_clipped"}
-    clip = {"file": "001_a.mp4", "color": entry}
-    cache.save_json(p / "clips_ui_1" / "manifest.json", {"clips": [clip]})
+    clip = {"file": "001_a.mp4", "color": entry, "sound": "unconfirmed"}
+    other = {"file": "002_a.mp4"}
+    cache.save_json(p / "clips_ui_1" / "manifest.json", {"clips": [clip, other]})
     cache.save_json(p / "ui" / "exports.json", {"exports": [{"dir": "clips_ui_1"}]})
     view = client.get(f"/api/projects/{pid}").json()
     assert view["clips"]["clips"][0]["color"] == entry
+    # the page's soundNote reads the clip's ``sound``; a clip without the key has none
+    assert view["clips"]["clips"][0]["sound"] == "unconfirmed"
+    assert "sound" not in view["clips"]["clips"][1]

@@ -237,6 +237,19 @@ export function colorNote(clips) {
   return ` Color: ${done} of ${asked.length} clips graded; ${left} left as is (${reasons}).`;
 }
 
+/**
+ * The Export state's sound sentences for an export's clips (manifest entries): the clips written
+ * silent because their sound could not be confirmed (``sound`` is "unconfirmed"; a missing key, null
+ * or any other value says nothing), the first 3 named, with the advice to check them. '' when there are none.
+ */
+export function soundNote(clips) {
+  const files = (clips ?? []).filter((c) => c?.sound === 'unconfirmed').map((c) => c.file ?? c.id ?? 'clip');
+  if (!files.length) return '';
+  const more = files.length - 3;
+  const named = files.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  return `Silent: sound not confirmed (${named}). Check ${files.length === 1 ? 'it' : 'them'}; if that part of the recording is quiet, nothing needs doing.`;
+}
+
 /** The value of the Model select's last option, "Other model…": no model id has it. */
 export const AI_OTHER = '\u0000other';
 
