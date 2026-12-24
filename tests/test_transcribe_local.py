@@ -18,7 +18,7 @@ from huggingface_hub import snapshot_download
 from huggingface_hub.utils import LocalEntryNotFoundError
 
 from conftest import envelope, messages, write
-from cutpoint import cli, transcribe
+from cutpoint import cache, cli, transcribe
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import setup
 
@@ -67,7 +67,9 @@ class Fakes:
         self.downloads: list[str] = []  # names fetched with the Hub allowed
         self.download_error: Exception | None = None
         self.load_error: Exception | None = None
-        self.fail_on: set[str] = set()  # devices whose transcribe() raises a CUDA error
+        self.fail_on: set[str] = set()  # devices whose decode raises a CUDA error
+        # what reaches the boundary, in order: ("load", device), ("seed", n), ("decode", device)
+        self.events: list[tuple[str, object]] = []
         self.root = tmp_path / "downloaded"
 
     def download_model(self, name: str, local_files_only: bool = False, **_kw) -> str:
@@ -96,11 +98,24 @@ class Fakes:
                     else fakes.download_model(name, local_files_only=local_files_only)
                 )
                 self.device = device
+                fakes.events.append(("load", device))
 
             def transcribe(self, _audio, **_kw):
-                if self.device in fakes.fail_on:
-                    raise RuntimeError("Library cublas64_12.dll is not found")
-                return iter(()), types.SimpleNamespace(duration=1.0)
+                def segments():  # lazy, as faster-whisper's: decoding starts at the first draw
+                    fakes.events.append(("decode", self.device))
+                    if self.device in fakes.fail_on:
+                        raise RuntimeError("Library cublas64_12.dll is not found")
+                    yield types.SimpleNamespace(
+                        start=0.0,
+                        end=1.0,
+                        text=" hi",
+                        avg_logprob=-0.1,
+                        no_speech_prob=0.0,
+                        compression_ratio=1.0,
+                        words=[],
+                    )
+
+                return segments(), types.SimpleNamespace(duration=1.0)
 
         mod = types.ModuleType("faster_whisper")
         mod.WhisperModel = WhisperModel
@@ -116,6 +131,8 @@ def fakes(tmp_path, monkeypatch, hf_cache) -> Fakes:
     mod = f.module()
     monkeypatch.setitem(sys.modules, "faster_whisper", mod)
     monkeypatch.setitem(sys.modules, "faster_whisper.utils", mod.utils)
+    seed = types.SimpleNamespace(set_random_seed=lambda n: f.events.append(("seed", n)))
+    monkeypatch.setitem(sys.modules, "ctranslate2", seed)
     monkeypatch.setattr(transcribe, "cuda_available", lambda: False)
     monkeypatch.setattr(transcribe, "load_wav", lambda _p: None)
     return f
@@ -201,7 +218,7 @@ def test_cpu_fallback_loads_local_only(fakes, hf_cache, monkeypatch, tmp_path):
     cache_model(hf_cache, "small")  # without --model the CPU fallback runs small (#712)
     fakes.fail_on = {"cuda"}
     tr = transcribe.Transcriber()
-    assert tr.transcribe(tmp_path / "a.wav") == []
+    assert [s["text"] for s in tr.transcribe(tmp_path / "a.wav")] == ["hi"]
     assert [(c["name"], c["device"], c["local_files_only"]) for c in fakes.loads] == [
         ("medium", "cuda", True),
         ("small", "cpu", True),
@@ -267,6 +284,72 @@ def test_hub_failure_on_cuda_does_not_retry_on_the_cpu(fakes, monkeypatch, tmp_p
         transcribe.Transcriber().transcribe(tmp_path / "a.wav")
     assert [c["device"] for c in fakes.loads] == ["cuda", "cuda"]
     assert fakes.downloads == ["medium"]
+
+
+# ------------------------------------------------------------------------------ seed (#2081)
+SEED = ("seed", transcribe._SEED)
+
+
+@pytest.mark.parametrize(
+    ("cuda", "fail_on", "events"),
+    [
+        (False, set(), [("load", "cpu"), SEED, ("decode", "cpu")]),
+        (True, set(), [("load", "cuda"), SEED, ("decode", "cuda")]),
+        (  # the CPU retry of a failed GPU decode: a fresh model, seeded again, no extra reload
+            True,
+            {"cuda"},
+            [("load", "cuda"), SEED, ("decode", "cuda"), ("load", "cpu"), SEED, ("decode", "cpu")],
+        ),
+    ],
+)
+def test_the_sampling_is_seeded_before_the_first_segment(
+    fakes, monkeypatch, tmp_path, cuda, fail_on, events
+):
+    monkeypatch.setattr(transcribe, "cuda_available", lambda: cuda)
+    fakes.fail_on = fail_on
+    assert [s["text"] for s in transcribe.Transcriber().transcribe(tmp_path / "a.wav")] == ["hi"]
+    assert fakes.events == events
+
+
+def test_each_recording_is_transcribed_by_a_freshly_seeded_model(fakes, monkeypatch, tmp_path):
+    """#2081: the same recording got a different transcript on each fresh analysis, as the
+    sampling of a retried window was unseeded and a loaded model's decoding thread keeps its
+    generator: every recording transcribed gets a fresh model seeded alike, and a cached one
+    in between does not reload it."""
+    from cutpoint.analyze import _transcript  # noqa: PLC0415
+
+    tr = transcribe.Transcriber()
+    a, cached, b = (write(tmp_path / n / "audio16k.wav").parent for n in ("a", "c", "b"))
+    cache.save_json(cached / transcribe.transcript_name(tr.model_name), [])
+    for cdir in (a, cached, b):
+        _transcript(cdir / "audio16k.wav", cdir, tr)
+    one = [("load", "cpu"), SEED, ("decode", "cpu")]
+    assert fakes.events == one + one
+    tr.transcribe(tmp_path / "a" / "audio16k.wav")  # the same recording again: the same start
+    assert fakes.events == one * 3
+
+
+def test_a_memory_refusal_at_the_reload_stops_like_one_at_the_first_load(
+    fakes, monkeypatch, tmp_path
+):
+    tr = transcribe.Transcriber()
+    tr.transcribe(tmp_path / "a.wav")
+
+    def short(*_a, **_k):
+        raise LowMemoryError("not enough memory", "1 GB free")
+
+    monkeypatch.setattr(transcribe.memguard, "device_for", short)
+    with pytest.raises(LowMemoryError):
+        tr.transcribe(tmp_path / "b.wav")
+    assert tr._model is None  # nothing half-loaded, and no CPU retry loaded
+    assert [e for e in fakes.events if e[0] == "load"] == [("load", "cpu")]
+
+
+@pytest.mark.parametrize("ct2", [types.SimpleNamespace(), None])  # too old to seed / missing
+def test_a_ctranslate2_that_cannot_seed_still_transcribes(fakes, monkeypatch, tmp_path, ct2):
+    monkeypatch.setitem(sys.modules, "ctranslate2", ct2)
+    assert [s["text"] for s in transcribe.Transcriber().transcribe(tmp_path / "a.wav")] == ["hi"]
+    assert fakes.events == [("load", "cpu"), ("decode", "cpu")]
 
 
 # ------------------------------------------------------------------------------ setup

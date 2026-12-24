@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import json
 import logging
@@ -9,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 import warnings
 from collections.abc import Callable, Iterator
 from fractions import Fraction
@@ -17,7 +20,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cutpoint import (
+# No test reaches the Hugging Face Hub: huggingface_hub reads these once, at its import, which
+# must come after them (cutpoint imports it lazily; xdist workers inherit them).
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+
+from cutpoint import (  # after the offline switches above
     analyze,
     cache,
     clips,
@@ -64,6 +72,69 @@ def pytest_configure(config: pytest.Config) -> None:
             warnings.warn(
                 f"importing torch up front failed: {err}", pytest.PytestWarning, stacklevel=1
             )
+
+
+NO_MODELS = "tests must not load models: fake faster_whisper.WhisperModel at the boundary"
+_real_models = False  # the running test is marked `hardware` (:func:`no_real_models`)
+
+
+def _guard_whisper(module: types.ModuleType) -> None:
+    """The real ``faster_whisper.WhisperModel`` fails the test (a ``pytest.fail``, which no
+    ``except Exception`` of the product swallows) before it loads or downloads a model."""
+    cls = module.WhisperModel
+    real = cls.__init__
+    if getattr(real, "_no_models", False):
+        return
+
+    def init(self, *args, **kwargs):
+        if not _real_models:
+            pytest.fail(f"{NO_MODELS} (WhisperModel{args!r})", pytrace=True)
+        real(self, *args, **kwargs)
+
+    init._no_models = True  # type: ignore[attr-defined]
+    cls.__init__ = init
+
+
+class _WhisperGuardFinder(importlib.abc.MetaPathFinder):
+    """Guards the real ``faster_whisper`` when it is imported, not before: conftest does not
+    import it (ctranslate2, av), and a test's fake module in ``sys.modules`` is left alone."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "faster_whisper":
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        loader = spec.loader
+        run = loader.exec_module
+
+        def exec_module(module: types.ModuleType) -> None:
+            run(module)
+            _guard_whisper(module)
+
+        loader.exec_module = exec_module  # type: ignore[method-assign]
+        return spec
+
+
+def _install_model_guard() -> None:
+    real = sys.modules.get("faster_whisper")
+    if real is not None and hasattr(real, "WhisperModel"):
+        _guard_whisper(real)
+    if not any(isinstance(f, _WhisperGuardFinder) for f in sys.meta_path):
+        sys.meta_path.insert(0, _WhisperGuardFinder())
+
+
+_install_model_guard()
+
+
+@pytest.fixture(autouse=True)
+def no_real_models(request: pytest.FixtureRequest):
+    """A real Whisper model fails the test with :data:`NO_MODELS`, unless it is marked
+    ``hardware`` (the Hub stays off: ``HF_HUB_OFFLINE`` above)."""
+    global _real_models
+    _real_models = request.node.get_closest_marker("hardware") is not None
+    yield
+    _real_models = False
 
 
 def _resolve_ffmpeg() -> dict[str, str]:
