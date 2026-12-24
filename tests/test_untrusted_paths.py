@@ -232,7 +232,7 @@ class FakePano:
     def export(self, source: str, start: float, end: float, out: Path, **kw: Any) -> tuple:
         path_file = write(self.paths_dir / (out.stem + ".json"), "{}")
         write(out, "encoded")
-        return None, {"mode": "auto", "path_file": str(path_file)}
+        return None, {"mode": "auto", "path_file": str(path_file)}, None
 
 
 @pytest.fixture

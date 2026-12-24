@@ -462,7 +462,9 @@ def render_segment(
         A record: ``mode``, ``inputs``, ``levelled`` (the path angles used on the input as
         is, :class:`~cutpoint.pano.project.RenderSource`), ``flowstate``
         (:func:`~cutpoint.pano.project.source_flowstate`), ``preview``, ``seconds``,
-        ``commands``, ``read_error`` (or None).
+        ``commands``, ``read_error`` (or None), ``sound`` (:attr:`~cutpoint.encode.ClipSound.mark`:
+        ``"unreadable"`` when it warned ``sound_unreadable``, else None; the sound is always
+        ``clip.source``'s, also for a stitched input).
 
     Raises:
         FFmpegError: If ffmpeg fails with and without GPU decoding, or if ffmpeg 7 or later
@@ -495,7 +497,7 @@ def render_segment(
         read, info, *_ = runs.span
         last = read_err["end"] if read_err else end
         tracks = _clip_tracks(read, info, start, last)
-        warn_if_unread(out.name, Path(clip.source), info, start, last, tracks)
+        runs.sound.unread = warn_if_unread(out.name, Path(clip.source), info, start, last, tracks)
     if runs.prog is not None:
         runs.prog.done()
     return {
@@ -511,6 +513,7 @@ def render_segment(
         "cmd_every": cmd_every,
         "cmd_file": cmd_file.name if cmd_file is not None else None,
         "read_error": read_err,
+        "sound": runs.sound.mark,
     }
 
 
@@ -1088,8 +1091,9 @@ class PanoExporter:
         grade: Grade | None = None,
         selected: tuple[float, float] | None = None,
         peaks: str = "",
-    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        """Render one clip. Returns ``(read_error record or None, manifest pano record)``.
+    ) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
+        """Render one clip. Returns ``(read_error record or None, manifest pano record,
+        manifest "sound" or None)`` (the ``sound`` of :func:`render_segment`).
 
         ``selected``: the clip's picked moment, recorded in its path file (:meth:`path_for`).
 
@@ -1132,7 +1136,7 @@ class PanoExporter:
             rec["seconds"],
             rec["realtime"],
         )
-        read_err = rec.pop("read_error")
+        read_err, said = rec.pop("read_error"), rec.pop("sound")
         rec.update(
             {
                 "clip": clip.clip_id,
@@ -1140,7 +1144,7 @@ class PanoExporter:
                 "format": [self.fmt.width, self.fmt.height],
             }
         )
-        return read_err, rec
+        return read_err, rec, said
 
 
 MIXED_SOURCES = "pano_mixed_sources"  # --json warning code of :func:`source_mix_warning`

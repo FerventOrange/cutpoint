@@ -678,7 +678,7 @@ def test_extend_gives_a_360_clip_its_peak_filter_too(tmp_path, monkeypatch, read
         def export(self, _source, _start, _end, out, **kw):
             got.append(kw["peaks"])
             out.write_bytes(b"360")
-            return None, {"mode": "sdk", "path_file": None}
+            return None, {"mode": "sdk", "path_file": None}, None
 
     monkeypatch.setattr(render, "PanoExporter", FakePano)
     monkeypatch.setattr(extend, "warn_pano_sources", lambda recs, out: None)
@@ -742,7 +742,7 @@ def test_extend_passes_the_new_360_record_to_the_mixed_sources_check(tmp_path, m
 
         def export(self, _source, _start, _end, out, **_kw):
             out.write_bytes(b"360")
-            return None, new_rec
+            return None, new_rec, None
 
     monkeypatch.setattr(render, "PanoExporter", FakePano)
     pano: list = []

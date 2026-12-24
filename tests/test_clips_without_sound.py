@@ -1611,7 +1611,7 @@ def test_a_360_clip_after_the_sound_is_silent(source, tmp_path, runs, ends, fade
     out = tmp_path / "clip.mp4"
     src = source("mp4", *((0.0, end) for end in ends))
     rec = _render(src, out, *CLIP, audio_fade=fade, peaks=peaks)
-    assert rec["read_error"] is None
+    assert rec["read_error"] is None and rec["sound"] is None  # no warning: no manifest mark
     _check_silent(out, 2.0)
     assert len(runs) == 2
     video = [r[: r.index("-i") + 2] for r in runs]  # an input of its own: placed as with sound
@@ -1623,8 +1623,13 @@ def test_a_360_clip_after_the_sound_is_silent(source, tmp_path, runs, ends, fade
 def test_a_360_clip_with_unreadable_sound_is_silent_with_a_warning(
     source, tmp_path, runs, unread, where
 ):
+    """The warned clip's manifest "sound" (``ClipSound.mark``) is "unreadable" (#2079)."""
     src, out = _damage(source("mp4", (0.0, LENGTH)), *where), tmp_path / "clip.mp4"
-    assert unread(lambda: _render(src, out, *CLIP)) == [_unread_warning("clip.mp4", src)]
+    recs: list[dict] = []
+    assert unread(lambda: recs.append(_render(src, out, *CLIP))) == [
+        _unread_warning("clip.mp4", src)
+    ]
+    assert recs[0]["sound"] == "unreadable"
     _check_silent(out, 2.0)
 
 

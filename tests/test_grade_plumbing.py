@@ -128,7 +128,7 @@ def test_render_clips_hands_a_360_clip_its_grade(seen, tmp_path):
         def export(self, source, start, end, out, **kw):
             got.update(kw)
             out.write_bytes(b"x")
-            return None, {}
+            return None, {}, None
 
     g = Warm()
     plans = [replace(plan(0, tmp_path, pano=True), grade=g)]
@@ -144,7 +144,7 @@ def test_render_clips_hands_a_360_clip_its_peak_filter(seen, tmp_path):
         def export(self, source, start, end, out, **kw):
             got.update(kw)
             out.write_bytes(b"x")
-            return None, {}
+            return None, {}, None
 
     plans = [replace(plan(0, tmp_path, pano=True), peak=",acompressor=x")]
     clips.render_clips(plans, tmp_path, fmt=FMT, options=NO_FADE, pano=Pano())
@@ -165,7 +165,7 @@ def test_render_clips_hands_a_360_clip_its_picked_moment(seen, tmp_path):
         def export(self, source, start, end, out, **kw):
             got.update(kw, start=start, end=end)
             out.write_bytes(b"x")
-            return None, {}
+            return None, {}, None
 
     src = write(tmp_path / "VID_001.lrv")
     m = {"id": "h001", "source": str(src), "start": 4.0, "end": 9.0, "score": 1, "tail": 1.5}

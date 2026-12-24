@@ -42,7 +42,8 @@ def exporter(tmp_path: Path, monkeypatch):
         calls["render"].append(
             {"clip": c, "path": path, "start": start, "end": end, "out": out, **kw}
         )
-        return {"seconds": 2.0, "realtime": 1.5, "read_error": calls.get("read_error"), "extra": 7}
+        return {"seconds": 2.0, "realtime": 1.5, "read_error": calls.get("read_error"),
+                "sound": calls.get("sound"), "extra": 7}  # fmt: skip
 
     monkeypatch.setattr(R, "load", lambda p: {P.norm(clip.source): clip})
     monkeypatch.setattr(R, "resolve_source", resolve)
@@ -71,10 +72,10 @@ def test_export_plans_a_path_renders_it_and_returns_the_manifest_record(
 ) -> None:
     ex, clip, calls = exporter
     out = tmp_path / "clips" / "001_a.mp4"
-    err, rec = ex.export(
+    err, rec, said = ex.export(
         clip.source, 1.0, 5.0, out, audio_fade=0.3, kind="laughter", selected=(1.5, 4.5)
     )
-    assert err is None
+    assert err is None and said is None
     assert calls["path_for"] == [("001", "001_a.mp4", 1.0, 5.0, "laughter", None, (1.5, 4.5))]
     (r,) = calls["render"]
     assert (r["clip"], r["path"], r["start"], r["end"], r["out"]) == (
@@ -98,20 +99,21 @@ def test_export_plans_a_path_renders_it_and_returns_the_manifest_record(
     }
 
 
-def test_export_returns_the_read_error_of_the_render_apart_from_the_record(
+def test_export_returns_the_read_error_and_sound_of_the_render_apart_from_the_record(
     tmp_path: Path, exporter
 ) -> None:
     ex, clip, calls = exporter
     calls["read_error"] = {"at": 3.2, "error": "bad packet"}
-    err, rec = ex.export(clip.source, 1.0, 5.0, tmp_path / "001_a.mp4", audio_fade=0.0)
-    assert err == {"at": 3.2, "error": "bad packet"}
-    assert "read_error" not in rec
+    calls["sound"] = "unreadable"
+    err, rec, said = ex.export(clip.source, 1.0, 5.0, tmp_path / "001_a.mp4", audio_fade=0.0)
+    assert err == {"at": 3.2, "error": "bad packet"} and said == "unreadable"
+    assert "read_error" not in rec and "sound" not in rec
 
 
 def test_a_vertical_exporter_renders_9_16(tmp_path: Path, exporter) -> None:
     ex, clip, calls = exporter
     ex.fmt = R.Format360(1080, 1920)
-    _, rec = ex.export(clip.source, 1.0, 5.0, tmp_path / "001_a.mp4", audio_fade=0.0)
+    _, rec, _ = ex.export(clip.source, 1.0, 5.0, tmp_path / "001_a.mp4", audio_fade=0.0)
     assert rec["format"] == [1080, 1920]
     assert calls["render"][0]["fmt"].height == 1920
 
@@ -221,6 +223,7 @@ class Run:
         self.options = clips.ExportOptions(smart_tail_on=False, speech_aware=False)
         self.yaw, self.start = 0.0, 1.0
         self.read_error: dict[str, Any] | None = None
+        self.sound: str | None = None  # the render's manifest "sound" (ClipSound.mark)
         self.rendered: list[str] = []
         self.on_render: Any = lambda name: None
         monkeypatch.setattr(C, "plan_path", self.plan_path)
@@ -239,7 +242,8 @@ class Run:
         self.rendered.append(out.name)
         write(out, f"{len(self.rendered)} {path['keys'][0]['yaw']} {start}")
         return {"mode": src.mode, "inputs": list(src.inputs), "read_error": self.read_error,
-                "seconds": float(len(self.rendered)), "realtime": 1.0}  # fmt: skip
+                "sound": self.sound, "seconds": float(len(self.rendered)),
+                "realtime": 1.0}  # fmt: skip
 
     def clips(self) -> list[str]:
         """Export; the clips rendered."""
@@ -334,6 +338,34 @@ def test_an_interrupted_360_export_renders_only_the_rest(run: Run) -> None:
     assert run.rendered == []
     run.on_render = lambda name: None
     assert run.clips() == [NAMES[1]]
+
+
+@pytest.mark.parametrize("command", ["clips", "extend"])
+@pytest.mark.parametrize("mark", ["unreadable", "unconfirmed", None])
+def test_a_360_clip_has_the_sound_mark_of_its_render_also_when_taken_over(
+    run: Run, command: str, mark: str | None
+) -> None:
+    """The manifest ``sound`` of a 360 clip is its render's, as for a flat clip (absent for
+    None), on a fresh run and for a clip taken over from an interrupted one."""
+    export = getattr(run, command)
+
+    def start() -> None:  # extend in place: of a fresh clips folder
+        run.sound = None
+        if command == "extend":
+            run.clips()
+        run.sound = mark
+
+    start()
+    assert export() == NAMES
+    want = [mark] * 2 if mark else []
+    assert [e["sound"] for e in run.entries() if "sound" in e] == want
+    start()
+    run.on_render = run.stop_at_second
+    with pytest.raises(KeyboardInterrupt):
+        export()
+    run.sound, run.on_render = None, lambda name: None
+    assert export() == [NAMES[1]]  # the first taken over, with its mark; the second rendered
+    assert [e.get("sound") for e in run.entries()] == [mark, None]
 
 
 def test_a_360_clip_swapped_during_a_stopped_export_is_kept(run: Run) -> None:
