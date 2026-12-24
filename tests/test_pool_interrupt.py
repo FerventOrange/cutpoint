@@ -359,6 +359,29 @@ def test_first_error_starts_no_call_after_a_failure(children, monkeypatch):  # n
     _all_gone(children)
 
 
+def test_default_mode_refuses_no_call_after_a_failure():
+    """Without ``first_error`` a failed item stops nothing before the helper reaches it in item
+    order: item 1 fails at once while item 0 is still running, and items 2 and 3 still enter
+    the call (item 3 releases item 0); the error of item 1 leaves after item 0 has ended."""
+    entered: list[int] = []
+    item_3_entered = threading.Event()
+
+    def fn(x: int) -> int:
+        entered.append(x)
+        if x == 0:
+            assert item_3_entered.wait(WAIT_S), "item 3 never entered the call"
+        elif x == 1:
+            raise ValueError(1)
+        elif x == 3:
+            item_3_entered.set()
+        return x * 10
+
+    caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(4), 2))
+    err = caller.join("item 1 failed")
+    assert isinstance(err, ValueError) and err.args == (1,), err
+    assert sorted(entered) == [0, 1, 2, 3], entered
+
+
 def test_first_error_never_raises_a_refusal_that_ends_first(monkeypatch):
     """Review F4: a call refused after item 0 failed can end before item 0's future is done
     (here item 0's future is held until the helper has scanned the refusal): the helper waits
