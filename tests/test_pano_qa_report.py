@@ -254,17 +254,26 @@ def test_a_folder_with_a_record_kept_aside_is_refused_and_left_as_it_is(
         written.save_recorded(out / "flagged_01.jpg", b"sheet", always=True)
     before = {p.name: p.read_bytes() for p in out.iterdir()}
     for call in (lambda: qa.check_out(out, ("qa.json",)), lambda: qa._clear_sheets(out)):
-        with pytest.raises(UserError, match=rf"remove {re.escape(aside)}, or choose another --out"):
+        with pytest.raises(UserError, match=rf"remove {re.escape(aside)}, then run again"):
             call()
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
 
 
-def test_a_folder_without_a_record_kept_aside_or_not_there_yet_is_not_refused(
-    tmp_path: Path,
+@pytest.mark.parametrize("case", ["not_there", "a_file", "other_name"])
+def test_a_path_without_a_record_kept_aside_is_not_refused_and_left_as_it_is(
+    tmp_path: Path, case: str
 ) -> None:
-    qa.check_out(tmp_path / "new_qa", ("qa.json",))  # not there yet
     out = tmp_path / "preview_qa"
-    out.mkdir()
-    (out / ".cutpoint-written.unreadable.txt").write_bytes(b"x")  # not a kept-aside name
+    if case == "a_file":
+        out.write_bytes(b"not a folder")
+    elif case == "other_name":
+        out.mkdir()
+        (out / ".cutpoint-written.unreadable.txt").write_bytes(b"x")  # not a kept-aside name
+
+    def snapshot() -> dict[str, bytes | None]:
+        return {str(p): p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
     qa.check_out(out, ("qa.json",))
     qa._clear_sheets(out)
+    assert snapshot() == before

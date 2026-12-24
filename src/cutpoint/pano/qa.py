@@ -1286,7 +1286,7 @@ def _refuse_aside(out_dir: Path) -> None:
             f"Cannot use {out_dir}: it holds {aside[0]}, a record of the files Cutpoint wrote "
             "here that could not be read, so QA files in it may be Cutpoint's and cannot be "
             "told from yours. Nothing was changed. Move the QA files you want to keep and "
-            f"remove {aside[0]}, or choose another --out."
+            f"remove {aside[0]}, then run again."
         )
 
 
