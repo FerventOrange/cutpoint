@@ -168,14 +168,15 @@ NUMBERED = "geq=lum='255*mod(floor(N/pow(2,floor(X*12/W))),2)':cb=128:cr=128"
 CLICKS = "aevalsrc='0.9*lt(mod(t-0.25,1),0.003)':s=48000"  # a click at every x.25 s
 
 
-def numbered(out: Path, fps: int, length: float, *gop: str) -> Path:
+def numbered(out: Path, fps: int, length: float, *gop: str, lead: float = 0.0) -> Path:
     """A ``length`` s recording of numbered frames at ``fps`` with a click track, key frames
     only where ``gop`` puts them: an MPEG-TS of H.264, or an MPEG-PS of MPEG-2 for a ``.mpg``
-    ``out``."""
+    ``out``. ``lead``: the picture starts that long (s) after the sound."""
     ps = out.suffix == ".mpg"
+    vf = f"{NUMBERED},setpts=PTS+{lead}/TB" if lead else NUMBERED
     args = [find_tool("ffmpeg"), "-v", "error", "-y"]
     args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r={fps}:d={length}"]
-    args += ["-f", "lavfi", "-i", f"{CLICKS}:d={length}", "-vf", NUMBERED]
+    args += ["-f", "lavfi", "-i", f"{CLICKS}:d={length}", "-vf", vf]
     args += ["-c:v", "mpeg2video", "-q:v", "2"] if ps else ["-c:v", "libx264"]
     args += [*gop, "-sc_threshold", "0", "-pix_fmt", "yuv420p"]
     args += ["-c:a", "mp2" if ps else "aac", str(out)]

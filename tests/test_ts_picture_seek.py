@@ -71,9 +71,36 @@ def test_a_ts_picture_is_the_frame_asked_for_not_the_next_key_frame(
         assert abs(number(f) - (t - info.vstart) * fps) <= 1, (t, number(f))
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["rec.ts", "rec.mpg"])
+def test_every_picture_read_of_a_ts_whose_sound_starts_first_is_on_the_files_clock(tmp_path, name):
+    """#1725: ffmpeg counts a picture read of an MPEG-TS/PS from the video when the sound
+    starts first, so a read from the file's start was stamped early by the picture's delay,
+    while a seeked read and a still are on the file's clock; a key-frame-only read seeked
+    there was up to the file's start time late (and an MPEG-2 one a key frame interval more).
+    Every read shows the frame at its stamp."""
+    fps = 25
+    src = numbered(tmp_path / name, fps, 10.0, "-g", "25", "-bf", "0", lead=0.5)
+    info = probe(src)
+    assert info.fstart > 0.4 and info.vstart > 0.4
+    at = 5.3
+
+    def read(**kw) -> list[tuple[float, int]]:
+        got = decode_raw(src, size=(W, H), pix_fmt="gray", hwaccel=None, **kw)
+        return [(t, number(f)) for t, f in got]
+
+    whole = read(vf=f"fps={fps}", stamp_fps=fps, duration=7.0)
+    whole = [(t, n) for t, n in whole if t >= info.vstart]  # frames before: the first one
+    window = read(vf=f"fps={fps}", stamp_fps=fps, start=at, duration=1.0)
+    keys = [(at + max(0.0, t), n) for t, n in read(start=at, keyframes_only=True, pts=True)]
+    [still] = _shown(grab_images(src, at, width=W))
+    for t, n in [*whole[::10], *window[::5], *keys[:2], (at, still)]:
+        assert abs(n - (t - info.vstart) * fps) <= 0.5, (t, n)
+
+
 def test_a_picture_read_of_another_container_is_as_before(monkeypatch, tmp_path):
     """MP4, MKV and the like seek exactly: no key frame is looked for and every builder's
-    arguments are what they were before #2091."""
+    arguments are what they were before #2091 and #1725."""
 
     def probed(*_a, **_k):
         raise AssertionError("ffprobe was run")
@@ -110,6 +137,15 @@ def test_a_picture_read_of_another_container_is_as_before(monkeypatch, tmp_path)
             "-hide_banner", "-nostats", "-v", "error", *seek, "-t", "3.200", "-an", "-sn", "-dn",
             "-vf", "fps=5,scale=8:8", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
         ]  # fmt: skip
+        tail = ["-an", "-sn", "-dn", "-vf", "scale=8:8,showinfo", "-fps_mode", "passthrough"]
+        tail += ["-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+        nokey = ["-hide_banner", "-nostats", "-v", "info", "-skip_frame", "nokey"]
+        keyed = decode_raw_args(
+            src, hw=None, vf="scale=8:8", start=61.2345, keyframes_only=True, pts=True
+        )
+        assert keyed == [*nokey, *seek, *tail]
+        whole = decode_raw_args(src, hw=None, vf="scale=8:8", keyframes_only=True, pts=True)
+        assert whole == [*nokey, "-i", str(src), *tail]
         assert cropdetect_at(src, 61.2345) is None
         assert seen.pop() == [
             "-hide_banner", "-nostats", *seek, "-frames:v", "30", "-an",

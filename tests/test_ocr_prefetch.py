@@ -923,6 +923,7 @@ def test_isolated_decode_runs_in_its_own_session_and_dies_on_close(tmp_path, mon
          "-pix_fmt", "yuv420p", str(clip)],
         check=True,
     )  # fmt: skip
+    ffmpeg_utils.probe(clip)  # a read probes its source (#1725): ffmpeg is the one process
     procs: list[subprocess.Popen] = []
     real = subprocess.Popen
 
@@ -1038,6 +1039,7 @@ def test_an_outside_stop_of_ffmpeg_is_reported(tmp_path, monkeypatch) -> None:
          "-pix_fmt", "yuv420p", str(clip)],
         check=True,
     )  # fmt: skip
+    ffmpeg_utils.probe(clip)  # a read probes its source (#1725): ffmpeg is the one process
     procs: list[subprocess.Popen] = []
     real = subprocess.Popen
 
