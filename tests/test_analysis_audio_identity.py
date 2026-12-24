@@ -161,6 +161,13 @@ def _ffmpegs_chain(clocked: sound.Clocked, numbers: list[int]) -> np.ndarray:
     return np.concatenate(got).astype(np.int32)
 
 
+def _where(ours: np.ndarray, theirs: np.ndarray, n: int) -> str:
+    """Where ``ours`` and ``theirs`` differ in their first ``n`` samples, for the message."""
+    at = np.nonzero(ours[:n] != theirs[:n])[0]
+    first = ", ".join(f"{i} ({i - len(ours)}): {ours[i]} vs {theirs[i]}" for i in at[:8])
+    return f"lengths {len(ours)} vs {len(theirs)}, {len(at)} differ; index (from end): {first}"
+
+
 def _cli_agrees(src: Path, clocked: sound.Clocked, i: int, *, ends: bool) -> int:
     """In how many samples the ffmpeg CLI's decode of track ``i`` differs from its file;
     ``ends``: the samples one of them has more counted too (ffmpeg 6 keeps an AAC track's end
@@ -229,8 +236,10 @@ def test_the_analysis_audio_from_the_sound_files_is_ffmpegs_to_the_sample(
 
         ours = _pcm(tmp_path / "mix.wav")
         theirs = _ffmpegs_chain(clocked, read)
-        assert len(ours) == len(theirs)
-        assert np.count_nonzero(ours != theirs) == 0
+        n = min(len(ours), len(theirs))
+        where = _where(ours, theirs, n)
+        assert len(ours) == len(theirs), where
+        assert np.count_nonzero(ours[:n] != theirs[:n]) == 0, where
     if src is None or tracks not in (
         [{}],
         [{}, {"late": 0.5}],
@@ -244,4 +253,4 @@ def test_the_analysis_audio_from_the_sound_files_is_ffmpegs_to_the_sample(
     extract_audio(src, tmp_path / "ffmpeg.wav", probe(src), tracks=numbers)
     cli = _pcm(tmp_path / "ffmpeg.wav")
     n = min(len(ours), len(cli)) - TAIL
-    assert np.count_nonzero(ours[:n] != cli[:n]) == 0
+    assert np.count_nonzero(ours[:n] != cli[:n]) == 0, _where(ours, cli, n)

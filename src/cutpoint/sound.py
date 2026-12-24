@@ -827,12 +827,13 @@ def write_mix(
     rate: int = MIX_RATE,
 ) -> float:
     """Write the sum of the tracks ``numbers`` of ``clocked`` to ``dst``: a 16-bit mono WAV at
-    ``rate`` on ffmpeg's clock, from its 0 to the end of the last of them (at most
+    ``rate`` on ffmpeg's clock, from its 0 for as long as the last resampler makes it (at most
     ``duration``), with silence where a track has no sound, as
     :func:`cutpoint.ffmpeg_utils.extract_audio` makes it, to the sample. One track is made mono
     and resampled by one resampler for the whole file (:class:`_Mono`); several are each made
     mono at the rate of the first, summed in their order and the sum resampled by one
-    (:class:`_Sum`), as ffmpeg's ``amix`` does; clipped a block of :data:`BLOCK_S` at a time.
+    (:class:`_Sum`), as ffmpeg's ``amix`` does; the last resampler makes the 16-bit samples,
+    clipped.
     Written to a temp file (:func:`~cutpoint.ffmpeg_utils.unique_tmp`, its growth can be
     watched) moved in place once complete. Returns the length written (s)."""
     live = [clocked.files.tracks[i] for i in clocked.live(numbers)]
