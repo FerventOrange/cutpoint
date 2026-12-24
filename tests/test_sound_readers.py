@@ -419,7 +419,8 @@ def test_a_wav_made_from_the_files_is_kept_with_the_switch_on_or_off(tmp_path, m
     assert files is not None
     info = probe(src)
     cdir = cache.source_dir(src)
-    _old_wav(cdir, {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "read": files.read})
+    made = {"sound": sound.VERSION, "mix": sound.MIX_VERSION, "read": files.read}
+    _old_wav(cdir, {"version": analyze.CLOCK_VERSION, **made})
 
     analyze._audio_clock(src, info, 0, cdir, (0,), analyze._mix_files(src, info, 0, (0,)))
     assert (cdir / "audio16k.wav").exists()
@@ -433,26 +434,26 @@ def test_a_wav_made_from_the_files_is_kept_with_the_switch_on_or_off(tmp_path, m
     assert (cdir / "audio16k.wav").exists()
 
 
-def test_a_wav_of_other_files_is_made_again(tmp_path):
-    """#1978: a WAV made from files of another version, or of another read of the source, is
-    not reused."""
+def test_a_wav_of_other_files_is_made_again(tmp_path, caplog):
+    """#1978: a WAV made from files of another version, or of another read of the source, or
+    by the mix before it was ffmpeg's to the sample (no ``"mix"``), is not reused."""
+    caplog.set_level(logging.INFO)
     src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
     files = sound.ensure(src)
     assert files is not None
     info = probe(src)
     cdir = cache.source_dir(src)
     clocked = analyze._mix_files(src, info, 0, (0,))
+    made = {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "mix": sound.MIX_VERSION}
     for record in (
-        {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION - 1, "read": files.read},
-        {
-            "version": analyze.CLOCK_VERSION,
-            "sound": sound.VERSION,
-            "read": {**files.read, "size": 1},
-        },
+        {**made, "sound": sound.VERSION - 1, "read": files.read},
+        {**made, "read": {**files.read, "size": 1}},
+        {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "read": files.read},
     ):
         _old_wav(cdir, record)
         analyze._audio_clock(src, info, 0, cdir, (0,), clocked)
         assert not (cdir / "audio16k.wav").exists()
+    assert "was made from the sound files by an earlier version" in caplog.text
 
 
 # --------------------------------------------------------------------------- the write cap
@@ -621,7 +622,8 @@ def test_a_cached_wav_of_the_files_does_not_make_them_again(tmp_path, monkeypatc
     that pruned the files does not make every analyze decode the source again."""
     src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
     cdir = cache.source_dir(src)
-    _old_wav(cdir, {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "read": {}})
+    made = {"sound": sound.VERSION, "mix": sound.MIX_VERSION, "read": {}}
+    _old_wav(cdir, {"version": analyze.CLOCK_VERSION, **made})
     wav = cdir / "audio16k.wav"
     transcript: list[Path | None] = [None]
     monkeypatch.setattr(analyze, "cached_transcript", lambda _tr, _cdir: transcript[0])
@@ -717,16 +719,20 @@ def test_the_first_run_after_the_upgrade_picks_the_tracks_from_the_files_once(
 
 
 def test_a_cached_wav_of_older_sound_files_makes_them_again(tmp_path, monkeypatch):
-    """#1978 G4: a WAV's record of another sound VERSION does not stop the files being made."""
+    """#1978 G4: a WAV's record of another sound VERSION, or of the mix before it was
+    ffmpeg's to the sample (no ``"mix"``), does not stop the files being made."""
     src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
     cdir = cache.source_dir(src)
     wav = cdir / "audio16k.wav"
     monkeypatch.setattr(analyze, "cached_transcript", lambda _tr, _cdir: wav)
     for key in ("sound", "sound_failed"):
-        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION - 1})
+        mix = {"mix": sound.MIX_VERSION} if key == "sound" else {}
+        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION - 1, **mix})
         assert not analyze._mix_cached(cdir, wav, None)
-        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION})
+        _old_wav(cdir, {"version": analyze.CLOCK_VERSION, key: sound.VERSION, **mix})
         assert analyze._mix_cached(cdir, wav, None)
+    _old_wav(cdir, {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION})
+    assert not analyze._mix_cached(cdir, wav, None)
 
 
 # --------------------------------------------------------------------------- the remux helper

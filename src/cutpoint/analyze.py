@@ -189,8 +189,9 @@ MIX_FILE = "audio16k-tracks.json"
 # MPEG-TS/PS); version 3 could mark an old WAV of such a file as right (#1878)
 # Version 5: a WAV mixing several tracks keeps the first one's sound after another one ended
 # (#1917); version 4 was never released, but runs of the main branch marked WAVs with it
-# A WAV made from the sound files (#1978) also has ``"sound"`` (sound.VERSION) and ``"read"``
-# (what they were read from), ``"sound_failed"`` one that ffmpeg made as that failed
+# A WAV made from the sound files (#1978) also has ``"sound"`` (sound.VERSION), ``"mix"``
+# (sound.MIX_VERSION) and ``"read"`` (what they were read from), ``"sound_failed"`` one that
+# ffmpeg made as that failed
 CLOCK_FILE = sound.MIX_RECORD
 CLOCK_VERSION = 5
 SOUND_SHARE = 0.5  # the sound files' share of the audio extract's pct when they are made
@@ -558,6 +559,8 @@ def _audio_clock(
         failed = isinstance(record, dict) and record.get("sound_failed") == sound.VERSION
         if not (failed or sound.made_from(record, clocked.files)):
             why = "was not made from the sound files"
+            if isinstance(record, dict) and record.get("sound") == sound.VERSION:
+                why = "was made from the sound files by an earlier version"
             _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
         return
     if isinstance(record, dict) and "sound" in record:
@@ -662,7 +665,7 @@ def _write_clock(
     ``files`` when given; ``failed``: by ffmpeg, as making it from them failed."""
     record: dict[str, Any] = {"version": CLOCK_VERSION}
     if files is not None:
-        record |= {"sound": sound.VERSION, "read": files.read}
+        record |= {"sound": sound.VERSION, "mix": sound.MIX_VERSION, "read": files.read}
     if failed:
         record["sound_failed"] = sound.VERSION
     cache.save_json(cdir / CLOCK_FILE, record)
@@ -670,13 +673,14 @@ def _write_clock(
 
 def _mix_cached(cdir: Path, wav: Path, tr: Any) -> bool:
     """Whether the analysis WAV ``wav`` in ``cdir`` is cached with its transcript and was made
-    from the sound files of this :data:`cutpoint.sound.VERSION` or as they failed: then they
-    are not made again (#1978). Pruned by a
-    cache cap, the source is read with ffmpeg meanwhile, without decoding it all again."""
+    from the sound files of this :data:`cutpoint.sound.VERSION` and
+    :data:`~cutpoint.sound.MIX_VERSION`, or as they failed: then they are not made again
+    (#1978). Pruned by a cache cap, the source is read with ffmpeg meanwhile, without decoding
+    it all again."""
     record = cache.load_json(cdir / CLOCK_FILE)
-    of_files = isinstance(record, dict) and sound.VERSION in (
-        record.get("sound"),
-        record.get("sound_failed"),
+    of_files = isinstance(record, dict) and (
+        (record.get("sound"), record.get("mix")) == (sound.VERSION, sound.MIX_VERSION)
+        or record.get("sound_failed") == sound.VERSION
     )
     return of_files and wav.exists() and cached_transcript(tr, cdir) is not None
 
