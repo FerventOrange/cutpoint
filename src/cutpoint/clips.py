@@ -57,6 +57,7 @@ from cutpoint.encode import (
     bt709_filter,
     choose_format,
     export_clip_checked,
+    measure_watched,
     plan_set,
     warn_if_log,
 )
@@ -1339,7 +1340,15 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
 
     def measure(i: int, chain: str) -> list[float]:
         p = plans[i]
-        return clip_momentary(p.src, p.info.audio_streams, p.start, p.end - p.start, chain)
+        dur = p.end - p.start
+        return measure_watched(
+            lambda watch: clip_momentary(
+                p.src, p.info.audio_streams, p.start, dur, chain, watch=watch
+            ),
+            p.src,
+            dur,
+            p.name,
+        )
 
     for p in {(q.src, q.info.audio_streams) for q in plans}:
         export_tracks(*p)  # compared once here, not by the measuring threads
