@@ -311,7 +311,7 @@ def _make(
 
     path, read = _read_file(src)
     folder = cdir / FOLDER
-    no_room = False
+    drop_folder = False
     try:
         with folders.output_dir(folder):
             (folder / SIDECAR).unlink(missing_ok=True)  # the old files no longer count
@@ -326,7 +326,7 @@ def _make(
                     seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
                     needs = _needs(media.streams.audio, seconds)
                     if not _room(src, folder, sum(needs) + _reserve(seconds)):
-                        no_room = True
+                        drop_folder = True
                         return None
                     for n, stream in enumerate(media.streams.audio):
                         # the cap only when the length is known (a container's duration can be an
@@ -342,8 +342,11 @@ def _make(
                         for w in writers.values():
                             w.close()
                     except ValueError as err:  # a decoder's frame PyAV cannot read: no files
-                        no_room = True  # (no empty folder left behind, as for no room)
-                        logger.warning("%s: no sound files made (%s)", src.name, err)
+                        drop_folder = True  # (no empty folder left behind, as for no room)
+                        logger.warning(
+                            "%s: no sound files made (%s: %s)", src.name, type(err).__name__, err
+                        )
+                        logger.debug("sound files of %s", src, exc_info=True)
                         return None
                 origin = min((s.start for s in found.streams), default=0.0)
                 tracks = tuple(w.finish(origin) for w in writers.values())
@@ -351,7 +354,7 @@ def _make(
                 for w in writers.values():
                     w.discard()
     finally:
-        if no_room:  # no empty folder left behind (the lock file is beside it, not in it)
+        if drop_folder:  # no empty folder left behind (the lock file is beside it, not in it)
             with contextlib.suppress(OSError):
                 folder.rmdir()
     libav = {"pyav": av.__version__} | {k: ".".join(map(str, v)) for k, v in versions.items()}

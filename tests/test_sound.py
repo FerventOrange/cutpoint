@@ -638,13 +638,13 @@ def test_a_decode_that_raises_a_value_error_makes_no_files_and_warns(tmp_path, m
     the decoding (PyAV's "plane index 8 out of range") escaped it."""
     src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
 
-    def broken(frame, index):
+    def broken(frame):
         raise ValueError("plane index 8 out of range for 8 planes")
 
-    monkeypatch.setattr("av.audio.plane.AudioPlane", broken)
+    monkeypatch.setattr(sound, "_samples", broken)
 
     assert sound.ensure(src) is None
-    assert "a.mkv: no sound files made (plane index 8 out of range" in caplog.text
+    assert "a.mkv: no sound files made (ValueError: plane index 8 out of range" in caplog.text
     assert sound.load(src) is None
     assert not list(_folder(src).glob("*.tmp*"))
     assert not _folder(src).exists()
