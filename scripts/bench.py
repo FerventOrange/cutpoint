@@ -57,7 +57,8 @@ while each run goes. Results go to ``<bench>/results/<timestamp>-<variant>.json`
 ``<timestamp>-report.md`` (also printed). One bench runs at a time on the machine (a lock in the
 temporary folder). Exit codes: 0 done (or any gate with ``--advice``), 1 error, 2 bad arguments, a refused
 manifest or a file ``--compare`` cannot read, 3 a failed gate (or no source scored in both
-runs), 4 a refused comparison (runs not comparable, no gate given; a failed gate beside it
+runs), 4 a refused comparison (runs not comparable, or the analysis audio changed with a shared
+transcript; no gate given; a failed gate beside it
 exits 3), 130
 interrupted (Ctrl+C, Ctrl+Break or SIGTERM).
 """
@@ -2006,8 +2007,34 @@ def same_transcription(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
     )
 
 
+AUDIO_REFUSAL = "the analysis audio differs on "  # what :func:`audio_refusal` starts with
+
+
+def audio_refusal(identity: dict[str, Any]) -> str | None:
+    """Why the gate is refused: the analysis audio differs on labelled tune sources and either
+    run reused the transcript, which hides what the change does through speech recognition.
+    Audio that is unknown, or a source without labels, does not refuse."""
+    ids = [
+        r["id"]
+        for r in identity["sources"]
+        if r["ranked"] and any(r["reused"]) and r.get("audio") == "different"
+    ]
+    if not ids:
+        return None
+    return (
+        f"{AUDIO_REFUSAL}{len(ids)} labelled source(s) ({', '.join(ids)}) and "
+        "the transcript was shared between the runs (reuse), which hides what this change does "
+        "through speech recognition: no verdict; run the same comparison without reuse of the "
+        "transcript, each side with its own, which is what users get"
+    )
+
+
 def audio_warnings(
-    identity: dict[str, Any], what: str, named: bool, same_asr: bool | None
+    identity: dict[str, Any],
+    what: str,
+    named: bool,
+    same_asr: bool | None,
+    refused: bool = False,
 ) -> list[str]:
     """The comparison's warnings on the analysis audio of the ranked sources (``named``: as
     :func:`transcript_warnings`): audio that differs with a transcript reused on either side
@@ -2016,7 +2043,9 @@ def audio_warnings(
     audio with two transcripts of the runs' own (speech recognition is not repeatable, #2084).
     The last two only when ``same_asr`` (:func:`same_transcription`): runs that transcribe
     differently on purpose (another ``--model`` or ``--language``, or unknown) give neither.
-    Never a gate failure. Rows from before the fields (``audio`` missing) give none."""
+    Never a gate failure, but the first on the tune split refuses it (``refused``: the
+    refusal says it, :func:`audio_refusal`). Rows from before the fields (``audio`` missing)
+    give none."""
     ranked = [r for r in identity["sources"] if r["ranked"]]
     shared = [r for r in ranked if any(r["reused"])]
     own = [r for r in ranked if not any(r["reused"])] if same_asr else []
@@ -2045,8 +2074,8 @@ def audio_warnings(
         ),
     )
     out = []
-    for ids, text in cases:
-        if ids:
+    for i, (ids, text) in enumerate(cases):
+        if ids and not (refused and i == 0):
             names = f" ({', '.join(ids)})" if named else ""
             out.append(text.format(n=len(ids), what=what, names=names))
     return out
@@ -2397,7 +2426,10 @@ def compare_results(
     }
     warnings += transcript_warnings(tune["transcripts"], "", True)
     same_asr = same_transcription(a, b)
-    warnings += audio_warnings(tune["transcripts"], "", True, same_asr)
+    refusal = audio_refusal(tune["transcripts"])
+    if refusal:
+        refusals.append(refusal)
+    warnings += audio_warnings(tune["transcripts"], "", True, same_asr, bool(refusal))
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
@@ -2828,6 +2860,13 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
         "refused": "NOT GIVEN (runs not comparable)",
         "no_coverage": "NOT GIVEN (no source scored in both runs)",
     }
+    audio = [r.startswith(AUDIO_REFUSAL) for r in cmp["refusals"]]
+    if g["verdict"] == "refused" and any(audio):  # not "runs not comparable"
+        verdict["refused"] = (
+            "NOT GIVEN (the analysis audio changed and the transcript was shared)"
+            if all(audio)
+            else "NOT GIVEN (see above)"
+        )
     lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     lines += [f"- note: {n}" for n in cmp.get("transcript_notes") or []]

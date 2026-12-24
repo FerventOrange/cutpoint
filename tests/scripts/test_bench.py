@@ -2297,25 +2297,61 @@ def fired(cmp) -> set[str]:
     return {k for k in (SHARED, FOLLOWS, REPEAT) for w in cmp["warnings"] if k in w}
 
 
-def test_analysis_audio_that_differs_with_a_shared_transcript_asks_for_own_transcripts():
-    reused = {"transcript_reused": True}
+REFUSAL = (
+    "the analysis audio differs on 1 labelled source(s) (g1) and the transcript was shared "
+    "between the runs (reuse), which hides what this change does through speech recognition: "
+    "no verdict; run the same comparison without reuse of the transcript, each side with its "
+    "own, which is what users get"
+)
+REUSED = {"transcript_reused": True}
+
+
+def test_analysis_audio_that_differs_with_a_shared_transcript_refuses_the_gate(tmp_path):
     a = sounded(BASE)
-    b = sounded(BASE, {"g1": "moved"}, g1=reused | {"audio16k_reader": "sound files"})
+    b = sounded(BASE, {"g1": "moved"}, g1=REUSED | {"audio16k_reader": "sound files"})
     cmp, text = audio_compare(a, b)
-    assert fired(cmp) == {SHARED}
+    assert cmp["refusals"] == [REFUSAL]
+    assert cmp["gate"] == {"verdict": "refused", "failures": []}
+    assert fired(cmp) == set()  # the refusal says it: no second warning
+    assert f"- WARNING: {REFUSAL}; deltas only, no gate" in text
     assert (
-        "the ranking was compared with a shared transcript, but this change alters the analysis "
-        "audio of 1 labelled source(s) (g1): also run the comparison with each side's own "
-        "transcript: users get that one"
-    ) in cmp["warnings"]
-    plain, _ = audio_compare(a, sounded(BASE))
-    assert cmp["gate"] == plain["gate"]  # a warning, never a failure
+        "### Gate (tune split only): NOT GIVEN (the analysis audio changed and the transcript "
+        "was shared)"
+    ) in text and "PASS" not in text
+    both = bench.compare_results(run_result("A", a), run_result("B", b, "lite"), bench.GateRules())
+    assert "### Gate (tune split only): NOT GIVEN (see above)" in "\n".join(
+        bench.compare_lines(both)
+    )
+    # the information stays
     assert "- analysis audio identical on 6 of 7 sources (0 unknown); it differs on 1" in text
     assert (
         "- g1 (gameplay-kills): transcript identical: yes, dialogue identical: yes, words "
         "100 -> 100, reused no -> yes, analysis audio identical: no (frames 1000 -> 1000, read "
         "by ffmpeg -> sound files)"
     ) in text
+    assert "### Tune split" in text
+    pa, pb = tmp_path / "a.json", tmp_path / "b.json"
+    pa.write_text(json.dumps(run_result("A", a)))
+    pb.write_text(json.dumps(run_result("B", b)))
+    assert bench.main(["--compare", str(pa), str(pb)]) == 4
+    assert bench.main(["--compare", str(pa), str(pb), "--advice"]) == 0
+
+
+def test_the_gate_is_not_refused_when_the_analysis_audio_cannot_hide_behind_a_transcript():
+    same, _ = audio_compare(sounded(BASE), sounded(BASE, g1=REUSED))
+    assert same["refusals"] == [] and same["gate"]["verdict"] == "pass"
+    own, _ = audio_compare(sounded(BASE), sounded(BASE, {"g1": "moved"}))
+    assert own["refusals"] == [] and own["gate"]["verdict"] == "pass"
+    old, _ = audio_compare(heard(BASE), sounded(BASE, g1=REUSED))
+    assert old["refusals"] == [] and old["gate"]["verdict"] == "pass"
+    gone, _ = audio_compare(sounded(BASE), sounded(BASE, g1=REUSED | {"audio16k_pcm_sha256": None}))
+    assert gone["refusals"] == [] and gone["gate"]["verdict"] == "pass"
+    unlabelled = {**entry("u0"), "ranking": None}
+    only, text = audio_compare(
+        sounded([*BASE, unlabelled]), sounded([*BASE, unlabelled], {"u0": "moved"}, u0=REUSED)
+    )
+    assert only["refusals"] == [] and only["gate"]["verdict"] == "pass"
+    assert "- u0 (gameplay-kills): " in text and "analysis audio identical: no" in text
 
 
 def test_analysis_audio_and_own_transcripts_that_differ_attribute_the_transcript():
