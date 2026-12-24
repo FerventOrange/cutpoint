@@ -37,7 +37,7 @@ from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple
 
@@ -978,35 +978,145 @@ def clip_window(
     digits: int = 3,
 ) -> ClipWindow:
     """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
-    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, but by the file's own timestamps when an audio
-    track of an MPEG-TS/PS is left out and no stream in use starts as early as the file. ffmpeg
-    puts such a seek up to 1.4 s off, by version (#1968). Only then, as ffmpeg does not follow a
-    jump of the timestamps with ``-copyts``, which holds for every input of the command."""
-    plain = ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
+    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, which lands on
+    the frame asked for, but in an MPEG-TS/PS by the file's own timestamps when:
+
+    - the picture is read: a seek there lands on any packet, and nothing is decoded up to the
+      next key frame, which ``-fps_mode cfr`` then shows from the clip's start (#2091). The read
+      starts at the key frame before the clip (:func:`keyframe_window`).
+    - only the sound is, and a track is left out while no track in use starts as early as the
+      file: ffmpeg puts such a seek up to 1.4 s off, by version (#1968).
+
+    ``-copyts`` holds for every input of the command, and ffmpeg does not follow a jump of the
+    timestamps with it: a recording whose timestamps jump is read from a copy (tsrepair)."""
+    if video and ts_clock(info):
+        return keyframe_window(info, start, dur, digits)
+    if ts_placed(info, tracks, video):
+        return placed_window(info, start, dur, video, digits)
+    return ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
+
+
+def ts_placed(info: MediaInfo, tracks: Sequence[int], video: bool = True) -> bool:
+    """Whether a plain seek of ``info`` puts a read of its audio ``tracks`` (and the picture if
+    ``video``) off (#1968): in an MPEG-TS/PS, where ffmpeg starts the clock at the earliest stream
+    it reads, one that leaves out a track that starts before every stream in use."""
     if not ts_clock(info) or len(tracks) == info.audio_streams:
-        return plain
+        return False
     starts = [*(info.astarts[i] for i in tracks), *([info.vstart] if video else [])]
-    if min(starts) < 5e-6:  # half a tick of the 90 kHz clock; the file's earliest stream has 0
-        return plain
-    return placed_window(info, start, dur, video, digits)
+    return min(starts) >= 5e-6  # half a tick of the 90 kHz clock; the earliest stream has 0
 
 
 def placed_window(
     info: MediaInfo, start: float, dur: float, video: bool = True, digits: int = 3
 ) -> ClipWindow:
-    """The read of :func:`clip_window` by the file's own timestamps, for any input of a command
-    with ``-copyts``."""
+    """The read of :func:`clip_window` by the file's own timestamps from a fixed lead before it
+    (:data:`PLACE_LEAD_S` with the picture), for any input of a command with ``-copyts``; a
+    360 render reads its pictures so."""
     first = max(0.0, start - (PLACE_LEAD_S if video else PLACE_SLACK_S))
-    length = start - first + dur + PLACE_SLACK_S
+    return _placed(info, start, dur, first, digits)
+
+
+def keyframe_window(info: MediaInfo, start: float, dur: float, digits: int = 3) -> ClipWindow:
+    """The read of :func:`clip_window` of an MPEG-TS/PS with the picture: as
+    :func:`placed_window`, from just before the key frame at or before ``start``
+    (:func:`key_seek`) instead of a fixed lead."""
+    return _placed(info, start, dur, key_seek(info, round(start, digits), 10**-digits), digits)
+
+
+def _placed(info: MediaInfo, start: float, dur: float, seek: float, digits: int) -> ClipWindow:
+    """A read of ``dur`` s from ``start`` by the file's own timestamps (``-copyts``) that seeks
+    to ``seek``. ``seek`` and ``start`` count from the file's start, as ``-ss`` does with
+    ``-copyts`` too; the filters count on the file's own clock, from ``info.fstart``."""
+    length = start - seek + dur + PLACE_SLACK_S
     pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
-    # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts,
-    # and the first one after the clip is held when there is no other. ``tpad`` repeats the last
-    # one of the source once, as ``fps`` gives none when all are at 0.
+    # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts
+    # (the first one after it when that is less than half a frame later), and the first one after
+    # the clip is held when there is no other. ``tpad`` repeats the last one of the source once,
+    # as ``fps`` gives none when all are at 0.
     return ClipWindow(
-        ["-copyts", "-ss", f"{first:.3f}", "-t", f"{length:.3f}"],
+        ["-copyts", "-ss", f"{seek:.3f}", "-t", f"{length:.3f}"],
         f"setpts='max(0,{pts})',tpad=stop=1:stop_mode=clone,",
         f"asetpts={pts},atrim=0:{dur:.3f},",
     )
+
+
+# Limit (s) of each ffprobe read of :func:`key_seek`
+KEY_SCAN_TIMEOUT_S = 10.0
+# How far (s) before a clip :func:`key_seek` looks for a key frame when none is found within
+# PLACE_LEAD_S
+KEY_SCAN_WIDE_S = 60.0
+# A frame is shown at most this long (s) after it is decoded (its pts after its dts)
+KEY_REORDER_S = 0.5
+
+
+def last_key(packets: Sequence[dict[str, Any]], until: float) -> float | None:
+    """The time of the last key-frame packet of ffprobe's ``packets`` (``pts_time``,
+    ``dts_time``) shown at or before ``until`` (same clock), or None. A packet without a
+    ``pts_time`` (most of an MPEG-PS) has its ``dts_time``, and counts when it is
+    :data:`KEY_REORDER_S` before ``until``, as it is shown up to that much later."""
+    keys = []
+    for p in packets:
+        if "K" not in p.get("flags", ""):
+            continue
+        pts, dts = _number(p.get("pts_time")), _number(p.get("dts_time"))
+        if pts is not None and pts <= until:
+            keys.append(pts)
+        elif pts is None and dts is not None and dts + KEY_REORDER_S <= until:
+            keys.append(dts)
+    return max(keys, default=None)
+
+
+def key_seek(info: MediaInfo, start: float, slack: float = 1e-3) -> float:
+    """Where (s, from the file's start, as ``-ss`` counts) a read of an MPEG-TS/PS seeks so that
+    the frame at ``start`` (same count) is decoded: :data:`PLACE_SLACK_S` before the last key
+    frame at or before it (``slack``: the rounding of ``start``), as the seek lands on a packet
+    before the time asked for, or that far off by version. Looked for in the :data:`PLACE_LEAD_S` before ``start``, then in the
+    :data:`KEY_SCAN_WIDE_S`; when none is found there, or the read fails (DEBUG), the read
+    starts that far before ``start``, or at the file's start."""
+    stamp = file_stamp(info.path)
+    if stamp is None:  # unreadable here: let ffmpeg report it
+        return max(0.0, start - PLACE_LEAD_S)
+    return _key_seek(info.path, stamp, info.fstart, start, slack)
+
+
+@state.register_cache
+@lru_cache(maxsize=256)
+def _key_seek(
+    path: Path,
+    _stamp: tuple[int, int, int],
+    fstart: float,
+    start: float,
+    slack: float,
+) -> float:
+    """:func:`key_seek`, memoised per file and its :func:`file_stamp`: a clip's export reads
+    its window several times."""
+    clock_at = fstart + start  # on the file's clock, as ffprobe's -read_intervals and pts_time
+    for lead in (PLACE_LEAD_S, KEY_SCAN_WIDE_S):
+        try:
+            data = ffprobe_json(
+                path,
+                entries="packet=pts_time,dts_time,flags",
+                streams="V:0",
+                options=("-read_intervals", f"{clock_at - lead:.3f}%{clock_at + 0.5:.3f}"),
+                timeout=KEY_SCAN_TIMEOUT_S,
+            )
+        except (FFmpegError, OSError) as err:
+            logger.debug(
+                "%s: key frames not read; reading %.0f s before %.3f s: %s",
+                path.name,
+                PLACE_LEAD_S,
+                start,
+                err,
+            )
+            return max(0.0, start - PLACE_LEAD_S)
+        key = last_key(data.get("packets") or [], clock_at + slack)
+        if key is not None:
+            return max(0.0, key - fstart - PLACE_SLACK_S)
+        if start <= lead:  # read from the file's start
+            break
+    lead = min(start, KEY_SCAN_WIDE_S)
+    logger.debug("%s: no key frame %.0f s before %.3f s", path.name, lead, start)
+    return start - lead
 
 
 # Containers (ffprobe's format_name, first name) without an index of where each track starts:
@@ -1125,15 +1235,6 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     output ``-t`` of the audio read, so this output stops there too."""
     dur = ["-t", f"{duration:.3f}"] if duration is not None else []
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
-
-
-def audio_clock_args(tracks: Sequence[int]) -> list[str]:
-    """The opposite of :func:`video_clock_args`: an output that reads the audio ``tracks`` of
-    input 0 without decoding them and discards them, so a run that uses only the video of an
-    MPEG-TS/PS places it as one that uses these tracks too. ffmpeg refuses such an output for a
-    track without a known sample rate (:func:`sample_rates`)."""
-    maps = [a for i in tracks for a in ("-map", f"0:a:{i}")]
-    return [*maps, "-c:a", "copy", "-f", "null", "-"]
 
 
 def sample_rates(src: Path) -> list[int]:

@@ -27,7 +27,6 @@ from cutpoint.ffmpeg_utils import (
     READ_ERROR_RE,
     MediaInfo,
     VideoEncoder,
-    audio_clock_args,
     clip_window,
     decode_raw,
     encode_with_fallback,
@@ -37,8 +36,8 @@ from cutpoint.ffmpeg_utils import (
     mix_head,
     probe,
     run,
-    sample_rates,
     ts_clock,
+    ts_placed,
     video_end,
 )
 
@@ -1007,7 +1006,7 @@ def _export(
         )  # fmt: skip
 
     text = encode_with_fallback(encode, name)
-    if not sound.silent and probe(out).audio_streams == 0:
+    if not sound.silent and _probe_clip(out, name, src).audio_streams == 0:
         # ffmpeg 7+ may write no sound instead of failing when it has its own graph (#2057):
         # then as when it fails (ClipSound.run); 6.1 writes none where it has no sound
         quiet = _quiet_unconfirmed(src, info, start, end)
@@ -1016,6 +1015,21 @@ def _export(
         sound.silent, sound.unconfirmed = True, quiet
         text += encode_with_fallback(encode, name)
     return text
+
+
+def _probe_clip(path: Path, name: str, src: Path) -> MediaInfo:
+    """:func:`probe` of the clip ``name`` ffmpeg wrote to ``path`` from ``src``. A clip without
+    picture, which ffmpeg may write and exit 0, fails saying so."""
+    try:
+        return probe(path)
+    except FFmpegError as err:
+        try:
+            streams = ffprobe_json(path, entries="stream=codec_type").get("streams") or []
+        except FFmpegError:
+            raise err from None
+        if any(s.get("codec_type") == "video" for s in streams):
+            raise
+        raise FFmpegError(f"ffmpeg wrote no picture for {name} from {src.name}") from err
 
 
 def _source_audio(
@@ -1055,14 +1069,6 @@ def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[
     return export_tracks(src, info.audio_streams, length, (start, end - start))
 
 
-def _known_tracks(src: Path, tracks: tuple[int, ...]) -> tuple[int, ...]:
-    """Those of the audio ``tracks`` with a known sample rate, which ffmpeg needs to read one
-    without decoding it. It knows none of an unreadable track, nor of a healthy one that starts
-    late in an MPEG-TS (:func:`~cutpoint.ffmpeg_utils.sample_rates`)."""
-    rates = sample_rates(src)
-    return tuple(i for i in tracks if i < len(rates) and rates[i])
-
-
 def _heard(
     src: Path,
     info: MediaInfo,
@@ -1093,12 +1099,14 @@ def _heard(
 
 def _unsure(src: Path, info: MediaInfo, start: float, end: float, video: bool = True) -> bool:
     """Whether it cannot be told if a clip has sound in its range: in an MPEG-TS/PS with several
-    tracks, unless placed by its timestamps, ffmpeg places a track read alone elsewhere (#1966).
-    ``video`` as in :func:`has_sound`."""
+    tracks, unless a plain seek would put the read off (:func:`~cutpoint.ffmpeg_utils.ts_placed`),
+    as ffmpeg placed a track read alone elsewhere where it was not read by the file's own
+    timestamps (#1966). A read with the picture is by those timestamps since #2091; the verdict
+    stays as it was, as whether that lets more clips be told has not been measured. ``video`` as
+    in :func:`has_sound`."""
     if info.audio_streams < 2 or not ts_clock(info):
         return False
-    tracks = _clip_tracks(src, info, start, end)
-    return not clip_window(info, start, end - start, tracks, video).audio
+    return not ts_placed(info, _clip_tracks(src, info, start, end), video)
 
 
 def _quiet_unconfirmed(src: Path, info: MediaInfo, start: float, end: float) -> bool:
@@ -1184,26 +1192,6 @@ def _audio_packets(
     return spans
 
 
-def _silent_place(
-    src: Path, info: MediaInfo, start: float, end: float
-) -> tuple[list[str], list[str], str]:
-    """Input and output arguments and a video filter prefix that give a clip with silence the
-    picture it has with the source's audio: ffmpeg places the video of an MPEG-TS/PS by the
-    streams it reads, and 6.1 puts it later when the audio starts first and is not read."""
-    seek = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"]
-    if not (info.audio_streams and ts_clock(info)):
-        return seek, [], ""
-    tracks = _clip_tracks(src, info, start, end)
-    window = clip_window(info, start, end - start, tracks)
-    if window.video:
-        return window.seek, [], window.video
-    if _known_tracks(src, tracks) == tracks:
-        return seek, audio_clock_args(tracks), ""
-    # Not to be read without decoding: placed by the file's own timestamps. Only then, as ffmpeg
-    # does not follow a jump of the timestamps with them.
-    return seek, ["-copyts"], f"setpts=PTS-({info.fstart + round(start, 3):.6f})/TB,"
-
-
 def _audio_chain(dur: float, audio_fade: float, audio: float | None, peaks: str) -> str:
     """The filters of a clip's audio after the mix (``audio`` as in :func:`audio_fade_filter`)."""
     chain = A_FMT + peaks + audio_fade_filter(dur, audio_fade, audio)
@@ -1247,13 +1235,14 @@ def _encode(
     """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio."""
     dur = end - start
     if silent or info.audio_streams == 0:
-        seek, read, place = _silent_place(src, info, start, end)
-        inputs, silence = [*seek, "-i", str(src)], "[1:a]"
-        if "-copyts" in (*seek, *read):  # see below; also when a second input ends
+        # the picture of the run with the source's audio: in an MPEG-TS/PS that is read by the
+        # file's own timestamps whatever streams are read (clip_window)
+        window = clip_window(info, start, dur, ())
+        inputs, silence, place = [*window.seek, "-i", str(src)], "[1:a]", window.video
+        if "-copyts" in window.seek:  # it holds for a lavfi input too: silence from the graph
             silence = f"{SILENCE}:d={dur:.3f},"
         else:
             inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", SILENCE]
-        inputs += read
         af = f"{silence}{_audio_chain(dur, audio_fade, None, peaks)}[a]"
     else:
         tracks = _clip_tracks(src, info, start, end)
@@ -1370,7 +1359,7 @@ def _export_checked(
             src, info, start, end, part, fmt, vertical, crop, audio_fade, out.name, peaks, grade,
             sound=sound,
         )  # fmt: skip
-        made = probe(part)
+        made = _probe_clip(part, out.name, src)
         found = [m.strip() for m in READ_ERROR_RE.findall(text)]
         if sound.silent:
             got = made.vstart + made.vduration

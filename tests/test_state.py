@@ -110,6 +110,11 @@ def _fill_script_option(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     ffmpeg_utils._script_option()
 
 
+def _fill_key_seek(tmp: Path, mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(ffmpeg_utils, "ffprobe_json", lambda *a, **k: {"packets": []})
+    ffmpeg_utils._key_seek(tmp / "v.ts", (0, 0, 0), 1.4, 5.0, 0.001)
+
+
 def _fill_empty_sound_fails(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(ffmpeg_utils, "run", lambda *a, **k: "")
     encode._empty_sound_fails()
@@ -171,6 +176,7 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.ffmpeg_utils.ffmpeg_filters": _fill_filters,
     "cutpoint.ffmpeg_utils._script_option": _fill_script_option,
     "cutpoint.encode._empty_sound_fails": _fill_empty_sound_fails,
+    "cutpoint.ffmpeg_utils._key_seek": _fill_key_seek,
     "cutpoint.pano.render.hstack_cuts_last_frame": _fill_hstack_check,
     "cutpoint.events.visual._aesthetic_layers": _fill_aesthetic,
     "cutpoint.events.paths._TORCH_HOME_SET": _fill_torch_home,

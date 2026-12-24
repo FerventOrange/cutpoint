@@ -933,12 +933,11 @@ def test_a_clip_is_in_place_however_ffmpeg_seeks(
 
 @pytest.mark.parametrize("container", ["mpegts", "mpeg"])
 def test_silence_is_no_input_of_its_own_beside_copyts(monkeypatch, tmp_path, container):
-    """ffmpeg 9.0.2 may hang on both. Here for a track without a known sample rate."""
+    """ffmpeg 9.0.2 may hang on both. A silent clip of an MPEG-TS/PS is read with -copyts."""
     calls: list[list[str]] = []
     info = media_info(tmp_path / "v", LENGTH, container=container, audio_streams=1)
     monkeypatch.setattr(encode, "run", lambda args, **_k: calls.append(args) or "")
     monkeypatch.setattr(encode, "export_tracks", lambda *_a, **_k: (0,))
-    monkeypatch.setattr(encode, "sample_rates", lambda _p: [0])
     _encode_silent(info, Path("c.mp4"), CLIP)
     (args,) = calls
     assert "-copyts" in args
@@ -962,13 +961,15 @@ def test_silence_is_no_input_of_its_own_beside_copyts(monkeypatch, tmp_path, con
         ("mpeg", (1, 2), (0.0, 0.02, 0.5), True),
     ],
 )
-def test_only_a_left_out_track_that_starts_first_changes_the_export(
+def test_a_ts_export_and_a_read_without_a_first_track_are_by_the_files_timestamps(
     monkeypatch, tmp_path, container, kept, starts, placed
 ):
-    """It is not read either: what ffmpeg writes is the clip alone, so it stops at its end and
-    holds nothing of the rest of the source in memory. One run each, without ffprobe. Picture and
-    sound never share a graph, with or without ``-copyts``: ffmpeg 9.0.2 may then never end, also
-    for a clip without sound in its range (#2057)."""
+    """An export of an MPEG-TS/PS, which reads the picture, always (#2091); a read of its sound
+    alone (``placed``) when a track left out of it starts first, which it does not read either:
+    what ffmpeg writes is the clip alone, so it stops at its end and holds nothing of the rest
+    of the source in memory. One run each, without ffprobe. Picture and sound never share a
+    graph, with or without ``-copyts``: ffmpeg 9.0.2 may then never end, also for a clip without
+    sound in its range (#2057)."""
     calls: list[list[str]] = []
     info = media_info(
         tmp_path / "v", LENGTH, container=container, audio_streams=len(starts),
@@ -976,7 +977,6 @@ def test_only_a_left_out_track_that_starts_first_changes_the_export(
     )  # fmt: skip
     for module in (encode, ffmpeg_utils):
         monkeypatch.setattr(module, "run", lambda args, **_k: calls.append(args) or "")
-        monkeypatch.setattr(module, "sample_rates", lambda _p: [48000] * len(starts), raising=False)
         monkeypatch.setattr(module, "ffprobe_json", lambda *_a, **_k: pytest.fail("ffprobe ran"))
     for module in (encode, audio_tracks):
         monkeypatch.setattr(module, "export_tracks", lambda *_a, **_k: kept)
@@ -993,11 +993,12 @@ def test_only_a_left_out_track_that_starts_first_changes_the_export(
     ffmpeg_utils.clip_momentary(info.path, len(starts), 5.0, 2.0)
 
     plain = ["-ss", "5.000", "-t", "2.000", "-i", str(info.path)]
-    for args in calls:
+    ts = container in ffmpeg_utils.TS_CONTAINERS
+    for args, by_clock in zip(calls, (ts, ts, placed), strict=True):
         graph = args[args.index("-filter_complex") + 1]
-        assert ("-copyts" in args) == ("PTS-(" in graph) == placed
+        assert ("-copyts" in args) == ("PTS-(" in graph) == by_clock
         at = args.index("-i")
-        assert (args[at - 4 : at + 2] == plain) != placed
+        assert (args[at - 4 : at + 2] == plain) != by_clock
         # ffmpeg 9.0.2 may hang with a lavfi input beside -copyts, and with picture and sound
         # in one graph (#2057)
         assert not ("-copyts" in args and "lavfi" in args)
@@ -1009,11 +1010,11 @@ def test_only_a_left_out_track_that_starts_first_changes_the_export(
     clip, silent, loudness = calls
     assert clip.count("-map") == 2
     assert loudness[-1] == "-"
-    if placed:
-        assert silent.count("-map") == 2
-        assert "null" not in [*clip, *silent]
-    else:
+    assert silent.count("-map") == 2
+    assert "null" not in [*clip, *silent]
+    if not ts:
         assert f"{ffmpeg_utils.mix_head(kept)}{encode.A_FMT}" in clip[clip.index("-map") - 1]
+    if not placed:
         graph = f"{ffmpeg_utils.mix_head(kept)}ebur128=peak=none"
         assert loudness[loudness.index("-filter_complex") + 1] == graph
 
@@ -1032,7 +1033,7 @@ def _fake(monkeypatch, tmp_path, results, *, sound: bool):
             if not sound:
                 raise FFmpegError(EMPTY_AUDIO)
             return "0, 0, 0, 1024, 4096, 0x1\n"
-        calls.append((args[args.index("-c:v") + 1], encode.SILENCE in args))
+        calls.append((args[args.index("-c:v") + 1], any(encode.SILENCE in a for a in args)))
         error = next(queue)
         if error:
             raise FFmpegError(error)
@@ -1202,13 +1203,12 @@ def test_a_clip_written_without_its_sound_is_taken_as_failed_on_ffmpeg_7(
             return f"ffmpeg version {version} Copyright (c) 2000-2026 the FFmpeg developers"
         if "framecrc" in args:
             raise FFmpegError(EMPTY_AUDIO)
-        calls.append(encode.SILENCE in args)
+        calls.append(any(encode.SILENCE in a for a in args))
         return ""
 
     for module in (encode, ffmpeg_utils):
         monkeypatch.setattr(module, "run", run)
     monkeypatch.setattr(encode, "export_tracks", lambda _s, n, *_a, **_k: tuple(range(n)))
-    monkeypatch.setattr(encode, "sample_rates", lambda _p: [48000] * tracks)
     monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
     monkeypatch.setattr(encode, "probe", lambda p: media_info(p, 2.0, audio_streams=calls[-1]))
     streams = [{"index": i, "codec_type": "audio" if i else "video"} for i in range(tracks + 1)]
@@ -1246,7 +1246,7 @@ def _several_ts_tracks(monkeypatch, tmp_path, written: bool, packets):
             return "ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers"
         if "framecrc" in args:
             raise FFmpegError(EMPTY_AUDIO)
-        calls.append(encode.SILENCE in args)
+        calls.append(any(encode.SILENCE in a for a in args))
         if not written and not calls[-1]:
             raise FFmpegError(EMPTY_AUDIO)
         return ""
@@ -1260,7 +1260,6 @@ def _several_ts_tracks(monkeypatch, tmp_path, written: bool, packets):
     for module in (encode, ffmpeg_utils):
         monkeypatch.setattr(module, "run", run)
     monkeypatch.setattr(encode, "export_tracks", lambda _s, n, *_a, **_k: tuple(range(n)))
-    monkeypatch.setattr(encode, "sample_rates", lambda _p: [48000] * 2)
     monkeypatch.setattr(encode, "warn_if_log", lambda *_a: None)
     monkeypatch.setattr(encode, "probe", lambda p: media_info(p, 2.0, audio_streams=calls[-1]))
     monkeypatch.setattr(encode, "ffprobe_json", ffprobe_json)
@@ -1699,7 +1698,7 @@ def test_empty_audio_is_not_a_failure_of_the_360_gpu_decoder(monkeypatch, tmp_pa
     results = itertools.chain([EMPTY_AUDIO], itertools.repeat(None))
 
     def run(args, **_kw):
-        calls.append(("-hwaccel" in args, encode.SILENCE in args))
+        calls.append(("-hwaccel" in args, any(encode.SILENCE in a for a in args)))
         if error := next(results):
             raise FFmpegError(error)
         Path(args[-1]).write_bytes(b"x")
