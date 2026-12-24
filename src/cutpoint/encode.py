@@ -1141,7 +1141,8 @@ def _file_sound(
     """The sound of a clip ``start``-``end`` of ``src`` from its sound files, with the tracks it
     mixes (:func:`_clip_tracks`); None when its sound is read from the source: the files are off,
     not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
-    channels has none the WAV format names (ffmpeg would guess their layout, and the downmix)."""
+    channels has none the WAV format names (ffmpeg would guess their layout, and the downmix):
+    that once per source at INFO (:func:`cutpoint.sound.unused`)."""
     if not info.audio_streams:
         return None
     clocked = sound_files.usable(src, info)
@@ -1157,8 +1158,11 @@ def _file_sound(
             try:
                 mask = sound_files.channel_mask(track)
             except OSError:  # removed meanwhile
+                sound_files.unused(src, f"the file of audio track {i + 1} is missing")
                 return None
             if not mask:
+                why = f"the file of audio track {i + 1} names no speakers for its channels"
+                sound_files.unused(src, why)
                 return None
         got = sound_files.span(clocked, i, t0, t1)
         if got is not None:
@@ -1190,13 +1194,13 @@ def _file_audio(
     number of microseconds, as ffmpeg takes ``-ss`` (6 samples at 48 kHz, 441 at 44.1 kHz), so
     the read starts on that sample, also beside an input with ``-copyts`` (which keeps a WAV's
     times as they are: it starts at 0); ``atrim`` counts the samples it gets from there. A track
-    whose sound starts in the clip is delayed by whole samples. Several are each padded to the end
-    of the one whose sound goes on longest and summed (``amix``, no normalisation, as
-    :func:`~cutpoint.ffmpeg_utils.clocked_mix`); the audio ends where that sound ends (the fade
-    out with it), as from the source. Then :func:`_audio_chain`, as from the source."""
+    whose sound starts in the clip is delayed by whole samples. Each is padded with silence to
+    the clip's end, also one alone, and several are summed (``amix``, no normalisation, as
+    :func:`~cutpoint.ffmpeg_utils.clocked_mix`): the audio is as long as the picture, its fade
+    out at the clip's end, also where the sound ends before it (it stops there as abruptly as in
+    the recording). Then :func:`_audio_chain`, as from the source."""
     inputs: list[str] = []
     heads: list[str] = []
-    longest = max(s.length / s.rate for s in spans)
     for n, s in enumerate(spans):
         grid = s.rate // math.gcd(s.rate, 10**6)
         lo = s.first // grid * grid
@@ -1208,10 +1212,10 @@ def _file_audio(
         head += "asetpts=N/SR/TB"
         if s.lead:
             head += f",adelay={s.lead}S:all=1,asetpts=N/SR/TB"
-        if len(spans) > 1:
-            head += f",apad=whole_len={round(longest * s.rate)}"
+        if s.length < round(dur * s.rate):
+            head += f",apad=whole_len={round(dur * s.rate)}"
         heads.append(head)
-    chain = _audio_chain(dur, audio_fade, longest, peaks)
+    chain = _audio_chain(dur, audio_fade, dur, peaks)
     if len(spans) == 1:
         return inputs, f"{heads[0]},{chain}[a]"
     pads = "".join(f"{h}[fs{n}];" for n, h in enumerate(heads))
