@@ -22,6 +22,7 @@ from cutpoint.projectdelete import (
     NOT_REMOVED,
     STOPPED,
     STOPPED_IN_USE,
+    UNREAD_LISTED,
     UNREADABLE_RECORD,
 )
 from cutpoint.projectfiles import WRITTEN
@@ -227,8 +228,8 @@ def test_only_files_of_yours_leave_no_project(tmp_path: Path, permanent: bool, c
     else:
         assert sorted(plan.kept) == [
             f"{WRITTEN} ({UNREADABLE_RECORD})",
-            f"final.mp4 ({NOT_RECORDED})",
-            f"final.srt ({NOT_RECORDED})",
+            f"final.mp4 ({UNREAD_LISTED})",
+            f"final.srt ({UNREAD_LISTED})",
         ]
         assert names(p) == [WRITTEN, "final.mp4", "final.srt"]
     assert not _is_project(p)

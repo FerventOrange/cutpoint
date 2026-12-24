@@ -355,6 +355,16 @@ is a manifest field only (not in `--variant`). A variant that reuses the transcr
 different `--model` or `--language` than the baseline gets a WARNING naming the option: the
 baseline's transcript is used anyway.
 
+The bench lists what it copied in `bench-seeded.json` in the variant's cache (file name, size and
+sha256 per cache folder). A run of that variant without `reuse` (or without a kind in it)
+removes the copies of the kinds it no longer reuses that still match the list, with one log line
+(`removed N transcript file(s) copied from the baseline ...`), so the run makes its own; a file
+the variant made itself since is left alone. Only the bench's own
+records say a file was copied: the list, or for a cache seeded before it existed the variant's
+previous job stamp (`runs/<variant>/<id>.stamp.json`, its `reuse` key) with the same sha256. A
+file in neither is the variant's own and stays, even when it equals the baseline's. A transcript copied in an earlier run and still in
+the cache is recorded as `transcript_reused: true`.
+
 Each results file records per source what the run was given to rank:
 
 | Field | Meaning |
@@ -385,7 +395,9 @@ its own effect on scoring) and with each side's own transcript (what users get).
 transcript hides what the audio does through Whisper: on one real recording, 579 of 45.5 million
 samples of `audio16k.wav` that differed changed the transcript and all but one of the top 20
 (#2100). The comparison prints per source whether the analysis audio and the transcript were
-identical.
+identical. The shared-transcript run of such a change prints the deltas, gives no verdict and
+exits 4; the verdict comes from the run with each side's own transcript (remove `reuse` from the
+variant: the transcript copied into its cache is removed on the next run).
 
 The first variant is the baseline; each other one is compared against it. Without variants
 there is one, `base`. `--compare A.json B.json` compares two earlier results files the same way
@@ -451,16 +463,17 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - The same for the analysis audio: `analysis audio identical on N of M sources (K unknown); it
   differs on D`, and a source whose analysis audio differs is listed too, each listed line ending
   `analysis audio identical: no (frames 43680000 -> 43680000, read by ffmpeg -> sound files)`
-  (`yes`, or `unknown` for an old results file or a run without the WAV). Three WARNINGs, on
-  labelled sources only, that never fail the gate or change the exit code: the analysis audio
-  differs and either run reused the transcript (`the ranking was compared with a shared
-  transcript, but this change alters the analysis audio of <n> labelled source(s) (<ids>): also
-  run the comparison with each side's own transcript: users get that one`); it differs and both
-  runs' own transcripts differ (`... the transcript differs because the analysis audio does, and
-  ranking differences on them follow both`); it is the same and both runs' own transcripts
-  differ (`the same analysis audio gave two transcripts of <n> labelled source(s) (<ids>):
-  speech recognition is not repeatable here, unless this change alters speech recognition`,
-  which the fixed seed of #2084 should prevent). The last two are not given when the two
+  (`yes`, or `unknown` for an old results file or a run without the WAV). The analysis audio
+  that differs on a labelled tune source whose transcript either run reused REFUSES the gate (no
+  PASS or FAIL, exit 4, the refusal names the sources: remove `reuse` from the variant and run
+  again: the copied transcript is removed, each side has its own; `--advice` exits 0 as for any refusal; unknown audio
+  and sources without labels do not refuse; a holdout source only warns, as it is not gated).
+  Two WARNINGs on labelled sources only, that never fail the gate or change the exit code: the
+  analysis audio differs and both runs' own transcripts differ (`... the transcript differs
+  because the analysis audio does, and ranking differences on them follow both`); it is the
+  same and both runs' own transcripts differ (`the same analysis audio gave two transcripts of
+  <n> labelled source(s) (<ids>): speech recognition is not repeatable here, unless this change
+  alters speech recognition`, which the fixed seed of #2084 should prevent). These two are not given when the two
   variants' `--model` or `--language` differ, or a results file does not record its args: their
   transcripts differ on purpose.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
@@ -471,8 +484,8 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 A FAIL, or a comparison where no source was scored in both runs (the gate is then "not given"),
 makes the bench exit 3, so a scoring change can be gated in a script or CI. `--advice` prints the
 verdict and exits 0 whatever it is, a refused comparison included. A comparison that is refused
-(different editions, schema or overlap rule, or a holdout flag that differs) gives deltas only,
-no gate, and exits 4. The gate checks the tune split only; the holdout is checked by hand at
+(different editions, schema or overlap rule, a holdout flag that differs, or analysis audio
+that changed with a shared transcript) gives deltas only, no gate, and exits 4. The gate checks the tune split only; the holdout is checked by hand at
 release. B fails when, over the sources both runs scored:
 
 | Rule | Threshold flag (default) |

@@ -400,7 +400,7 @@ size of what will be deleted, lists the files that stay, and has Cancel focused.
 Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`, `events.*`,
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders; the finals, their `.srt` and timelines that Cutpoint recorded
-when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while an unchanged final it lists stays (a source of another project, say); a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)"); in each clips folder the clips its `manifest.json` lists
+when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while an unchanged final it lists stays (a source of another project, say); a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)", and so does a record kept aside as `.cutpoint-written.unreadable*.json`; a final no record it can read lists is then listed as "may be listed in a record this version of Cutpoint cannot read"); in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest; and in each `<clips>_qa` and `<clips>_paths_qa` folder the
 files `360 qa` recorded there (`qa.json`, the sheets, `edge_gap.json`) and its record. Each final, clip, `.srt`, timeline and QA file goes only while its size and modification time are the ones
 Cutpoint recorded when it wrote it. A final, clip, `.srt` or QA file you changed since (trimmed, re-encoded,
@@ -2456,6 +2456,10 @@ into a clip renamed during review are read from its manifest entry, matched by s
 - In a project folder, the final, its `.srt` and timelines (and `edit`'s `<name>-final` copies)
   are listed with their size and modification time in the hidden `.cutpoint-written.json`, as
   are the files `360 qa` writes into its `_qa` folders; `--out` into another folder adds none.
+  A damaged record is never written over: the next write renames it to
+  `.cutpoint-written.unreadable.json` (then `-2`, `-3`, ...) and starts a new one; Cutpoint
+  never deletes a record kept aside. A record written by a newer version stays as it is: the
+  files an older version writes next to it are not recorded, with a WARNING.
 - Each ffmpeg run that writes the video (the join, the pieces of a fade, the loudness and
   captions pass) is watched as a clip export is ([clips](#clips)), and so is the loudness
   measurement of `--loudnorm` that sets the gain: with no CPU or disk activity for 2 minutes,
