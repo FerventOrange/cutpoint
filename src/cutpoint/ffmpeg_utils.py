@@ -361,6 +361,7 @@ def _communicate(
         # Only the killed child is waited for, not the rest of its output (dropped anyway): a
         # process it started can hold the pipes open for as long as it runs
         procs.wait_in_steps(proc, procs.SOFT_STOP_S)
+        _close_pipes(proc)
         raise FFmpegError(f"{tool} timed out after {timeout:g}s{where}") from err
     except BaseException as err:
         procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S if grace is None else grace)
@@ -373,6 +374,18 @@ def _communicate(
         if proc.returncode != 0 and scope.wait_cancelled(STOP_GRACE_S):
             raise KeyboardInterrupt  # ffmpeg got the Ctrl+C before the scope was cancelled
     return stdout, stderr
+
+
+def _close_pipes(proc: subprocess.Popen) -> None:
+    """Close the output pipes of ``proc``, whose output is not read to the end. Not on Windows:
+    there ``communicate``'s reader threads hold the pipes' locks while they read (a close would
+    wait for them), and they close the pipes themselves at the end of the output."""
+    if os.name == "nt":
+        return
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe is not None:
+            with suppress(OSError):
+                pipe.close()
 
 
 def _communicate_in_steps(proc: subprocess.Popen, timeout: float | None) -> tuple[Any, Any]:
@@ -600,11 +613,7 @@ def _kill_watched(
             time.sleep(0.05)
         ended = not tree.alive()
     if not ended:
-        if os.name != "nt":  # Windows: communicate's reader threads hold the pipes' locks
-            for pipe in (proc.stdout, proc.stderr):
-                with suppress(OSError):
-                    if pipe is not None:
-                        pipe.close()
+        _close_pipes(proc)
         raise FFmpegStalled(
             f"{watch.label}: ffmpeg {what} and was still running {KILL_WAIT_S:g} s after it was "
             f"killed (pid {proc.pid}). Close the program that keeps ffmpeg running, or restart "

@@ -116,6 +116,7 @@ class _Ran:
     def __init__(self, cmd, first=None, finish=None, out=("", ""), returncode=0) -> None:
         self.cmd, self.first, self.finish, self.out = cmd, first, finish, out
         self.returncode, self.killed = returncode, False
+        self.stdout = self.stderr = None  # no pipes
 
     def communicate(self, timeout=None):
         if self.first is not None:

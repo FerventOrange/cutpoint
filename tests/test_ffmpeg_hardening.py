@@ -102,6 +102,7 @@ class _Proc:
     def __init__(self, cmd, outcome=(b"out", b"err"), returncode=0, **kwargs) -> None:
         self.cmd, self.kwargs, self.outcome, self.returncode = cmd, kwargs, outcome, returncode
         self.pid, self.killed, self.calls = 7, False, 0
+        self.stdout = self.stderr = None  # no pipes
 
     def communicate(self, timeout=None):
         self.calls += 1
