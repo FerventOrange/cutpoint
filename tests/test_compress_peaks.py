@@ -288,7 +288,8 @@ def test_peak_filters_skip_baked_clips_and_measure_nothing_when_off(monkeypatch,
     _manifest(tmp_path, [{"file": "1.mp4", "compress_peaks": "light"}, {"file": "2.mp4"}])
     got = assemble.peak_filters(tmp_path, files, infos, "strong")
     assert got[0] == "" and "acompressor" in got[1]
-    assert measured == files  # the baked clip still counts for the typical level
+    # the baked clip still counts for the typical level (measured in threads: any order)
+    assert sorted(measured) == files
     # only the compressed clip is measured again (without makeup), then gets its makeup
     assert [n for n, _ in chains] == ["2.mp4"]
     assert chains[0][1] == encode.A_FMT + got[1].rsplit(",volume=", 1)[0] + ","

@@ -50,11 +50,15 @@ limit is fixed.
 - In a preview window of a 60 fps recording, the first four or so frames step through the picture at half speed before the preview runs at its 30 fps; the picture then sits about 50 ms behind the sound. Seen in the review of #2094; older than it.
 - The stall check of a clip export watches ffmpeg's CPU and disk activity, so an ffmpeg that hangs while it keeps the CPU busy is stopped only at the time limit (20 times the clip's length, at least 10 minutes). A wrapper script, shim or launcher used as ffmpeg (`CUTPOINT_FFMPEG`, a Chocolatey or Scoop shim) is watched and stopped together with everything it starts; a wrapper that keeps starting processes (a sleep loop, for example) hides a stall until the time limit, and one that starts ffmpeg in the background and ends at once is not watched at all. On macOS that activity is not read yet: there only the time limit applies, and stopping reaches the processes ffmpeg's process still has as children (not those a wrapper that already ended left behind). The clip export, with the loudness measurements of `clips --compress-peaks`, and the runs of `assemble`, with its own measurements (the loudness of the final after each pass, `--compress-peaks`), are watched; the 360 render is not watched. (#2088)
 - An `assemble` that is killed outright (the process ended by the system or a task manager; not Ctrl+C and not Stop in the browser workspace, which let it clean up) can leave hidden files beside the final whose names start with a dot and the final's name, such as `.final.part.mp4`, `.final.stage.mp4`, `.final.part.graph.txt` and `.final.part.concat.txt` (also with `.stage` for `.part`) and a `.final.part.fadecopy` folder. A later run writes under other names and does not remove them; you delete them by hand. Older than #2088.
+- A `sound` value in an interrupted export's record that Cutpoint does not write (edited by hand, or from a newer version) is copied into `clips/manifest.json` unchecked, for a flat clip and for a 360 clip. (#2115)
 - When a graphics-card encoder was chosen automatically and one piece of a fade join stalls, that piece is made again on the CPU and no longer matches the others, so the whole video is encoded again: the result is right, the join takes several times longer. (#2088)
 
 ## 360
 
-None listed.
+- `360 qa` holds no lock on its output folder: two runs into the same folder at the same time can interleave their files. (#2112)
+- A QA output folder that cannot be listed is treated as having no record kept aside, so the check that refuses such a folder passes it. (#2112)
+- A 360 clip that an older version exported silent because its sound could not be read gets no `"sound"` mark in the manifest when a newer version takes it over from an interrupted export. (#2115)
+- The 360 export has no "sound could not be confirmed" case: where a flat clip of a `.ts` or `.mpg` recording with several audio tracks is exported silent and marked `"unconfirmed"`, a 360 clip whose sound cannot be confirmed and that ffmpeg then fails to write for lack of audio ends with that ffmpeg error. (#2115)
 
 ## Install and CI
 

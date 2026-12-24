@@ -49,8 +49,10 @@ def test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines()
     else:
         code = "import os; print(os.nice(0), os.environ.get('CUTPOINT_PROGRESS'))"
         want = min(os.nice(0) + 10, 19)
-    proc = ui.spawn([sys.executable, "-c", code])
-    out = proc.communicate(timeout=30)[0]
+    # -S: no site import (the project's .pth files), so the child starts only the interpreter and
+    # ctypes; the timeout is long as a fresh interpreter took ~28 s on a heavily loaded machine
+    proc = ui.spawn([sys.executable, "-S", "-c", code])
+    out = proc.communicate(timeout=120)[0]
     assert proc.returncode == 0, out
     priority, progress = out.split()[-2:]
     assert int(priority) == want

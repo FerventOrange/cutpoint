@@ -649,13 +649,19 @@ def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
 
     monkeypatch.setattr(assemble, "_Final", Racing)
     seen: set[str] = set()
+    retried_clips: list[str] = []
 
     def stall(clip, chain):
         nonlocal retrying
         if chain or clip in seen:
             with seam:
-                retrying = True
+                retrying = True  # first: the other thread goes on, whatever is asserted below
                 seam.notify_all()
+            if not chain:  # a clip's second run is the final's retry
+                assert not retried_clips, (
+                    f"a second retry ({clip}): the final's retry was claimed twice"
+                )
+                retried_clips.append(clip)
             return False
         seen.add(clip)
         barrier.wait()
