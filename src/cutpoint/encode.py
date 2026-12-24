@@ -1579,7 +1579,9 @@ def export_clip_checked(
     ffmpeg printed read-error lines (it is complete; the messages are recorded).
     If it is still short, the clip is re-encoded to end just before the failure so it
     ends cleanly instead of with mismatched audio/video. A clip with a silent track made for it
-    is judged by its video (:func:`video_complete`), and :func:`warn_if_unread` tells when its
+    or its sound from the sound files (which go on where the recording's read stopped) is judged
+    by its video (:func:`video_complete`); the trimmed one reads the files only to its new end.
+    For a silent clip :func:`warn_if_unread` tells when its
     sound could not be read; with sound from the sound files, the files tell it (a track of its
     mix whose packets did not decode), and nothing is read again. Every attempt writes to
     the temporary name; ``out`` only appears with the final result. ``sound`` (a new
@@ -1642,7 +1644,7 @@ def _export_checked(
             # the sound files always deliver: not a clip without sound (#2057 is of the source)
             raise FFmpegError(f"ffmpeg wrote {out.name} without sound: {_NO_SOUND_WRITTEN}")
         found = [m.strip() for m in READ_ERROR_RE.findall(text)]
-        if sound.silent:
+        if sound.silent or sound.from_files:  # its sound runs on where the picture stops
             got = made.vstart + made.vduration
             long_enough = video_complete([info], start, end, got)
         else:

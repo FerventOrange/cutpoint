@@ -7,7 +7,10 @@ The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pit
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import struct
 import subprocess
 from pathlib import Path
 
@@ -17,7 +20,7 @@ import pytest
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
 from cutpoint import encode, jsonout, sound
-from cutpoint.ffmpeg_utils import find_tool, probe
+from cutpoint.ffmpeg_utils import FFmpegError, find_tool, probe
 
 pytestmark = pytest.mark.slow
 
@@ -225,3 +228,148 @@ def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, runs, mo
     assert len(told) == 1
     assert told[0].levelno == logging.INFO
     assert probe(out).audio_duration == pytest.approx(2.0, abs=0.025)
+
+
+def _cut_mp4(src: Path, share: float) -> None:
+    """Point the chunks of ``src`` (an MP4) from ``share`` of its bytes on past its end, size and
+    time kept:
+    its sound files stay usable, its picture and sound cannot be read from there on."""
+    data = bytearray(src.read_bytes())
+    seen = src.stat()
+    at = data.find(b"stco")
+    while at >= 0:
+        size, count = (
+            struct.unpack_from(">I", data, at - 4)[0],
+            struct.unpack_from(">I", data, at + 8)[0],
+        )
+        if size == 16 + 4 * count:
+            for k in range(count):
+                (off,) = struct.unpack_from(">I", data, at + 12 + 4 * k)
+                if off > share * len(data):
+                    struct.pack_into(">I", data, at + 12 + 4 * k, off + len(data))
+        at = data.find(b"stco", at + 4)
+    src.write_bytes(data)
+    os.utime(src, ns=(seen.st_atime_ns, seen.st_mtime_ns))
+
+
+@needs_ffmpeg
+def test_a_clip_whose_picture_breaks_off_is_trimmed_though_its_sound_files_go_on(tmp_path, runs):
+    """#1978 review: the sound files deliver all of a clip's sound where the recording's picture
+    can no longer be read, so the clip is judged by its picture, as a silent one: retried, then
+    trimmed before the spot with ``read_error_trimmed``, its picture and sound ending together."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    _cut_mp4(src, 0.45)  # about 5.4 s into its 12 s
+    assert sound.usable(src) is not None
+    out = tmp_path / "clip.mp4"
+
+    with jsonout.run("clips") as res:
+        rec = _export(src, out, (5.0, 7.0))
+
+    assert rec is not None
+    assert rec["retried"] and rec["failure_time"] is not None
+    assert 5.1 < rec["end"] < 6.9
+    assert [w["code"] for w in res.warnings] == ["read_error_trimmed"]
+    got = probe(out)
+    picture = got.vstart + got.vduration
+    assert picture == pytest.approx(rec["end"] - 5.0, abs=0.1)
+    assert got.audio_duration == pytest.approx(picture, abs=0.1)
+
+
+@needs_ffmpeg
+def test_a_silent_clip_is_unreadable_when_the_files_say_a_track_did_not_decode(tmp_path, runs):
+    """A track without a frame that decodes (and no decode error) has no file: a clip silent in
+    the files whose mix has it gets ``sound_unreadable`` from the sidecar, without a probe."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, 4.0), (0.0, None)], rate=RATE, codec="aac")
+    files = _files(src)
+    side = files.folder / sound.SIDECAR
+    data = json.loads(side.read_text())
+    data["tracks"][1].update(file=None, flag="undecodable", samples=0, error_count=0)
+    side.write_text(json.dumps(data))
+    out, said = tmp_path / "clip.mp4", encode.ClipSound()
+
+    with jsonout.run("clips") as res:
+        assert _export(src, out, (5.0, 7.0), sound_=said) is None
+
+    assert [w["code"] for w in res.warnings] == ["sound_unreadable"]
+    assert said.mark == "unreadable"
+    assert [encode.SILENCE in " ".join(r) for r in runs] == [True]
+
+
+@needs_ffmpeg
+def test_a_run_from_the_files_that_writes_no_sound_fails(tmp_path, runs, monkeypatch):
+    """The files always deliver a clip's sound, so an output without it is ffmpeg's fault, not a
+    clip without sound (#2057): the export fails instead of passing a mute clip."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    recorded = encode.run
+
+    def mute(args, **kw):  # ffmpeg writing the picture only
+        args = list(args)
+        at = next(
+            i for i, a in enumerate(args) if a == "-filter_complex" and args[i + 1].endswith("[a]")
+        )
+        del args[at : at + 2]
+        at = args.index("[a]")
+        del args[at - 1 : at + 1]
+        return recorded(args, **kw)
+
+    monkeypatch.setattr(encode, "run", mute)
+    with pytest.raises(FFmpegError, match="without sound"):
+        _export(src, tmp_path / "clip.mp4", (5.0, 7.0))
+
+
+@needs_ffmpeg
+def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, monkeypatch):
+    """Only files the cache limit removed send a clip back to the recording's sound: when
+    ffmpeg fails while they are there, its error ends the export as it does reading the
+    recording, after that one run."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    tried: list[list[str]] = []
+
+    def fail(args, **_kw):
+        tried.append(list(args))
+        raise FFmpegError("ffmpeg failed: something broke")
+
+    monkeypatch.setattr(encode, "run", fail)
+    with pytest.raises(FFmpegError) as now:
+        _export(src, tmp_path / "clip.mp4", (5.0, 7.0))
+    assert len(tried) == 1 and any(a.endswith(".wav") for a in tried[0])
+
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
+    with pytest.raises(FFmpegError) as before:
+        _export(src, tmp_path / "clip.mp4", (5.0, 7.0))
+    assert str(now.value) == str(before.value)
+
+
+@needs_ffmpeg
+def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
+    tmp_path, runs, monkeypatch
+):
+    """PyAV writes an AAC 5.1(side) track of an MKV as six channels without a speaker mask, whose
+    layout (and downmix) ffmpeg would guess: such a clip reads the recording's sound as before."""
+    src = tmp_path / "a.mkv"
+    pan = "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc=size=128x96:rate=10:duration=12", "-f", "lavfi", "-i",
+         f"sine=frequency=440:sample_rate={RATE}:duration=12", "-af", pan, "-c:v", "libx264",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
+        check=True, capture_output=True, timeout=120,
+    )  # fmt: skip
+    files = _files(src)
+    assert files.tracks[0].channels == 6
+    assert sound.channel_mask(files.tracks[0]) == 0
+    monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
+
+    def export() -> list[list[str]]:
+        runs.clear()
+        _export(src, tmp_path / "clip.mp4", (5.0, 7.0))
+        return list(runs)
+
+    now = export()
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    assert export() == now
+    assert not any(a.endswith(".wav") for r in now for a in r)
