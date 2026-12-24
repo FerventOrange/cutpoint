@@ -133,6 +133,7 @@ So do these combinations:
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
+| `export_stalled` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. If the second try stalls too, the run stops with an error |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
 | `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
 | `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
@@ -2241,6 +2242,14 @@ Notes:
   retried once; a clip still short is re-encoded to end cleanly, with a `read_error` record in
   the manifest (`failure_time` set). A clip of full length is kept even when ffmpeg printed read
   errors; the `read_error` record then has `failure_time` null and only the messages.
+- An export whose ffmpeg shows no CPU or disk activity for 2 minutes (or runs 20 times the
+  clip's length, at least 10 minutes) is stopped and the clip is exported once more, on the CPU
+  when an auto-chosen GPU encoder was in use (that clip only: later clips use the GPU again),
+  with an `export_stalled` warning; if that stalls
+  too, the run stops with an error and the finished clips are kept for the next run. Time the
+  machine sleeps does not count; a wrapper script or launcher used as ffmpeg is watched together
+  with the ffmpeg it starts. `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes
+  ([configuration](configuration.md#environment-variables)).
 - A clip of a recording without audio, or without any sound in the clip's range, gets a silent
   audio track as long as the clip; the check for silent truncation then looks at its video.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names

@@ -13,6 +13,7 @@ import pytest
 
 from conftest import media_info, on_moves
 from cutpoint import cache, cli, clips, config, extend, ffmpeg_utils, folders, planning, runstate
+from cutpoint.ffmpeg_utils import FFmpegStalled
 from cutpoint.utils import clip_files
 
 NAMES = ["001_a.mp4", "002_b.mp4", "003_c.mp4", "004_d.mp4"]
@@ -681,3 +682,27 @@ def test_extend_json_reports_the_clips_taken_over(home, monkeypatch, capsys):
     assert _taken_over(capsys, argv) == (130, 0)
     _Encoder(monkeypatch)
     assert _taken_over(capsys, argv) == (0, 1)
+
+
+def test_a_stall_that_stops_clips_keeps_the_finished_ones_for_the_next_run(home, monkeypatch):
+    """#2088: a clip whose ffmpeg stalled twice stops the run and is not recorded; the next run
+    exports only it and the rest."""
+    project = _project(home)
+    encoded: list[str] = []
+
+    def export(src, info, start, end, out, *_a, **_kw):
+        with folders.atomic_output(out) as part:
+            part.write_bytes(b"half")
+            if out.name == "003_c.mp4" and not encoded[2:]:
+                raise FFmpegStalled("stalled twice", kind="stall", seconds=1, final=True)
+            part.write_bytes(b"clip")
+        encoded.append(out.name)
+
+    monkeypatch.setattr(clips, "export_clip_checked", export)
+    assert _clips(project) == 1
+    record = json.loads((_resume_dir(project) / "resume.json").read_text(encoding="utf-8"))
+    assert sorted(record["clips"]) == NAMES[:2]
+    assert not list(_resume_dir(project).glob("*003_c*"))  # no clip, no part
+    encoded.append("-")  # the next run works
+    assert _clips(project) == 0
+    assert encoded[3:] == NAMES[2:]

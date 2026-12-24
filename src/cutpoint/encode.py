@@ -20,13 +20,17 @@ import numpy as np
 
 from cutpoint import ffmpeg_utils, folders, jsonout, state
 from cutpoint.audio_tracks import export_tracks
-from cutpoint.config import LUT_SUFFIXES
+from cutpoint.config import LUT_SUFFIXES, get_config
 from cutpoint.crop import Crop
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    CAP_FACTOR,
+    CAP_MIN_S,
     READ_ERROR_RE,
+    FFmpegStalled,
     MediaInfo,
     VideoEncoder,
+    Watch,
     clip_window,
     decode_raw,
     encode_with_fallback,
@@ -546,6 +550,8 @@ class ClipSound:
     silent: bool = False
     # silent although it could not be told whether the range has sound (_unsure, #2070)
     unconfirmed: bool = False
+    # the clip's one retry after a stalled ffmpeg is used (#2088): for all of its exports
+    stalled: bool = False
 
     def run(
         self,
@@ -999,7 +1005,7 @@ def _export(
         return sound.run(
             lambda silent: _encode(
                 enc, src, info, start, end, out, fmt, vertical, crop, audio_fade, peaks, grade,
-                silent=silent,
+                silent=silent, name=name, sound=sound,
             ),
             lambda: _heard(src, info, start, end, audio_fade, peaks),
             lambda: _quiet_unconfirmed(src, info, start, end),
@@ -1231,8 +1237,13 @@ def _encode(
     peaks: str = "",
     grade: Grade | None = None,
     silent: bool = False,
+    *,
+    name: str = "",
+    sound: ClipSound | None = None,
 ) -> str:
-    """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio."""
+    """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio.
+    ``name`` (default: ``out``'s) names the clip and ``sound`` holds its stall retry
+    (:func:`_run_watched`)."""
     dur = end - start
     if silent or info.audio_streams == 0:
         # the picture of the run with the source's audio: in an MPEG-TS/PS that is read by the
@@ -1281,7 +1292,76 @@ def _encode(
         "+faststart",
         str(out),
     ]
-    return run(args)
+    return _run_watched(args, enc, src, dur, name or out.name, sound or ClipSound())
+
+
+def _run_watched(
+    args: list[str], enc: VideoEncoder, src: Path, dur: float, name: str, sound: ClipSound
+) -> str:
+    """``run(args)`` of the clip ``name`` (``dur`` s of ``src``) under the stall watchdog
+    (#2088): ffmpeg is stopped after :func:`~cutpoint.ffmpeg_utils.stall_window` without CPU
+    or disk activity, or after :data:`CAP_FACTOR` times ``dur`` (at least :data:`CAP_MIN_S`).
+    The clip is exported once more after that, once in all its exports (``sound.stalled``):
+    an auto-chosen GPU encode by :func:`encode_with_fallback` on the CPU, any other at once
+    with the same command. One WARNING (``export_stalled``) says so.
+
+    Raises:
+        FFmpegStalled: If it stalled again (``final``, the text says what to do), or for the
+            GPU retry (not ``final``).
+    """
+    stall_s = ffmpeg_utils.stall_window()
+    watch = None if stall_s is None else Watch(name, max(CAP_MIN_S, CAP_FACTOR * dur), stall_s)
+    try:
+        return run(args, watch=watch)
+    except FFmpegStalled as err:
+        if err.final:
+            raise
+        if sound.stalled:
+            raise _stalled_again(err, name, src) from err
+        sound.stalled = True
+        on_cpu = enc.kind != "cpu" and get_config().video_encoder == "auto"
+        what = _stall_what(err, dur)
+        again = "again on the CPU (libx264)" if on_cpu else "again"
+        message = (
+            f"{name}: ffmpeg {what} while exporting from {src.name}; it was stopped and the clip "
+            f"is exported {again} (retried once)"
+        )
+        jsonout.log_warn("export_stalled", message, [src], logger=logger)
+        if on_cpu:
+            raise  # encode_with_fallback redoes it with libx264: that is the retry
+    try:
+        return run(args, watch=watch)
+    except FFmpegStalled as err:
+        if err.final:
+            raise
+        raise _stalled_again(err, name, src) from err
+
+
+def _stall_what(err: FFmpegStalled, dur: float) -> str:
+    """What ffmpeg did that got it stopped (:func:`_run_watched`)."""
+    if err.kind == "stall":
+        return f"showed no CPU or disk activity for {err.seconds:g} s"
+    if err.seconds > CAP_MIN_S:
+        return f"ran {err.seconds:,.0f} s, {CAP_FACTOR} times the clip's length,"
+    return f"ran {err.seconds:,.0f} s, the time limit for a clip of {dur:g} s,"
+
+
+def _stalled_again(err: FFmpegStalled, name: str, src: Path) -> FFmpegStalled:
+    """The error of a clip whose ffmpeg stalled on its retry too (:func:`_run_watched`)."""
+    if err.kind == "stall":
+        what = f"{err.seconds:g} s without CPU or disk activity"
+        longer = "To wait longer, set CUTPOINT_STALL_TIMEOUT=600; 0 turns this check off."
+    else:
+        what = f"over its time limit of {err.seconds:,.0f} s"
+        longer = "CUTPOINT_STALL_TIMEOUT=0 turns this check off."
+    return FFmpegStalled(
+        f"ffmpeg stopped making progress on {name} twice ({what}; source {src}). If the "
+        "recording is on a network share or a disk that sleeps, copy it to a local disk and run "
+        f"the command again: clips already finished are kept. {longer}",
+        kind=err.kind,
+        seconds=err.seconds,
+        final=True,
+    )
 
 
 def export_clip_checked(

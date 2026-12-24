@@ -482,8 +482,8 @@ def test_whisper_reports_each_segment_end_as_it_is_decoded(tmp_path, monkeypatch
         transcribe=lambda audio, **kw: (segments(), SimpleNamespace(duration=100.0))
     )
     monkeypatch.setattr(transcribe, "load_wav", lambda wav: None)
+    monkeypatch.setattr(transcribe, "load_model", lambda *_a: model)  # each load (#2081)
     tr = transcribe.Transcriber(model="tiny")
-    tr._model = model
     got: list[tuple[float, list[float]]] = []
     out = tr.transcribe(tmp_path / "a.wav", lambda frac: got.append((frac, list(seen))))
     assert [g[0] for g in got] == [0.1, 0.4, 1.0]
