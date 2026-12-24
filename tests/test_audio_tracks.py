@@ -978,6 +978,7 @@ def test_analyze_source_extracts_the_kept_tracks(tmp_path, monkeypatch, streams,
     ):  # earlier
         write(cdir / name, "[[0.0], [0.0]]" if name == "loudness.json" else "[]")
     monkeypatch.setattr(analyze, "probe", lambda path: info)
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")  # ffmpeg's extract, faked here (#1978)
     monkeypatch.setattr(analyze.cache, "source_dir", lambda s, off=0.0: cdir)
     monkeypatch.setattr(analyze, "source_tracks", lambda s, i: kept)
     extracts: list[tuple] = []
@@ -1034,7 +1035,8 @@ def test_real_tracks_are_compared_and_cached(monkeypatch, tmp_path):
     assert audio_tracks.export_tracks(dup, 3) == (0,)
     assert audio_tracks.export_tracks(mixed, 3) == (0, 1)
     cached = cache.load_json(cache.source_dir(dup) / audio_tracks.TRACKS_CACHE)
-    assert cached == {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": 3, "tracks": [0]}
+    assert cached == {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": 3, "tracks": [0],
+                      "reader": "ffmpeg"}  # fmt: skip
 
     def fail(*_a, **_k):
         raise AssertionError("cached: no decode expected")

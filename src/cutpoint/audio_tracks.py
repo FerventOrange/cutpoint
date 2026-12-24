@@ -27,6 +27,10 @@ but a quiet voice left out is lost.
 The analysis audio (:func:`cutpoint.ffmpeg_utils.extract_audio`) leaves copies out too, as
 summed copies flatten its loudness peaks (#685): :func:`analysis_tracks` checks the left-out
 tracks again across the whole source, as an export checks its clip's span.
+
+The windows are read from the source's sound files when it has them
+(:func:`cutpoint.sound.usable`, #1978), else with ffmpeg; the cached comparison records which
+(``reader``) and one made with ffmpeg is made again once the sound files can be read.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from cutpoint import cache, state
+from cutpoint import cache, sound, state
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import decode_tracks, probe
 
@@ -503,12 +507,22 @@ def _cached_analysis(
 
 
 def _key(src: Path, streams: int) -> tuple | None:
-    """Memo key of ``src`` (path, size, mtime, streams); None when it cannot be read."""
+    """Memo key of ``src`` (path, size, mtime, streams, the reader of :func:`_reader`); None
+    when it cannot be read."""
     try:
         st = Path(src).stat()
     except OSError:
         return None
-    return (str(src), st.st_size, st.st_mtime_ns, streams)
+    return (str(src), st.st_size, st.st_mtime_ns, streams, _reader(src)["reader"])
+
+
+def _reader(src: Path) -> dict[str, Any]:
+    """What the windows of ``src`` are read with, as the cached comparison records it: its
+    sound files (with their version) when :func:`cutpoint.ffmpeg_utils.decode_tracks` reads
+    them (:func:`cutpoint.sound.for_windows`), else ffmpeg."""
+    if sound.for_windows(src) is not None:
+        return {"reader": "sound", "sound": sound.VERSION}
+    return {"reader": "ffmpeg"}
 
 
 def _compared(key: tuple, src: Path, streams: int, duration: float | None) -> _Compared | None:
@@ -569,11 +583,14 @@ def _source_tracks(src: Path, streams: int, duration: float | None) -> _Compared
     not cached on disk)."""
     cfile = cache.source_dir(src) / TRACKS_CACHE
     cached = cache.load_json(cfile)
+    reader = _reader(src)
     if (
         cached
         and cached.get("version") == TRACKS_CACHE_VERSION
         and cached.get("streams") == streams
         and isinstance(cached.get("tracks"), list)
+        # read with ffmpeg: made again once from the sound files; else kept, whatever made it
+        and (reader["reader"] != "sound" or all(cached.get(k) == v for k, v in reader.items()))
     ):
         kept = tuple(cached["tracks"])
         undecided = tuple(cached.get("undecided", ()))
@@ -590,6 +607,7 @@ def _source_tracks(src: Path, streams: int, duration: float | None) -> _Compared
             return None
         kept = found.tracks
         record = {"version": TRACKS_CACHE_VERSION, "streams": streams, "tracks": list(kept)}
+        record |= reader
         if found.undecided:
             record["undecided"] = list(found.undecided)
         cache.save_json(cfile, record)
