@@ -2,11 +2,11 @@
 join that hangs is stopped, run once more, then stops the run with what to do.
 
 The watched children are small Python programs (``sys.executable``) standing in for ffmpeg, as
-in test_watchdog.py; the watchdog's constants are shrunk so a window is a second."""
+in test_watchdog.py; the watchdog's polling is shrunk, the stall window is ``STALL_S`` and the
+quick stops come from a 1 s time limit."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 import threading
@@ -23,6 +23,8 @@ from test_watchdog import BUSY
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
+# The runs are counted by the test, in the parent, when each is started (a child killed by a
+# short cap before it ran at all is still a run); the file (argument 1) includes this run.
 STANDIN = """\
 import pathlib, sys, time
 if "-version" in sys.argv:
@@ -30,9 +32,7 @@ if "-version" in sys.argv:
 def busy():
     t = time.process_time() + 30
     while time.process_time() < t: pass
-count = pathlib.Path(sys.argv[1])
-n = int(count.read_text()) if count.exists() else 0
-count.write_text(str(n + 1))
+n = int(pathlib.Path(sys.argv[1]).read_text()) - 1  # the runs before this one
 if n < {stalls}:
     pathlib.Path(sys.argv[-1]).write_bytes(b"half")
     {wait}
@@ -48,9 +48,9 @@ STALL_S = 10
 
 @pytest.fixture
 def standin(monkeypatch, tmp_path):
-    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a :data:`STALL_S` stall window, the CPU
-    encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes ffmpeg
-    :data:`STANDIN` and returns the file that counts its runs."""
+    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a :data:`STALL_S` stall
+    window, the CPU encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes
+    ffmpeg :data:`STANDIN` and returns the file that counts its runs (started, not finished)."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
@@ -63,7 +63,13 @@ def standin(monkeypatch, tmp_path):
         script = tmp_path / "ffmpeg_standin.py"
         script.write_text(STANDIN.format(stalls=stalls, wait=wait), encoding="utf-8")
         exe = [sys.executable, str(script), str(count)]
-        monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, args: [*exe, *args])
+
+        def command(_tool, args):
+            if "-version" not in args:  # one call per spawn (ffmpeg_utils.run)
+                count.write_text(str(int(count.read_text() if count.exists() else 0) + 1))
+            return [*exe, *args]
+
+        monkeypatch.setattr(ffmpeg_utils, "_command", command)
         return count
 
     return install
@@ -592,26 +598,64 @@ def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
     fake_runs, tmp_path, monkeypatch
 ):
     """The measurements run in threads, which do not inherit the final: both stall at the same
-    moment (a barrier), one claims the final's retry, the other ends the run. Reading the
-    retry flag waits for the other thread (a second barrier): only the final's lock keeps both
-    from reading it unset; without it, two warnings and no error."""
+    moment (a barrier), one claims the final's retry, the other ends the run. The first read of
+    the retry flag waits until the other thread asks for the final's lock or reads the flag too:
+    only the lock keeps both from reading it unset; without it, two warnings and no error. The
+    second read waits until the retry has started: else the error it leads to, kept in the
+    final, can stop that retry before its measurement (2 calls, not 3; seen under load)."""
     fake_runs(stall_at=set())
     barrier = threading.Barrier(2, timeout=10)
-    race = threading.Barrier(2, timeout=1)  # broken after the first wait: the lock held it
+    seam = threading.Condition()  # guards the counts below; waits are 10 s at most
+    asked = reads = 0  # threads that asked for the final's lock, reads of the retry flag
+    retrying = False
+
+    def until(ready, what):
+        if not seam.wait_for(ready, timeout=10):
+            raise AssertionError(f"waited 10 s for {what}")
+
+    class Asked:
+        """The final's lock, counting the threads that ask for it before they block on it."""
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            nonlocal asked
+            with seam:
+                asked += 1
+                seam.notify_all()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
 
     class Racing(assemble._Final):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.lock = Asked()
+
         def __getattribute__(self, name):
+            nonlocal reads
             value = super().__getattribute__(name)
-            if name == "retried":  # read first, then wait: both have read before either writes
-                with contextlib.suppress(threading.BrokenBarrierError):
-                    race.wait()
+            if name == "retried":  # read first, then wait
+                with seam:
+                    reads += 1
+                    seam.notify_all()
+                    if reads == 1:  # the other thread is blocked on the lock, or read it too
+                        until(lambda: asked >= 2 or reads >= 2, "the other thread")
+                    elif reads == 2:
+                        until(lambda: retrying, "the retry")
             return value
 
     monkeypatch.setattr(assemble, "_Final", Racing)
     seen: set[str] = set()
 
     def stall(clip, chain):
+        nonlocal retrying
         if chain or clip in seen:
+            with seam:
+                retrying = True
+                seam.notify_all()
             return False
         seen.add(clip)
         barrier.wait()
