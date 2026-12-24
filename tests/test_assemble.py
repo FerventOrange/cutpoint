@@ -637,7 +637,7 @@ def _captioned_assemble(
     monkeypatch.setattr(assemble, "_join", join)
     monkeypatch.setattr(assemble, "run", run)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda stage: "volume=0dB")
-    monkeypatch.setattr(assemble, "measure_loudness", lambda path: (-14.0, -2.0))
+    monkeypatch.setattr(assemble, "measure_loudness", lambda path, *, watch=None: (-14.0, -2.0))
     monkeypatch.setattr(assemble, "caption_font", lambda: "Sans")
     monkeypatch.setattr(
         "cutpoint.transcribe.Transcriber.transcribe", lambda *a, **k: pytest.fail("transcribed")
@@ -923,7 +923,7 @@ def _loudness_passes(monkeypatch, measured: list[tuple[float, float]]) -> list[f
 
     monkeypatch.setattr(assemble, "post_process", post_process)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda stage: "volume=0dB")
-    monkeypatch.setattr(assemble, "measure_loudness", lambda path: next(results))
+    monkeypatch.setattr(assemble, "measure_loudness", lambda path, *, watch=None: next(results))
     return ceilings
 
 
