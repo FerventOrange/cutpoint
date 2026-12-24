@@ -40,7 +40,7 @@ limit is fixed.
 
 - Deleting a project keeps the finals, their subtitles and timelines, and the `<clips>_qa` folders that a version of Cutpoint before the record of written files (`.cutpoint-written.json`) made: they are listed as made by an older version, and you remove them by hand. (#2058)
 - In a folder set to be case-sensitive on Windows, a copy of a recorded final with the same size and modification time, under a name that differs from it only in case, is taken for the recorded final and deleted with the project. (#2058)
-- The stall check of a clip export watches ffmpeg's CPU and disk activity, so an ffmpeg that hangs while it keeps the CPU busy is stopped only at the time limit (20 times the clip's length, at least 10 minutes). On macOS that activity is not read yet: there only the time limit applies. Only the clip export is watched; the joins of `assemble` and the 360 render are not. (#2088)
+- The stall check of a clip export watches ffmpeg's CPU and disk activity, so an ffmpeg that hangs while it keeps the CPU busy is stopped only at the time limit (20 times the clip's length, at least 10 minutes). A wrapper script, shim or launcher used as ffmpeg (`CUTPOINT_FFMPEG`, a Chocolatey or Scoop shim) is watched and stopped together with everything it starts. On macOS that activity is not read yet: there only the time limit applies, and stopping reaches the processes ffmpeg's process still has as children (not those a wrapper that already ended left behind). Only the clip export is watched; the joins of `assemble` and the 360 render are not. (#2088)
 
 ## 360
 

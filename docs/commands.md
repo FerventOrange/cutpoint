@@ -2247,7 +2247,8 @@ Notes:
   when an auto-chosen GPU encoder was in use (that clip only: later clips use the GPU again),
   with an `export_stalled` warning; if that stalls
   too, the run stops with an error and the finished clips are kept for the next run. Time the
-  machine sleeps does not count. `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes
+  machine sleeps does not count; a wrapper script or launcher used as ffmpeg is watched together
+  with the ffmpeg it starts. `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes
   ([configuration](configuration.md#environment-variables)).
 - A clip of a recording without audio, or without any sound in the clip's range, gets a silent
   audio track as long as the clip; the check for silent truncation then looks at its video.

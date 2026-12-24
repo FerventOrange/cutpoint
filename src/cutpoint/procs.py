@@ -12,13 +12,14 @@ import logging
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -299,49 +300,278 @@ def pid_alive(pid: int, not_after: float | None = None) -> bool:
     return True
 
 
-def activity(proc: subprocess.Popen[Any]) -> tuple[float, int] | None:
-    """``(cpu_s, io_bytes)`` of the running ``proc``: its CPU time so far (user and system, in
-    seconds) and the bytes it has read and written so far; None when that cannot be read (the
-    stall watchdog of :func:`cutpoint.ffmpeg_utils.run`, #2088). Never raises.
+class Activity(NamedTuple):
+    """One reading of a :class:`ProcessTree`: CPU seconds and I/O bytes of the whole tree so
+    far (they only grow), whether a process of it started or ended since the last reading
+    (``changed``: a tree that changes is alive), and whether any process of it still runs."""
 
-    Linux: ``/proc/<pid>/stat`` and ``/proc/<pid>/io`` (``rchar + wchar``: every read and
-    write call, so reads served from the page cache count too); ``io`` can be unreadable in
-    some containers. Windows: ``GetProcessTimes`` and ``GetProcessIoCounters`` (read and write
-    transfers; not the "other" operations). macOS: None for now; ``proc_pid_rusage`` has the
-    numbers, but its CPU times are in Mach time units and its I/O counts only what reaches the
-    disk, and neither has been checked on a Mac; so there only the watchdog's time limit
-    applies. Any other OS: None.
+    cpu_s: float
+    io_bytes: int
+    changed: bool
+    running: bool
+
+
+CREATE_SUSPENDED = 0x4
+
+
+def watched_popen() -> dict[str, Any]:
+    """``Popen`` options of a child a :class:`ProcessTree` watches: on Windows it starts
+    suspended, so it is in its job before it can start anything (the tree resumes it)."""
+    return {"creationflags": CREATE_SUSPENDED} if sys.platform == "win32" else {}
+
+
+class ProcessTree:
+    """``proc`` and every process it starts (a wrapper script, a shim or a launcher starts the
+    real ffmpeg as its child), for the stall watchdog of :func:`cutpoint.ffmpeg_utils.run`
+    (#2088): :meth:`sample` reads their activity, :meth:`kill` ends them all, :meth:`alive`
+    tells whether any still runs. Never raises after it is made.
+
+    Windows: ``proc`` (started with :func:`watched_popen`) gets a job object of its own, nested
+    in any job Python is in, and is resumed only then; its descendants join the job. The job's
+    accounting includes processes that have exited, so a launcher that has ended never reads
+    as a stall while its ffmpeg works. A session whose job forbids a nested one: no readings
+    (only the cap), and the kill is ``taskkill /T /F``. Linux: ``/proc``; the processes found
+    are remembered (by pid and start time), so a descendant whose parent exited is still one.
+    Other systems: no readings; the kill takes the descendants the live ``proc`` has (``ps``).
+
+    Raises (when made):
+        OSError: On Windows, if the suspended ``proc`` could not be resumed (it was killed).
     """
-    try:
-        if sys.platform.startswith("linux"):
-            return _linux_activity(proc.pid)
+
+    def __init__(self, proc: subprocess.Popen[Any]) -> None:
+        self.proc = proc
+        self._job: Any = None
+        self._close: Callable[[], Any] = lambda: None
+        self._members: dict[int, int] = {}  # Linux: pid -> start time (clock ticks after boot)
+        self._last: dict[int, tuple[int, int]] = {}  # pid -> (CPU in clock ticks, I/O bytes)
+        self._gone = (0, 0)  # what members that ended did (whole ticks: the sums only grow)
+        self._blind = False
         if sys.platform == "win32":
-            return _win_activity(proc)
-    except Exception as err:  # noqa: BLE001 - no reading is "cannot tell", never an error
-        logger.debug("activity of process %s not read: %s", proc.pid, err)
-    return None
+            self._win_start()
+        elif sys.platform.startswith("linux"):
+            root = _proc_stat(proc.pid)
+            if root is None:
+                self._blind = True
+            else:
+                self._members[proc.pid] = root.start
+        else:
+            self._blind = True
+
+    # -- reading ---------------------------------------------------------------------------
+
+    def sample(self) -> Activity | None:
+        """The tree's :class:`Activity`; None when it cannot be read."""
+        if self._blind:
+            return None
+        try:
+            if self._job is not None:
+                return self._win_sample()
+            return self._linux_sample()
+        except Exception as err:  # noqa: BLE001 - no reading is "cannot tell", never an error
+            logger.debug("activity of process %s not read: %s", self.proc.pid, err)
+            return None
+
+    def alive(self) -> bool:
+        """Whether any process of the tree still runs (``proc`` alone where the tree cannot be
+        read)."""
+        try:
+            if self._job is not None:
+                acct = _win_query(self._job)
+                if acct is not None:
+                    return acct.active > 0
+            elif sys.platform.startswith("linux") and not self._blind:
+                return any(st.state != "Z" for st in self._live().values())
+        except Exception as err:  # noqa: BLE001
+            logger.debug("process tree of %s not read: %s", self.proc.pid, err)
+        return self.proc.poll() is None
+
+    def _linux_sample(self) -> Activity:
+        live = self._live()
+        current: dict[int, tuple[int, int]] = {}
+        for pid, st in live.items():
+            # the root's reaped children (cutime, cstime) too: one that came and went between
+            # two readings was never seen
+            cpu = st.cpu + (st.children if pid == self.proc.pid else 0)
+            if st.state == "Z":  # its I/O counters may be gone: keep the last ones
+                io = self._last.get(pid, (0, 0))[1]
+            else:
+                io = io_bytes(Path(f"/proc/{pid}/io").read_text(encoding="ascii"))
+            current[pid] = (cpu, io)
+        changed = bool(self._last) and current.keys() != self._last.keys()
+        for pid in self._last.keys() - current.keys():  # ended: keep what it did (monotone)
+            cpu, io = self._last[pid]
+            self._gone = (self._gone[0] + cpu, self._gone[1] + io)
+        self._last = current
+        return Activity(
+            (self._gone[0] + sum(c for c, _ in current.values())) / os.sysconf("SC_CLK_TCK"),
+            self._gone[1] + sum(b for _, b in current.values()),
+            changed,
+            any(st.state != "Z" for st in live.values()),
+        )
+
+    def _live(self) -> dict[int, StatFields]:
+        """Linux: the members that still exist (same start time) and their descendants."""
+        stats = {pid: st for pid in _pids() if (st := _proc_stat(pid)) is not None}
+        live = {
+            p: stats[p]
+            for p, start in self._members.items()
+            if p in stats and stats[p].start == start
+        }
+        grew = True
+        while grew:
+            grew = False
+            for pid, st in stats.items():
+                if pid not in live and st.ppid in live and st.start >= live[st.ppid].start:
+                    live[pid] = st
+                    grew = True
+        self._members = {pid: st.start for pid, st in live.items()}
+        return live
+
+    # -- killing ---------------------------------------------------------------------------
+
+    def kill(self) -> None:
+        """Kill every process of the tree (``proc`` too); the caller waits (:meth:`alive`)."""
+        try:
+            if self._job is not None:
+                self._win_terminate()
+            elif os.name == "nt":  # no job of its own: the best that can be done
+                subprocess.run(
+                    ["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                    capture_output=True,
+                    check=False,
+                )
+            else:
+                self._posix_kill()
+        except Exception as err:  # noqa: BLE001
+            logger.debug("process tree of %s not killed: %s", self.proc.pid, err)
+        with contextlib.suppress(OSError):
+            self.proc.kill()
+
+    def _posix_kill(self) -> None:
+        """Freeze the tree (so it starts nothing more) until no new member shows up, then kill
+        it: a parent killed first would leave its children to init, out of reach."""
+        stopped: set[int] = set()
+        for _ in range(10):
+            found = self._descendants()
+            new = found - stopped
+            if not new:
+                break
+            for pid in new:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGSTOP)
+            stopped |= new
+        for pid in stopped:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+
+    def _descendants(self) -> set[int]:
+        if sys.platform.startswith("linux") and not self._blind:
+            return set(self._live())
+        if self.proc.poll() is not None:  # gone: its children cannot be told from others
+            return set()
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True)
+        return tree_pids(self.proc.pid, parse_ps(out.stdout))
+
+    def close(self) -> None:
+        """Release the job handle (Windows) once the tree has ended."""
+        self._close()
+
+    # -- Windows ---------------------------------------------------------------------------
+
+    def _win_start(self) -> None:
+        """Make the job, put the suspended ``proc`` in it and resume it."""
+        import ctypes  # noqa: PLC0415 - Windows only
+        from ctypes import wintypes  # noqa: PLC0415
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        k32.AssignProcessToJobObject.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = wintypes.HANDLE(int(self.proc._handle))  # type: ignore[attr-defined]
+        # No limits: in particular not JOB_OBJECT_LIMIT_BREAKAWAY_OK, so no descendant can leave
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            logger.debug("job object not created: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
+        elif not k32.AssignProcessToJobObject(job, handle):
+            # e.g. 5 (access denied): Python's own job forbids a nested one
+            logger.debug(
+                "process %d not put in a job of its own (error %d): only the cap applies",
+                self.proc.pid,
+                ctypes.get_last_error(),  # type: ignore[attr-defined]
+            )
+            k32.CloseHandle(job)
+        else:
+            self._job = job
+            self._close = weakref.finalize(self, k32.CloseHandle, wintypes.HANDLE(job))
+        if self._job is None:
+            self._blind = True
+        ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+        ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
+        ntdll.NtResumeProcess.restype = ctypes.c_long
+        status = ntdll.NtResumeProcess(handle)
+        if status != 0:
+            self.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.proc.wait(SOFT_STOP_S)
+            self.close()
+            raise OSError(f"process {self.proc.pid} could not be resumed (NTSTATUS {status:#x})")
+
+    def _win_sample(self) -> Activity | None:
+        acct = _win_query(self._job)
+        if acct is None:
+            return None
+        changed = bool(self._last) and self._last.get(0) != (acct.total, acct.active)
+        self._last = {0: (acct.total, acct.active)}
+        return Activity(acct.cpu_s, acct.io_bytes, changed, acct.active > 0)
+
+    def _win_terminate(self) -> None:
+        import ctypes  # noqa: PLC0415 - Windows only
+        from ctypes import wintypes  # noqa: PLC0415
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k32.TerminateJobObject.restype = wintypes.BOOL
+        if not k32.TerminateJobObject(self._job, 1):
+            logger.debug("TerminateJobObject failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
 
 
-def _linux_activity(pid: int) -> tuple[float, int]:
-    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-    io = Path(f"/proc/{pid}/io").read_text(encoding="ascii")
-    return stat_cpu_s(stat, os.sysconf("SC_CLK_TCK")), io_bytes(io)
+class StatFields(NamedTuple):
+    """What the watchdog uses of ``/proc/<pid>/stat``."""
+
+    state: str
+    ppid: int
+    cpu: int  # utime + stime, clock ticks
+    children: int  # cutime + cstime of reaped children, clock ticks
+    start: int  # start time, clock ticks after boot
 
 
-def stat_cpu_s(stat: str, ticks: int) -> float:
-    """CPU seconds (utime + stime, fields 14 and 15) of a ``/proc/<pid>/stat`` line;
-    ``ticks``: clock ticks per second. The command name (field 2, in parentheses) may hold
-    spaces and parentheses itself, so the fields are counted from its last ``)``.
+def parse_stat(stat: str) -> StatFields:
+    """Fields 3, 4, 14+15, 16+17 and 22 of a ``/proc/<pid>/stat`` line. The command name (field
+    2, in parentheses) may hold spaces and parentheses itself, so the fields are counted from
+    its last ``)``.
 
     Raises:
         ValueError: If the line is not one.
     """
-    fields = stat[stat.rindex(")") + 1 :].split()  # fields[0] is field 3, the state
-    return (int(fields[11]) + int(fields[12])) / ticks
+    f = stat[stat.rindex(")") + 1 :].split()  # f[0] is field 3, the state
+    return StatFields(f[0], int(f[1]), int(f[11]) + int(f[12]), int(f[13]) + int(f[14]), int(f[19]))
+
+
+def _proc_stat(pid: int) -> StatFields | None:
+    try:
+        return parse_stat(Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, IndexError):  # gone meanwhile
+        return None
+
+
+def _pids() -> list[int]:
+    return [int(e.name) for e in os.scandir("/proc") if e.name.isdigit()]
 
 
 def io_bytes(io: str) -> int:
-    """``rchar + wchar`` of a ``/proc/<pid>/io`` text.
+    """``rchar + wchar`` of a ``/proc/<pid>/io`` text (every read and write call, so reads from
+    the page cache count too).
 
     Raises:
         ValueError: If either is missing.
@@ -353,31 +583,60 @@ def io_bytes(io: str) -> int:
         raise ValueError(f"no {err} in /proc/<pid>/io") from None
 
 
-def win_activity(kernel: int, user: int, read: int, written: int) -> tuple[float, int]:
-    """``(cpu_s, io_bytes)`` of Windows counters: ``kernel`` and ``user`` times in 100 ns
-    units (``GetProcessTimes``), ``read`` and ``written`` the ReadTransferCount and
-    WriteTransferCount of ``GetProcessIoCounters``."""
-    return (kernel + user) / 1e7, read + written
+def parse_ps(text: str) -> dict[int, int]:
+    """pid -> parent pid of ``ps -A -o pid=,ppid=`` output."""
+    pairs = (line.split() for line in text.splitlines())
+    return {
+        int(p[0]): int(p[1]) for p in pairs if len(p) == 2 and p[0].isdigit() and p[1].isdigit()
+    }
 
 
-def _win_activity(proc: subprocess.Popen[Any]) -> tuple[float, int] | None:
+def tree_pids(root: int, parents: dict[int, int]) -> set[int]:
+    """``root`` and its descendants in a pid -> parent pid map."""
+    found, grew = {root}, True
+    while grew:
+        grew = False
+        for pid, ppid in parents.items():
+            if ppid in found and pid not in found:
+                found.add(pid)
+                grew = True
+    return found
+
+
+class JobAccounting(NamedTuple):
+    cpu_s: float
+    io_bytes: int
+    total: int  # processes ever in the job
+    active: int  # processes in it now
+
+
+# JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION (QueryInformationJobObject class 8): BasicInfo
+# (TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime as
+# LARGE_INTEGER in 100 ns; TotalPageFaultCount, TotalProcesses, ActiveProcesses,
+# TotalTerminatedProcesses as DWORD), then IoInfo (IO_COUNTERS: Read, Write, Other operation
+# counts, Read, Write, Other transfer counts, ULONGLONG). 96 bytes, no padding.
+JOB_ACCOUNTING = struct.Struct("<4q4I6Q")
+
+
+def job_accounting(buf: bytes) -> JobAccounting:
+    """The :class:`JobAccounting` of a JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION buffer:
+    the job's CPU time (user + kernel) and its read and write transfers (not "other")."""
+    user, kernel, _pu, _pk, _faults, total, active, _ended, *io = JOB_ACCOUNTING.unpack(buf)
+    return JobAccounting((user + kernel) / 1e7, io[3] + io[4], total, active)
+
+
+def _win_query(job: Any) -> JobAccounting | None:
+    """QueryInformationJobObject of ``job``; None on any failure."""
     import ctypes  # noqa: PLC0415 - Windows only
     from ctypes import wintypes  # noqa: PLC0415
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-    handle = wintypes.HANDLE(int(proc._handle))  # type: ignore[attr-defined]
-    times = [wintypes.FILETIME() for _ in range(4)]  # creation, exit, kernel, user
-    k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
-    k32.GetProcessTimes.restype = wintypes.BOOL
-    # IO_COUNTERS: Read, Write, Other operation counts, then Read, Write, Other transfer counts
-    counters = (ctypes.c_uint64 * 6)()
-    k32.GetProcessIoCounters.argtypes = (wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64 * 6))
-    k32.GetProcessIoCounters.restype = wintypes.BOOL
-    if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
-        logger.debug("GetProcessTimes failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
+    k32.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p
+    )  # fmt: skip
+    k32.QueryInformationJobObject.restype = wintypes.BOOL
+    buf = ctypes.create_string_buffer(JOB_ACCOUNTING.size)
+    if not k32.QueryInformationJobObject(job, 8, buf, JOB_ACCOUNTING.size, None):
+        logger.debug("QueryInformationJobObject failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
         return None
-    if not k32.GetProcessIoCounters(handle, ctypes.byref(counters)):
-        logger.debug("GetProcessIoCounters failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
-        return None
-    kernel, user = (t.dwHighDateTime << 32 | t.dwLowDateTime for t in times[2:])
-    return win_activity(kernel, user, counters[3], counters[4])
+    return job_accounting(buf.raw)

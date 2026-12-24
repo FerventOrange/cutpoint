@@ -280,7 +280,11 @@ class ChildScope:
 
 
 def _kill_quietly(proc: subprocess.Popen) -> None:
-    """Kill ``proc``; an OSError (it already exited, or access denied) is logged, not raised."""
+    """Kill ``proc`` (a watched one with everything it started, #2088); an OSError (it already
+    exited, or access denied) is logged, not raised."""
+    tree = getattr(proc, "watch_tree", None)
+    if tree is not None:
+        tree.kill()
     try:
         proc.kill()
     except OSError as err:
@@ -365,7 +369,7 @@ def _communicate(
 
 
 # The stall watchdog of run(watch=...) (#2088): a child that shows no sign of life (CPU time
-# and I/O bytes, procs.activity) for a window is killed, and so is one that runs past a cap.
+# and I/O bytes of it and all it started, procs.ProcessTree) for a window is killed, and so is one that runs past a cap.
 POLL_S = 2.0  # how often the child's counters are read
 STALL_S = 120.0  # default window (CUTPOINT_STALL_TIMEOUT): an SMB read may block ~60 s and return
 JUMP_S = 10.0  # two readings further apart than this: the machine slept; the window starts again
@@ -434,25 +438,44 @@ def _watched(
     tool: str,
     watch: Watch,
 ) -> tuple[Any, Any]:
-    """:func:`_communicate` of a :func:`run` child under ``watch``.
+    """:func:`_communicate` of a :func:`run` child under ``watch``: the child and every process
+    it starts (:class:`cutpoint.procs.ProcessTree`; a wrapper's or launcher's ffmpeg) are
+    watched and killed together. The child stays in ``scope`` until all of them have ended, so
+    the scope's :meth:`~ChildScope.kill` reaches them too.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
-        FFmpegError: If it runs longer than ``timeout`` seconds.
+        FFmpegError: If it runs longer than ``timeout`` seconds, or (Windows) it could not be
+            started in a job of its own.
         KeyboardInterrupt: As :func:`_communicate`, also instead of FFmpegStalled.
     """
     try:
-        stdout, stderr = _watch_loop(proc, timeout, tool, watch)
+        tree = procs.ProcessTree(proc)
+    except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before it runs
+        procs.stop_child(proc, err)
+        if scope is not None:
+            scope.discard(proc)
+        if isinstance(err, OSError):
+            if scope is not None:
+                scope.check()  # cancelled as it started: a stop, not an ffmpeg failure
+            raise FFmpegError(f"{tool} could not be started: {err}") from err
+        raise
+    proc.watch_tree = tree  # type: ignore[attr-defined]  # for ChildScope.kill (_kill_quietly)
+    try:
+        stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
     except FFmpegStalled:
         if scope is not None:
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
         raise
     except BaseException as err:
         procs.stop_child(proc, err)
+        tree.kill()  # what it started (a wrapper's ffmpeg) is outside stop_child's reach
         raise
     finally:
-        if scope is not None:
-            scope.discard(proc)
+        if not tree.alive():
+            tree.close()
+            if scope is not None:
+                scope.discard(proc)
     if scope is not None:
         scope.check()
         if proc.returncode != 0 and scope.wait_cancelled(STOP_GRACE_S):
@@ -461,13 +484,18 @@ def _watched(
 
 
 def _watch_loop(
-    proc: subprocess.Popen, timeout: float | None, tool: str, watch: Watch
+    proc: subprocess.Popen,
+    scope: ChildScope | None,
+    timeout: float | None,
+    tool: str,
+    watch: Watch,
+    tree: procs.ProcessTree,
 ) -> tuple[Any, Any]:
     """``proc.communicate()``, read in :data:`POLL_S` steps (the pipes are drained all along)
-    while :func:`cutpoint.procs.activity` is sampled; kills ``proc`` as ``watch`` says."""
+    while ``tree`` is sampled; kills the tree as ``watch`` says."""
     start = last = mark = _now()
     elapsed = 0.0  # the cap's clock: without the time the machine slept
-    base = procs.activity(proc)
+    base = tree.sample()
     blind = base is None
     while True:
         try:
@@ -476,52 +504,74 @@ def _watch_loop(
             pass
         now = _now()
         if timeout is not None and now - start >= timeout:
-            proc.kill()
+            tree.kill()
             proc.communicate()
             raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
         gap, last = now - last, now
         if gap > JUMP_S:  # the machine slept (or this thread did not run): start again
-            mark, base = now, procs.activity(proc)
+            mark, base = now, tree.sample()
             continue
         elapsed += gap
-        if proc.poll() is not None:  # it ended: its counters stand still, it did not stall
-            continue
-        sample = procs.activity(proc)
+        sample = tree.sample()
+        if sample is not None and not sample.running:
+            continue  # all of it ended: its counters stand still, communicate returns soon
         if sample is None:
             if not blind:
                 logger.debug("%s: process activity cannot be read; only the cap", watch.label)
             blind = True
-        elif base is None or (sample[0] - base[0] >= CPU_MIN_S or sample[1] - base[1] >= IO_MIN_B):
+        elif (
+            base is None
+            or sample.changed
+            or sample.cpu_s - base.cpu_s >= CPU_MIN_S
+            or sample.io_bytes - base.io_bytes >= IO_MIN_B
+        ):
             mark, base = now, sample
         elif watch.stall_s is not None and now - mark >= watch.stall_s:
-            _kill_watched(proc, watch, "stall", watch.stall_s)
+            _kill_watched(proc, tree, watch, "stall", watch.stall_s)
         if watch.cap_s is not None and elapsed >= watch.cap_s:
-            _kill_watched(proc, watch, "cap", watch.cap_s)
+            _kill_watched(proc, tree, watch, "cap", watch.cap_s)
 
 
 def _kill_watched(
-    proc: subprocess.Popen, watch: Watch, kind: Literal["stall", "cap"], seconds: float
+    proc: subprocess.Popen,
+    tree: procs.ProcessTree,
+    watch: Watch,
+    kind: Literal["stall", "cap"],
+    seconds: float,
 ) -> None:
-    """Kill ``proc``, wait for it to end, and raise :class:`FFmpegStalled`."""
+    """Kill ``tree``, wait until none of it runs, and raise :class:`FFmpegStalled` (``final``
+    when some of it still runs: a retry would write the same part file beside it)."""
     what = (
         f"showed no CPU or disk activity for {seconds:g} s"
         if kind == "stall"
         else f"ran {seconds:,.0f} s, its time limit"
     )
     logger.debug("%s: ffmpeg %s; stopping it", watch.label, what)
-    proc.kill()
-    try:
+    tree.kill()
+    deadline = time.monotonic() + KILL_WAIT_S
+    ended = False
+    with suppress(subprocess.TimeoutExpired):
         proc.wait(KILL_WAIT_S)
-    except subprocess.TimeoutExpired:
+        while tree.alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        ended = not tree.alive()
+    if not ended:
+        if os.name != "nt":  # Windows: communicate's reader threads hold the pipes' locks
+            for pipe in (proc.stdout, proc.stderr):
+                with suppress(OSError):
+                    if pipe is not None:
+                        pipe.close()
         raise FFmpegStalled(
             f"{watch.label}: ffmpeg {what} and was still running {KILL_WAIT_S:g} s after it was "
-            f"killed (pid {proc.pid})",
+            f"killed (pid {proc.pid}). Close the program that keeps ffmpeg running, or restart "
+            "the computer, and run the command again; until then the clip's part file may "
+            "still be in use.",
             kind=kind,
             seconds=seconds,
             final=True,
-        ) from None
+        )
     with suppress(subprocess.TimeoutExpired):
-        proc.communicate(timeout=KILL_WAIT_S)  # closes the pipes
+        proc.communicate(timeout=KILL_WAIT_S)  # reads the rest and closes the pipes
     raise FFmpegStalled(f"{watch.label}: ffmpeg {what}; it was stopped", kind=kind, seconds=seconds)
 
 
@@ -552,6 +602,7 @@ def run(
         encoding="utf-8",
         errors="replace",
         cwd=cwd,
+        **(procs.watched_popen() if watch is not None else {}),
     )
     if watch is None:
         stdout, stderr = _communicate(proc, scope, timeout, args[0])
