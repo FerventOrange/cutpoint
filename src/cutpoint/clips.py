@@ -684,7 +684,8 @@ class RenderResult:
         pano: 360 render record (manifest ``pano``), or None.
         srt: Name of the subtitles written next to the clip (manifest ``srt``), or None.
         sound: Manifest ``sound`` (``"unconfirmed"``: exported silent with a
-            ``sound_unconfirmed`` warning, #2079), or None.
+            ``sound_unconfirmed`` warning, #2079; ``"unreadable"``: with a ``sound_unreadable``
+            one, #2079), or None.
     """
 
     out: Path
@@ -1261,7 +1262,7 @@ def render_clips(
             plan.grade,
             sound=sound,
         )
-        said = "unconfirmed" if sound.unconfirmed else None  # warned sound_unconfirmed
+        said = sound.mark  # as warned: sound_unreadable or sound_unconfirmed
         if resume is not None:
             resume.add(plan.name, read_err, sound=said)
         return read_err, said
