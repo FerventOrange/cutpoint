@@ -348,8 +348,9 @@ def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, mon
 def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
     tmp_path, runs, monkeypatch
 ):
-    """PyAV writes an AAC 5.1(side) track of an MKV as six channels without a speaker mask, whose
-    layout (and downmix) ffmpeg would guess: such a clip reads the recording's sound as before."""
+    """PyAV writes an AAC 5.1(side) track (in any container) as six channels without a speaker
+    mask, whose layout (and downmix) ffmpeg would guess: such a clip reads the recording's sound
+    as before."""
     src = tmp_path / "a.mkv"
     pan = "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0"
     subprocess.run(
