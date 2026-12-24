@@ -1,6 +1,7 @@
 """#2098: a frame index cached before the picture reads of an MPEG-TS/PS counted on the file's
-clock (#2097) holds frame times on the old clock for those recordings only: it is made again
-once and carries ``"clock": "file"`` after. Any other index is used as it was.
+clock (#2097) holds frame times on the old clock for those recordings only. Readers serve it;
+the builders make it again once (the full index only with CUDA) and it carries ``"clock":
+"file"`` after. Any other index is used as it was.
 
 No ffmpeg: ``probe`` and ``picture_lead`` are fakes, the encoder returns unit vectors.
 """
@@ -230,7 +231,7 @@ def test_an_affected_full_index_is_made_again_and_then_marked(tmp_path, env, cap
 
 
 def test_compute_visual_writes_the_marker(tmp_path, env, monkeypatch) -> None:
-    """#2099 F2: without it every analyze would run the CLIP pass of an affected TS again."""
+    """#2099 F2: without it every run with CUDA would run the CLIP pass of an affected TS again."""
     one = V.VisualData(
         t=np.array([1.0], np.float32),
         emb=np.zeros((1, 3, 768), np.float16),
@@ -270,6 +271,29 @@ def test_without_cuda_an_old_full_index_is_still_cached_and_used(tmp_path, env) 
     assert V.compute_visual(src, None, V.VisualParams()) is not None
     assert V.light_todo(src, []) == []  # the old full index still stands in for the light one
     assert env.asked == []
+
+
+@pytest.mark.parametrize(
+    ("redo", "force", "rebuilt"), [(False, False, 0), (True, False, 1), (False, True, 1)]
+)
+def test_an_old_full_index_is_made_again_only_where_cuda_runs_the_layer(
+    tmp_path, env, monkeypatch, caplog, redo, force, rebuilt
+) -> None:
+    """#2099 F5: `cutpoint events` plans the layer without CUDA; CLIP on the CPU would take an
+    hour per hour of footage to correct a label about one frame off."""
+    made: list[str] = []
+    monkeypatch.setattr(V, "VisualModels", lambda **kw: SimpleNamespace(device="x", close=int))
+    monkeypatch.setattr(V, "text_embeddings", lambda *a, **k: None)
+    monkeypatch.setattr(V, "compute_visual", lambda s, *a, **k: made.append(s.name) or True)
+    env.lead = 0.4
+    src = source(tmp_path)
+    path = full_index(src, OLD)
+    before = (path.read_bytes(), path.with_suffix(".json").read_bytes())
+    with caplog.at_level(logging.INFO, logger=V.logger.name):
+        stats = V.run_layer([src], V.VisualParams(), force=force, redo=redo)
+    assert len(made) == rebuilt and stats["cached"] == 1 - rebuilt
+    assert bool([r for r in caplog.records if "old clock" in r.message]) is (redo and not force)
+    assert (path.read_bytes(), path.with_suffix(".json").read_bytes()) == before
 
 
 def test_the_versions_are_not_bumped() -> None:

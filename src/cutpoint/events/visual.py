@@ -33,6 +33,12 @@ candidate, cached apart in ``cache/<source>/visual-light-<hash>.npz``
 (:func:`compute_light`). Only the AI Chat's ``look_for`` reads it
 (:func:`load_visual_light`); :func:`load_visual`, and so every ranking reader, never does. A
 full index written later replaces it.
+
+Frame times of an MPEG-TS/PS recording cached before its picture reads counted on the file's
+clock (#2097) are on the old clock: an index without ``"clock": "file"`` in its meta
+(:data:`CLOCK_MARK`). Readers serve it as it is. The full index of a ``.ts``/``.mpg``
+recording is made again once, only where a CUDA GPU runs the layer (:func:`run_layer`); the
+light index's builder (:func:`compute_light`) makes an old one again whole.
 """
 
 from __future__ import annotations
@@ -87,7 +93,8 @@ logger = logging.getLogger(__name__)
 VISUAL_VERSION = 2
 # An index written since the picture reads of an MPEG-TS/PS count on the file's clock (#2097)
 # carries ``"clock": "file"`` in its meta. One without it, of such a source, has frame times
-# on the old clock and is made again (#2098); of any other source it is as good as before.
+# on the old clock (#2098): the readers serve it, the builders make it again (the full one
+# only with a CUDA GPU); of any other source it is as good as before.
 CLOCK_MARK = "file"
 # OpenAI weights were trained with QuickGELU; plain "ViT-L-14" would load them with GELU.
 CLIP_ARCH, CLIP_PRETRAINED = "ViT-L-14-quickgelu", "openai"
@@ -909,8 +916,8 @@ def light_cache_path(src: Source | Path, params: LightParams | None = None) -> P
 
 def load_visual_light(src: Source | Path, params: LightParams | None = None) -> VisualData | None:
     """The cached light frame index of a source (``emb`` ``(N, 1, 768)``: the centre crop; no
-    detections), or None. Also one with frame times on the old clock. Only the AI Chat's
-    ``look_for`` reads it."""
+    detections), or None. One with frame times on the old clock is served as it is
+    (:func:`_load_light_current`). Only the AI Chat's ``look_for`` reads it."""
     try:
         path = light_cache_path(src, params)
     except OSError as err:
@@ -1463,8 +1470,10 @@ def run_layer(
     bad: dict[str, list[tuple[float, float]]] | None = None,
     handoff: Callable[[VisualModels], None] | None = None,
     errors: list[Exception] | None = None,
+    redo: bool = False,
 ) -> dict[str, Any]:
-    """Compute the visual layer for every source that lacks it; returns stats.
+    """Compute the visual layer for every source that lacks it; returns stats. ``redo``
+    (a CUDA GPU runs the layer): also for one cached on the old clock (:func:`_redo_clock`).
 
     ``handoff`` is called with the loaded models before they are freed, so a
     later step can keep their CLIP model (``models.clip``) instead of loading
@@ -1473,7 +1482,11 @@ def run_layer(
     (the caller decides), or without ``errors`` the last one is raised when every source
     failed. :class:`~cutpoint.errors.LowMemoryError` always propagates.
     """
-    need = [s for s in sources if force or not _cached(s, params) or _redo_clock(s, params, True)]
+    need = [
+        s
+        for s in sources
+        if force or not _cached(s, params) or (redo and _redo_clock(s, params, True))
+    ]
     stats: dict[str, Any] = {"cached": len(sources) - len(need), "computed": 0}
     if not need:
         return stats
@@ -1513,7 +1526,8 @@ def _cached(src: Source, params: VisualParams) -> bool:
     """Whether the visual layer of ``src`` is cached: the archive holds every array
     :func:`load_visual` needs (read from its zip directory; no array is decompressed). An
     offline source has no cache key: not cached. An index on the old clock still counts
-    (:func:`_redo_clock`): without a CUDA GPU nothing can make it again, and it is used."""
+    (:func:`_redo_clock`): it is made again only where a CUDA GPU runs the layer; on the CPU
+    the cached index stays in use, whatever command asks."""
     try:
         path = cache_path(src, params)
     except OSError:
@@ -1523,8 +1537,9 @@ def _cached(src: Source, params: VisualParams) -> bool:
 
 def _redo_clock(src: Source, params: VisualParams, note: bool = False) -> bool:
     """Whether the cached full index of ``src`` is on the old clock (:func:`_old_clock`) and
-    is to be made again: asked only where the layer runs (:func:`run_layer`, which needs
-    CUDA). ``note`` says so at INFO."""
+    is to be made again: asked only by :func:`run_layer` with ``redo``, that is where a CUDA
+    GPU runs the layer (CLIP on the CPU takes about an hour per hour of footage). ``note``
+    says so at INFO."""
     try:
         path = cache_path(src, params)
     except OSError:

@@ -670,6 +670,7 @@ def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
 
     sources = run.sources
     if "visual" in run.layers:
+        from cutpoint.analyze import _cuda  # noqa: PLC0415 - analyze imports the events extra
         from cutpoint.crash import ClipEncoder  # noqa: PLC0415
         from cutpoint.events import visual as visual_layer  # noqa: PLC0415
 
@@ -694,6 +695,7 @@ def _visual_layer(run: _Run, prompts: Any, hwaccel: Any, encoder: Any) -> None:
                         else None
                     ),
                     errors=visual_errors,
+                    redo=_cuda(),
                 )
                 run.stats["visual"] = merge_stats(run.stats["visual"], st) if k else st
 
