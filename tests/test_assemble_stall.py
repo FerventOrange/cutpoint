@@ -6,6 +6,7 @@ in test_watchdog.py; the watchdog's constants are shrunk so a window is a second
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import media_info
-from cutpoint import assemble, ffmpeg_utils, jsonout, procs, written
+from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
 from test_watchdog import BUSY
@@ -575,9 +576,22 @@ def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
     fake_runs, tmp_path, monkeypatch
 ):
     """The measurements run in threads, which do not inherit the final: both stall at the same
-    moment (a barrier), one claims the final's retry, the other ends the run."""
+    moment (a barrier), one claims the final's retry, the other ends the run. Reading the
+    retry flag waits for the other thread (a second barrier): only the final's lock keeps both
+    from reading it unset; without it, two warnings and no error."""
     fake_runs(stall_at=set())
     barrier = threading.Barrier(2, timeout=10)
+    race = threading.Barrier(2, timeout=1)  # broken after the first wait: the lock held it
+
+    class Racing(assemble._Final):
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if name == "retried":  # read first, then wait: both have read before either writes
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    race.wait()
+            return value
+
+    monkeypatch.setattr(assemble, "_Final", Racing)
     seen: set[str] = set()
 
     def stall(clip, chain):
@@ -600,6 +614,51 @@ def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
     assert [w["code"] for w in res.warnings] == ["export_stalled"]
     assert (project / "final.mp4").read_bytes() == EARLIER
     assert _names(project) == before
+
+
+def test_after_the_final_stalled_twice_no_queued_measurement_starts_ffmpeg(monkeypatch, tmp_path):
+    """The peak plan's queue is not worked off after the run is over: on a stalled share each
+    measurement would wait a full stall window before it raised. The two running (2 workers)
+    stall together; the other four clips start nothing."""
+    monkeypatch.delenv("CUTPOINT_STALL_TIMEOUT", raising=False)
+    monkeypatch.setattr(encode, "MEASURE_WORKERS", 2)
+    barrier = threading.Barrier(2, timeout=10)
+
+    def stall(_clip, _chain):
+        barrier.wait()
+        return True
+
+    peaks = Peaks(monkeypatch, stall)
+    files = [tmp_path / f"{n:03d}.mp4" for n in range(6)]
+    infos = [_info(f) for f in files]
+    final = tmp_path / "final.mp4"
+    with (
+        jsonout.run("assemble"),
+        assemble._naming(final, tmp_path),
+        pytest.raises(FFmpegStalled, match="twice") as caught,
+    ):
+        assemble._FINAL.get().retried = True  # the retry is spent: the next stall ends the run
+        assemble.peak_filters(tmp_path, files, infos, "light")
+    assert caught.value.final
+    assert sorted(c[0] for c in peaks.calls) == ["000.mp4", "001.mp4"]  # none after the error
+
+
+def test_the_concat_script_is_hidden_with_one_dot_like_the_graph_script(monkeypatch, tmp_path):
+    """The listing of a stream-copied join is ``.final.part.concat.txt`` (``.final.stage…``
+    when staged), as ``known-limits.md`` names it, not ``..final.part.concat.txt``."""
+    names: list[str] = []
+
+    def run(args, **_kw):
+        if "concat" in args:
+            names.append(Path(args[args.index("-i") + 1]).name)
+        return ""
+
+    monkeypatch.setattr(assemble, "run", run)
+    files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
+    infos = [_info(f) for f in files]
+    for stem in ("part", "stage"):
+        assemble.concat_copy(files, tmp_path / f".final.{stem}.mp4", infos)
+    assert names == [".final.part.concat.txt", ".final.stage.concat.txt"]
 
 
 def test_stall_timeout_0_runs_the_measurements_with_the_same_commands_and_no_watch(

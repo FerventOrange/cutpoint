@@ -295,12 +295,14 @@ class _Final:
     """The final the runs of :func:`_write_mp4` make (:func:`_naming`): ``clips_dir`` holds its
     clips, ``earlier``: a file of its name was there before; ``retried`` once one of its runs
     stalled and was run again, the one stall retry of the whole final (:func:`_run_watched`;
-    ``lock``: the peak measurements run in threads)."""
+    ``lock``: the peak measurements run in threads); ``failed``: the error that ended the run
+    (:func:`_failed`), so the measurements still queued behind it start no ffmpeg."""
 
     path: Path
     clips_dir: Path
     earlier: bool
     retried: bool = False
+    failed: FFmpegStalled | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
@@ -360,17 +362,27 @@ def _run_watched(
     except FFmpegStalled as err:
         if err.final:
             raise
-        raise _stalled_again(err, final) from err
+        raise _failed(err, final) from err
+
+
+def _failed(err: FFmpegStalled, final: _Final) -> FFmpegStalled:
+    """:func:`_stalled_again` of ``err``, kept in ``final`` (the first one) for the
+    measurements that are still queued (:func:`_measure_watched`)."""
+    again = _stalled_again(err, final)
+    with final.lock:
+        final.failed = final.failed or again
+        return final.failed
 
 
 def _retry_stall(err: FFmpegStalled, final: _Final, again: str) -> None:
     """The first stall of any run of ``final``: claim its one retry and warn
     (``export_stalled``); called in the ``except`` of ``err``. A later one, also in another
-    thread at the same time, raises :func:`_stalled_again`."""
+    thread at the same time, raises :func:`_failed`."""
     with final.lock:
-        if final.retried:
-            raise _stalled_again(err, final) from err
+        second = final.retried
         final.retried = True
+    if second:
+        raise _failed(err, final) from err
     message = (
         f"{final.path.name}: ffmpeg {_stall_what(err)} while assembling it; it was stopped and "
         f"that step is run {again} (retried once)"
@@ -384,23 +396,26 @@ def _measure_watched[T](
     """``measure(watch)``, a measurement of ``seconds`` s of ``src`` that takes the stall
     watchdog (:func:`~cutpoint.ffmpeg_utils.measure_watch`, None when off), under the retry of
     ``final`` (default: that of :func:`_naming`, else of ``src``) as :func:`_run_watched`: the
-    first stall of the final warns and the measurement is run again, a second ends the run."""
+    first stall of the final warns and the measurement is run again, a second ends the run;
+    once it has ended (``final.failed``), a measurement still queued raises that error without
+    starting ffmpeg."""
     watch = ffmpeg_utils.measure_watch(src.name, seconds)
     if watch is None:
         return measure(None)
     final = final or _FINAL.get() or _Final(src, src.parent.resolve(), earlier=False)
-    try:
-        return measure(watch)
-    except FFmpegStalled as err:
-        if err.final:
-            raise
-        _retry_stall(err, final, "again")
-    try:
-        return measure(watch)
-    except FFmpegStalled as err:
-        if err.final:
-            raise
-        raise _stalled_again(err, final) from err
+    for attempt in (1, 2):
+        if final.failed is not None:
+            raise final.failed
+        try:
+            return measure(watch)
+        except FFmpegStalled as err:
+            if err.final:
+                raise
+            if attempt == 1:
+                _retry_stall(err, final, "again")
+            else:
+                raise _failed(err, final) from err
+    raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
 
 
 def _stall_what(err: FFmpegStalled) -> str:
@@ -519,7 +534,7 @@ def concat_copy(
         _audio_chain(i, info, fades[i], peaks=peaks[i], end=ends[i]) for i, info in enumerate(infos)
     ]
     graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(files)))
-    listing = folders.new_temp(out.parent, f".{out.stem}", ".concat.txt")
+    listing = folders.new_temp(out.parent, f".{out.stem.lstrip('.')}", ".concat.txt")
     args = ["-copyts", "-f", "concat", "-safe", "0", "-i", str(listing)]
     args += ["-map", "0:V:0", "-map", "[a]", "-c:v", "copy", *AUDIO_OUT]
     try:
