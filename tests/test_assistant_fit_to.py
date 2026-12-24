@@ -1124,8 +1124,8 @@ def test_a_cut_range_of_the_part_named_goes_through(
     assert _kinds(turn) == ["proposal"]
 
 
-# the pauses of every clip read in full (#1462): code's tighten in the place of the trims a local
-# model answers with, the model's proposal its second choice; clips named are the model's to name
+# a reading of pauses (#1462): code's tighten only on a turn that ends with no proposal standing;
+# clips named are the model's to name
 SPOKEN = [
     word(80.0 * n + s, 80.0 * n + s + 1) for n in range(1, 13) for s in (1, 3, 5, 10, 12)
 ]  # a 4 s pause after 6 s of talk in each clip
@@ -1188,6 +1188,15 @@ def test_a_proposal_of_the_model_s_stands_beside_a_reading_of_pauses(
         ("cut the dead air", replace(DEAD_AIR_ALL, cut_range=(60.0, 90.0)), (), False),
         ("drop clip 5 and take out the silences", replace(DEAD_AIR_ALL, remove=True), (), False),
         ("cut the dead air", replace(DEAD_AIR_ALL, target_seconds=60.0), (), False),
+        # a negated request the local reader reads as pauses (#1462): no fill-in
+        ("don't cut the dead air", DEAD_AIR_ALL, (), False),
+        ("do not tighten it", DEAD_AIR_ALL, (), False),
+        ("keep the pauses", DEAD_AIR_ALL, (), False),
+        # the regexes read the pauses here: a keep of something else does not hold them back
+        ("keep the best parts and cut the dead air", DEAD_AIR_ALL, (), True),
+        ("tighten it but keep clip 2", DEAD_AIR_ALL, (), True),
+        # the known limit: kept with no negating word or keep, read as pauses, still gets it
+        ("leave the silences in", DEAD_AIR_ALL, (), True),
     ],
 )
 def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_read(

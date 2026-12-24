@@ -575,6 +575,16 @@ def _first_negator_end(text: str) -> int:
     return m.end() if m else len(text) + 1
 
 
+def negates(text: str) -> bool:
+    """Whether ``text`` has a negating word (:data:`_NEGATOR`) anywhere, in English."""
+    return _first_negator_end(text) <= len(text)
+
+
+def says_keep(text: str) -> bool:
+    """Whether ``text`` says keep (:data:`_KEEPS`) anywhere, in English."""
+    return bool(_KEEPS.search(text))
+
+
 def _verb_negated(text: str, start: int) -> bool:
     """Whether a negating word (:data:`_NEGATOR`) comes anywhere before the verb at ``start`` in
     ``text``; one after it does not count ("trim 30 s but don't touch the intro")."""

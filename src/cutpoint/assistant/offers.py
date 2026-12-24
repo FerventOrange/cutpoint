@@ -318,11 +318,19 @@ class Offers(TurnHost):
         op's defaults) and nothing else asked: no length, change, share, clip length, time taken
         off, range or removal (the turn is about that as well; time taken off already drops the
         pauses in :func:`intent.merge`). None for anything else, an advice question or clips
-        named (the model names them) or not read."""
+        named (the model names them) or not read; None too when the English regexes read no
+        pauses and the message has a negating word or says keep (:func:`intent.negates`,
+        :func:`intent.says_keep`: "don't cut the dead air", "keep the pauses", which the local
+        reader reads as pauses). Known limits: a message in another language keeps the model's
+        reading, and one that keeps them with no such word ("leave the silences in") still gets
+        the tighten when it is read as pauses."""
         read = self.intent
         if read.advice or read.pauses_clips != "all" or not (read.tightens or read.every_pause):
             return None
         if read.remove:
+            return None
+        asked = intent.tightens(self.text) or intent.every_pause(self.text)
+        if not asked and (intent.negates(self.text) or intent.says_keep(self.text)):
             return None
         lengths = (read.target_seconds, read.length_change, read.change_factor)
         cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
