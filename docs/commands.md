@@ -133,7 +133,7 @@ So do these combinations:
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
-| `export_stalled` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. If the second try stalls too, the run stops with an error |
+| `export_stalled` | `clips`, `extend`, `assemble` (so `edit`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. In `assemble` the same holds for its own ffmpeg runs (a join, a piece of a fade, the loudness pass; the limit is 20 times the length of what the run writes or reads): `files` and the message name the final, and that step is run once more, once per final. If the second try of a clip stalls too, or a second run of the same final, the run stops with an error |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
 | `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
 | `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
@@ -2452,6 +2452,17 @@ into a clip renamed during review are read from its manifest entry, matched by s
   `.cutpoint-written.unreadable.json` (then `-2`, `-3`, ...) and starts a new one; Cutpoint
   never deletes a record kept aside. A record written by a newer version stays as it is: the
   files an older version writes next to it are not recorded, with a WARNING.
+- Each ffmpeg run that writes the video (the join, the pieces of a fade, the loudness and
+  captions pass) is watched as a clip export is ([clips](#clips)), and so is the loudness
+  measurement of `--loudnorm` that sets the gain: with no CPU or disk activity for 2 minutes,
+  or past 20 times the length of what it writes or reads (at least 10 minutes), it is
+  stopped and run once more, on the CPU when an auto-chosen GPU encoder was in use (later
+  runs use the GPU again), with an `export_stalled` warning. That is the one retry of the
+  final: a second stall in any of its runs stops the run with an error, and an earlier
+  final of that name is left as it was; with `assemble <project>` the temporary clips are
+  removed as after any failure. The loudness measurement of the final after each pass and
+  the measurements of `--compress-peaks` are not watched.
+  `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes.
 
 ### Assemble from a project
 

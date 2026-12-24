@@ -482,7 +482,7 @@ def events_run(monkeypatch):
                     voiced.add(key(s))
             return {}
 
-        def run_visual(part, params, force=False, bad=None, handoff=None, errors=None):
+        def run_visual(part, params, force=False, bad=None, handoff=None, errors=None, redo=False):
             for s in part:
                 if s.name in visual_fails:
                     (errors if errors is not None else []).append(RuntimeError("visual broke"))
