@@ -1267,6 +1267,29 @@ SHEET_NAME = re.compile(r"(?:flagged|overview)_\d{2,}(?:-(?:[2-9]|[1-9]\d+))?\.j
 GAP_NAME = "edge_gap.json"  # what `360 qa --compare` writes next to the rendered qa.json
 
 
+def _refuse_aside(out_dir: Path) -> None:
+    """Refuse when ``out_dir`` holds a record kept aside (:func:`cutpoint.written.is_aside`),
+    with or without a current record: it may list QA files this version cannot read, so no file
+    here can be told from the user's. A folder that cannot be listed (not there yet) passes.
+
+    Raises:
+        UserError: Naming the kept-aside file.
+    """
+    from cutpoint.errors import UserError  # noqa: PLC0415
+
+    try:
+        aside = sorted(n for n in os.listdir(out_dir) if written.is_aside(n))  # noqa: PTH208
+    except OSError:
+        return
+    if aside:
+        raise UserError(
+            f"Cannot use {out_dir}: it holds {aside[0]}, a record of the files Cutpoint wrote "
+            "here that could not be read, so QA files in it may be Cutpoint's and cannot be "
+            "told from yours. Nothing was changed. Move the QA files you want to keep and "
+            f"remove {aside[0]}, then run again."
+        )
+
+
 def check_out(
     out_dir: Path, names: tuple[str, ...], older: bool = True, starts: bool = True
 ) -> None:
@@ -1281,11 +1304,15 @@ def check_out(
     and ``starts`` (this run starts the record: ``360 qa``, not ``--compare``, which only adds
     to a record that is there) and the folder holds files.
 
+    A folder holding a record kept aside (:func:`_refuse_aside`) is refused first, whatever
+    else it holds.
+
     Raises:
         UserError: Naming the file.
     """
     from cutpoint.errors import UserError  # noqa: PLC0415
 
+    _refuse_aside(out_dir)
     if not (out_dir / written.RECORD).is_file():
         if older and starts and out_dir.is_dir() and any(out_dir.iterdir()):
             logger.info(
@@ -1313,7 +1340,13 @@ def _clear_sheets(out_dir: Path) -> None:
     name gets a free one (:func:`_free_sheet`). A folder without a record (an older version's)
     loses its sheets by the names Cutpoint gives them (:data:`SHEET_NAME`) and its
     ``edge_gap.json``, which compared the qa.json this run replaces: so no file of Cutpoint's
-    is left unrecorded there. A sheet of another name (``flagged_notes.jpg``) always stays."""
+    is left unrecorded there. A sheet of another name (``flagged_notes.jpg``) always stays.
+
+    Raises:
+        UserError: The folder holds a record kept aside (:func:`_refuse_aside`); nothing is
+            deleted.
+    """
+    _refuse_aside(out_dir)
     old = sorted({*out_dir.glob("flagged_*.jpg"), *out_dir.glob("overview_*.jpg")})
     if not (out_dir / written.RECORD).is_file():  # taken over once (check_out said so)
         gap = out_dir / GAP_NAME

@@ -47,11 +47,12 @@ import math
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import partial
 from itertools import pairwise
@@ -155,9 +156,17 @@ def peak_filters(
     if all(baked):
         logger.info("Compress peaks: every clip is already compressed (baked)")
         return [""] * len(files)
+    final = _FINAL.get()  # plan_set's worker threads do not inherit the context: hand it over
     plan = plan_set(
         preset,
-        lambda n, chain: clip_momentary(files[n], min(infos[n].audio_streams, 1), chain=chain),
+        lambda n, chain: _measure_watched(
+            lambda watch: clip_momentary(
+                files[n], min(infos[n].audio_streams, 1), chain=chain, watch=watch
+            ),
+            files[n],
+            infos[n].duration,
+            final,
+        ),
         [i.duration for i in infos],
         [not b for b in baked],
         sum(baked),
@@ -285,12 +294,16 @@ def _video_chain(
 class _Final:
     """The final the runs of :func:`_write_mp4` make (:func:`_naming`): ``clips_dir`` holds its
     clips, ``earlier``: a file of its name was there before; ``retried`` once one of its runs
-    stalled and was run again, the one stall retry of the whole final (:func:`_run_watched`)."""
+    stalled and was run again, the one stall retry of the whole final (:func:`_run_watched`;
+    ``lock``: the peak measurements run in threads); ``failed``: the error that ended the run
+    (:func:`_failed`), so the measurements still queued behind it start no ffmpeg."""
 
     path: Path
     clips_dir: Path
     earlier: bool
     retried: bool = False
+    failed: FFmpegStalled | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
 _FINAL: ContextVar[_Final | None] = ContextVar("assemble_final", default=None)
@@ -340,17 +353,8 @@ def _run_watched(
     except FFmpegStalled as err:
         if err.final:
             raise
-        if final.retried:
-            raise _stalled_again(err, final) from err
-        final.retried = True
         on_cpu = enc is not None and enc.kind != "cpu" and get_config().video_encoder == "auto"
-        again = "again on the CPU (libx264)" if on_cpu else "again"
-        name = final.path.name
-        message = (
-            f"{name}: ffmpeg {_stall_what(err)} while assembling it; it was stopped and that "
-            f"step is run {again} (retried once)"
-        )
-        jsonout.log_warn("export_stalled", message, [final.path], logger=logger)
+        _retry_stall(err, final, "again on the CPU (libx264)" if on_cpu else "again")
         if on_cpu:
             raise  # encode_with_fallback redoes it with libx264: that is the retry
     try:
@@ -358,7 +362,60 @@ def _run_watched(
     except FFmpegStalled as err:
         if err.final:
             raise
-        raise _stalled_again(err, final) from err
+        raise _failed(err, final) from err
+
+
+def _failed(err: FFmpegStalled, final: _Final) -> FFmpegStalled:
+    """:func:`_stalled_again` of ``err``, kept in ``final`` (the first one) for the
+    measurements that are still queued (:func:`_measure_watched`)."""
+    again = _stalled_again(err, final)
+    with final.lock:
+        final.failed = final.failed or again
+        return final.failed
+
+
+def _retry_stall(err: FFmpegStalled, final: _Final, again: str) -> None:
+    """The first stall of any run of ``final``: claim its one retry and warn
+    (``export_stalled``); called in the ``except`` of ``err``. A later one, also in another
+    thread at the same time, raises :func:`_failed`."""
+    with final.lock:
+        second = final.retried
+        final.retried = True
+    if second:
+        raise _failed(err, final) from err
+    message = (
+        f"{final.path.name}: ffmpeg {_stall_what(err)} while assembling it; it was stopped and "
+        f"that step is run {again} (retried once)"
+    )
+    jsonout.log_warn("export_stalled", message, [final.path], logger=logger)
+
+
+def _measure_watched[T](
+    measure: Callable[[Watch | None], T], src: Path, seconds: float, final: _Final | None = None
+) -> T:
+    """``measure(watch)``, a measurement of ``seconds`` s of ``src`` that takes the stall
+    watchdog (:func:`~cutpoint.ffmpeg_utils.measure_watch`, None when off), under the retry of
+    ``final`` (default: that of :func:`_naming`, else of ``src``) as :func:`_run_watched`: the
+    first stall of the final warns and the measurement is run again, a second ends the run;
+    once it has ended (``final.failed``), a measurement still queued raises that error without
+    starting ffmpeg."""
+    watch = ffmpeg_utils.measure_watch(src.name, seconds)
+    if watch is None:
+        return measure(None)
+    final = final or _FINAL.get() or _Final(src, src.parent.resolve(), earlier=False)
+    for attempt in (1, 2):
+        if final.failed is not None:
+            raise final.failed
+        try:
+            return measure(watch)
+        except FFmpegStalled as err:
+            if err.final:
+                raise
+            if attempt == 1:
+                _retry_stall(err, final, "again")
+            else:
+                raise _failed(err, final) from err
+    raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
 
 
 def _stall_what(err: FFmpegStalled) -> str:
@@ -477,7 +534,7 @@ def concat_copy(
         _audio_chain(i, info, fades[i], peaks=peaks[i], end=ends[i]) for i, info in enumerate(infos)
     ]
     graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(files)))
-    listing = folders.new_temp(out.parent, f".{out.stem}", ".concat.txt")
+    listing = folders.new_temp(out.parent, f".{out.stem.lstrip('.')}", ".concat.txt")
     args = ["-copyts", "-f", "concat", "-safe", "0", "-i", str(listing)]
     args += ["-map", "0:V:0", "-map", "[a]", "-c:v", "copy", *AUDIO_OUT]
     try:
@@ -1160,6 +1217,19 @@ LIMIT_MARGIN_DB = 0.3  # extra headroom when a pass has to be redone
 LIMIT_PASSES = 3
 
 
+def _stage_length(src: Path) -> float:
+    """``src``'s length for the time limit of the final's loudness measurement (its
+    :func:`probe`, which the passes over it already use); 0 when unwatched (no probe) or when
+    it does not probe."""
+    if ffmpeg_utils.stall_window() is None:
+        return 0.0
+    try:
+        return probe(src).duration
+    except (FFmpegError, ValueError, TypeError) as err:
+        logger.debug("%s: no length for the stall check's time limit: %s", src.name, err)
+        return 0.0
+
+
 def loudnorm_filter(src: Path) -> str:
     """Measure ``src`` (loudnorm's first pass) and return a linear gain to LOUDNORM_I LUFS.
 
@@ -1335,7 +1405,9 @@ def normalize_with_ceiling(
                 limit=not loudnorm,
                 gain=gain,
             )
-        lufs, tp = measure_loudness(final)
+        lufs, tp = _measure_watched(
+            lambda watch: measure_loudness(final, watch=watch), out, _stage_length(stage)
+        )
         logger.info(
             "Loudness pass %d: %.1f LUFS, true peak %+.2f dBTP (limiter %.1f dBFS)",
             attempt,
@@ -1753,10 +1825,11 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
             "Assembling %d clips (%s): %s", len(files), mode, ", ".join(f.name for f in files)
         )
 
-        peaks = peak_filters(clips_dir, files, infos, join.compress_peaks)
         limit = join.loudnorm or join.compress_peaks != "off"
         # Written to a temporary name: final.mp4 only appears once complete, then recorded
         with _naming(out, clips_dir), written.recorded_output(out, by="assemble") as part:
+            # inside the final's context: a stalled measurement shares its one retry
+            peaks = peak_filters(clips_dir, files, infos, join.compress_peaks)
             # never over a file of that name: the project folder holds the user's files too
             staged = limit or join.captions
             stage = folders.new_temp(out.parent, f".{out.stem}", ".stage.mp4") if staged else part

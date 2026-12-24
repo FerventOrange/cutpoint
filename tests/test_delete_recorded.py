@@ -20,6 +20,7 @@ from cutpoint.projectdelete import (
     ODD_QA,
     ODD_RECORD,
     OLD_QA,
+    UNREAD_LISTED,
     UNREADABLE_QA,
     UNREADABLE_RECORD,
 )
@@ -188,9 +189,59 @@ def test_a_record_that_cannot_be_read_stays_with_every_final(
         plan = delete(p, permanent=permanent)
         assert sorted(plan.kept) == [
             f"{WRITTEN} ({UNREADABLE_RECORD})",
-            f"final.mp4 ({NOT_RECORDED})",
+            f"final.mp4 ({UNREAD_LISTED})",
         ]
         assert names(p) == [WRITTEN, "final.mp4"] and (p / WRITTEN).read_bytes() == raw
+
+
+ASIDE = ".cutpoint-written.unreadable.json"
+
+
+@MODES
+@DAMAGE
+def test_a_record_kept_aside_stays_with_the_finals_only_it_lists(
+    tmp_path: Path, damage: str, permanent: bool
+) -> None:
+    """The next export kept a damaged record aside (it wrote a fresh record over it before):
+    the delete never reads or removes it, lists it as unreadable, and the finals only it lists
+    stay, as maybe listed there; those of the new record go. A newer version's record stays in
+    place, and nothing is recorded next to it."""
+    p = project(tmp_path)
+    recorded(p / "final.mp4")
+    unreadable(p / WRITTEN, damage)
+    raw = (p / WRITTEN).read_bytes()
+    recorded(p / "final.srt")  # the next export
+    plan = delete(p, permanent=permanent)
+    if damage == "newer":
+        assert sorted(plan.kept) == [
+            f"{WRITTEN} ({UNREADABLE_RECORD})",
+            f"final.mp4 ({UNREAD_LISTED})",
+            f"final.srt ({UNREAD_LISTED})",
+        ]
+        assert names(p) == [WRITTEN, "final.mp4", "final.srt"]
+        assert (p / WRITTEN).read_bytes() == raw
+    else:
+        assert sorted(plan.kept) == [
+            f"{ASIDE} ({UNREADABLE_RECORD})",
+            f"final.mp4 ({UNREAD_LISTED})",
+        ]
+        assert names(p) == [ASIDE, "final.mp4"] and (p / ASIDE).read_bytes() == raw
+    assert not plan.partly_deleted  # as for an unreadable record: no marker
+
+
+@MODES
+def test_a_qa_record_kept_aside_stays(tmp_path: Path, permanent: bool) -> None:
+    p = project(tmp_path)
+    qa = p / "clips_qa"
+    recorded(qa / "qa.json", "{}")
+    unreadable(qa / WRITTEN, "damaged")
+    recorded(qa / "flagged_01.jpg")
+    plan = delete(p, permanent=permanent)
+    assert sorted(plan.kept) == [
+        f"clips_qa/{ASIDE} ({UNREADABLE_RECORD})",
+        f"clips_qa/qa.json ({UNREAD_LISTED})",
+    ]
+    assert names(qa) == [ASIDE, "qa.json"]
 
 
 def test_a_valid_record_with_no_entry_goes(tmp_path: Path) -> None:

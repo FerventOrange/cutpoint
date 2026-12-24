@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 
 from cutpoint import written
 from cutpoint.config import path_key
+from cutpoint.errors import UserError
 from cutpoint.events import sheets
 from cutpoint.pano import qa
 
@@ -226,3 +228,52 @@ def test_an_old_sheet_goes_only_while_it_is_as_360_qa_wrote_it(
     assert qa._free_sheet(out, "flagged_01").name == (
         "flagged_01-2.jpg" if kept else "flagged_01.jpg"
     )
+
+
+@pytest.mark.parametrize(
+    ("aside", "current"),
+    [
+        (".cutpoint-written.unreadable.json", False),  # a run killed right after the move aside
+        (".cutpoint-written.unreadable.json", True),
+        (".cutpoint-written.unreadable-2.json", False),
+        (".CUTPOINT-WRITTEN.UNREADABLE.JSON", True),
+    ],
+)
+def test_a_folder_with_a_record_kept_aside_is_refused_and_left_as_it_is(
+    tmp_path: Path, aside, current
+) -> None:
+    """A record kept aside may list QA files this version cannot read: `360 qa` neither takes
+    over nor clears such a folder, with or without a current record."""
+    out = tmp_path / "preview_qa"
+    out.mkdir()
+    (out / aside).write_bytes(b"{not json")
+    (out / "qa.json").write_bytes(b"{}")
+    (out / "flagged_01.jpg").write_bytes(b"sheet")
+    if current:
+        written.save_recorded(out / "qa.json", b"{}", always=True)
+        written.save_recorded(out / "flagged_01.jpg", b"sheet", always=True)
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    for call in (lambda: qa.check_out(out, ("qa.json",)), lambda: qa._clear_sheets(out)):
+        with pytest.raises(UserError, match=rf"remove {re.escape(aside)}, then run again"):
+            call()
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+@pytest.mark.parametrize("case", ["not_there", "a_file", "other_name"])
+def test_a_path_without_a_record_kept_aside_is_not_refused_and_left_as_it_is(
+    tmp_path: Path, case: str
+) -> None:
+    out = tmp_path / "preview_qa"
+    if case == "a_file":
+        out.write_bytes(b"not a folder")
+    elif case == "other_name":
+        out.mkdir()
+        (out / ".cutpoint-written.unreadable.txt").write_bytes(b"x")  # not a kept-aside name
+
+    def snapshot() -> dict[str, bytes | None]:
+        return {str(p): p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
+    qa.check_out(out, ("qa.json",))
+    qa._clear_sheets(out)
+    assert snapshot() == before

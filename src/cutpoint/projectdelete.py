@@ -4,7 +4,8 @@ Only what Cutpoint wrote goes: the result files and folders of a project folder 
 :data:`OWN_DIRS`, the hidden temporary, backup, resume and lock names of a run); the finals and
 their subtitles and timelines that its record of the files it wrote (``.cutpoint-written.json``,
 :mod:`cutpoint.written`) lists, each only while its size and modification time are those
-recorded, and then that record, last; in each clips folder whose ``manifest.json`` Cutpoint
+recorded, and then that record, last (one it cannot read stays, and so does one kept aside as
+unreadable); in each clips folder whose ``manifest.json`` Cutpoint
 wrote, the manifest and the clips and ``.srt`` it lists, each only while its size and
 modification time are those the manifest recorded when Cutpoint wrote it; in each
 ``<clips>_qa`` folder the QA report and sheets its record lists, likewise. A final, clip,
@@ -267,11 +268,15 @@ CHANGED = "changed since Cutpoint wrote it"
 UNSTAMPED = "made by an older version of Cutpoint, or its manifest.json was changed"
 # a file named like a final or a QA file that no record lists (cutpoint.written)
 NOT_RECORDED = "made by an older version of Cutpoint, or not by Cutpoint"
+# the same in a folder with a record this version cannot read, in place or kept aside
+# (_unread_record_here): such a file may be listed there
+UNREAD_LISTED = "may be listed in a record this version of Cutpoint cannot read"
 # a ``<clips>_qa`` folder without a record (an older version's); one whose record cannot be read
 # stays whole with :data:`UNREADABLE_QA`
 OLD_QA = "made by an older version of Cutpoint, or its files were changed"
 # A record file this version cannot read (:func:`cutpoint.written.readable`): damaged, of a
-# newer version. It stays, listed, with the files it may list: nothing Cutpoint cannot read goes
+# newer version. It stays, listed, with the files it may list: nothing Cutpoint cannot read goes.
+# So does one a write kept aside (:func:`cutpoint.written.is_aside`), which is never read
 UNREADABLE_RECORD = "Cutpoint cannot read this record (damaged, or written by a newer version)"
 UNREADABLE_QA = "Cutpoint cannot read its record (damaged, or written by a newer version)"
 # a record kept because an unchanged file it lists stays (a source of another project, say)
@@ -309,6 +314,16 @@ def _unreadable(record: Path) -> bool:
     """A record file is at ``record`` that this version cannot read (a valid one with no entry
     goes: it is Cutpoint's own)."""
     return os.path.lexists(record) and not written.readable(record.parent)
+
+
+def _unread_record_here(folder: Path, children: list[Path]) -> bool:
+    """``folder``, which lists ``children``, has a record this version cannot read: its own,
+    a plain file (damaged, of a newer version), or one kept aside
+    (:func:`cutpoint.written.is_aside`)."""
+    record = folder / WRITTEN
+    return (_plain(record) and not written.readable(folder)) or any(
+        written.is_aside(c.name) for c in children
+    )
 
 
 def _is_record(path: Path) -> bool:
@@ -363,6 +378,7 @@ def _qa_folder(
     except OSError:
         return [], [(folder, None)], {}
     keys = _record_keys(folder, children, stamps)
+    unrecorded = UNREAD_LISTED if _unread_record_here(folder, children) else NOT_RECORDED
     items: list[Path] = []
     kept: list[tuple[Path, str | None]] = []
     own: dict[Path, tuple[int, int, int]] = {}
@@ -375,8 +391,10 @@ def _qa_folder(
         elif _is_record(child) or RECORD_OWN.fullmatch(child.name):
             items.append(child)  # the record goes last (_remove_all, _clear)
             own[child] = stamp
+        elif written.is_aside(child.name):
+            kept.append((child, UNREADABLE_RECORD))
         elif (key := keys.get(child)) is None:
-            kept.append((child, NOT_RECORDED if QA_FILE.fullmatch(child.name) else None))
+            kept.append((child, unrecorded if QA_FILE.fullmatch(child.name) else None))
         elif mine := _matches(child, stamps[key]):
             items.append(child)
             own[child] = mine
@@ -667,17 +685,20 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
     them (:func:`cutpoint.written.recorded`), each looked up by the name the folder lists and
     only while it matches its entry; one changed since stays (:data:`CHANGED`), one named like
     a final that the record does not list too (:data:`NOT_RECORDED`), and so does every one a
-    record lists that is damaged or of a newer version (it reads as empty): that record stays
-    too (:data:`UNREADABLE_RECORD`). A record, a plain file, goes last, and only when every
-    file it lists that still matches goes: one that stays (a source of another project, say)
-    keeps it, so a later delete still finds that file Cutpoint's. A link or folder of its name
-    stays."""
+    record lists that is damaged or of a newer version (it reads as empty; then
+    :data:`UNREAD_LISTED`): that record stays
+    too (:data:`UNREADABLE_RECORD`), as does a record a write kept aside
+    (:func:`cutpoint.written.is_aside`), unread. A record, a plain file, goes last, and only
+    when every file it lists that still matches goes: one that stays (a source of another
+    project, say) keeps it, so a later delete still finds that file Cutpoint's. A link or
+    folder of its name stays."""
     plan = Plan(project=project)
     protected = protected or Sources()
     kept: list[tuple[Path, str | None]] = []
     stamps = written.recorded(project)
     entries = sorted(project.iterdir())
     keys = _record_keys(project, entries, stamps)
+    unrecorded = UNREAD_LISTED if _unread_record_here(project, entries) else NOT_RECORDED
     finals: dict[Path, tuple[int, int, int]] = {}  # the recorded files that match, as recorded
     record: Path | None = None
     for entry in entries:
@@ -704,6 +725,9 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         elif _is_record(entry):
             record = entry  # placed last
             continue
+        elif written.is_aside(entry.name):  # never read: the finals only it lists stay
+            kept.append((entry, UNREADABLE_RECORD))
+            continue
         elif (
             entry.name in OWN_FILES
             or KEPT_RANKING.fullmatch(entry.name)
@@ -712,7 +736,7 @@ def make_plan(project: Path, protected: Sources | None = None) -> Plan:
         ):
             items, left = _walk(entry)
         elif (key := keys.get(entry)) is None:
-            kept.append((entry, NOT_RECORDED if FINAL_FILE.fullmatch(entry.name) else None))
+            kept.append((entry, unrecorded if FINAL_FILE.fullmatch(entry.name) else None))
             continue
         elif mine := _matches(entry, stamps[key]):
             items, left = [entry], []
