@@ -323,7 +323,10 @@ class Offers(TurnHost):
         :func:`intent.says_keep`: "don't cut the dead air", "keep the pauses", which the local
         reader reads as pauses). Known limits: a message in another language keeps the model's
         reading, and one that keeps them with no such word ("leave the silences in") still gets
-        the tighten when it is read as pauses."""
+        the tighten when it is read as pauses; and a request for pauses out that the English
+        patterns do not read, with a negating word or "keep" ("no more dead air please", "I don't
+        like the pauses", "keep it tight"), gets no fill-in: the model's reply stands, as before
+        this feature."""
         read = self.intent
         if read.advice or read.pauses_clips != "all" or not (read.tightens or read.every_pause):
             return None

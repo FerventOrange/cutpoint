@@ -1195,8 +1195,22 @@ def test_a_proposal_of_the_model_s_stands_beside_a_reading_of_pauses(
         # the regexes read the pauses here: a keep of something else does not hold them back
         ("keep the best parts and cut the dead air", DEAD_AIR_ALL, (), True),
         ("tighten it but keep clip 2", DEAD_AIR_ALL, (), True),
-        # the known limit: kept with no negating word or keep, read as pauses, still gets it
-        ("leave the silences in", DEAD_AIR_ALL, (), True),
+        # a known defect, the right behaviour pinned: kept with no negating word or keep, read as
+        # pauses, still gets the offer
+        pytest.param(
+            "leave the silences in",
+            DEAD_AIR_ALL,
+            (),
+            False,
+            marks=pytest.mark.xfail(
+                strict=True, reason="#1462: kept with no negating word or keep, read as pauses"
+            ),
+        ),
+        # a known limit, not a defect: a request for pauses out the English patterns do not read,
+        # with a negating word or keep, is held back; the outcome equals main's (the model's reply)
+        ("no more dead air please", DEAD_AIR_ALL, (), False),
+        ("I don't like the pauses", DEAD_AIR_ALL, (), False),
+        ("keep it tight", DEAD_AIR_ALL, (), False),
     ],
 )
 def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_read(
