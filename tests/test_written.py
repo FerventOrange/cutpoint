@@ -187,6 +187,89 @@ def test_an_unreadable_record_that_cannot_be_renamed_is_left_as_it_is(
     assert len(warnings) == 1 and "could not be renamed aside" in warnings[0].getMessage()
 
 
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), KeyboardInterrupt()])
+def test_a_record_kept_aside_goes_back_when_the_new_one_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """The rename aside worked, the new record did not: the old one is renamed back, so the
+    folder never has an aside file and no record (a ``360 qa`` folder would then read as an
+    older version's and lose its sheets)."""
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(b"{damaged")
+    real = written.cache.save_bytes
+
+    def fail(path: Path, *a: object, **k: object) -> None:
+        if path.name == written.RECORD:
+            raise error
+        real(path, *a, **k)
+
+    monkeypatch.setattr(written.cache, "save_bytes", fail)
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            written.save_recorded(p / "final.mp4", b"x")
+    else:
+        written.save_recorded(p / "final.mp4", b"x")
+    assert (p / written.RECORD).read_bytes() == b"{damaged"
+    assert sorted(c.name for c in p.iterdir()) == sorted([written.RECORD, HIGHLIGHTS, "final.mp4"])
+    assert not _owned(p / "final.mp4")
+
+
+def test_a_failed_rename_back_is_warned_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(b"{damaged")
+    real = os.rename
+
+    def first_only(src: object, dst: object) -> None:
+        if Path(str(dst)).name == written.RECORD:
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+
+    def fail(*_a: object, **_k: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(written.os, "rename", first_only)
+    monkeypatch.setattr(written.cache.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(written.cache, "save_bytes", fail)
+    with caplog.at_level("WARNING", logger="cutpoint.written"):
+        written.save_recorded(p / "final.mp4", b"x")
+    assert (p / ASIDE).read_bytes() == b"{damaged" and not (p / written.RECORD).exists()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and ASIDE in warnings[0] and written.RECORD in warnings[0]
+
+
+def test_a_valid_empty_record_is_not_kept_aside(tmp_path: Path) -> None:
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(b'{"version": 1, "files": []}')
+    written.save_recorded(p / "final.mp4", b"x")
+    assert _names(p) == ["final.mp4"] and _owned(p / "final.mp4")
+    assert not any(written.is_aside(c.name) for c in p.iterdir())
+
+
+def test_a_record_that_cannot_be_read_now_is_not_kept_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that fails (Windows: another program holds it) is no sign of damage: the record
+    stays as it is, under its name, and nothing is recorded."""
+    p = _project(tmp_path)
+    raw = b'{"version": 1, "files": [{"name": "a.mp4", "stamp": {"size": 1, "mtime_ns": 2}}]}'
+    (p / written.RECORD).write_bytes(raw)
+    real = Path.read_bytes
+
+    def refuse(self: Path) -> bytes:
+        if self.name == written.RECORD:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    written.save_recorded(p / "final.mp4", b"x")
+    monkeypatch.undo()
+    assert (p / written.RECORD).read_bytes() == raw
+    assert not any(written.is_aside(c.name) for c in p.iterdir())
+    assert not _owned(p / "final.mp4")
+
+
 def test_a_readable_record_is_updated_in_place(tmp_path: Path) -> None:
     """No file aside, and the record is written as before: the plain JSON of its entries."""
     p = _project(tmp_path)

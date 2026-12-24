@@ -17,7 +17,8 @@ or no valid entry) is never written over: the next write first renames it, in it
 the first free name of ``.cutpoint-written.unreadable.json``,
 ``.cutpoint-written.unreadable-2.json``, ... (:func:`is_aside`), and then starts a new record.
 Cutpoint never reads, changes or deletes a record kept aside. When the rename fails, nothing is
-written and nothing recorded, with one WARNING. A record of a newer version is left where that
+written and nothing recorded, with one WARNING; when the new record then fails, the old one is
+renamed back. A record of a newer version is left where that
 version looks for it: nothing is recorded next to it, with one WARNING.
 
 Known limit: :func:`record` checks the file against its stamp once more under the lock, then
@@ -250,10 +251,11 @@ def _warn_once(folder: Path, why: str) -> None:
     )
 
 
-def _keep_aside(folder: Path) -> bool:
+def _keep_aside(folder: Path) -> Path | None:
     """Rename ``folder``'s record, a damaged one, to the first free name of :func:`is_aside` in
-    ``folder`` (retried while Windows holds it: :func:`cutpoint.cache.retry_locked`). False,
-    with one WARNING per such record (:func:`_warn_once`), when that fails: it stays as it is.
+    ``folder`` (retried while Windows holds it: :func:`cutpoint.cache.retry_locked`), and give
+    that path. None, with one WARNING per such record (:func:`_warn_once`), when that fails: it
+    stays as it is.
     Under the record's lock; a name taken meanwhile by another program is skipped where the
     system says so (Windows), else replaced (POSIX renames over it)."""
     record = folder / RECORD
@@ -267,10 +269,30 @@ def _keep_aside(folder: Path) -> bool:
             except FileExistsError:
                 continue
             logger.info("Kept %s aside as %s: this version cannot read it", record, aside.name)
-            return True
+            return aside
     except OSError as err:
         _warn_once(folder, f"cannot be read by this version and could not be renamed aside ({err})")
-    return False
+    return None
+
+
+def _put_back(aside: Path) -> None:
+    """Rename ``aside`` back to its folder's record, when the new record did not get written:
+    the folder is then as it was (a ``360 qa`` folder with no record would read as an older
+    version's). Not when a record is there meanwhile (written, then its flush failed). A
+    failure is logged (WARNING) naming both files."""
+    record = aside.parent / RECORD
+    try:
+        if os.path.lexists(record):
+            return
+        cache.retry_locked(partial(os.rename, aside, record), aside, "rename")
+    except OSError as err:
+        logger.warning(
+            "Could not rename %s back to %s after the new record failed (%s): Cutpoint never "
+            "deletes it; rename it back by hand",
+            aside,
+            RECORD,
+            err,
+        )
 
 
 def _write(path: Path, stamp: dict[str, int], by: str) -> None:
@@ -291,13 +313,19 @@ def _write(path: Path, stamp: dict[str, int], by: str) -> None:
         return
     # there but not readable(): damaged (None while it is there), or no valid entry
     damaged = files is None and os.path.lexists(folder / RECORD)
-    if (damaged or (files and not entries)) and not _keep_aside(folder):
+    aside = None
+    if (damaged or (files and not entries)) and (aside := _keep_aside(folder)) is None:
         return
     key = _key(name, folder)
     kept = [e for e in entries if _key(e["name"], folder) != key and _still_ours(folder, e)]
     kept.append({"name": name, "stamp": stamp, "by": by})
     data = {"version": VERSION, "files": kept}
-    cache.save_bytes(folder / RECORD, cache.json_bytes(data), durable=True)
+    try:
+        cache.save_bytes(folder / RECORD, cache.json_bytes(data), durable=True)
+    except BaseException:  # also an interrupt: never leave the aside file with no record
+        if aside is not None:
+            _put_back(aside)
+        raise
 
 
 def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
