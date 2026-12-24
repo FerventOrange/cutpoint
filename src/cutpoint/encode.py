@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from cutpoint import ffmpeg_utils, folders, jsonout, state
+from cutpoint import sound as sound_files
 from cutpoint.audio_tracks import export_tracks
 from cutpoint.config import LUT_SUFFIXES, get_config
 from cutpoint.crop import Crop
@@ -554,6 +556,9 @@ class ClipSound:
     unread: bool = False
     # the clip's one retry after a stalled ffmpeg is used (#2088): for all of its exports
     stalled: bool = False
+    # its sound is read from the recording's sound files (_file_sound, #1978): ``silent`` then
+    # says that they have none in its range, ``unread`` that a track of its mix did not decode
+    from_files: bool = False
 
     @property
     def mark(self) -> str | None:
@@ -634,9 +639,14 @@ def warn_if_unread(
         logger.debug("%s: audio packets not checked: %s", name, err)
         return False
     if unread:
-        message = f"{name} is silent: its sound in {src.name} could not be read"
-        jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
+        _warn_unread(name, src)
     return unread
+
+
+def _warn_unread(name: str, src: Path) -> None:
+    """The ``sound_unreadable`` warning of the clip ``name`` of ``src``."""
+    message = f"{name} is silent: its sound in {src.name} could not be read"
+    jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
 
 
 def warn_unconfirmed(name: str, src: Path) -> None:
@@ -1001,16 +1011,44 @@ def _export(
     a true-peak limiter (:data:`CLIP_LIMIT_DB`) then ends the chain.
     ``grade`` (:class:`Grade`, e.g. a :class:`Lut`) grades the video after the BT.709
     conversion. A failed auto-chosen GPU encode is redone on the CPU
-    (:func:`encode_with_fallback`). A clip without any sound in its range is exported again
-    with silence (but see :func:`_heard`); ``sound`` then says so (#1955).
+    (:func:`encode_with_fallback`).
+
+    The sound comes from the recording's sound files when they can be used (:func:`_file_sound`):
+    one run, silent where they have no sound in the clip's range. A file removed before ffmpeg
+    read it (by the cache limit) makes it read the source's sound instead, with one INFO line.
+    From the source, a clip without any sound in its range is exported again with silence (but
+    see :func:`_heard`); ``sound`` then says so (#1955).
 
     Returns:
         ffmpeg's stderr (check it for read errors; ffmpeg exits 0 after them).
     """
     warn_if_log(src, info, start)
+    files = _file_sound(src, info, start, end, name)
     sound.silent, sound.unconfirmed = info.audio_streams == 0, False
+    sound.from_files = files is not None
+    if files is not None:
+        sound.silent = not files.spans
+        sound.unread = sound.silent and files.undecodable
 
     def encode(enc: VideoEncoder) -> str:
+        nonlocal files
+        if files is not None:
+            try:
+                return _encode(
+                    enc, src, info, start, end, out, fmt, vertical, crop, audio_fade, peaks,
+                    grade, sound.silent, name=name, sound=sound, files=files,
+                )  # fmt: skip
+            except FFmpegError:
+                if files.present():
+                    raise
+                logger.info(
+                    "%s: the sound files of %s were removed meanwhile; its sound is read from "
+                    "the recording",
+                    name,
+                    src.name,
+                )
+                files = None
+                sound.silent, sound.unread, sound.from_files = info.audio_streams == 0, False, False
         return sound.run(
             lambda silent: _encode(
                 enc, src, info, start, end, out, fmt, vertical, crop, audio_fade, peaks, grade,
@@ -1021,7 +1059,7 @@ def _export(
         )  # fmt: skip
 
     text = encode_with_fallback(encode, name)
-    if not sound.silent and _probe_clip(out, name, src).audio_streams == 0:
+    if files is None and not sound.silent and _probe_clip(out, name, src).audio_streams == 0:
         # ffmpeg 7+ may write no sound instead of failing when it has its own graph (#2057):
         # then as when it fails (ClipSound.run); 6.1 writes none where it has no sound
         quiet = _quiet_unconfirmed(src, info, start, end)
@@ -1076,6 +1114,110 @@ def _source_audio(
     chain = _audio_chain(dur, audio_fade, audio, peaks)
     head = mix_head(tracks, input_idx, place=window.audio)
     return [*window.seek, "-i", str(src)], f"{head}{chain}[a]"
+
+
+@dataclass(frozen=True)
+class _FileSound:
+    """A clip's sound from the recording's sound files (:func:`_file_sound`): the span of each
+    track of its mix that has sound in its range (none: it is silent there), and whether a track
+    of the mix has packets that did not decode (``undecodable``: no file)."""
+
+    spans: tuple[sound_files.Span, ...]
+    undecodable: bool
+
+    def present(self) -> bool:
+        """Whether the files of its spans are still there (the cache limit removes them)."""
+        return all(s.file.exists() for s in self.spans)
+
+
+# A sound file's read (``-t``) goes on this much (s) past its span, so that the rounding of the
+# time to microseconds never cuts its last sample; ``atrim`` ends it to the sample
+FILE_READ_MARGIN_S = 0.1
+
+
+def _file_sound(
+    src: Path, info: MediaInfo, start: float, end: float, name: str
+) -> _FileSound | None:
+    """The sound of a clip ``start``-``end`` of ``src`` from its sound files, with the tracks it
+    mixes (:func:`_clip_tracks`); None when its sound is read from the source: the files are off,
+    not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
+    channels has none the WAV format names (ffmpeg would guess their layout, and the downmix)."""
+    if not info.audio_streams:
+        return None
+    clocked = sound_files.usable(src, info)
+    if clocked is None:
+        return None
+    tracks = _clip_tracks(src, info, start, end)
+    t0 = round(start, 3)
+    t1 = t0 + round(end - start, 3)
+    spans = []
+    for i in tracks:
+        track = clocked.files.tracks[i]
+        if track.file is not None and track.channels > 2:
+            try:
+                mask = sound_files.channel_mask(track)
+            except OSError:  # removed meanwhile
+                return None
+            if not mask:
+                return None
+        got = sound_files.span(clocked, i, t0, t1)
+        if got is not None:
+            spans.append(got)
+    undecodable = any(clocked.files.tracks[i].flag == "undecodable" for i in tracks)
+    logger.debug(
+        "%s: sound of tracks %s from the sound files of %s (%d with sound in range; made with %s)",
+        name,
+        list(tracks),
+        src.name,
+        len(spans),
+        clocked.files.libav,
+    )
+    return _FileSound(tuple(spans), undecodable)
+
+
+def _file_audio(
+    spans: Sequence[sound_files.Span],
+    dur: float,
+    audio_fade: float,
+    peaks: str,
+    input_idx: int = 1,
+) -> tuple[list[str], str]:
+    """The input arguments and the audio graph of a clip ``dur`` s long whose sound is ``spans``
+    (:func:`cutpoint.sound.span`, at least one) of the sound files, read as inputs from
+    ``input_idx`` on.
+
+    Each file is read from a sample ``lo`` at most a few before its span whose time is a whole
+    number of microseconds, as ffmpeg takes ``-ss`` (6 samples at 48 kHz, 441 at 44.1 kHz), so
+    the read starts on that sample, also beside an input with ``-copyts`` (which keeps a WAV's
+    times as they are: it starts at 0); ``atrim`` counts the samples it gets from there. A track
+    whose sound starts in the clip is delayed by whole samples. Several are each padded to the end
+    of the one whose sound goes on longest and summed (``amix``, no normalisation, as
+    :func:`~cutpoint.ffmpeg_utils.clocked_mix`); the audio ends where that sound ends (the fade
+    out with it), as from the source. Then :func:`_audio_chain`, as from the source."""
+    inputs: list[str] = []
+    heads: list[str] = []
+    longest = max(s.length / s.rate for s in spans)
+    for n, s in enumerate(spans):
+        grid = s.rate // math.gcd(s.rate, 10**6)
+        lo = s.first // grid * grid
+        at = lo * 10**6 // s.rate  # µs, exact
+        length = (s.end - lo) / s.rate + FILE_READ_MARGIN_S
+        inputs += ["-ss", f"{at // 10**6}.{at % 10**6:06d}", "-t", f"{length:.6f}"]
+        inputs += ["-i", str(s.file)]
+        head = f"[{input_idx + n}:a]atrim=start_sample={s.first - lo}:end_sample={s.end - lo},"
+        head += "asetpts=N/SR/TB"
+        if s.lead:
+            head += f",adelay={s.lead}S:all=1,asetpts=N/SR/TB"
+        if len(spans) > 1:
+            head += f",apad=whole_len={round(longest * s.rate)}"
+        heads.append(head)
+    chain = _audio_chain(dur, audio_fade, longest, peaks)
+    if len(spans) == 1:
+        return inputs, f"{heads[0]},{chain}[a]"
+    pads = "".join(f"{h}[fs{n}];" for n, h in enumerate(heads))
+    ins = "".join(f"[fs{n}]" for n in range(len(spans)))
+    amix = f"amix=inputs={len(spans)}:normalize=0:duration=longest,asetpts=N/SR/TB"
+    return inputs, f"{pads}{ins}{amix},{chain}[a]"
 
 
 def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:
@@ -1249,12 +1391,18 @@ def _encode(
     *,
     name: str = "",
     sound: ClipSound | None = None,
+    files: _FileSound | None = None,
 ) -> str:
     """One ffmpeg run of :func:`_export` with ``enc``; ``silent``: with silence as audio.
     ``name`` (default: ``out``'s) names the clip and ``sound`` holds its stall retry
-    (:func:`_run_watched`)."""
+    (:func:`_run_watched`). ``files``: the sound comes from the sound files
+    (:func:`_file_audio`), the picture is read as for silence."""
     dur = end - start
-    if silent or info.audio_streams == 0:
+    if files is not None and files.spans and not silent:
+        window = clip_window(info, start, dur, ())
+        audio, af = _file_audio(files.spans, dur, audio_fade, peaks)
+        inputs, place = [*window.seek, "-i", str(src), *audio], window.video
+    elif silent or info.audio_streams == 0:
         # the picture of the run with the source's audio: in an MPEG-TS/PS that is read by the
         # file's own timestamps whatever streams are read (clip_window)
         window = clip_window(info, start, dur, ())
@@ -1432,7 +1580,8 @@ def export_clip_checked(
     If it is still short, the clip is re-encoded to end just before the failure so it
     ends cleanly instead of with mismatched audio/video. A clip with a silent track made for it
     is judged by its video (:func:`video_complete`), and :func:`warn_if_unread` tells when its
-    sound could not be read. Every attempt writes to
+    sound could not be read; with sound from the sound files, the files tell it (a track of its
+    mix whose packets did not decode), and nothing is read again. Every attempt writes to
     the temporary name; ``out`` only appears with the final result. ``sound`` (a new
     :class:`ClipSound`) is told how the export ended: ``unconfirmed`` stays set only for a clip
     that got the ``sound_unconfirmed`` warning (manifest ``"sound": "unconfirmed"``, #2079) and
@@ -1449,7 +1598,10 @@ def export_clip_checked(
         rec = _export_checked(
             src, info, start, end, part, fmt, vertical, crop, audio_fade, out, peaks, grade, sound
         )
-    if sound.silent and info.audio_streams:
+    if sound.silent and info.audio_streams and sound.from_files:
+        if sound.unread:  # the sound files have none in its range, and a track did not decode
+            _warn_unread(out.name, src)
+    elif sound.silent and info.audio_streams:
         end = rec["end"] if rec else end
         tracks = _clip_tracks(src, info, start, end)
         if warn_if_unread(out.name, src, info, start, end, tracks):
@@ -1486,6 +1638,9 @@ def _export_checked(
             sound=sound,
         )  # fmt: skip
         made = _probe_clip(part, out.name, src)
+        if sound.from_files and not sound.silent and not made.audio_streams:
+            # the sound files always deliver: not a clip without sound (#2057 is of the source)
+            raise FFmpegError(f"ffmpeg wrote {out.name} without sound: {_NO_SOUND_WRITTEN}")
         found = [m.strip() for m in READ_ERROR_RE.findall(text)]
         if sound.silent:
             got = made.vstart + made.vduration

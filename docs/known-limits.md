@@ -40,6 +40,8 @@ limit is fixed.
 ## Sound and timing
 
 - When a recording holds two copies of the same audio track that were encoded separately (two AAC encodes of the same sound), both are often kept in the mix, so that sound plays louder. Bit-identical copies, as OBS writes them, are left out. (#1865)
+- A clip takes its sound from the recording's sound files only when they are there and can be used: from a recording not analysed yet, one whose sound files the cache limit removed, or one whose sound did not all decode, the sound is read from the recording, where a silent clip of a `.ts` or `.mpg` with several audio tracks can still get a `sound_unconfirmed` warning. (#1978)
+- With `--compress-peaks`, the loudness that sets each clip's compression is measured from the recording's own sound, as before, not from the sound files the clip's sound comes from. (#1978)
 
 ## Clips and project folders
 

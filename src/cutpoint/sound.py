@@ -3,7 +3,8 @@
 On unless ``CUTPOINT_SOUND_FILES=0``: ``analyze`` makes the files of each source and its readers
 use them (#1978, step 3): the analysis WAV (:func:`write_mix`), the per-track WAVs of the audio
 events and the short windows of the track comparison and the smart tails (:func:`read_window`),
-through :func:`usable`, which says when a source's sound is read with ffmpeg instead. They are
+through :func:`usable`, which says when a source's sound is read with ffmpeg instead; the flat
+clip exports read a clip's sound from them too (step 4a: :func:`span`, in :mod:`cutpoint.encode`). They are
 made in one PyAV pass over the packets (:func:`cutpoint.timing.walk`), which also writes the
 timing map when it is missing (of an MP4/MOV it leaves the pictures unread when the file's index
 can stand for them: :func:`cutpoint.timing.from_index`), and cached in the source's cache
@@ -107,6 +108,7 @@ FRAME = 1024
 # WAVE_FORMAT_EXTENSIBLE, 32-bit IEEE float; a JUNK chunk keeps room for RF64's ds64
 _FLOAT_GUID = bytes.fromhex("0300000000001000800000aa00389b71")
 _HEADER = 12 + 36 + 48 + 12 + 8  # RIFF, JUNK or ds64, fmt, fact, the data chunk's header
+_MASK_AT = 12 + 36 + 8 + 20  # the speaker mask: after RIFF, JUNK or ds64, fmt's header and fields
 _SPEAKERS = ("FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC", "BC", "SL", "SR", "TC", "TFL",
              "TFC", "TFR", "TBL", "TBC", "TBR")  # fmt: skip
 _SCALE = {"s16": 2.0**15, "s32": 2.0**31, "s64": 2.0**63}
@@ -921,6 +923,57 @@ def read_window(
         finally:
             mono.close()
     return rows
+
+
+@dataclass(frozen=True)
+class Span:
+    """The sound one track's file has in a range of ffmpeg's clock (:func:`span`): its samples
+    ``first`` to ``end`` (``end`` not included; sample 0 is the file's first), which start
+    ``lead`` samples after the range does (a track whose sound starts in it), all at ``rate``."""
+
+    track: int  # ffmpeg's 0:a:<track>
+    file: Path
+    rate: int
+    first: int
+    end: int
+    lead: int
+
+    @property
+    def length(self) -> int:
+        """Samples from the range's start to the end of its sound."""
+        return self.lead + self.end - self.first
+
+
+def span(clocked: Clocked, track: int, t0: float, t1: float) -> Span | None:
+    """The samples of track ``track`` of ``clocked`` (:func:`usable` of a source) from ``t0`` to
+    ``t1`` (s) on ffmpeg's clock (``-ss``, from the container's start time), placed as
+    :func:`read_window` places them; None when the track has no sound there: no file, or the
+    range is before its start or after its end. Silence inside the file (a pause) counts as
+    sound: the file has its samples."""
+    t = clocked.files.tracks[track]
+    if t.file is None or not t.rate:
+        return None
+    zero = _first(t, clocked.shift)  # the file's sample 0, in samples of ffmpeg's clock
+    first = round(t0 * t.rate) - zero
+    end = min(round(t1 * t.rate) - zero, t.samples)
+    lead = max(-first, 0)
+    first = max(first, 0)
+    if end <= first:
+        return None
+    return Span(track, t.file, t.rate, first, end, lead)
+
+
+def channel_mask(track: SoundTrack) -> int:
+    """The speaker mask in the header of the file of ``track`` (0: the channels have no names
+    the WAV format knows, and a reader guesses their layout).
+
+    Raises:
+        OSError: When the file cannot be read.
+    """
+    assert track.file is not None
+    with track.file.open("rb") as f:
+        f.seek(_MASK_AT)
+        return int(struct.unpack("<I", f.read(4))[0])
 
 
 def _first(track: SoundTrack, shift: float) -> int:
