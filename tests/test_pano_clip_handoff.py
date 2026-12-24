@@ -195,7 +195,7 @@ def events(tmp_path: Path, monkeypatch):
     stub_run_events(monkeypatch, [src])
     rec = SimpleNamespace(handoff=[], encoder=[], fail=False)
 
-    def visual(sources, params, force=False, bad=None, handoff=None, errors=None):
+    def visual(sources, params, force=False, bad=None, handoff=None, errors=None, redo=False):
         rec.handoff.append(handoff)
         return {}
 
