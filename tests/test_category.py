@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import ClassVar
@@ -17,6 +18,7 @@ from conftest import envelope, needs_ffmpeg
 from cutpoint import category, cli, jsonout, paths, styles
 from cutpoint.category import ACTION, ACTION_CAM, GAMEPLAY, GENERAL, TALK, SourceProbe
 from cutpoint.events import ocr_raw
+from cutpoint.ffmpeg_utils import find_tool
 from overlap import Overlap
 
 RNG = np.random.default_rng(7)
@@ -533,6 +535,35 @@ def test_probe_source_measures_frames_once_and_detect_reports_it(video, capsys, 
     assert out["category"] in category.CATEGORIES
     assert set(out["styles"]) == {"analyze", "funny-moments"}
     assert [s["path"] for s in out["sources"]] == [str(video)]
+
+
+@needs_ffmpeg
+def test_moving_footage_measures_the_same_in_a_ts_recording_and_an_mp4_of_its_streams(tmp_path):
+    """#2091: a frame read at a time from an MPEG-TS was the NEXT key frame's picture, so
+    the spread frames of a recording with sparse key frames were a few pictures seen again and
+    again, and moving footage was measured as a still picture (89% static). The same streams
+    in an MP4 are the reference: the frame probe gives the same measures, and no still."""
+    ts, mp4 = tmp_path / "rec.ts", tmp_path / "rec.mp4"
+    make = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i"]
+    make += ["testsrc2=size=160x90:rate=25:duration=40", "-f", "lavfi", "-i"]
+    make += ["sine=frequency=440:sample_rate=16000:duration=40"]
+    make += ["-c:v", "libx264", "-g", "250", "-sc_threshold", "0", "-pix_fmt", "yuv420p"]
+    make += ["-c:a", "aac", "-b:a", "32k", str(ts)]  # a key frame every 10 s
+    subprocess.run(make, check=True, timeout=120)
+    subprocess.run([find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(ts), "-c", "copy",
+                    str(mp4)], check=True, timeout=120)  # fmt: skip
+    duration = 40.0
+
+    reference = category._frame_probe(mp4, duration)
+    assert category._frame_probe(mp4, duration) == reference  # the reference is deterministic
+    found = category._frame_probe(ts, duration)
+
+    assert reference["frames"] == found["frames"] == category.SPREAD
+    assert reference["static_share"] <= category.STILL_SHARE  # moving footage: no still picture
+    assert found["static_share"] <= category.STILL_SHARE, found
+    # a TS read puts the frame nearest to the time, an MP4 read the first one at or after it:
+    # up to one frame (40 ms) apart, 0.2 points of static share measured
+    assert found == pytest.approx(reference, abs=0.01), (found, reference)
 
 
 # --------------------------------------------------------------------------- HUD text (OCR)
