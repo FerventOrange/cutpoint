@@ -2,7 +2,7 @@
 
 The frame grabs of analysis run ffmpeg on a few threads. The thread that waits for them waits
 in steps (on Windows an untimed wait does not see Ctrl+C), and on KeyboardInterrupt or a call's
-own exception the calls not started never run and the running children are killed at once.
+own exception the calls still queued never run and the running children are killed at once.
 The children are the small Python programs of :mod:`tests.test_prompt_interrupt` standing in
 for ffmpeg; they ignore Ctrl+C and sleep a minute, so a stop that waited for them would end
 only after the named waits of :data:`WAIT_S` here."""
@@ -301,6 +301,128 @@ def test_first_error_raises_a_later_items_error_at_once(children, monkeypatch): 
     assert caller.ended - raised[0] < MARGIN_S, f"stopped in {caller.ended - raised[0]:.1f} s"
     assert sorted(ran) == [0, 1, 2], ran
     _all_gone(children)
+
+
+def test_first_error_of_two_failures_raises_the_earlier_items(monkeypatch):
+    """Review F1: ``first_error``, item 2 and then item 1 fail before one scan (the wait here
+    returns them in that completion order): item 1's error leaves, the first in item order."""
+    subs: list[Future] = []
+    real_wait = ffmpeg_utils.wait
+    failed_2 = threading.Event()
+
+    class Recorded(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            subs.append(super().submit(fn, *args, **kwargs))
+            return subs[-1]
+
+    def both_failed(fs, timeout=None, **kw):
+        real_wait(subs[1:], WAIT_S)  # all three calls ended: both failures before this scan
+        return [f for f in reversed(subs) if f.done()], {f for f in fs if not f.done()}
+
+    def fn(x: int) -> int:
+        if x == 2:
+            failed_2.set()
+            raise ValueError(2)
+        if x == 1:
+            assert failed_2.wait(WAIT_S), "item 2 never failed"
+            time.sleep(0.05)  # item 2's future done first
+            raise ValueError(1)
+        return 0
+
+    monkeypatch.setattr(ffmpeg_utils, "ThreadPoolExecutor", Recorded)
+    monkeypatch.setattr(ffmpeg_utils, "wait", both_failed)
+    caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(3), 3, first_error=True))
+    err = caller.join("items 1 and 2 failed")
+    assert isinstance(err, ValueError) and err.args == (1,), err
+
+
+def test_first_error_starts_no_call_after_a_failure(children, monkeypatch):  # noqa: F811
+    """Review F4: ``first_error``, item 0 fails while item 1's grab hangs: the next item its
+    freed worker takes never enters the call (without ``first_error`` it can, and its child is
+    killed at once), so no child starts for it; item 0's error leaves, the hung child is
+    killed and no thread of the pool is left."""
+    entered: list[int] = []
+    hang = _hang([])
+
+    def fn(x: int) -> bytes:
+        entered.append(x)
+        if x == 0:
+            _spawned(children, 1)
+            raise ValueError(0)
+        return hang(x)
+
+    caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(5), 2, first_error=True))
+    err = caller.join("item 0 failed")
+    assert isinstance(err, ValueError) and err.args == (0,), err
+    assert sorted(entered) == [0, 1], entered
+    assert len(children) == 1, f"{len(children)} children started, not 1"
+    _all_gone(children)
+
+
+def test_first_error_never_raises_a_refusal_that_ends_first(monkeypatch):
+    """Review F4: a call refused after item 0 failed can end before item 0's future is done
+    (here item 0's future is held until the helper has scanned the refusal): the helper waits
+    on and raises item 0's error, never the refusal."""
+    entered: list[int] = []
+    started_1 = threading.Event()
+    failed_0 = threading.Event()  # item 0's call has ended (so later calls refuse)
+    refused = threading.Event()  # a wait returned a refusal
+    release = threading.Event()  # the scan after it has run: item 0's future may be done
+    real_wait = ffmpeg_utils.wait
+
+    class Late(Future):
+        """The future the helper sees: done once the call's is; item 0's only after release."""
+
+        def __init__(self, real: Future, hold: bool) -> None:
+            super().__init__()
+            self.real = real
+            real.add_done_callback(lambda _: self._mirror(hold))
+
+        def cancel(self) -> bool:
+            return self.real.cancel() and super().cancel()
+
+        def _mirror(self, hold: bool) -> None:
+            if self.real.cancelled():
+                return
+            if hold:
+                failed_0.set()
+                release.wait(WAIT_S)
+            err = self.real.exception()
+            if err is None:
+                self.set_result(self.real.result())
+            else:
+                self.set_exception(err)
+
+    class LatePool(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            return Late(super().submit(fn, *args, **kwargs), hold=args[0] == 0)
+
+    def stepping(fs, timeout=None, **kw):
+        if refused.is_set():
+            release.set()
+        done, rest = real_wait(fs, timeout, **kw)
+        if any(
+            not f.cancelled() and isinstance(f.exception(), ffmpeg_utils._Refused) for f in done
+        ):
+            refused.set()
+        return done, rest
+
+    def fn(x: int) -> int:
+        entered.append(x)
+        if x == 0:
+            assert started_1.wait(WAIT_S), "item 1 never started"
+            raise ValueError(0)
+        started_1.set()
+        assert failed_0.wait(WAIT_S), "item 0 never failed"
+        return 10  # its worker goes on to item 2, which refuses
+
+    monkeypatch.setattr(ffmpeg_utils, "ThreadPoolExecutor", LatePool)
+    monkeypatch.setattr(ffmpeg_utils, "wait", stepping)
+    caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(4), 2, first_error=True))
+    err = caller.join("item 0 failed")
+    assert refused.is_set(), "no refusal ended before item 0's future"
+    assert isinstance(err, ValueError) and err.args == (0,), err
+    assert sorted(entered) == [0, 1], entered
 
 
 def test_category_grabs_through_the_helper(monkeypatch):

@@ -307,6 +307,10 @@ def child_scope(scope: ChildScope) -> Iterator[ChildScope]:
         _SCOPE.current = previous
 
 
+class _Refused(Exception):
+    """A :func:`map_in_steps` call that started after another call failed (``first_error``)."""
+
+
 def map_in_steps[T, R](
     fn: Callable[[T], R], items: Sequence[T], workers: int, *, first_error: bool = False
 ) -> list[R]:
@@ -317,12 +321,15 @@ def map_in_steps[T, R](
     :data:`~cutpoint.procs.STEP_S`, so a Ctrl+C (KeyboardInterrupt) is raised within a step on
     Windows too. When this thread is itself in a :func:`child_scope` (an export worker), a
     cancel of that scope counts as a Ctrl+C here, seen within a step. When the wait ends in an
-    exception (a Ctrl+C or a call's), the calls not started never run, the running children
-    are killed at once (as an interrupted probe), and every worker has ended before the
-    exception leaves. A Ctrl+C while the workers end kills again and is raised then, instead
-    of a call's exception. ``first_error``: raise as soon as any call has failed (of the calls
-    failed by then, the first in ``items`` order), not once the calls before it end. One item
-    or one worker: the calls run in this thread, one by one (in its own scope, if any).
+    exception (a Ctrl+C or a call's), the calls still queued then never run, the running
+    children are killed at once (as an interrupted probe), and every worker has ended before
+    the exception leaves; a worker whose call failed may start the next queued call before
+    this thread has seen the failure, and that call's children are killed at once. A Ctrl+C
+    while the workers end kills again and is raised then, instead of a call's exception.
+    ``first_error``: raise as soon as any call has failed (of the calls failed by then, the
+    first in ``items`` order), not once the calls before it end; a call that starts after
+    another call has failed does not run ``fn`` at all. One item or one worker: the calls run
+    in this thread, one by one (in its own scope, if any).
 
     Raises:
         BaseException: The exception of the first call (in ``items`` order) that raised one;
@@ -334,11 +341,18 @@ def map_in_steps[T, R](
         return [fn(x) for x in items]
     outer: ChildScope | None = getattr(_SCOPE, "current", None)
     scope = ChildScope()
+    refuse = threading.Event()  # a call has failed: with first_error, later calls refuse
 
     def call(x: T) -> R:
         with child_scope(scope):
             scope.check()
-            return fn(x)
+            if first_error and refuse.is_set():
+                raise _Refused
+            try:
+                return fn(x)
+            except BaseException:
+                refuse.set()  # before its future is done: a refused call can end first
+                raise
 
     pool = ThreadPoolExecutor(min(workers, len(items)), "cutpoint-map")
     futures: list[Future[R]] = []
@@ -347,13 +361,20 @@ def map_in_steps[T, R](
     try:
         for x in items:
             futures.append(pool.submit(call, x))
+        # Invariant: a _Refused exists only after some call's fn raised, and that call's
+        # future becomes done with its own exception (it stays in ``pending`` until then).
+        # So the scan skips refusals and finds the real failure within a step or, at the
+        # latest, once ``pending`` is empty: the loop raises it and _Refused never leaves.
+        # The item-order pass below meets no _Refused: without first_error no call refuses,
+        # with it the pass is reached only when no call failed.
         pending = set(futures) if first_error else set()
         while pending:
             if outer is not None:
                 outer.check()
             _, pending = wait(pending, procs.STEP_S, return_when=FIRST_EXCEPTION)
             for f in futures:  # of the calls failed by now, the first in item order raises
-                if f.done() and f.exception() is not None:
+                failed = f.exception() if f.done() else None
+                if failed is not None and not isinstance(failed, _Refused):
                     f.result()
         results: list[R] = []
         for f in futures:
