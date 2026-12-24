@@ -559,7 +559,12 @@ def _audio_clock(
         failed = isinstance(record, dict) and record.get("sound_failed") == sound.VERSION
         if not (failed or sound.made_from(record, clocked.files)):
             why = "was not made from the sound files"
-            if isinstance(record, dict) and record.get("sound") == sound.VERSION:
+            if (
+                isinstance(record, dict)
+                and record.get("sound") == sound.VERSION
+                and record.get("mix") != sound.MIX_VERSION
+                and record.get("read") == clocked.files.read
+            ):
                 why = "was made from the sound files by an earlier version"
             _purge_audio(src, cdir, why, extra=(READ_ERRORS_FILE,))
         return

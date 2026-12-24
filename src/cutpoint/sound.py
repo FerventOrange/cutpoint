@@ -95,9 +95,9 @@ MIX_VERSION = 2
 MAX_SHIFT_S = 0.5
 BLOCK_S = 10.0  # :func:`write_mix` writes this much at a time (bounded memory)
 LEAD_S = 0.01  # a read starts its resampler this much early, so its filter has run in
-# A track whose sound starts this close to a read's start (s, ffmpeg's ``min_comp`` under
-# ``async=1``) starts its resampler there, without :data:`LEAD_S`, as ffmpeg's does
-COLD_S = 0.001
+# ffmpeg's ``min_comp`` under ``async=1`` (s, a float there): AUDIO_CLOCK leaves a track's first
+# frame at 0 when it is this close to it, else moves it to its place (:func:`_placed`)
+MIN_COMP_S = float(np.float32(0.001))
 
 # WAVE_FORMAT_EXTENSIBLE, 32-bit IEEE float; a JUNK chunk keeps room for RF64's ds64
 _FLOAT_GUID = bytes.fromhex("0300000000001000800000aa00389b71")
@@ -836,30 +836,33 @@ def write_mix(
     Written to a temp file (:func:`~cutpoint.ffmpeg_utils.unique_tmp`, its growth can be
     watched) moved in place once complete. Returns the length written (s)."""
     live = [clocked.files.tracks[i] for i in clocked.live(numbers)]
-    end = max((t.end + clocked.shift for t in live), default=0.0)
-    if duration is not None:
-        end = min(end, duration)
-    n = max(round(end * rate), 0)
+    cap = None if duration is None else max(round(duration * rate), 0)
     dst.parent.mkdir(parents=True, exist_ok=True)
     sweep_tmp(dst)
     tmp = unique_tmp(dst)
     if len(live) > 1:  # at the first one's rate, which ffmpeg's filters agree on for the sum
         at = live[0].rate
-        monos = [_Sum([_Mono(t, clocked.shift, at, 0.0) for t in live], round(end * at), rate)]
+        monos = [_Sum([_Mono(t, clocked.shift, at, 0.0) for t in live], rate, pcm=True)]
     else:
-        monos = [_Mono(t, clocked.shift, rate, 0.0) for t in live]
+        monos = [_Mono(t, clocked.shift, rate, 0.0, pcm=True) for t in live]
+    n = 0
     try:
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(rate)
             step = round(BLOCK_S * rate)
-            for lo in range(0, n, step):
-                hi = min(lo + step, n)
-                mix = np.zeros(hi - lo, np.float32)
-                for m in monos:
-                    mix += m.take(lo, hi)
-                w.writeframes(pcm16(mix).tobytes())
+            for m in monos:  # one: as long as its resampler makes it, as ffmpeg's
+                while cap is None or n < cap:
+                    hi = n + step if cap is None else min(n + step, cap)
+                    mix = m.take(n, hi)
+                    last = m.end()
+                    if last is not None and last < hi:
+                        mix = mix[: max(last - n, 0)]
+                    w.writeframes(mix.astype("<i2").tobytes())
+                    n += len(mix)
+                    if last is not None and last <= n:
+                        break
         tmp.replace(dst)
     except BaseException:
         with contextlib.suppress(OSError):  # still open (Windows, right after Ctrl+C)
@@ -892,6 +895,28 @@ def read_window(
     return rows
 
 
+def _first(track: SoundTrack, shift: float) -> int:
+    """Where the first sample of ``track`` is on ffmpeg's clock, in its samples."""
+    return track.start_sample + round(shift * track.rate)
+
+
+def _placed(track: SoundTrack, shift: float, rate: int) -> tuple[int, int]:
+    """``(output sample, file sample)`` where a read of ``track`` from ffmpeg's 0 at ``rate``
+    starts its resampler, so its samples are AUDIO_CLOCK's: a track whose first sample is up
+    to :data:`MIN_COMP_S` off 0 starts at 0 (ffmpeg leaves it there); an earlier one starts on
+    its first sample, the output before 0 dropped; a later one after whole samples of silence
+    from 0, as ffmpeg inserts them, the resampler started on a sample of ffmpeg's (an output
+    sample on a whole input sample) :data:`LEAD_S` or more before the sound, or at 0."""
+    first = _first(track, shift)
+    if abs(first) / track.rate <= MIN_COMP_S:
+        return 0, 0
+    if first < 0:
+        return -(-first * rate // track.rate), 0
+    grid = rate // math.gcd(rate, track.rate)
+    at = max(math.floor((first / track.rate - LEAD_S) * rate) // grid * grid, 0)
+    return at, at * track.rate // rate - first
+
+
 class _Mono:
     """Track ``track`` as mono samples at ``rate`` on ffmpeg's clock, its sample 0 at ``t0``
     (s): :meth:`take` hands them out in order. It reads the track's file from shortly before
@@ -902,18 +927,21 @@ class _Mono:
 
     piece_s = BLOCK_S  # the most it reads at a time (s)
 
-    def __init__(self, track: SoundTrack, shift: float, rate: int, t0: float) -> None:
+    def __init__(
+        self, track: SoundTrack, shift: float, rate: int, t0: float, *, pcm: bool = False
+    ) -> None:
         self.track = track
         self.rate = rate
+        self.pcm = pcm  # 16-bit samples (held as floats) its resampler converts, as ffmpeg's
         self.f: BinaryIO | None = None
         self.resampler: AudioResampler | None = None
         self.layout = "mono"
-        # the first output sample made: LEAD_S before its sound or the read, at the read's start
-        # when its sound starts there (the resampler starts on its first sample, as ffmpeg's)
-        lead = 0.0 if abs(track.start + shift - t0) <= COLD_S else LEAD_S
-        self.at = math.floor((max(track.start + shift, t0) - t0 - lead) * rate)
-        x = (t0 + self.at / rate - shift) * track.rate - track.start_sample
-        self.next = round(x)  # the next sample of the file to read (negative: before it)
+        if t0 == 0:  # from ffmpeg's 0: placed as ffmpeg places it
+            self.at, self.next = _placed(track, shift, rate)
+        else:  # the first output sample made, LEAD_S before its sound or the read
+            self.at = math.floor((max(track.start + shift, t0) - t0 - LEAD_S) * rate)
+            x = (t0 + self.at / rate - shift) * track.rate - track.start_sample
+            self.next = round(x)  # the next sample of the file to read (negative: before it)
         self.buf = np.zeros(0, np.float32)  # made, not handed out: the first at ``self.at``
         self.flushed = not track.samples
 
@@ -928,6 +956,10 @@ class _Mono:
         done = min(max(hi - self.at, 0), len(self.buf))
         self.buf, self.at = self.buf[done:], self.at + done
         return out
+
+    def end(self) -> int | None:
+        """Where its samples end (None: not known yet, after the last :meth:`take`)."""
+        return self.at + len(self.buf) if self.flushed else None
 
     def close(self) -> None:
         if self.f is not None:
@@ -963,7 +995,7 @@ class _Mono:
     def _push(self, data: np.ndarray | None) -> None:
         """Convert ``data`` (None: the end, what the resampler holds) and keep it."""
         t = self.track
-        if data is not None and data.shape[1] == 1 and t.rate == self.rate:
+        if data is not None and data.shape[1] == 1 and t.rate == self.rate and not self.pcm:
             self.buf = np.concatenate([self.buf, data[:, 0]])
             return
         if data is None and self.resampler is None:
@@ -1001,29 +1033,47 @@ class _Mono:
             except (ValueError, TypeError):
                 pass
         self.resampler = av.AudioResampler(
-            format="flt", layout="mono", rate=self.rate, options={"rematrix_maxval": "1"}
+            format="s16" if self.pcm else "flt",
+            layout="mono",
+            rate=self.rate,
+            options={"rematrix_maxval": "1"},
         )
 
 
 class _Sum(_Mono):
-    """The sum of ``monos`` (:class:`_Mono` of one rate from ffmpeg's 0), ``samples`` long at
-    that rate, resampled to ``rate`` by one resampler from its first sample: ffmpeg's mix of
-    several tracks (each made mono at the first one's rate, ``amix`` adding them in their
-    order, then one resampler), to the sample."""
+    """The sum of ``monos`` (:class:`_Mono` of one rate from ffmpeg's 0) resampled to ``rate``
+    by one resampler from its first sample: ffmpeg's mix of several tracks (each made mono at
+    the first one's rate, ``amix`` adding them in their order, then one resampler), to the
+    sample. As long as the longest of them, the first one sample longer (``MIX_FIRST_PAD``)."""
 
     piece_s = 1.0  # so each track's mono at that rate is held this long at most
 
-    def __init__(self, monos: Sequence[_Mono], samples: int, rate: int) -> None:
-        mixed = SoundTrack(-1, -1, "", None, None, monos[0].rate, 1, "mono", 0, samples)
-        super().__init__(mixed, 0.0, rate, 0.0)
+    def __init__(self, monos: Sequence[_Mono], rate: int, *, pcm: bool = False) -> None:
+        # its length is known once the monos have ended (:meth:`_feed`); 1 not to start ended
+        mixed = SoundTrack(-1, -1, "", None, None, monos[0].rate, 1, "mono", 0, 1)
+        super().__init__(mixed, 0.0, rate, 0.0, pcm=pcm)
         self.monos = monos
+        self.last: int | None = None  # the sum's length, once known
 
     def close(self) -> None:
         for m in self.monos:
             m.close()
 
-    def _read(self, lo: int, m: int) -> np.ndarray:
+    def _feed(self, want: int) -> None:
+        if self.last is not None and self.next >= self.last:
+            self._push(None)
+            return
+        lo = self.next
+        m = math.ceil(want * self.track.rate / self.rate) + 64
+        m = max(1, min(m, round(self.piece_s * self.track.rate)))
         out = np.zeros((m, 1), np.float32)
+        ends = []
         for mono in self.monos:
             out[:, 0] += mono.take(lo, lo + m)
-        return out
+            ends.append(mono.end())
+        if self.last is None and all(e is not None for e in ends):
+            self.last = max(e + (k == 0) for k, e in enumerate(ends) if e is not None)
+        if self.last is not None:
+            out = out[: max(min(m, self.last - lo), 0)]
+        self._push(out if len(out) else None)
+        self.next += len(out)

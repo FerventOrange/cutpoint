@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import tracemalloc
@@ -432,6 +433,17 @@ def test_a_wav_made_from_the_files_is_kept_with_the_switch_on_or_off(tmp_path, m
     _old_wav(cdir, {"version": analyze.CLOCK_VERSION})
     analyze._audio_clock(src, info, 0, cdir, (0,), None)
     assert (cdir / "audio16k.wav").exists()
+    # made by the mix before it was ffmpeg's to the sample (no "mix"): kept too with the switch
+    # off, and with it on when the files cannot be used or were pruned
+    older = {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "read": files.read}
+    _old_wav(cdir, older)
+    analyze._audio_clock(src, info, 0, cdir, (0,), None)
+    assert (cdir / "audio16k.wav").exists()
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
+    shutil.rmtree(files.folder)  # pruned: no files to make it from
+    assert analyze._mix_files(src, info, 0, (0,)) is None
+    analyze._audio_clock(src, info, 0, cdir, (0,), None)
+    assert (cdir / "audio16k.wav").exists()
 
 
 def test_a_wav_of_other_files_is_made_again(tmp_path, caplog):
@@ -450,10 +462,12 @@ def test_a_wav_of_other_files_is_made_again(tmp_path, caplog):
         {**made, "read": {**files.read, "size": 1}},
         {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "read": files.read},
     ):
+        caplog.clear()
         _old_wav(cdir, record)
         analyze._audio_clock(src, info, 0, cdir, (0,), clocked)
         assert not (cdir / "audio16k.wav").exists()
-    assert "was made from the sound files by an earlier version" in caplog.text
+        earlier = "was made from the sound files by an earlier version" in caplog.text
+        assert earlier == ("mix" not in record)
 
 
 # --------------------------------------------------------------------------- the write cap
