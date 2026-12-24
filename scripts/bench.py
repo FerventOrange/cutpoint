@@ -83,6 +83,7 @@ import sys
 import tempfile
 import threading
 import time
+import wave
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1163,6 +1164,99 @@ def recorded_transcript(
         return dict.fromkeys(TRANSCRIPT_KEYS)
 
 
+#: Per source, the analysis audio (``audio16k.wav``) the run's analysis read: a hash of its
+#: samples, its frame count and which reader made it (``audio16k-clock.json``); None: unknown.
+AUDIO_KEYS = ("audio16k_pcm_sha256", "audio16k_frames", "audio16k_reader")
+AUDIO_FILE = "audio16k.wav"
+AUDIO_RECORD = "audio16k-clock.json"  # cutpoint.sound.MIX_RECORD
+AUDIO_CHUNK = 1 << 16  # frames read at a time
+
+
+def _wav_frames(wav: Path, digest: Any) -> int:
+    """Feed ``digest`` the format (channels, sample width, rate) and the PCM frames of ``wav``,
+    in chunks; returns its frame count. The file's other chunks (ffmpeg writes a LIST chunk) do
+    not count.
+
+    Raises:
+        OSError, EOFError, wave.Error: The file is missing, cut short or not a PCM WAV.
+    """
+    with wave.open(str(wav), "rb") as w:
+        params = (w.getnchannels(), w.getsampwidth(), w.getframerate())
+        digest.update(json.dumps(params).encode("ascii"))
+        frames = 0
+        while chunk := w.readframes(AUDIO_CHUNK):
+            digest.update(chunk)
+            frames += len(chunk) // (params[0] * params[1])
+        return frames
+
+
+def _audio_reader(folder: Path) -> str | None:
+    """Which reader made the WAV in ``folder``, as its record says: ``sound files`` (a record
+    with ``"sound"`` and ``"mix"``) or ``ffmpeg`` (any other record); None without a readable
+    one (a cache from before the record)."""
+    record = source_cache.load_json(folder / AUDIO_RECORD)
+    if not isinstance(record, dict):
+        return None
+    return "sound files" if "sound" in record and "mix" in record else "ffmpeg"
+
+
+def audio_record(variant: Variant, source: Source, cache: Path) -> dict[str, Any]:
+    """The :data:`AUDIO_KEYS` of one run, from its cache: per video of ``source`` (in order),
+    every part of it (:func:`_part_folders`), the format and PCM frames of its ``audio16k.wav``
+    in one sha256 (the video's index and the part's offset in between, so the parts' order and
+    split count). A video of one part without a WAV (no audio) is left out; a part of a
+    recovered video (one of several) without one, or any unreadable one, makes the hash and
+    the frame count None. The reader is the readers of the parts in order of first use, joined
+    by `` + ``; None when a part's record is missing."""
+    out: dict[str, Any] = dict.fromkeys(AUDIO_KEYS)
+    digest = hashlib.sha256()
+    frames, readers, notes = 0, [], []
+    known, found, read_known = True, False, True
+    for index, chain in enumerate(_part_folders(source, cache, "--recursive" in variant.args)):
+        for offset, folder in chain:
+            wav = folder / AUDIO_FILE
+            if not wav.is_file():
+                if offset or len(chain) > 1:  # a part of a recovered read has none
+                    notes.append(f"no analysis audio in the part at {offset:g} s ({folder})")
+                    known = False
+                break
+            digest.update(json.dumps([index, offset]).encode("ascii"))
+            try:
+                frames += _wav_frames(wav, digest)
+            except (OSError, EOFError, wave.Error) as err:
+                notes.append(f"{wav}: {err}")
+                known = False
+                break
+            found = True
+            reader = _audio_reader(folder)
+            if reader is None:
+                read_known = False
+            elif reader not in readers:
+                readers.append(reader)
+        if not known:
+            break
+    if known and found:
+        out["audio16k_pcm_sha256"] = digest.hexdigest()
+        out["audio16k_frames"] = frames
+        out["audio16k_reader"] = " + ".join(readers) if read_known else None
+    elif known:
+        notes.append("no cached analysis audio")
+    if notes:
+        logger.debug(
+            "%s / %s: analysis audio hash is null: %s", variant.name, source.id, "; ".join(notes)
+        )
+    return out
+
+
+def recorded_audio(variant: Variant, source: Source, cache: Path) -> dict[str, Any]:
+    """:func:`audio_record`, never raising (as :func:`recorded_transcript`)."""
+    try:
+        return audio_record(variant, source, cache)
+    except Exception as err:  # noqa: BLE001 - malformed files must not stop the bench
+        logger.debug("%s / %s: analysis audio not recorded: %r", variant.name, source.id, err)
+        return dict.fromkeys(AUDIO_KEYS)
+
+
 def job_stamp(
     identity: dict[str, Any],
     variant: Variant,
@@ -1842,7 +1936,8 @@ def _identical(x: dict[str, Any], y: dict[str, Any], key: str) -> str:
 
 def transcript_identity(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
     """Per source in both runs, whether they scored the same transcript and dialogue reading
-    (:func:`_identical`), its word counts and whether each run reused the baseline's."""
+    and read the same analysis audio (:func:`_identical`), its word counts, whether each run
+    reused the baseline's transcript and each run's analysis audio frames and reader."""
     return {
         "sources": [
             {
@@ -1854,6 +1949,9 @@ def transcript_identity(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) 
                 "dialogue": _identical(x, y, "dialogue_sha256"),
                 "words": [x.get("transcript_words"), y.get("transcript_words")],
                 "reused": [x.get("transcript_reused"), y.get("transcript_reused")],
+                "audio": _identical(x, y, "audio16k_pcm_sha256"),
+                "frames": [x.get("audio16k_frames"), y.get("audio16k_frames")],
+                "reader": [x.get("audio16k_reader"), y.get("audio16k_reader")],
             }
             for x, y in pairs
         ]
@@ -1893,6 +1991,47 @@ def transcript_warnings(identity: dict[str, Any], what: str, named: bool) -> lis
                 f"the two runs {text} {len(ids)} labelled {what}source(s){names}: ranking "
                 f"differences on them include {noise}; {NOISE_FIX}"
             )
+    return out
+
+
+def audio_warnings(identity: dict[str, Any], what: str, named: bool) -> list[str]:
+    """The comparison's warnings on the analysis audio of the ranked sources (``named``: as
+    :func:`transcript_warnings`): audio that differs with a transcript reused on either side
+    (the ranking did not see the change through speech recognition), audio that differs with
+    each run's own, different transcript (the transcript follows the audio), and the same
+    audio with two transcripts of the runs' own (speech recognition is not repeatable, #2084).
+    Never a gate failure. Rows from before the fields (``audio`` missing) give none."""
+    ranked = [r for r in identity["sources"] if r["ranked"]]
+    shared = [r for r in ranked if any(r["reused"])]
+    own = [r for r in ranked if not any(r["reused"])]
+    cases = (
+        (
+            [r["id"] for r in shared if r.get("audio") == "different"],
+            "the ranking was compared with a shared transcript, but this change alters the "
+            "analysis audio of {n} labelled {what}source(s){names}: also run the comparison "
+            "with each side's own transcript: users get that one",
+        ),
+        (
+            [
+                r["id"]
+                for r in own
+                if r.get("audio") == "different" and r["transcript"] == "different"
+            ],
+            "the analysis audio differs on {n} labelled {what}source(s){names}: the transcript "
+            "differs because the analysis audio does, and ranking differences on them follow "
+            "both",
+        ),
+        (
+            [r["id"] for r in own if r.get("audio") == "same" and r["transcript"] == "different"],
+            "the same analysis audio gave two transcripts of {n} labelled {what}source(s)"
+            "{names}: speech recognition is not repeatable here",
+        ),
+    )
+    out = []
+    for ids, text in cases:
+        if ids:
+            names = f" ({', '.join(ids)})" if named else ""
+            out.append(text.format(n=len(ids), what=what, names=names))
     return out
 
 
@@ -2240,13 +2379,16 @@ def compare_results(
         "paired": paired_summary(pairs, rules, (b.get("settings") or {}).get("seed")),
     }
     warnings += transcript_warnings(tune["transcripts"], "", True)
+    warnings += audio_warnings(tune["transcripts"], "", True)
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
         warnings += transcript_warnings(out["holdout"]["transcripts"], "holdout ", True)
+        warnings += audio_warnings(out["holdout"]["transcripts"], "holdout ", True)
     else:  # counted only: no holdout id is named
         held_ids = transcript_identity(_split_pairs(a, b, True, list(skip)))
         warnings += transcript_warnings(held_ids, "holdout ", False)
+        warnings += audio_warnings(held_ids, "holdout ", False)
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:
@@ -2506,9 +2648,18 @@ def _yes_no(v: bool | None) -> str:
     return "?" if v is None else "yes" if v else "no"
 
 
+def _audio_how(row: dict[str, Any], state: str) -> str:
+    """`` (frames A -> B, read by A -> B)`` for analysis audio that differs, else nothing."""
+    if state != "different":
+        return ""
+    frames = " -> ".join("?" if f is None else str(f) for f in row.get("frames") or [None, None])
+    readers = " -> ".join(r or "?" for r in row.get("reader") or [None, None])
+    return f" (frames {frames}, read by {readers})"
+
+
 def _transcript_lines(identity: dict[str, Any]) -> list[str]:
-    """Whether the two runs scored the same transcripts and dialogue readings: the counts, the
-    sources where they differ, and the statement that the ranking is free of transcription
+    """Whether the two runs scored the same transcripts and dialogue readings and read the same
+    analysis audio: the counts, the sources where one differs, and the statement that the ranking is free of transcription
     noise when every ranked source had the same transcript."""
     rows = identity["sources"]
     if not rows:
@@ -2518,6 +2669,12 @@ def _transcript_lines(identity: dict[str, Any]) -> list[str]:
         same = sum(r[key] == "same" for r in rows)
         unknown = sum(r[key] in ("old", "unknown") for r in rows)
         lines.append(f"- {name} identical on {same} of {len(rows)} sources ({unknown} unknown)")
+    audio = [r.get("audio", "old") for r in rows]
+    lines.append(
+        f"- analysis audio identical on {audio.count('same')} of {len(rows)} sources "
+        f"({audio.count('old') + audio.count('unknown')} unknown); it differs on "
+        f"{audio.count('different')}"
+    )
     ranked = [r for r in rows if r["ranked"]]
     if ranked and all(r["transcript"] == "same" for r in ranked):
         lines.append(
@@ -2525,7 +2682,8 @@ def _transcript_lines(identity: dict[str, Any]) -> list[str]:
             "differences are not transcription noise"
         )
     for r in rows:
-        if "different" in (r["transcript"], r["dialogue"]):
+        sound = r.get("audio", "old")
+        if "different" in (r["transcript"], r["dialogue"], sound):
             words = " -> ".join("?" if w is None else str(w) for w in r["words"])
             text = {"same": " (same words)", "different": " (different words)"}
             how = text.get(r.get("words_text", ""), "") if r["transcript"] == "different" else ""
@@ -2533,9 +2691,10 @@ def _transcript_lines(identity: dict[str, Any]) -> list[str]:
                 f"- {r['id']} ({r['bucket']}): transcript identical: "
                 f"{IDENTICAL[r['transcript']]}{how}, dialogue identical: "
                 f"{IDENTICAL[r['dialogue']]}, "
-                f"words {words}, reused {' -> '.join(_yes_no(v) for v in r['reused'])}"
+                f"words {words}, reused {' -> '.join(_yes_no(v) for v in r['reused'])}, "
+                f"analysis audio identical: {IDENTICAL[sound]}{_audio_how(r, sound)}"
             )
-    states = {r[k] for r in rows for k in ("transcript", "dialogue")}
+    states = {r.get(k, "old") for r in rows for k in ("transcript", "dialogue", "audio")}
     for state, text in (("old", TRANSCRIPT_OLD), ("unknown", TRANSCRIPT_NONE)):
         if state in states:
             lines.append(f"- {text}")
@@ -2812,8 +2971,9 @@ def run_bench(
                 entry |= score_source(source, project, runs, seed, min_overlap)
             if run["status"] in ("ok", "reused"):  # a given folder's cache is not known
                 entry |= recorded_transcript(variant, source, project, vcache, seeded)
+                entry |= recorded_audio(variant, source, vcache)
             else:
-                entry |= dict.fromkeys(TRANSCRIPT_KEYS)
+                entry |= dict.fromkeys(TRANSCRIPT_KEYS) | dict.fromkeys(AUDIO_KEYS)
             entries.append(entry)
         out.append(
             {

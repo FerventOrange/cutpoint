@@ -10,8 +10,10 @@ import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1987,6 +1989,7 @@ def test_a_variant_that_reuses_records_the_baselines_transcript(tmp_path, fake_r
     manifest = reuse_manifest(tmp_path)
     folder = baseline_cache_files(manifest, ["dialogue-k1.json"])  # unreadable: null
     (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    write_wav(folder / "audio16k.wav", [0, 1, -1])  # the fake run makes no WAV of its own
     assert bench.main([str(manifest), *ARGV]) == 0
     runs = {r["variant"]["name"]: r["sources"][0] for r in results_files(manifest).values()}
     base, branch = runs["base"], runs["branch"]
@@ -1995,6 +1998,8 @@ def test_a_variant_that_reuses_records_the_baselines_transcript(tmp_path, fake_r
     assert branch["transcript_sha256"] == base["transcript_sha256"] is not None
     assert branch["transcript_words"] == 2
     assert base["dialogue_sha256"] is None and branch["dialogue_sha256"] is None
+    assert base["audio16k_frames"] == 3 and base["audio16k_pcm_sha256"]
+    assert branch["audio16k_pcm_sha256"] is None  # reuse copies no analysis audio
 
 
 def heard(sources, tx=None, **over):
@@ -2012,7 +2017,7 @@ NOISE = "scored different transcripts of"
 
 def test_identical_transcripts_say_the_ranking_is_not_transcription_noise():
     cmp = bench.compare_results(
-        run_result("A", heard(BASE)), run_result("B", heard(BASE)), bench.GateRules()
+        run_result("A", sounded(BASE)), run_result("B", sounded(BASE)), bench.GateRules()
     )
     text = "\n".join(bench.compare_lines(cmp))
     assert "- transcripts identical on 7 of 7 sources (0 unknown)" in text
@@ -2156,3 +2161,208 @@ def test_a_recovered_video_without_a_first_part_transcript_makes_the_record_unkn
     alone = record_of(tmp_path / "alone", {"transcript-medium.json": json.dumps(SEGMENTS)})
     assert silent["transcript_sha256"] == alone["transcript_sha256"] is not None
     assert silent["transcript_words"] == 2
+
+
+def write_wav(path: Path, samples, rate=16000, extra=False) -> None:
+    """A mono 16-bit WAV of ``samples``; ``extra``: written by hand with a LIST chunk before
+    the data, as ffmpeg writes it (Python's ``wave`` writes none)."""
+    data = struct.pack(f"<{len(samples)}h", *samples)
+    if not extra:
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(data)
+        return
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16)
+    info = b"INFOISFT" + struct.pack("<I", 14) + b"Lavf61.7.100\0\0"
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    body += b"LIST" + struct.pack("<I", len(info)) + info
+    body += b"data" + struct.pack("<I", len(data)) + data
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+def audio_of(tmp_path, parts: dict, clock=None) -> dict:
+    """``audio_record`` of one source ``a.mp4`` whose parts (offset -> samples, or None: no
+    WAV) link through ``read_errors.json``; ``clock``: the text of each part's
+    ``audio16k-clock.json`` (None: no record)."""
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    src = bench.Source("a", tmp_path / "a.mp4", "gameplay", "gameplay-kills", False)
+    root = tmp_path / "cache"
+    if root.exists():
+        shutil.rmtree(root)
+    offsets = list(parts)
+    monkey = pytest.MonkeyPatch()
+    monkey.setenv("CUTPOINT_CACHE_DIR", str(root))
+    try:
+        for i, offset in enumerate(offsets):
+            folder = bench.source_cache.source_folder(src.input, offset)
+            folder.mkdir(parents=True, exist_ok=True)
+            if parts[offset] is not None:
+                write_wav(folder / "audio16k.wav", parts[offset], extra=bool(i % 2))
+            if clock is not None:
+                (folder / "audio16k-clock.json").write_text(clock, encoding="utf-8")
+            if i + 1 < len(offsets):
+                link = json.dumps({"resumed_at": offsets[i + 1]})
+                (folder / "read_errors.json").write_text(link, encoding="utf-8")
+    finally:
+        monkey.undo()
+    return bench.recorded_audio(bench.Variant("base"), src, root)
+
+
+def test_the_analysis_audio_hash_covers_the_samples_not_the_wav_header(tmp_path):
+    """The WAV ffmpeg writes has a LIST chunk the sound files' writer does not: the same
+    samples must hash the same; one sample of 45.5 million moved changes a transcript (#2100)."""
+    plain, listed = tmp_path / "plain.wav", tmp_path / "listed.wav"
+    samples = [0, 7, -7, 32767, -32768] * 30000  # more than one chunk
+    write_wav(plain, samples)
+    write_wav(listed, samples, extra=True)
+    assert plain.read_bytes() != listed.read_bytes()
+    digests = [bench.hashlib.sha256() for _ in range(3)]
+    assert bench._wav_frames(plain, digests[0]) == bench._wav_frames(listed, digests[1]) == 150000
+    assert digests[0].hexdigest() == digests[1].hexdigest()
+    write_wav(listed, [*samples[:-1], samples[-1] + 1], extra=True)
+    assert bench._wav_frames(listed, digests[2]) == 150000
+    assert digests[2].hexdigest() != digests[0].hexdigest()
+    rec = audio_of(tmp_path, {0.0: samples[:10]})
+    assert rec["audio16k_frames"] == 10 and rec["audio16k_pcm_sha256"]
+
+
+def test_missing_or_unreadable_analysis_audio_is_null_and_its_reader_is_read_defensively(
+    tmp_path,
+):
+    nothing = dict.fromkeys(bench.AUDIO_KEYS)
+    assert audio_of(tmp_path, {0.0: None}) == nothing  # no WAV (or no audio)
+    (tmp_path / "x").mkdir()
+    assert audio_of(tmp_path / "x", {0.0: [1, 2]})["audio16k_reader"] is None  # no record
+    files = json.dumps({"version": 5, "sound": 2, "mix": 2, "read": "a"})
+    assert audio_of(tmp_path, {0.0: [1]}, files)["audio16k_reader"] == "sound files"
+    older = json.dumps({"version": 5, "sound": 2})  # made from the files before "mix"
+    assert audio_of(tmp_path, {0.0: [1]}, older)["audio16k_reader"] == "ffmpeg"
+    assert audio_of(tmp_path, {0.0: [1]}, '{"version": 3}')["audio16k_reader"] == "ffmpeg"
+    assert audio_of(tmp_path, {0.0: [1]}, "{oops")["audio16k_reader"] is None
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    rec = audio_of(bad, {0.0: [1]})
+    (wav,) = (bad / "cache").rglob("audio16k.wav")
+    wav.write_bytes(b"RIFF\0\0\0\0WAVE")  # cut short
+    src = bench.Source("a", bad / "a.mp4", "gameplay", "gameplay-kills", False)
+    assert rec["audio16k_pcm_sha256"]
+    assert bench.recorded_audio(bench.Variant("base"), src, bad / "cache") == nothing
+
+
+def test_every_recovered_part_is_in_the_analysis_audio_hash_and_a_missing_one_is_unknown(
+    tmp_path,
+):
+    """As the transcript (review of #2080, F5): a part missing on one side is never read as
+    the same audio."""
+    both = audio_of(tmp_path, {0.0: [1, 2], 600.0: [3]})
+    again = audio_of(tmp_path, {0.0: [1, 2], 600.0: [3]})
+    first = audio_of(tmp_path, {0.0: [1, 2]})
+    lost = audio_of(tmp_path, {0.0: [1, 2], 600.0: None})
+    assert both["audio16k_pcm_sha256"] == again["audio16k_pcm_sha256"] is not None
+    assert both["audio16k_frames"] == 3
+    assert first["audio16k_pcm_sha256"] != both["audio16k_pcm_sha256"]
+    assert lost["audio16k_pcm_sha256"] is None and lost["audio16k_frames"] is None
+    a = run_result("A", heard(BASE, g0=both))
+    b = run_result("B", heard(BASE, g0=lost))
+    rows = bench.compare_results(a, b, bench.GateRules())["tune"]["transcripts"]["sources"]
+    assert {r["id"]: r["audio"] for r in rows}["g0"] == "unknown"
+
+
+def sounded(sources, audio=None, **over):
+    """``heard(sources)`` with analysis audio ``pcm-<id>`` unless ``audio`` maps the id to
+    another; ``over``: per id fields."""
+    out = []
+    for s in heard(sources):
+        h = (audio or {}).get(s["id"], f"pcm-{s['id']}")
+        rec = {"audio16k_pcm_sha256": h, "audio16k_frames": 1000, "audio16k_reader": "ffmpeg"}
+        out.append({**s, **rec, **over.get(s["id"], {})})
+    return out
+
+
+SHARED = "the ranking was compared with a shared transcript"
+FOLLOWS = "the transcript differs because the analysis audio does"
+REPEAT = "speech recognition is not repeatable here"
+
+
+def audio_compare(a_sources, b_sources) -> tuple[dict, str]:
+    cmp = bench.compare_results(
+        run_result("A", a_sources), run_result("B", b_sources), bench.GateRules()
+    )
+    return cmp, "\n".join(bench.compare_lines(cmp))
+
+
+def fired(cmp) -> set[str]:
+    return {k for k in (SHARED, FOLLOWS, REPEAT) for w in cmp["warnings"] if k in w}
+
+
+def test_analysis_audio_that_differs_with_a_shared_transcript_asks_for_own_transcripts():
+    reused = {"transcript_reused": True}
+    a = sounded(BASE)
+    b = sounded(BASE, {"g1": "moved"}, g1=reused | {"audio16k_reader": "sound files"})
+    cmp, text = audio_compare(a, b)
+    assert fired(cmp) == {SHARED}
+    assert (
+        "the ranking was compared with a shared transcript, but this change alters the analysis "
+        "audio of 1 labelled source(s) (g1): also run the comparison with each side's own "
+        "transcript: users get that one"
+    ) in cmp["warnings"]
+    plain, _ = audio_compare(a, sounded(BASE))
+    assert cmp["gate"] == plain["gate"]  # a warning, never a failure
+    assert "- analysis audio identical on 6 of 7 sources (0 unknown); it differs on 1" in text
+    assert (
+        "- g1 (gameplay-kills): transcript identical: yes, dialogue identical: yes, words "
+        "100 -> 100, reused no -> yes, analysis audio identical: no (frames 1000 -> 1000, read "
+        "by ffmpeg -> sound files)"
+    ) in text
+
+
+def test_analysis_audio_and_own_transcripts_that_differ_attribute_the_transcript():
+    cmp, text = audio_compare(
+        sounded(BASE), sounded(BASE, {"g1": "moved"}, g1={"transcript_sha256": "x"})
+    )
+    assert fired(cmp) == {FOLLOWS}
+    assert any(NOISE in w for w in cmp["warnings"])  # the transcript warning stays
+    assert "1 labelled source(s) (g1): the transcript differs" in " ".join(cmp["warnings"])
+    assert "transcript identical: no," in text and "analysis audio identical: no (" in text
+    same_text, _ = audio_compare(sounded(BASE), sounded(BASE, {"g1": "moved"}))
+    assert fired(same_text) == set()  # own transcripts, the same: nothing to attribute
+
+
+def test_the_same_analysis_audio_with_two_own_transcripts_warns_of_unrepeatable_recognition():
+    cmp, text = audio_compare(sounded(BASE), sounded(BASE, g1={"transcript_sha256": "x"}))
+    assert fired(cmp) == {REPEAT}
+    assert (
+        "the same analysis audio gave two transcripts of 1 labelled source(s) (g1): "
+        "speech recognition is not repeatable here"
+    ) in cmp["warnings"]
+    assert "reused no -> no, analysis audio identical: yes" in text
+    unlabelled = {**entry("u0"), "ranking": None}
+    quiet, text = audio_compare(
+        sounded([*BASE, unlabelled]),
+        sounded([*BASE, unlabelled], {"u0": "moved"}, u0={"transcript_sha256": "x"}),
+    )
+    assert fired(quiet) == set()  # listed, not warned: its ranking is not scored
+    assert "- u0 (gameplay-kills): transcript identical: no" in text
+
+
+def test_old_results_without_the_analysis_audio_read_unknown_without_a_warning():
+    cmp, text = audio_compare(heard(BASE), sounded(BASE, g1={"transcript_sha256": "x"}))
+    assert fired(cmp) == set()
+    assert "- analysis audio identical on 0 of 7 sources (7 unknown); it differs on 0" in text
+    assert "reused no -> no, analysis audio identical: unknown" in text
+    assert "- unknown: not in this results file; re-run the bench" in text
+    none, text = audio_compare(sounded(BASE), sounded(BASE, g1={"audio16k_pcm_sha256": None}))
+    assert fired(none) == set() and bench.TRANSCRIPT_NONE in text
+    assert "(1 unknown); it differs on 0" in text
+
+
+def test_a_holdout_source_whose_analysis_audio_differs_is_counted_without_its_id():
+    held = entry("secret-h", holdout=True)
+    reused = {"secret-h": {"transcript_reused": True}}
+    a = run_result("A", sounded([*BASE, held]), holdout=True)
+    b = run_result("B", sounded([*BASE, held], {"secret-h": "moved"}, **reused), holdout=True)
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    (warned,) = [w for w in cmp["warnings"] if SHARED in w]
+    assert "1 labelled holdout source(s):" in warned and "secret-h" not in warned
