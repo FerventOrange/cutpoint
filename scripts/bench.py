@@ -932,6 +932,80 @@ def _silent_source(source: Source, baseline_cache: Path, recursive: bool) -> boo
         return False
 
 
+SEEDED_MARKER = "bench-seeded.json"  # in a variant's cache: what the bench copied into it
+
+
+def _file_fingerprint(path: Path) -> dict[str, Any] | None:
+    """``{"size", "sha256"}`` of a file's bytes; None when it cannot be read."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def load_seeded(cache: Path) -> dict[str, dict[str, Any]]:
+    """The marker of ``cache``: ``{folder name/file name: {"size", "sha256"}}`` of the files
+    the bench copied from the baseline's cache (empty without one, or an unreadable one)."""
+    try:
+        data = json.loads((cache / SEEDED_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_seeded(cache: Path, marker: dict[str, dict[str, Any]]) -> None:
+    """Write the marker atomically (a temporary file, then a rename)."""
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f"{SEEDED_MARKER}.tmp"
+    tmp.write_text(json.dumps(marker, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.replace(cache / SEEDED_MARKER)
+
+
+def is_seeded(marker: dict[str, dict[str, Any]], f: Path) -> bool:
+    """Whether ``f`` (in a cache folder) is a copy the marker lists, its bytes unchanged."""
+    entry = marker.get(f"{f.parent.name}/{f.name}")
+    return entry is not None and entry == _file_fingerprint(f)
+
+
+def drop_seeded(variant: Variant, source: Source, baseline_cache: Path, cache: Path) -> int:
+    """Remove from the variant's own ``cache`` the baseline's files of the kinds the variant
+    does not reuse, so its run makes its own (a cache is keyed on the source, not the code, and
+    would read them again); returns how many. A file goes when the marker lists it with the
+    bytes copied, or, for a cache seeded before the marker, when it equals (sha256) the
+    baseline's file of the same name; a file the variant made since is left alone. The marker
+    forgets every file of those kinds it lists."""
+    kinds = [k for k in REUSE_KINDS if k not in variant.reuse]
+    if not kinds:
+        return 0
+    recursive = "--recursive" in variant.args
+    marker = load_seeded(cache)
+    before = dict(marker)
+    removed = 0
+    pairs = zip(
+        _cache_folders(source, baseline_cache, recursive),
+        _cache_folders(source, cache, recursive),
+        strict=True,
+    )
+    for src_dir, dst_dir in pairs:
+        for kind in kinds:
+            for pattern in REUSE_KINDS[kind]:
+                for f in sorted(dst_dir.glob(pattern)) if dst_dir.is_dir() else []:
+                    key = f"{dst_dir.name}/{f.name}"
+                    if key in marker:
+                        mine = is_seeded(marker, f)
+                    else:  # seeded before the marker: the baseline's own bytes
+                        theirs = file_sha256(src_dir / f.name)
+                        mine = theirs is not None and theirs == file_sha256(f)
+                    marker.pop(key, None)
+                    if mine:
+                        f.unlink()
+                        removed += 1
+    if marker != before:
+        save_seeded(cache, marker)
+    return removed
+
+
 def seed_cache(
     variant: Variant,
     source: Source,
@@ -941,7 +1015,7 @@ def seed_cache(
 ) -> dict:
     """Copy the baseline's transcript and dialogue files of ``source`` (the kinds in
     ``variant.reuse``) into the variant's cache; returns ``{folder name/file: sha256}`` of the
-    files copied, for the reuse stamp.
+    files copied, for the reuse stamp, and lists them in the cache's marker (:data:`SEEDED_MARKER`).
 
     Raises:
         ValueError: The baseline's cache has none of them for this source (its run failed, or
@@ -950,6 +1024,7 @@ def seed_cache(
             seeded, ``{}`` is returned and the variant runs without reuse.
     """
     seeded: dict[str, str] = {}
+    marked: dict[str, dict[str, Any]] = {}
     recursive = "--recursive" in variant.args
     pairs = zip(
         _cache_folders(source, baseline_cache, recursive),
@@ -963,6 +1038,10 @@ def seed_cache(
                     dst_dir.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, dst_dir / f.name)
                     seeded[f"{src_dir.name}/{f.name}"] = file_sha256(f) or ""
+                    if (fp := _file_fingerprint(dst_dir / f.name)) is not None:
+                        marked[f"{dst_dir.name}/{f.name}"] = fp
+    if marked:  # remembered, so a later run without reuse knows these are the baseline's
+        save_seeded(cache, {**load_seeded(cache), **marked})
     if not seeded:
         if _silent_source(source, baseline_cache, recursive):
             logger.info(
@@ -1075,6 +1154,8 @@ def transcript_record(
       speech) is left out; a part of a recovered video (one of several) without one, or any
       unreadable one, makes it None.
       ``transcript_text_sha256`` covers the words' text alone, in order.
+    - ``transcript_reused``: the transcript was copied from the baseline's cache in this run
+      (``seeded``) or is a copy of an earlier one (the cache's marker lists it, bytes unchanged).
     - Dialogue: which reading the run used is not recorded, so it is hashed (``[name, data]``)
       only when the run read dialogue (no ``--skip dialogue``, dialogue stretches in its
       events.json) and the base folder of each video holds at most one finished
@@ -1086,6 +1167,7 @@ def transcript_record(
         for k in seeded or {}
         for p in REUSE_KINDS["transcript"]
     )
+    marker = load_seeded(cache)  # a copy from an earlier run still in the cache is shared too
     notes: list[str] = []
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
@@ -1106,6 +1188,8 @@ def transcript_record(
                     notes.append(f"no transcript in the part at {offset:g} s ({folder})")
                     known = False
                 break
+            if is_seeded(marker, found):
+                out["transcript_reused"] = True
             data = _load(found, notes)
             if not isinstance(data, list):
                 known = False
@@ -2025,8 +2109,8 @@ def audio_refusal(identity: dict[str, Any]) -> str | None:
         f"{AUDIO_REFUSAL}{len(ids)} labelled source(s) ({', '.join(ids)}) and "
         'the transcript was shared between the runs (the variant\'s "reuse" in the manifest), '
         "which hides what this change does through speech recognition: no verdict; remove "
-        '"reuse" from that variant (it keeps its own "cache") and run again, so each side '
-        "has its own transcript, which is what users get"
+        '"reuse" from that variant and run again (the transcript copied into its cache is '
+        "removed), so each side has its own transcript, which is what users get"
     )
 
 
@@ -2989,7 +3073,17 @@ def run_bench(
             else:
                 project = bench / "runs" / variant.name / source.id
                 failed = None
-                if variant.reuse and vcache.resolve() != base_cache.resolve():
+                own_cache = vcache.resolve() != base_cache.resolve()
+                if own_cache and (n := drop_seeded(variant, source, base_cache, vcache)):
+                    logger.info(
+                        "%s / %s: removed %d transcript file(s) copied from the baseline "
+                        "from %s's cache: this run makes its own",
+                        variant.name,
+                        source.id,
+                        n,
+                        variant.name,
+                    )
+                if variant.reuse and own_cache:
                     try:
                         seeded = seed_cache(
                             variant,

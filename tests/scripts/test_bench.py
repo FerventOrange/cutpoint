@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -2002,6 +2003,156 @@ def test_a_variant_that_reuses_records_the_baselines_transcript(tmp_path, fake_r
     assert branch["audio16k_pcm_sha256"] is None  # reuse copies no analysis audio
 
 
+def own_transcripts(monkeypatch, fake_run, manifest):
+    """The analysis of the branch variant makes its own transcript when its cache has none."""
+    own = [{**SEGMENTS[0], "words": [{**SEGMENTS[0]["words"][0], "word": "mine"}]}]
+
+    def run(argv, **kw):
+        proc = fake_run(argv, **kw)
+        folder = branch_folder(manifest)
+        folder.mkdir(parents=True, exist_ok=True)
+        if "cache-b" in kw["env"]["CUTPOINT_CACHE_DIR"] and not list(folder.glob("transcript-*")):
+            (folder / "transcript-medium.json").write_text(json.dumps(own), encoding="utf-8")
+        return proc
+
+    monkeypatch.setattr(bench.subprocess, "Popen", run)
+
+
+def branch_result(manifest) -> dict:
+    runs = results_files(manifest)
+    name = max(n for n, r in runs.items() if r["variant"]["name"] == "branch")
+    return runs[name]["sources"][0]
+
+
+def test_a_rerun_without_reuse_removes_the_copied_transcript_and_makes_its_own(
+    tmp_path, fake_run, monkeypatch
+):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(manifest, ["dialogue-k1.json"])
+    (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    own_transcripts(monkeypatch, fake_run, manifest)
+    assert bench.main([str(manifest), *ARGV]) == 0
+    first = branch_result(manifest)
+    assert first["transcript_reused"] is True
+    marker = bench.load_seeded(manifest.parent / "cache-b")
+    mine = branch_folder(manifest)
+    assert sorted(marker) == sorted(
+        f"{mine.name}/{n}" for n in ("transcript-medium.json", "dialogue-k1.json")
+    )
+    # the same cache, without reuse: the manifest says so, the copies must not be read again
+    video = manifest.parent / "footage" / "a.mp4"
+    stamp = video.stat().st_mtime_ns  # the cache folder follows the file: write_manifest touches it
+    reuse_manifest(tmp_path, reuse=())
+    os.utime(video, ns=(stamp, stamp))
+    seen: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = seen.append  # type: ignore[method-assign]
+    bench.logger.setLevel(logging.INFO)
+    bench.logger.addHandler(handler)  # an own handler: the root logger's is not ours
+    try:
+        assert bench.main([str(manifest), *ARGV]) == 0
+    finally:
+        bench.logger.removeHandler(handler)
+    assert [
+        r.getMessage()
+        for r in seen
+        if "removed 2 transcript file(s) copied from the baseline from branch's cache"
+        in r.getMessage()
+        and "this run makes its own" in r.getMessage()
+    ]
+    second = branch_result(manifest)
+    assert second["transcript_reused"] is False
+    assert second["transcript_sha256"] != first["transcript_sha256"] is not None
+    assert second["transcript_words"] == 1
+    assert not (mine / "dialogue-k1.json").exists()
+    assert bench.load_seeded(manifest.parent / "cache-b") == {}
+    # with reuse again: the baseline's transcript is read, and said so
+    reuse_manifest(tmp_path)
+    os.utime(video, ns=(stamp, stamp))
+    assert bench.main([str(manifest), *ARGV]) == 0
+    third = branch_result(manifest)
+    assert third["transcript_reused"] is True
+    assert third["transcript_sha256"] == first["transcript_sha256"]
+
+
+def test_a_copy_still_in_the_cache_is_recorded_as_a_reused_transcript(tmp_path):
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    (base_folder,) = bench._cache_folders(src, base)[:1]
+    base_folder.mkdir(parents=True)
+    (base_folder / "transcript-medium.json").write_text("[]", encoding="utf-8")
+    bench.seed_cache(bench.Variant("v", reuse=["transcript"]), src, base, mine)
+    (f,) = (bench._cache_folders(src, mine)[0]).glob("transcript-*.json")
+    marker = bench.load_seeded(mine)
+    assert bench.is_seeded(marker, f)
+    f.write_text("[1]", encoding="utf-8")  # the variant's own, same name
+    assert not bench.is_seeded(marker, f)
+
+
+def seeded_pair(tmp_path, reuse=("transcript", "dialogue")):
+    """A folder source with a transcript and a dialogue file in the baseline's cache for each
+    of its two videos, seeded into the variant's cache; returns (source, base, mine, variant)."""
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    for folder in bench._cache_folders(src, base, True):
+        folder.mkdir(parents=True)
+        (folder / "transcript-medium.json").write_text(f"t {folder.name}", encoding="utf-8")
+        (folder / "dialogue-k.json").write_text(f"d {folder.name}", encoding="utf-8")
+    variant = bench.Variant("v", ["--recursive"], reuse=list(reuse))
+    assert len(bench.seed_cache(variant, src, base, mine)) == 4
+    return src, base, mine, variant
+
+
+def test_the_marker_covers_every_video_and_source_and_survives_merging(tmp_path):
+    src, base, mine, variant = seeded_pair(tmp_path)
+    assert len(bench.load_seeded(mine)) == 4
+    other = bench.Source("one", src.input / "a.mp4", "gameplay", "gameplay-kills", False)
+    (folder,) = bench._cache_folders(other, base)
+    assert bench.seed_cache(variant, other, base, mine)  # a.mp4 is one of the two videos
+    assert len(bench.load_seeded(mine)) == 4
+    assert not list(mine.glob("*.tmp"))  # written atomically
+    dropped = bench.drop_seeded(bench.Variant("v"), other, base, mine)
+    assert dropped == 2 and len(bench.load_seeded(mine)) == 2  # the other video keeps its own
+    assert (folder.name + "/transcript-medium.json") not in bench.load_seeded(mine)
+
+
+def test_without_reuse_every_seeded_file_goes_but_a_file_the_variant_made_stays(tmp_path):
+    src, base, mine, _ = seeded_pair(tmp_path)
+    own = next(iter(bench._cache_folders(src, mine, True))) / "transcript-medium.json"
+    own.write_text("made by the variant", encoding="utf-8")
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, base, mine) == 3
+    assert own.read_text(encoding="utf-8") == "made by the variant"
+    assert bench.load_seeded(mine) == {}
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, base, mine) == 0
+
+
+def test_reusing_one_kind_removes_only_the_copies_of_the_other_kind(tmp_path):
+    src, base, mine, _ = seeded_pair(tmp_path)
+    variant = bench.Variant("v", ["--recursive"], reuse=["transcript"])
+    assert bench.drop_seeded(variant, src, base, mine) == 2  # the dialogue files
+    names = {p.name for f in bench._cache_folders(src, mine, True) for p in f.iterdir()}
+    assert names == {"transcript-medium.json"}
+    assert len(bench.load_seeded(mine)) == 2
+    assert (
+        bench.drop_seeded(bench.Variant("v", reuse=["transcript", "dialogue"]), src, base, mine)
+        == 0
+    )
+
+
+def test_a_cache_seeded_before_the_marker_is_judged_by_the_baselines_bytes(tmp_path):
+    src, base, mine, _ = seeded_pair(tmp_path)
+    (mine / bench.SEEDED_MARKER).unlink()
+    folders = bench._cache_folders(src, mine, True)
+    (folders[0] / "transcript-medium.json").write_text("changed", encoding="utf-8")
+    plain = bench.Variant("v", ["--recursive"])
+    assert bench.drop_seeded(plain, src, base, mine) == 3  # the changed one is the variant's
+    assert (folders[0] / "transcript-medium.json").exists()
+    shutil.rmtree(base)  # without the baseline's cache nothing can be told
+    seeded_pair_files = [f for d in folders for f in d.iterdir()]
+    assert bench.drop_seeded(plain, src, base, mine) == 0
+    assert [f for d in folders for f in d.iterdir()] == seeded_pair_files
+
+
 def heard(sources, tx=None, **over):
     """``sources`` with transcript fields: hash ``h-<id>`` unless ``tx`` maps the id to another."""
     out = []
@@ -2300,9 +2451,9 @@ def fired(cmp) -> set[str]:
 REFUSAL = (
     "the analysis audio differs on 1 labelled source(s) (g1) and the transcript was shared "
     'between the runs (the variant\'s "reuse" in the manifest), which hides what this change '
-    'does through speech recognition: no verdict; remove "reuse" from that variant (it keeps '
-    'its own "cache") and run again, so each side has its own transcript, which is what users '
-    "get"
+    'does through speech recognition: no verdict; remove "reuse" from that variant and run '
+    "again (the transcript copied into its cache is removed), so each side has its own "
+    "transcript, which is what users get"
 )
 REUSED = {"transcript_reused": True}
 

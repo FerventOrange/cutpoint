@@ -355,6 +355,15 @@ is a manifest field only (not in `--variant`). A variant that reuses the transcr
 different `--model` or `--language` than the baseline gets a WARNING naming the option: the
 baseline's transcript is used anyway.
 
+The bench lists what it copied in `bench-seeded.json` in the variant's cache (file name, size and
+sha256 per cache folder). A run of that variant without `reuse` (or without a kind in it)
+removes the copies of the kinds it no longer reuses that still match the list, with one log line
+(`removed N transcript file(s) copied from the baseline ...`), so the run makes its own; a file
+the variant made itself since is left alone. A cache seeded before the list existed has none:
+there a file equal (sha256) to the baseline's file of the same name counts as copied, and only
+while the baseline's cache is still there. A transcript copied in an earlier run and still in
+the cache is recorded as `transcript_reused: true`.
+
 Each results file records per source what the run was given to rank:
 
 | Field | Meaning |
@@ -386,7 +395,8 @@ transcript hides what the audio does through Whisper: on one real recording, 579
 samples of `audio16k.wav` that differed changed the transcript and all but one of the top 20
 (#2100). The comparison prints per source whether the analysis audio and the transcript were
 identical. The shared-transcript run of such a change prints the deltas, gives no verdict and
-exits 4; the verdict comes from the run with each side's own transcript.
+exits 4; the verdict comes from the run with each side's own transcript (remove `reuse` from the
+variant: the transcript copied into its cache is removed on the next run).
 
 The first variant is the baseline; each other one is compared against it. Without variants
 there is one, `base`. `--compare A.json B.json` compares two earlier results files the same way
@@ -455,7 +465,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   (`yes`, or `unknown` for an old results file or a run without the WAV). The analysis audio
   that differs on a labelled tune source whose transcript either run reused REFUSES the gate (no
   PASS or FAIL, exit 4, the refusal names the sources: remove `reuse` from the variant and run
-  again, each side with its own transcript; `--advice` exits 0 as for any refusal; unknown audio
+  again: the copied transcript is removed, each side has its own; `--advice` exits 0 as for any refusal; unknown audio
   and sources without labels do not refuse; a holdout source only warns, as it is not gated).
   Two WARNINGs on labelled sources only, that never fail the gate or change the exit code: the
   analysis audio differs and both runs' own transcripts differ (`... the transcript differs
