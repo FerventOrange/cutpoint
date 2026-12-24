@@ -550,8 +550,17 @@ class ClipSound:
     silent: bool = False
     # silent although it could not be told whether the range has sound (_unsure, #2070)
     unconfirmed: bool = False
+    # silent although the source has sound there that could not be read (warn_if_unread, #2079)
+    unread: bool = False
     # the clip's one retry after a stalled ffmpeg is used (#2088): for all of its exports
     stalled: bool = False
+
+    @property
+    def mark(self) -> str | None:
+        """The manifest ``sound`` of the clip: ``"unreadable"`` (``sound_unreadable`` warning),
+        ``"unconfirmed"`` (``sound_unconfirmed`` warning) or None. The warnings exclude each
+        other (a clip warned as unreadable is not unconfirmed); unreadable is the stronger one."""
+        return "unreadable" if self.unread else "unconfirmed" if self.unconfirmed else None
 
     def run(
         self,
@@ -1425,7 +1434,8 @@ def export_clip_checked(
     sound could not be read. Every attempt writes to
     the temporary name; ``out`` only appears with the final result. ``sound`` (a new
     :class:`ClipSound`) is told how the export ended: ``unconfirmed`` stays set only for a clip
-    that got the ``sound_unconfirmed`` warning (manifest ``"sound": "unconfirmed"``, #2079).
+    that got the ``sound_unconfirmed`` warning (manifest ``"sound": "unconfirmed"``, #2079) and
+    ``unread`` is set for one that got ``sound_unreadable`` (``"sound": "unreadable"``, #2079).
 
     Returns:
         None if the clip is complete and ffmpeg printed no read error, else a record for
@@ -1442,7 +1452,8 @@ def export_clip_checked(
         end = rec["end"] if rec else end
         tracks = _clip_tracks(src, info, start, end)
         if warn_if_unread(out.name, src, info, start, end, tracks):
-            sound.unconfirmed = False  # its packets are there: unreadable, not unconfirmed
+            # its packets are there: unreadable, not unconfirmed
+            sound.unread, sound.unconfirmed = True, False
         elif sound.unconfirmed:
             warn_unconfirmed(out.name, src)
     return rec

@@ -17,11 +17,11 @@ from test_clip_resume import cpu_encoder as cpu_encoder  # probe and the encoder
 
 class _Encoder:
     """Fake ``export_clip_checked``: each clip of ``quiet`` ends as a real export does whose sound
-    could not be confirmed (its ClipSound silent and unconfirmed); ``stop_at`` raises Ctrl+C
+    could not be confirmed (its ClipSound silent and unconfirmed); each of ``unread`` as one warned sound_unreadable; ``stop_at`` raises Ctrl+C
     before that clip."""
 
-    def __init__(self, monkeypatch, quiet=(), stop_at: str | None = None) -> None:
-        self.quiet, self.stop_at = set(quiet), stop_at
+    def __init__(self, monkeypatch, quiet=(), stop_at: str | None = None, unread=()) -> None:
+        self.quiet, self.stop_at, self.unread = set(quiet), stop_at, set(unread)
         self.encoded: list[str] = []
         monkeypatch.setattr(clips, "export_clip_checked", self)
         monkeypatch.setattr(extend, "export_clip_checked", self)
@@ -32,6 +32,9 @@ class _Encoder:
         assert sound is not None  # the caller reads how the export ended
         if out.name in self.quiet:
             sound.silent = sound.unconfirmed = True
+        if out.name in self.unread:  # as export_clip_checked ends a clip warned sound_unreadable
+            sound.silent, sound.unread = True, True
+            sound.unconfirmed = False
         self.encoded.append(out.name)
         out.write_bytes(f"clip {out.name} {start:.2f}".encode())
 
@@ -156,6 +159,55 @@ def test_extend_reuse_copies_the_field_of_the_copied_clip(home, monkeypatch):
     assert _sounds(second) == _sounds(first)
 
 
+def test_an_unreadable_clip_gets_the_field_and_no_other_does(home, monkeypatch):
+    project = _project(home)
+    _Encoder(monkeypatch, quiet={"002_b.mp4"}, unread={"003_c.mp4"})
+    assert _clips(project) == 0
+    assert _sounds(project / "clips") == {
+        "001_a.mp4": None,
+        "002_b.mp4": "unconfirmed",
+        "003_c.mp4": "unreadable",
+        "004_d.mp4": None,
+    }
+
+
+def test_both_marks_on_one_clip_give_unreadable():
+    """The warnings exclude each other in export_clip_checked; if both flags were set, the
+    stronger statement (the sound is there but unreadable) is the mark."""
+    sound = encode.ClipSound(silent=True, unconfirmed=True, unread=True)
+    assert sound.mark == "unreadable"
+    assert encode.ClipSound(silent=True, unconfirmed=True).mark == "unconfirmed"
+    assert encode.ClipSound().mark is None
+
+
+def test_a_resumed_run_keeps_the_unreadable_mark(home, monkeypatch):
+    project = _project(home)
+    _Encoder(monkeypatch, unread={"001_a.mp4"}, stop_at="003_c.mp4")
+    assert _clips(project) == 130
+    done = json.loads((_resume_dir(project) / "resume.json").read_text(encoding="utf-8"))
+    assert done["clips"]["001_a.mp4"]["sound"] == "unreadable"
+    second = _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    assert second.encoded == ["003_c.mp4", "004_d.mp4"]
+    assert _sounds(project / "clips")["001_a.mp4"] == "unreadable"
+
+
+def test_extend_sets_and_carries_the_unreadable_mark(home, monkeypatch):
+    project = _project(home)
+    folder = project / "clips"
+    _Encoder(monkeypatch)
+    assert _clips(project) == 0
+    out = project / "clips_x"
+    _Encoder(monkeypatch, unread={"001_a.mp4"}, stop_at="003_c.mp4")
+    assert _extend(folder, out) == 130
+    _Encoder(monkeypatch)
+    assert _extend(folder, out) == 0
+    assert _sounds(out) == {n: "unreadable" if n == "001_a.mp4" else None for n in NAMES}
+    _Encoder(monkeypatch, unread={"002_b.mp4"})
+    assert _extend(folder, folder) == 0  # in place: the new exports decide
+    assert _sounds(folder) == {n: "unreadable" if n == "002_b.mp4" else None for n in NAMES}
+
+
 def test_the_json_clip_rows_have_the_field(home, monkeypatch, capsys):
     project = _project(home)
     _Encoder(monkeypatch, quiet={"002_b.mp4"})
@@ -166,7 +218,9 @@ def test_the_json_clip_rows_have_the_field(home, monkeypatch, capsys):
     assert ["sound" in r for r in rows] == [False, True, False, False]
 
 
-@pytest.mark.parametrize("value", [None, "something-new"], ids=["old", "future"])
+@pytest.mark.parametrize(
+    "value", [None, "unconfirmed", "something-new"], ids=["old", "only-unconfirmed", "future"]
+)
 def test_readers_take_a_manifest_without_the_key_or_with_another_value(home, monkeypatch, value):
     project = _project(home)
     folder = project / "clips"
@@ -219,4 +273,6 @@ def test_export_tells_unconfirmed_only_with_the_warning(
     )
     assert rec is None and out.read_bytes() == b"clip"
     assert sound.unconfirmed is said
+    assert sound.unread is unread
+    assert sound.mark == ("unconfirmed" if said else "unreadable" if unread else None)
     assert warned == (["001.mp4"] if said else [])
