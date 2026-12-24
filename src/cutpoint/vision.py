@@ -10,7 +10,6 @@ import math
 import re
 import socket
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
@@ -30,7 +29,7 @@ from cutpoint.backends import (
 )
 from cutpoint.config import get_config
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg
+from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg, map_in_steps
 from cutpoint.styles import ACTION_CAM
 from cutpoint.utils import context_block, strip_angle_brackets
 
@@ -1093,8 +1092,9 @@ class VisionRater:
         profile = rating_profile(self.model)
         t_grab = time.perf_counter()
         try:
-            with ThreadPoolExecutor(min(n_frames, GRAB_WORKERS)) as pool:
-                frames = list(pool.map(lambda t: grab_frame_jpeg(src, t, width=FRAME_WIDTH), times))
+            frames = map_in_steps(
+                lambda t: grab_frame_jpeg(src, t, width=FRAME_WIDTH), times, GRAB_WORKERS
+            )
             if profile:
                 frames = [contact_sheet(frames, profile.cols)]
         except (FFmpegError, ValueError) as err:  # ValueError: a frame cv2 cannot decode

@@ -1355,6 +1355,20 @@ def test_no_more_than_grab_workers_grabs_run_at_once(monkeypatch, src):
     assert 1 < peak <= vision.GRAB_WORKERS
 
 
+def test_the_frame_grabs_wait_in_steps(monkeypatch, src):
+    """The grabs go through map_in_steps (Ctrl+C on Windows) with GRAB_WORKERS."""
+    seen: list = []
+
+    def recorder(fn, items, workers):
+        seen.append((list(items), workers))
+        return [fn(x) for x in items]
+
+    monkeypatch.setattr(vision, "map_in_steps", recorder)
+    monkeypatch.setattr(vision, "grab_frame_jpeg", lambda _s, _t, **_k: b"jpeg")
+    assert _hosted_rater([])._rate_frames(src, [1.0, 2.0], "gaming") is not None
+    assert seen == [([1.0, 2.0], vision.GRAB_WORKERS)]
+
+
 @pytest.mark.parametrize("exc", [errors.FFmpegError("no frame"), ValueError("undecodable")])
 def test_a_failed_grab_returns_none_with_a_warning_and_sends_nothing(monkeypatch, src, caplog, exc):
     def grab(_src, t, **_k):

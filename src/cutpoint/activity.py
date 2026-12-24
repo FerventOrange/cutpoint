@@ -94,7 +94,6 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -109,7 +108,7 @@ from cutpoint.errors import FFmpegError, LowMemoryError
 from cutpoint.events.common import load_highlights
 from cutpoint.events.visual import load_visual, text_embeddings
 from cutpoint.events.vlm_windows import ACTION_CAM_TAGS
-from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg
+from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg, map_in_steps
 from cutpoint.projectfiles import ACTIVITY, HIGHLIGHTS
 from cutpoint.utils import ascii_slug, context_block, data_block, footage_context
 from cutpoint.vision import VisionRater
@@ -842,11 +841,12 @@ def _describe_frames(emb: np.ndarray, refs: list[tuple[Path, float]]) -> list[by
         # The frames not read yet, GRAB_WORKERS at a time (#946); the result is in ``idx`` order.
         todo = [i for i in dict.fromkeys(idx) if i not in read]
         if todo:
-            with ThreadPoolExecutor(min(len(todo), GRAB_WORKERS)) as pool:
-                got = pool.map(
-                    lambda i: grab_frame_jpeg(remap_source(refs[i][0]), refs[i][1], 512), todo
-                )
-                read.update(zip(todo, got, strict=True))
+            got = map_in_steps(
+                lambda i: grab_frame_jpeg(remap_source(refs[i][0]), refs[i][1], 512),
+                todo,
+                GRAB_WORKERS,
+            )
+            read.update(zip(todo, got, strict=True))
         return [read[i] for i in idx]
 
     read: dict[int, bytes] = {}

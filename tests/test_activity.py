@@ -1211,6 +1211,23 @@ def test_describe_grabs_the_frames_of_a_round_at_once_in_the_same_order(monkeypa
     assert runs[1][0] == runs[activity.GRAB_WORKERS][0] and len(runs[1][0]) == 4
 
 
+def test_describe_grabs_wait_in_steps(monkeypatch, fake_clip):
+    """The grabs of describe go through map_in_steps (Ctrl+C on Windows) with GRAB_WORKERS."""
+    emb = np.concatenate([fake_clip(f"caption:{k}") for k in "abcdef"])
+    refs = [(Path("v.mp4"), float(t)) for t in range(len(emb))]
+    monkeypatch.setattr(activity, "remap_source", lambda p: p)
+    monkeypatch.setattr(activity, "grab_frame_jpeg", lambda p, t, w: _jpeg("scene"))
+    seen: list = []
+
+    def recorder(fn, items, workers):
+        seen.append(workers)
+        return [fn(x) for x in items]
+
+    monkeypatch.setattr(activity, "map_in_steps", recorder)
+    activity.describe(emb, refs, _shown()[1])
+    assert seen and set(seen) == {activity.GRAB_WORKERS}, seen
+
+
 def test_describe_surfaces_a_failed_grab_from_the_pool(monkeypatch, fake_clip):
     from cutpoint.errors import FFmpegError  # noqa: PLC0415
 
