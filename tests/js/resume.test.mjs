@@ -90,6 +90,20 @@ test('a job stopped by folder_busy reads as a plain state', async (t) => {
   assert.ok(!/delete/i.test($('#jobStatus').textContent));
 });
 
+for (const [code, action, head] of [
+  ['export_stalled', 'assemble', 'Assembly stopped for Project One: ffmpeg got stuck twice. '],
+  ['measure_stalled', 'clips', 'Clip export stopped for Project One: a loudness measurement got stuck twice. '],
+  ['something_new', 'clips', 'Clip export failed for Project One: '],
+]) {
+  test(`a job that ended with ${code} gives its sentence with the server message as text`, async (t) => {
+    const msg = 'ffmpeg stopped making progress twice while assembling <b>final.mp4</b>; use a local disk.';
+    const job = { id: 'j1', project_id: 'p1', action, status: 'failed', error: msg, error_code: code, logs: [`12:00:00 ERROR ${msg}`], progress: { total: null, steps: [] }, started: '' };
+    const { $ } = await open(t, makeProject(), { 'GET /api/jobs': { jobs: [job] } });
+    assert.equal($('#jobStatus').textContent, head + msg);
+    assert.equal($('#jobStatus').querySelector('b'), null);
+  });
+}
+
 test('a project another run holds says so before any job is tried, and Resume waits', async (t) => {
   const { $ } = await open(t, lone({ busy: true }));
   assert.equal($('#runBusy').hidden, false);
