@@ -92,9 +92,10 @@ def test_every_picture_read_of_a_ts_whose_sound_starts_first_is_on_the_files_clo
     whole = read(vf=f"fps={fps}", stamp_fps=fps, duration=7.0)
     whole = [(t, n) for t, n in whole if t >= info.vstart]  # frames before: the first one
     window = read(vf=f"fps={fps}", stamp_fps=fps, start=at, duration=1.0)
+    inside = read(vf=f"fps={fps}", stamp_fps=fps, start=0.2, duration=1.0)  # before the picture
     keys = [(at + max(0.0, t), n) for t, n in read(start=at, keyframes_only=True, pts=True)]
     [still] = _shown(grab_images(src, at, width=W))
-    for t, n in [*whole[::10], *window[::5], *keys[:2], (at, still)]:
+    for t, n in [*whole[::10], *window[::5], *inside[::5], *keys[:2], (at, still)]:
         assert abs(n - (t - info.vstart) * fps) <= 0.5, (t, n)
 
 

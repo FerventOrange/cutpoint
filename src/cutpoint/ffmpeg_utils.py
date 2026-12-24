@@ -3181,11 +3181,13 @@ def decode_raw(
             rotation: ffmpeg turns only frames in memory upright (VAAPI is then not used).
         pix_fmt: Output pixel format (``-pix_fmt``): ``rgb24``, ``bgr24`` or ``gray``.
         start: Input seek (``-ss`` before ``-i``) in seconds; ``None`` = no seek. In an
-            MPEG-TS/PS from the key frame before it (:func:`picture_seek`).
+            MPEG-TS/PS from the key frame before it (:func:`picture_seek`); with
+            ``keyframes_only`` by :func:`key_read`.
         duration: Decode this many seconds (``-t``); ``None`` = to the end.
         stamp_fps: Rate the chain outputs, used only for timestamps (it adds no
             filter): frame ``k`` is stamped ``start + k / stamp_fps``. Ignored
-            with ``pts``; without either, frame ``k`` is stamped ``k``.
+            with ``pts``; without either, frame ``k`` is stamped ``k``. In an MPEG-TS/PS a
+            ``start`` before its first frame counts from that frame (:func:`picture_lead`).
         keyframes_only: Decode keyframes only (``-skip_frame nokey``).
         pts: Stamp frames with their presentation time (``showinfo`` is appended
             to the chain and frames pass through without duplication).
