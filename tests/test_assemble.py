@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import subprocess
 from dataclasses import replace
 from fractions import Fraction
@@ -276,6 +277,96 @@ def test_assemble_crossfade_audio_stays_on_video_when_clip_audio_runs_on(tmp_pat
     durations = _stream_durations(final)
     assert durations["video"] == pytest.approx(3.76, abs=0.02)
     assert durations["audio"] == pytest.approx(durations["video"], abs=0.04)  # one frame
+
+
+def _short_audio_clip(out: Path, tone: float, beep: bool = False) -> None:
+    """A 2 s 64x48 25 fps BT.709 clip as an export leaves it (keyframes at 0.5 and 1.5 s,
+    stereo AAC 48 kHz). The audio is a 440 Hz tone of ``tone`` s, or silence with a 0.1 s beep at
+    1.0 s and one white frame at 1.0 s on black (``beep``). A ``tone`` under 2 s is the audio
+    of a clip that outlasts its recording's sound: the export does not pad it."""
+    bt709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+    if beep:
+        picture = ("color=c=black:size=64x48:rate=25:duration=2,"
+                   f"drawbox=w=64:h=48:color=white:t=fill:enable='eq(n,25)',{bt709}")  # fmt: skip
+        sound = ("sine=frequency=1000:sample_rate=48000:duration=0.1,"
+                 "aformat=channel_layouts=stereo,adelay=1000:all=1")  # fmt: skip
+    else:
+        picture = f"testsrc=size=64x48:rate=25:duration=2,{bt709}"
+        sound = (
+            f"sine=frequency=440:sample_rate=48000:duration={tone},aformat=channel_layouts=stereo"
+        )
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", picture, "-f", "lavfi", "-i",
+         sound, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+         "-color_range", "tv", "-video_track_timescale", "90000", "-force_key_frames", "0.5,1.5",
+         "-c:a", "aac", "-ar", "48000", "-t", "2", str(out)],
+        check=True,
+    )  # fmt: skip
+
+
+def _flash_and_beep(path: Path) -> tuple[float, float]:
+    """Seconds of the white frame (the first of video mean luma over 128) and of the beep
+    (the first audio sample over a fifth of the peak after the flash less 0.3 s) in ``path``."""
+    ffmpeg = find_tool("ffmpeg")
+    video = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt",
+         "gray", "-"], capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    frames = np.frombuffer(video, np.uint8).reshape(-1, 48 * 64).mean(axis=1)
+    flash = int(np.argmax(frames > 128)) / 25
+    pcm = np.abs(_raw_pcm(path).astype(np.int32))
+    start = int((flash - 0.3) * 48000)
+    window = pcm[start : start + 96000]
+    return flash, (start + int(np.argmax(window > window.max() / 5))) / 48000
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("transition", "audio", "copies"),
+    [("cut", None, []), ("fade", None, [True, True]), ("fade", "cut", [True, True])],
+    ids=["cut-join", "crossfade-copy", "fade-audio-cut"],
+)
+def test_assemble_short_audio_clip_does_not_shift_the_clip_after_it(
+    tmp_path, monkeypatch, transition, audio, copies
+):
+    """A clip that outlasts its recording's sound has audio only as long as that sound (the
+    export never pads it). The joins pad it to the clip's length (#242, #249): without it the
+    next clip's audio moved earlier by the missing length, and its beep came before its flash.
+    The beep of the third clip stays where it is with the full-sound middle clip too."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(sources, "source_words", lambda _src, _lang=None: None)  # no final.srt
+    copied = []
+    real_copy = assemble.crossfade_copy
+
+    def spy(*args, **kwargs):
+        copied.append(real_copy(*args, **kwargs))
+        return copied[-1]
+
+    monkeypatch.setattr(assemble, "crossfade_copy", spy)
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    _short_audio_clip(clips / "001_a.mp4", 2.0)
+    _short_audio_clip(clips / "003_c.mp4", 0, beep=True)
+    results = {}
+    for name, tone in {"control": 2.0, "short": 0.3}.items():
+        clips_dir = tmp_path / name
+        clips_dir.mkdir()
+        for kept in clips.iterdir():
+            shutil.copy(kept, clips_dir)
+        _short_audio_clip(clips_dir / "002_b.mp4", tone)
+        join = assemble.JoinOptions(transition=transition, fade_dur=0.25, audio_transition=audio)
+        final = assemble.assemble(clips_dir, join=join)
+        flash, beep = _flash_and_beep(final)
+        durations = _stream_durations(final)
+        assert durations["audio"] == pytest.approx(durations["video"], abs=0.04)  # one frame
+        results[name] = (beep - flash, durations["video"])
+    assert copied == copies  # the path the row names
+    control, short = results["control"][0], results["short"][0]
+    tolerance = 0.002 + abs(control)  # what the join does to a clip with full sound
+    assert abs(control) < 0.04  # the control keeps beep and flash in step to within a frame
+    assert abs(short) <= tolerance
+    assert results["short"][1] == pytest.approx(results["control"][1], abs=0.04)
 
 
 _BUILDCONF = """configuration:

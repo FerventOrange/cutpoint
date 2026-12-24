@@ -1,5 +1,5 @@
-"""One sound file per audio track on the recording's clock (#1978, step 2): made only with
-``CUTPOINT_SOUND_FILES=1``, nothing reads them yet.
+"""One sound file per audio track on the recording's clock (#1978, step 2): made unless
+``CUTPOINT_SOUND_FILES=0``. What reads them is tested in ``test_sound_readers.py``.
 
 The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pitch, so a track
 is known by its pitch.
@@ -12,13 +12,14 @@ import shutil
 import subprocess
 import threading
 import time
+import wave
 from pathlib import Path
 
 import av
 import numpy as np
 import pytest
 
-from _tsmedia import join_parts, make_recording
+from _tsmedia import join_parts, make_recording, remux
 from conftest import StubTranscriber, ffmpeg_found
 from cutpoint import analyze, cache, folders, sound, timing, tsrepair
 from cutpoint.ffmpeg_utils import find_tool
@@ -186,7 +187,7 @@ def test_the_space_asked_for_is_the_played_length_not_the_jumped_clock(tmp_path,
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
     timing.read(src)
-    need = sound.FREE_FACTOR * 8 * 16000 * 1 * 4
+    need = sound.FREE_FACTOR * 8 * 16000 * 1 * 4 + sound._reserve(8)  # and the analysis after
     free = [0.97 * need]
     monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": free[0]})())
 
@@ -267,21 +268,8 @@ def test_lost_sound_in_a_damaged_mkv_is_a_listed_gap(tmp_path):
 
 
 def test_an_undecodable_track_gets_no_file_and_is_flagged(tmp_path):
-    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)])
-    src = tmp_path / "a.mkv"
-    with av.open(str(good)) as inp, av.open(str(src), "w") as out:
-        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
-        for packet in inp.demux():
-            if not packet.size:
-                continue
-            index = packet.stream.index
-            if index == 2:  # the second track: its bytes zeroed
-                zeroed = av.Packet(bytes(packet.size))
-                zeroed.pts, zeroed.dts = packet.pts, packet.dts
-                zeroed.time_base = packet.time_base
-                packet = zeroed
-            packet.stream = streams[index]
-            out.mux(packet)
+    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)], bframes=False)
+    src = remux(good, tmp_path / "a.mkv", zero=2)  # the second track: its bytes zeroed
 
     files = sound.ensure(src)
 
@@ -296,14 +284,8 @@ def test_an_undecodable_track_gets_no_file_and_is_flagged(tmp_path):
 
 
 def test_a_track_without_packets_is_flagged_empty(tmp_path):
-    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)])
-    src = tmp_path / "a.mkv"
-    with av.open(str(good)) as inp, av.open(str(src), "w") as out:
-        streams = {s.index: out.add_stream_from_template(s) for s in inp.streams}
-        for packet in inp.demux():
-            if packet.size and packet.stream.index != 2:
-                packet.stream = streams[packet.stream.index]
-                out.mux(packet)
+    good = make_recording(tmp_path / "good.mkv", 4, [(0, None), (0, None)], bframes=False)
+    src = remux(good, tmp_path / "a.mkv", drop=2)
 
     files = sound.ensure(src)
 
@@ -311,20 +293,23 @@ def test_a_track_without_packets_is_flagged_empty(tmp_path):
     assert [t.flag for t in files.tracks] == [None, "empty"]
 
 
-def test_the_switch_reads_only_1(monkeypatch):
-    assert not sound.enabled()
+def test_the_switch_is_on_unless_0(monkeypatch):
+    """#1978 step 3: on by default; ``0`` turns it off (any other value leaves it on)."""
+    assert sound.enabled()
     monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
     assert not sound.enabled()
     monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
     assert sound.enabled()
 
 
-def test_analyze_makes_the_files_only_when_asked_and_its_output_stays(tmp_path, home, monkeypatch):
+def test_analyze_makes_the_files_unless_off_and_its_output_stays(tmp_path, home, monkeypatch):
+    """#1978 step 3: with the switch on (the default) the analysis WAV is made from the files;
+    for a plain mono recording it is ffmpeg's sound at its level, the candidates the same."""
     monkeypatch.setattr(analyze, "Transcriber", StubTranscriber)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     src = make_recording(tmp_path / "a.mkv", 6, [(0, None), (2, None)])
 
-    def run(name: str) -> tuple[bytes, list]:
+    def run(name: str) -> tuple[np.ndarray, list]:
         proj = tmp_path / name
         analyze.analyze(
             src, get_style("funny"), proj, vision=False, use_scenes=False,
@@ -332,17 +317,31 @@ def test_analyze_makes_the_files_only_when_asked_and_its_output_stays(tmp_path, 
         )  # fmt: skip
         hl = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))
         wav = cache.source_dir(src) / "audio16k.wav"
-        return wav.read_bytes(), hl["candidates"]
+        with wave.open(str(wav), "rb") as w:  # ffmpeg's header is longer than 44 bytes
+            pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(int)
+        return pcm, hl["candidates"]
 
-    unset = run("off")
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    off = run("off")
     assert not _folder(src).exists()
     shutil.rmtree(cache.source_dir(src))
-    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
     on = run("on")
 
     assert (_folder(src) / sound.SIDECAR).is_file()
     assert sorted(p.name for p in _folder(src).glob("*.wav")) == ["track-0.wav", "track-1.wav"]
-    assert on == unset
+    record = json.loads((cache.source_dir(src) / analyze.CLOCK_FILE).read_text(encoding="utf-8"))
+    assert record["sound"] == sound.VERSION
+    assert abs(len(on[0]) - len(off[0])) <= 0.03 * 16000  # where the last frame ends
+    n = min(len(on[0]), len(off[0]))
+    a, b = on[0][:n].astype(float), off[0][:n].astype(float)
+    # the same loudness on the 0.1 s grid of the scores (an MKV's millisecond timestamps put
+    # the sound a fraction of a ms elsewhere than ffmpeg does, which a sample compare would see)
+    blocks = n // 1600 * 1600
+    loud_a = np.sqrt(np.mean(a[:blocks].reshape(-1, 1600) ** 2, axis=1))
+    loud_b = np.sqrt(np.mean(b[:blocks].reshape(-1, 1600) ** 2, axis=1))
+    assert np.abs(loud_a - loud_b).max() < 0.03 * loud_b.max()
+    assert on[1] == off[1]
 
 
 def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
@@ -350,7 +349,6 @@ def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
 ):
     monkeypatch.setattr(analyze, "Transcriber", StubTranscriber)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "1")
     src = make_recording(tmp_path / "a.mkv", 6, [(0, None)])
 
     def broken(*_a):
@@ -369,3 +367,174 @@ def test_an_unexpected_failure_of_the_files_warns_and_the_analysis_goes_on(
     assert "a.mkv" in warnings[0].getMessage() and "RuntimeError: boom" in warnings[0].getMessage()
     assert (proj / "highlights.json").is_file()
     assert not (_folder(src) / sound.SIDECAR).exists()
+
+
+def test_too_little_space_leaves_no_empty_sound_folder(tmp_path, monkeypatch, caplog):
+    """#1978 (Windows measurements of PR #2040): skipped for lack of space, no empty ``sound/``
+    stays behind, and the WARNING shows enough digits to tell the two numbers apart."""
+    src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
+    monkeypatch.setattr(sound, "_reserve", lambda _s: 10**9)
+    monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": 0.99e9})())
+
+    assert sound.ensure(src) is None
+
+    assert not _folder(src).exists()
+    assert "(0.99 GB free, 1.00 GB needed)" in caplog.text  # was "(1.0 GB free, 1.0 GB needed)"
+
+
+def _mp4(out: Path, *args: str, audio: str = "") -> Path:
+    """A 20 s MP4/MOV (the suffix of ``out``) of a picture with a keyframe every second and a
+    440 Hz AAC track; ``audio``: filters on the sound (e.g. an ``aselect`` that drops packets,
+    their timestamps keeping the hole); ``args``: more output options."""
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+           "testsrc=size=128x96:rate=10:duration=20", "-f", "lavfi", "-i",
+           "sine=frequency=440:sample_rate=16000:duration=20"]  # fmt: skip
+    if audio:
+        cmd += ["-filter_complex", f"[1:a]{audio}[a]", "-map", "0:v", "-map", "[a]"]
+    cmd += ["-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k"]
+    subprocess.run([*cmd, *args, str(out)], check=True)
+    return out
+
+
+def _made(src: Path) -> tuple[dict[str, bytes], dict, dict]:
+    """The track files, sidecar and timing map :func:`sound.ensure` makes of ``src``."""
+    files = sound.ensure(src)
+    assert files is not None
+    side = json.loads((_folder(src) / sound.SIDECAR).read_text(encoding="utf-8"))
+    side.pop("folder", None)
+    found = json.loads((_folder(src).parent / timing.MAP_FILE).read_text(encoding="utf-8"))
+    return {f.name: f.read_bytes() for f in sorted(_folder(src).glob("track-*.wav"))}, side, found
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "audio"),
+    [
+        ("a.mp4", (), ""),
+        ("faststart.mp4", ("-movflags", "+faststart"), ""),
+        ("a.mov", ("-timecode", "01:00:00:00"), ""),  # with a timecode (data) track
+        ("late.mp4", (), "adelay=500"),
+        ("dropout.mp4", (), "aselect='lt(t,5)+gte(t,8)'"),  # 3 s without sound packets
+        # PCM: an index entry per piece of a chunk, while the stream counts samples (#2040 F1)
+        ("pcm.mov", ("-c:a", "pcm_s16le"), ""),
+        ("pcm-be.mp4", ("-c:a", "pcm_s16be"), ""),
+        ("prores.mov", ("-c:v", "prores_ks", "-c:a", "pcm_s24le"), ""),
+    ],
+)
+def test_an_mp4_leaves_its_pictures_unread_and_its_files_are_those_of_a_full_read(
+    tmp_path, monkeypatch, name, args, audio
+):
+    """The picture's timing comes from the index and its first and last groups of pictures; the
+    files, the sidecar and the timing map are those of the pass that reads every packet."""
+    src = _mp4(tmp_path / name, *args, audio=audio)
+    whole = shutil.copy(src, tmp_path / f"whole-{name}")
+    taken = []
+    real = timing.from_index
+    monkeypatch.setattr(timing, "from_index", lambda p, m: taken.append(real(p, m)) or taken[-1])
+    fast = _made(src)
+    monkeypatch.setattr(timing, "from_index", lambda p, m: (None, "forced"))
+
+    assert taken[0][0] is not None, taken[0][1]
+    assert fast == _made(Path(whole))
+    if audio.startswith("aselect"):
+        (t,) = fast[1]["tracks"]
+        assert t["gaps"][0][1] == pytest.approx(3, abs=0.1)
+
+
+def test_the_pictures_of_an_mp4_are_not_read_past_their_first_and_last_group(tmp_path, monkeypatch):
+    """PR #2040: the one pass read every packet of an MP4, so the whole file (910 of 910 MB of
+    an action-cam recording) where ffmpeg's -vn reads the sound chunks only (159 MB). Of 200
+    pictures, the pass sees at most those PyAV reads when it opens the file, and only the first
+    and the last group of 10 are read for the picture's timing."""
+    src = _mp4(tmp_path / "a.mp4")
+    walked: list[str] = []
+    real_walk, real_read = timing.walk, timing._Ends.read
+
+    def walk(media):
+        packets = real_walk(media)
+        while True:
+            try:
+                packet, offset = next(packets)
+            except StopIteration as done:
+                return done.value
+            if packet.size:
+                walked.append(packet.stream.type)
+            yield packet, offset
+
+    ends: list[int] = []
+
+    def read(self, packets, *a, **k):
+        def counted():
+            for p in packets:
+                ends.append(1)
+                yield p
+
+        return real_read(self, counted(), *a, **k)
+
+    monkeypatch.setattr(timing, "walk", walk)
+    monkeypatch.setattr(timing._Ends, "read", read)
+
+    assert sound.ensure(src) is not None
+    assert walked.count("audio") > 300
+    assert walked.count("video") <= 20
+    # each read takes one packet more than it keeps; a seek may land a group early
+    assert len(ends) <= 3 * 10 + 2
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "audio", "why"),
+    [
+        ("frag.mp4", ("-movflags", "frag_keyframe+empty_moov"), "", "entries for"),
+        ("a.mkv", (), "", "(matroska,webm) is read whole"),
+        ("a.ts", (), "", "(mpegts) is read whole"),
+        ("dropout.mp4", (), "aselect='lt(t,5)+gte(t,17)'", "a gap of over 10 s"),  # 12 s
+    ],
+)
+def test_a_file_the_index_cannot_stand_for_is_read_whole(tmp_path, name, args, audio, why):
+    src = _mp4(tmp_path / name, *args, audio=audio)
+    with av.open(str(src)) as media:
+        found, reason = timing.from_index(src, media)
+
+    assert found is None
+    assert why in reason
+
+
+def test_a_cut_an_edited_or_a_large_group_of_pictures_is_read_whole(tmp_path, monkeypatch):
+    """An MP4 cut short (its index points past its end), one whose edit list starts within a
+    group of pictures (the pictures before are packets the full pass reads, marked to be
+    dropped), and first and last groups of pictures over the size allowed."""
+    src = _mp4(tmp_path / "a.mp4", "-movflags", "+faststart")
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(src.read_bytes()[: src.stat().st_size * 95 // 100])
+    edited = tmp_path / "edited.mp4"
+    subprocess.run([find_tool("ffmpeg"), "-v", "error", "-ss", "1.5", "-i", str(src),
+                    "-c", "copy", str(edited)], check=True)  # fmt: skip
+
+    def why(path: Path) -> str:
+        with av.open(str(path)) as media:
+            found, reason = timing.from_index(path, media)
+        assert found is None
+        return reason
+
+    assert "past the end of the file" in why(cut)
+    assert "leaves pictures out" in why(edited)
+    monkeypatch.setattr(timing, "ENDS_BYTES", 1000)
+    monkeypatch.setattr(timing, "ENDS_SHARE", 0.0)
+    assert "groups of pictures are over" in why(src)
+
+
+def test_a_failure_to_read_the_index_reads_every_packet(tmp_path, monkeypatch, caplog):
+    """The index is only a shortcut: an unexpected error in it (a PyAV without
+    ``index_entries``, say) gives the files of the full read, with a debug line saying why."""
+    src = _mp4(tmp_path / "a.mp4")
+    whole = shutil.copy(src, tmp_path / "whole.mp4")
+
+    def fail(path, media):
+        raise AttributeError("'Stream' object has no attribute 'index_entries'")
+
+    monkeypatch.setattr(timing, "from_index", fail)
+    caplog.set_level("DEBUG", logger="cutpoint.sound")
+    failed = _made(src)
+    monkeypatch.setattr(timing, "from_index", lambda p, m: (None, "forced"))
+
+    assert "the index could not be read (AttributeError" in caplog.text
+    assert failed == _made(Path(whole))

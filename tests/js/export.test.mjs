@@ -364,6 +364,41 @@ test('every "Latest export" sentence carries the Color note of the exported clip
   assert.ok(x.$('#exportState').textContent.includes(note.trim()), x.$('#exportState').textContent);
 });
 
+test('every "Latest export" sentence names a clip whose sound was not confirmed, next to the Color note, as text', async (t) => {
+  const { colorNote, soundNote } = await importPure('util.js');
+  const graded = { color: { method: 'auto', strength: 1, skip: 'veto_clipped' } };
+  const base = makeProject();
+  const cands = base.highlights.candidates.slice(0, 2);
+  const seg = (c) => ({ id: c.id, source: c.source, start: c.start, end: c.end, label: c.label });
+  const clipsOf = (extras) => cands.map((c, i) => ({ file: i ? '<b>2.mp4</b>' : '001_a.mp4', id: c.id, start: c.start, end: c.end, ...extras[i] }));
+  const note = colorNote(clipsOf([graded, {}])).trim();
+  const open = async (extras, picks, differs = false) => {
+    const project = makeProject({ clips: { dir: 'clips', clips: clipsOf(extras) } });
+    project.review = { segments: cands.map(seg) };
+    const x = await exportTab(t, { project });
+    await setPicks(x, picks);
+    if (differs) {
+      x.$('#candList li[data-id=h001] [data-act=toggle]').click(); // a sequence the export does not match
+      await x.page.settle();
+    }
+    return x.$('#exportState');
+  };
+  const sound = { sound: 'unconfirmed' };
+  const wanted = soundNote(clipsOf([sound, sound])); // names both files; the advice follows
+  assert.ok(wanted.includes('(001_a.mp4, <b>2.mp4</b>). Check them;'), wanted);
+  for (const [picks, differs, say] of [['auto', false, 'auto'], ['sequence', false, 'matches'], ['sequence', true, 'differs']]) {
+    const on = await open([{ ...graded, ...sound }, sound], picks, differs);
+    if (say !== 'auto') assert.ok(on.textContent.includes(say === 'matches' ? 'matches this sequence' : 'differs from this sequence'), on.textContent);
+    assert.equal(on.querySelector('.sound-note')?.textContent, ` ${wanted}`, say);
+    assert.equal(on.querySelector('b'), null, 'file names are text, not HTML');
+    assert.ok(on.textContent.includes(note), 'the Color note is still there');
+  }
+  for (const value of [undefined, null, 'other']) {
+    const off = await open([{ sound: value }, {}], 'auto');
+    assert.equal(off.querySelector('.sound-note'), null, String(value));
+  }
+});
+
 test('a viewer who changed nothing exports with Smart edges, Light peaks and the sequence; loudness and Link on', async (t) => {
   const jobs = [];
   const x = await exportTab(t, { routes: { 'PUT /api/projects/p1/review': {}, 'POST /api/projects/p1/jobs': (req) => { jobs.push(req.body); return { id: 'j1', status: 'running' }; } } });

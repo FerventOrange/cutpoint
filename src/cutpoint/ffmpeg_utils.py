@@ -1223,7 +1223,8 @@ def extract_tracks(
 
     Each track is read as :func:`extract_audio` reads a single one (on the container's clock,
     :data:`AUDIO_CLOCK`, and with the video's clock for an MPEG-TS/PS), so its WAV lines up
-    with the analysis WAV.
+    with the analysis WAV. When that WAV was made from the sound files (a read from 0, #1978),
+    so are these (:func:`cutpoint.sound.write_mix` of each track).
 
     Args:
         src: Source video.
@@ -1232,6 +1233,17 @@ def extract_tracks(
         start: Seek here first (input seek, so each WAV starts at ``start``).
         duration: Read at most this long (s); None: to the end.
     """
+    from cutpoint import sound  # noqa: PLC0415 - it imports this module
+
+    clocked = sound.usable(src, info) if start == 0 else None
+    if clocked is not None and sound.mix_made(clocked):
+        try:
+            got = 0.0
+            for i, dst in dsts.items():
+                got = max(got, sound.write_mix(clocked, [i], dst, duration=duration))
+            return ProgressResult("", got)
+        except OSError as err:  # the files went meanwhile (a cache cap, another run): ffmpeg
+            logger.debug("sound files of %s not read (%s); reading with ffmpeg", src.name, err)
     seek = ["-ss", f"{start:.3f}"] if start > 0 else []
     dur = ["-t", f"{duration:.3f}"] if duration is not None else []
     args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src)]
@@ -1363,12 +1375,20 @@ def read_pcm_window(src: Path, info: MediaInfo, t0: float, t1: float) -> bytes:
     Fallback for when no cached analysis WAV covers the window: the tracks are mixed as in
     that WAV when its tracks are cached, else as a clip export of the window mixes them
     (:func:`cutpoint.audio_tracks.window_tracks`), so the window never decodes the whole
-    source.
+    source. Read from the sound files when the source has them (#1978).
     """
+    from cutpoint import sound  # noqa: PLC0415 - it imports this module
     from cutpoint.audio_tracks import window_tracks  # noqa: PLC0415 - it imports this module
 
     start = max(0.0, t0)
     tracks = window_tracks(src, info.audio_streams, info.duration, (start, t1 - start))
+    clocked = sound.for_windows(src, info)
+    if clocked is not None:
+        try:
+            rows = sound.read_window(clocked, tracks, start, t1 - start, 16000)
+            return sound.pcm16(rows.sum(axis=0)).tobytes()
+        except OSError as err:  # the files went meanwhile (a cache cap, another run): ffmpeg
+            logger.debug("sound files of %s not read (%s); reading with ffmpeg", src.name, err)
     try:
         pcm = decode_pcm(
             src, sr=16000, start=start, duration=t1 - start, tracks=tracks, video=ts_clock(info)
@@ -3041,6 +3061,8 @@ def decode_tracks(
     timeout: float | None = None,
 ) -> np.ndarray:
     """Decode the first ``streams`` audio tracks of ``path`` side by side, each downmixed to mono.
+    From the sound files when the source has them (:func:`cutpoint.sound.read_window`, #1978):
+    only the window is read, also after a track's end (#1969).
 
     Returns:
         ``int16`` samples of shape ``(streams, samples)``, one row per track, ``duration`` long:
@@ -3049,6 +3071,14 @@ def decode_tracks(
     Raises:
         FFmpegError: If ffmpeg exits non-zero or times out.
     """
+    from cutpoint import sound  # noqa: PLC0415 - it imports this module
+
+    clocked = sound.for_windows(Path(path))
+    if clocked is not None and streams <= len(clocked.files.tracks):
+        try:
+            return sound.pcm16(sound.read_window(clocked, range(streams), start, duration, sr))
+        except OSError as err:  # the files went meanwhile (a cache cap, another run): ffmpeg
+            logger.debug("sound files of %s not read (%s); reading with ffmpeg", path, err)
     # Each track goes on the container's clock first: ``amerge`` lines its inputs up by sample
     # count, so a track that starts later would be compared shifted (#1761). Each is padded to
     # ``duration`` too, as ``amerge`` stops at the end of the shortest one (#1889).

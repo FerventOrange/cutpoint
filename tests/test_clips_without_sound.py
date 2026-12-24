@@ -119,6 +119,7 @@ def runs(as_7, monkeypatch) -> list[list[str]]:
         return _as_ffmpeg_7(args, real, **kw) if as_7 else real(args, **kw)
 
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(render, "gpu_pass_for", lambda _path: None)  # the CPU, whatever GPU
     monkeypatch.setattr(encode, "run", run)
     monkeypatch.setattr(render, "run", run)
     monkeypatch.setattr(encode, "export_tracks", lambda _src, n, *_a, **_k: tuple(range(n)))
