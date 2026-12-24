@@ -334,12 +334,17 @@ def _make(
                         cap = needs[n] if known is not None and seconds > 0 else None
                         writers[stream.index] = _Writer(n, stream, folder, cap)
                     pictures = _skip_pictures(src, path, media)
-                    found = _pass(src, path, media, writers, progress)
-                    if pictures is not None:
-                        both = {s.index: s for s in found.streams} | pictures
-                        found = timing.TimingMap(tuple(both[i] for i in sorted(both)))
-                    for w in writers.values():
-                        w.close()
+                    try:
+                        found = _pass(src, path, media, writers, progress)
+                        if pictures is not None:
+                            both = {s.index: s for s in found.streams} | pictures
+                            found = timing.TimingMap(tuple(both[i] for i in sorted(both)))
+                        for w in writers.values():
+                            w.close()
+                    except ValueError as err:  # a decoder's frame PyAV cannot read: no files
+                        no_room = True  # (no empty folder left behind, as for no room)
+                        logger.warning("%s: no sound files made (%s)", src.name, err)
+                        return None
                 origin = min((s.start for s in found.streams), default=0.0)
                 tracks = tuple(w.finish(origin) for w in writers.values())
             finally:
@@ -618,9 +623,23 @@ class _Writer:
 
 def _samples(frame: AudioFrame) -> np.ndarray:
     """The samples of ``frame`` as float32 ``(samples, channels)`` in -1..1."""
-    arr = frame.to_ndarray()
+    from av.audio.frame import format_dtypes  # noqa: PLC0415
+    from av.audio.plane import AudioPlane  # noqa: PLC0415
+
     fmt = frame.format
-    arr = arr.T if fmt.is_planar else arr.reshape(-1, frame.layout.nb_channels)
+    if fmt.is_planar:
+        # plane by plane below the channel count: ``frame.planes`` (so ``to_ndarray``) counts
+        # them up to an empty slot of libav's 8 and fails or misreads from 8 channels on
+        dtype = np.dtype(format_dtypes[fmt.name])
+        arr = np.stack(
+            [
+                np.frombuffer(AudioPlane(frame, i), dtype, count=frame.samples)
+                for i in range(frame.layout.nb_channels)
+            ],
+            axis=1,
+        )
+    else:
+        arr = frame.to_ndarray().reshape(-1, frame.layout.nb_channels)
     name = fmt.packed.name
     if name == "u8":
         return (arr.astype(np.float32) - 128.0) / 128.0
