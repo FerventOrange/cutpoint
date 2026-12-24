@@ -2238,7 +2238,7 @@ def test_missing_or_unreadable_analysis_audio_is_null_and_its_reader_is_read_def
     files = json.dumps({"version": 5, "sound": 2, "mix": 2, "read": "a"})
     assert audio_of(tmp_path, {0.0: [1]}, files)["audio16k_reader"] == "sound files"
     older = json.dumps({"version": 5, "sound": 2})  # made from the files before "mix"
-    assert audio_of(tmp_path, {0.0: [1]}, older)["audio16k_reader"] == "ffmpeg"
+    assert audio_of(tmp_path, {0.0: [1]}, older)["audio16k_reader"] == "sound files"
     assert audio_of(tmp_path, {0.0: [1]}, '{"version": 3}')["audio16k_reader"] == "ffmpeg"
     assert audio_of(tmp_path, {0.0: [1]}, "{oops")["audio16k_reader"] is None
     bad = tmp_path / "bad"
@@ -2335,7 +2335,7 @@ def test_the_same_analysis_audio_with_two_own_transcripts_warns_of_unrepeatable_
     assert fired(cmp) == {REPEAT}
     assert (
         "the same analysis audio gave two transcripts of 1 labelled source(s) (g1): "
-        "speech recognition is not repeatable here"
+        "speech recognition is not repeatable here, unless this change alters speech recognition"
     ) in cmp["warnings"]
     assert "reused no -> no, analysis audio identical: yes" in text
     unlabelled = {**entry("u0"), "ranking": None}
@@ -2366,3 +2366,29 @@ def test_a_holdout_source_whose_analysis_audio_differs_is_counted_without_its_id
     cmp = bench.compare_results(a, b, bench.GateRules())
     (warned,) = [w for w in cmp["warnings"] if SHARED in w]
     assert "1 labelled holdout source(s):" in warned and "secret-h" not in warned
+
+
+def test_runs_that_transcribe_differently_on_purpose_get_no_audio_attribution():
+    """Review of #2102 (F1): another --model gave the same audio two transcripts on purpose,
+    and the transcript was said to follow the audio when the model changed it."""
+    a = run_result("A", sounded(BASE))
+    asr = {"transcript_sha256": "x"}
+    for b_sources, case in (
+        (sounded(BASE, g1=asr), REPEAT),
+        (sounded(BASE, {"g1": "moved"}, g1=asr), FOLLOWS),
+    ):
+        b = run_result("B", b_sources)
+        assert case in " ".join(bench.compare_results(a, b, bench.GateRules())["warnings"])
+        b["variant"]["args"] = ["--model", "large-v3"]
+        assert fired(bench.compare_results(a, b, bench.GateRules())) == set()
+        del b["variant"]["args"]  # an old file: unknown
+        assert fired(bench.compare_results(a, b, bench.GateRules())) == set()
+    assert bench.same_transcription(
+        {"variant": {"args": ["--model=x", "--top", "5"]}}, {"variant": {"args": ["--model", "x"]}}
+    )
+
+
+def test_a_reused_transcript_with_the_same_audio_is_not_unrepeatable_recognition():
+    b = sounded(BASE, g1={"transcript_reused": True, "transcript_sha256": "x"})
+    cmp, _ = audio_compare(sounded(BASE), b)
+    assert REPEAT not in " ".join(cmp["warnings"]) and fired(cmp) == set()

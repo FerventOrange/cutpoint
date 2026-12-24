@@ -1192,12 +1192,12 @@ def _wav_frames(wav: Path, digest: Any) -> int:
 
 def _audio_reader(folder: Path) -> str | None:
     """Which reader made the WAV in ``folder``, as its record says: ``sound files`` (a record
-    with ``"sound"`` and ``"mix"``) or ``ffmpeg`` (any other record); None without a readable
-    one (a cache from before the record)."""
+    with ``"sound"``, which only a WAV made from them gets, before #2100 without ``"mix"``) or
+    ``ffmpeg`` (any other record); None without a readable one (a cache from before it)."""
     record = source_cache.load_json(folder / AUDIO_RECORD)
     if not isinstance(record, dict):
         return None
-    return "sound files" if "sound" in record and "mix" in record else "ffmpeg"
+    return "sound files" if "sound" in record else "ffmpeg"
 
 
 def audio_record(variant: Variant, source: Source, cache: Path) -> dict[str, Any]:
@@ -1994,16 +1994,32 @@ def transcript_warnings(identity: dict[str, Any], what: str, named: bool) -> lis
     return out
 
 
-def audio_warnings(identity: dict[str, Any], what: str, named: bool) -> list[str]:
+def same_transcription(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
+    """Whether the two results files' variants transcribe alike: the same value (or none) of
+    each :data:`TRANSCRIPTION_OPTIONS` in their ``variant.args``; None when either file does not
+    record its args as a list of strings."""
+    args = [(r.get("variant") or {}).get("args") for r in (a, b)]
+    if not all(isinstance(x, list) and all(isinstance(v, str) for v in x) for x in args):
+        return None
+    return all(
+        _option_value(args[0], o) == _option_value(args[1], o) for o in TRANSCRIPTION_OPTIONS
+    )
+
+
+def audio_warnings(
+    identity: dict[str, Any], what: str, named: bool, same_asr: bool | None
+) -> list[str]:
     """The comparison's warnings on the analysis audio of the ranked sources (``named``: as
     :func:`transcript_warnings`): audio that differs with a transcript reused on either side
     (the ranking did not see the change through speech recognition), audio that differs with
     each run's own, different transcript (the transcript follows the audio), and the same
     audio with two transcripts of the runs' own (speech recognition is not repeatable, #2084).
+    The last two only when ``same_asr`` (:func:`same_transcription`): runs that transcribe
+    differently on purpose (another ``--model`` or ``--language``, or unknown) give neither.
     Never a gate failure. Rows from before the fields (``audio`` missing) give none."""
     ranked = [r for r in identity["sources"] if r["ranked"]]
     shared = [r for r in ranked if any(r["reused"])]
-    own = [r for r in ranked if not any(r["reused"])]
+    own = [r for r in ranked if not any(r["reused"])] if same_asr else []
     cases = (
         (
             [r["id"] for r in shared if r.get("audio") == "different"],
@@ -2024,7 +2040,8 @@ def audio_warnings(identity: dict[str, Any], what: str, named: bool) -> list[str
         (
             [r["id"] for r in own if r.get("audio") == "same" and r["transcript"] == "different"],
             "the same analysis audio gave two transcripts of {n} labelled {what}source(s)"
-            "{names}: speech recognition is not repeatable here",
+            "{names}: speech recognition is not repeatable here, unless this change alters "
+            "speech recognition",
         ),
     )
     out = []
@@ -2379,16 +2396,17 @@ def compare_results(
         "paired": paired_summary(pairs, rules, (b.get("settings") or {}).get("seed")),
     }
     warnings += transcript_warnings(tune["transcripts"], "", True)
-    warnings += audio_warnings(tune["transcripts"], "", True)
+    same_asr = same_transcription(a, b)
+    warnings += audio_warnings(tune["transcripts"], "", True, same_asr)
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
         warnings += transcript_warnings(out["holdout"]["transcripts"], "holdout ", True)
-        warnings += audio_warnings(out["holdout"]["transcripts"], "holdout ", True)
+        warnings += audio_warnings(out["holdout"]["transcripts"], "holdout ", True, same_asr)
     else:  # counted only: no holdout id is named
         held_ids = transcript_identity(_split_pairs(a, b, True, list(skip)))
         warnings += transcript_warnings(held_ids, "holdout ", False)
-        warnings += audio_warnings(held_ids, "holdout ", False)
+        warnings += audio_warnings(held_ids, "holdout ", False, same_asr)
     if refusals:
         out["gate"] = {"verdict": "refused", "failures": []}
     else:

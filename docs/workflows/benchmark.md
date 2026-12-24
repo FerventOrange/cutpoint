@@ -366,7 +366,7 @@ Each results file records per source what the run was given to rank:
 | `transcript_reused` | `true` when the variant's transcript was copied from the baseline's cache (`reuse`) |
 | `audio16k_pcm_sha256` | sha256 of the analysis audio (`audio16k.wav`) the run's analysis read from its cache: per video of the source, all its parts as for `transcript_sha256`, each WAV's format (channels, sample width, rate) and PCM frames, not the file, so a header that differs (ffmpeg writes a LIST chunk the sound files' writer does not) does not change it. `reuse` copies no analysis audio: each run extracts its own, also when it reuses the transcript. Any part of a recovered video without a readable WAV makes it `null`; a video of one part without one (no audio) is left out |
 | `audio16k_frames` | The analysis audio's number of frames (16 kHz samples), all parts |
-| `audio16k_reader` | Which reader made it, as `audio16k-clock.json` says: `sound files` (the record names the sound files and their mix), `ffmpeg` (any other record), both joined by ` + ` when the parts differ; `null` when a part has no readable record (a cache from before it) |
+| `audio16k_reader` | Which reader made it, as `audio16k-clock.json` says: `sound files` (the record names the sound files, which only a WAV made from them gets), `ffmpeg` (any other record), both joined by ` + ` when the parts differ; `null` when a part has no readable record (a cache from before it) |
 
 A hash is `null` when the run's cache has no such file (no speech, no dialogue step), the file
 cannot be read or has another shape, or the source was given with `--reuse ID=DIR` (the bench
@@ -459,7 +459,10 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   runs' own transcripts differ (`... the transcript differs because the analysis audio does, and
   ranking differences on them follow both`); it is the same and both runs' own transcripts
   differ (`the same analysis audio gave two transcripts of <n> labelled source(s) (<ids>):
-  speech recognition is not repeatable here`, which the fixed seed of #2084 should prevent).
+  speech recognition is not repeatable here, unless this change alters speech recognition`,
+  which the fixed seed of #2084 should prevent). The last two are not given when the two
+  variants' `--model` or `--language` differ, or a results file does not record its args: their
+  transcripts differ on purpose.
 - Resources: per job the status (`ok`, `reused`, `given`, `failed`), seconds, the GPU memory peak,
   the mean GPU use and Ollama's loaded VRAM and models.
 
