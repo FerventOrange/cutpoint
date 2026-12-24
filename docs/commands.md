@@ -87,6 +87,8 @@ So do these combinations:
 | `needs_analyze` | 1 | `rerank`: the project's caches lack a feature the style needs, so it can only be re-ranked by analyzing again; `outputs.missing` names each one and `outputs.analyze_command` the command that does it (`rerank ... --analyze`; for a 360 project `360 analyze ... --style NAME`). See [rerank](#rerank) |
 | `stale` | 1 | `sequence apply --base KEY`: the sequence or `highlights.json` changed since `KEY` was read; nothing was written. See [sequence](#sequence) |
 | `low_memory` | 1 | Too little free memory to load a model, also after Cutpoint freed cached models and unloaded Ollama's; close other programs, then run the command the `ERROR` line names (`cutpoint resume <project>`, or the same command again when no `progress.json` was written yet). See [Memory guard](#memory-guard) |
+| `export_stalled` | 1 | `clips`, `extend`, `assemble` (so `edit`): ffmpeg stopped making progress twice on the same clip or final, and the run stopped; the message says what to do. The warning of the same name is the first, retried stall (in `warnings`) |
+| `measure_stalled` | 1 | As `export_stalled`, for a loudness measurement of `--compress-peaks` in `clips` or `extend`; a loudness pass stuck twice in `assemble` ends as `export_stalled` |
 | `interrupted` | 130 | Ctrl+C, Ctrl+Break or SIGTERM |
 | `error` | 1 | Anything else |
 
@@ -133,10 +135,10 @@ So do these combinations:
 | `event_tails_no_events` | `clips` (so `edit`, `assemble <project>`) | `--event-tails` was given but the project has no `events.json`; the clips were exported without event tails |
 | `read_error_trimmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A source could not be read to the end of a clip, so the clip ends before the unreadable spot; `files` names the source, the message the clip |
 | `log_footage` | `clips`, `extend` (so `edit`, `assemble <project>`) | A 10-bit source looks like log/flat footage (low saturation, compressed luma); the clips keep that look. Give the camera's LUT with `--lut FILE` or apply it in an editor; `files` names the source |
-| `export_stalled` | `clips`, `extend`, `assemble` (so `edit`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. In `assemble` the same holds for its own ffmpeg runs (a join, a piece of a fade, the loudness pass; the limit is 20 times the length of what the run writes or reads): `files` and the message name the final, and that step is run once more, once per final. If the second try of a clip stalls too, or a second run of the same final, the run stops with an error |
+| `export_stalled` | `clips`, `extend`, `assemble` (so `edit`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. In `assemble` the same holds for its own ffmpeg runs (a join, a piece of a fade, the loudness pass) and its loudness measurements (the final's after each pass, the clips' for `--compress-peaks`; the limit is 20 times the length of what the run writes or reads): `files` and the message name the final, and that step is run once more, once per final. If the second try of a clip stalls too, or a second run of the same final, the run stops with an error |
 | `measure_stalled` | `clips`, `extend` (so `edit`, `assemble <project>`) | The ffmpeg that measures a clip's loudness for `--compress-peaks` showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, see `export_stalled`), or ran past its time limit, so it was stopped and the measurement was run again; `files` names the source, the message the clip. If the second try stalls too, the run stops with an error |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
-| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning |
+| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning. The clip's `manifest.json` entry records `"sound": "unreadable"` (not a 360 clip's) |
 | `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
@@ -400,7 +402,7 @@ size of what will be deleted, lists the files that stay, and has Cancel focused.
 Cutpoint wrote is deleted: the result files (`highlights.json`, `transcript.txt`, `events.*`,
 `highlights.before-rerank.json`, `progress.json`, `activity.json`, `crashes.json`, `telemetry.json`, `mix_*`), the `ui/` folder and the other folders Cutpoint made in the project,
 hidden temporary and resume folders; the finals, their `.srt` and timelines that Cutpoint recorded
-when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while an unchanged final it lists stays (a source of another project, say); a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)"); in each clips folder the clips its `manifest.json` lists
+when it wrote them (in `.cutpoint-written.json`, which goes last, and stays while an unchanged final it lists stays (a source of another project, say); a record Cutpoint cannot read, damaged or written by a newer version, stays with every final, listed as "Cutpoint cannot read this record (damaged, or written by a newer version)", and so does a record kept aside as `.cutpoint-written.unreadable*.json`; a final no record it can read lists is then listed as "may be listed in a record this version of Cutpoint cannot read"); in each clips folder the clips its `manifest.json` lists
 with their `.srt` and the manifest; and in each `<clips>_qa` and `<clips>_paths_qa` folder the
 files `360 qa` recorded there (`qa.json`, the sheets, `edge_gap.json`) and its record. Each final, clip, `.srt`, timeline and QA file goes only while its size and modification time are the ones
 Cutpoint recorded when it wrote it. A final, clip, `.srt` or QA file you changed since (trimmed, re-encoded,
@@ -2226,8 +2228,9 @@ Notes:
   them (a sequence whose every segment sets `"smart_tail": false` or a `tail`, or
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. A clip exported silent with a `sound_unconfirmed` warning has
-  `"sound": "unconfirmed"` in its entry; other clips have no `sound` key, and a value other
-  than `unconfirmed` is ignored. Manifests without `size` or `generator` (written by earlier versions)
+  `"sound": "unconfirmed"` in its entry, one with a `sound_unreadable` warning has
+  `"sound": "unreadable"` (a clip never has both); other clips (and 360 clips) have no `sound`
+  key, and any other value is ignored. Manifests without `size` or `generator` (written by earlier versions)
   still work for `assemble` and for `extend --out` into a new folder, where their clips are
   matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
   into its folder before exporting: rename the folder, or use `--out` with a new one.
@@ -2453,6 +2456,10 @@ into a clip renamed during review are read from its manifest entry, matched by s
 - In a project folder, the final, its `.srt` and timelines (and `edit`'s `<name>-final` copies)
   are listed with their size and modification time in the hidden `.cutpoint-written.json`, as
   are the files `360 qa` writes into its `_qa` folders; `--out` into another folder adds none.
+  A damaged record is never written over: the next write renames it to
+  `.cutpoint-written.unreadable.json` (then `-2`, `-3`, ...) and starts a new one; Cutpoint
+  never deletes a record kept aside. A record written by a newer version stays as it is: the
+  files an older version writes next to it are not recorded, with a WARNING.
 - Each ffmpeg run that writes the video (the join, the pieces of a fade, the loudness and
   captions pass) is watched as a clip export is ([clips](#clips)), and so is the loudness
   measurement of `--loudnorm` that sets the gain: with no CPU or disk activity for 2 minutes,
@@ -2462,7 +2469,8 @@ into a clip renamed during review are read from its manifest entry, matched by s
   final: a second stall in any of its runs stops the run with an error, and an earlier
   final of that name is left as it was; with `assemble <project>` the temporary clips are
   removed as after any failure. The loudness measurement of the final after each pass and
-  the measurements of `--compress-peaks` are not watched.
+  the measurements of `--compress-peaks` are watched the same way and share that one retry
+  (also when two clips' measurements stall together).
   `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes.
 
 ### Assemble from a project

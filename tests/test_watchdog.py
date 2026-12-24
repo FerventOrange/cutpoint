@@ -625,3 +625,34 @@ def test_clips_peak_filters_hand_the_watch_to_the_measurement_and_stop_on_a_stal
         clips.peak_filters([Plan()], "light")
     assert seen == [Watch("001_a.mp4", 600.0, 120.0)] * 2
     assert [w["code"] for w in res.warnings] == ["measure_stalled"]
+
+
+def test_a_final_stall_has_its_own_error_code():
+    final = FFmpegStalled("x", kind="stall", seconds=1.0, final=True)
+    assert jsonout.error_code(final) == "export_stalled"  # assemble's: no code set
+    assert jsonout.error_code(FFmpegStalled("x", kind="stall", seconds=1.0)) == "error"
+    measured = FFmpegStalled("x", kind="cap", seconds=1.0, final=True, code="measure_stalled")
+    assert jsonout.error_code(measured) == "measure_stalled"
+    assert jsonout.error_code(ffmpeg_utils.FFmpegError("x")) == "error"
+    assert jsonout.error_code(KeyboardInterrupt()) == "interrupted"
+
+
+def test_a_clip_that_stalls_twice_has_the_error_code_export_stalled(standin, tmp_path):
+    standin(stalls=2)
+    with jsonout.run("clips") as res, pytest.raises(FFmpegStalled, match="twice") as caught:
+        _export(tmp_path)
+    assert jsonout.error_code(caught.value) == "export_stalled"
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]  # the first stall: a warning
+    assert res.error is None  # the envelope's error is set by the CLI, not here
+
+
+def test_a_measurement_that_stalls_twice_has_the_error_code_measure_stalled(meter):
+    meter(stalls=2)
+    with pytest.raises(FFmpegStalled, match="twice") as caught:
+        encode.measure_watched(
+            lambda w: ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=w),
+            Path("v.mp4"),
+            2.0,
+            "001_a.mp4",
+        )
+    assert jsonout.error_code(caught.value) == "measure_stalled"

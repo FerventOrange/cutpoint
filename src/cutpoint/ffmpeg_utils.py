@@ -50,6 +50,7 @@ from cutpoint.errors import (
     EncoderUnavailableError,
     FFmpegError,
     FFmpegNotFoundError,
+    FFmpegStalled,
     FolderBusyError,
 )
 from cutpoint.utils import file_stamp
@@ -452,22 +453,6 @@ def measure_watch(label: str, seconds: float) -> Watch | None:
     """
     stall_s = stall_window()
     return None if stall_s is None else Watch(label, max(CAP_MIN_S, CAP_FACTOR * seconds), stall_s)
-
-
-class FFmpegStalled(FFmpegError):
-    """A :func:`run` child was killed by its :class:`Watch`: ``kind`` "stall" (no sign of life
-    for ``seconds``) or "cap" (it ran ``seconds``, the cap). ``final``: not to be retried (the
-    child did not end after the kill, or the caller's retry stalled too)."""
-
-    kind: Literal["stall", "cap"]
-    seconds: float
-    final: bool
-
-    def __init__(
-        self, message: str, *, kind: Literal["stall", "cap"], seconds: float, final: bool = False
-    ) -> None:
-        super().__init__(message)
-        self.kind, self.seconds, self.final = kind, seconds, final
 
 
 def _watched(

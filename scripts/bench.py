@@ -57,7 +57,8 @@ while each run goes. Results go to ``<bench>/results/<timestamp>-<variant>.json`
 ``<timestamp>-report.md`` (also printed). One bench runs at a time on the machine (a lock in the
 temporary folder). Exit codes: 0 done (or any gate with ``--advice``), 1 error, 2 bad arguments, a refused
 manifest or a file ``--compare`` cannot read, 3 a failed gate (or no source scored in both
-runs), 4 a refused comparison (runs not comparable, no gate given; a failed gate beside it
+runs), 4 a refused comparison (runs not comparable, or the analysis audio changed with a shared
+transcript; no gate given; a failed gate beside it
 exits 3), 130
 interrupted (Ctrl+C, Ctrl+Break or SIGTERM).
 """
@@ -931,6 +932,86 @@ def _silent_source(source: Source, baseline_cache: Path, recursive: bool) -> boo
         return False
 
 
+SEEDED_MARKER = "bench-seeded.json"  # in a variant's cache: what the bench copied into it
+
+
+def _file_fingerprint(path: Path) -> dict[str, Any] | None:
+    """``{"size", "sha256"}`` of a file's bytes; None when it cannot be read."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def load_seeded(cache: Path) -> dict[str, dict[str, Any]]:
+    """The marker of ``cache``: ``{folder name/file name: {"size", "sha256"}}`` of the files
+    the bench copied from the baseline's cache (empty without one, or an unreadable one)."""
+    try:
+        data = json.loads((cache / SEEDED_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_seeded(cache: Path, marker: dict[str, dict[str, Any]]) -> None:
+    """Write the marker atomically (a temporary file, then a rename)."""
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f"{SEEDED_MARKER}.tmp"
+    tmp.write_text(json.dumps(marker, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.replace(cache / SEEDED_MARKER)
+
+
+def is_seeded(marker: dict[str, dict[str, Any]], f: Path) -> bool:
+    """Whether ``f`` (in a cache folder) is a copy the marker lists, its bytes unchanged."""
+    entry = marker.get(f"{f.parent.name}/{f.name}")
+    return entry is not None and entry == _file_fingerprint(f)
+
+
+def drop_seeded(variant: Variant, source: Source, cache: Path, stamp_path: Path) -> int:
+    """Remove from the variant's own ``cache`` the files the bench copied from the baseline's of
+    the kinds the variant does not reuse, so its run makes its own (a cache is keyed on the
+    source, not the code, and would read them again); returns how many. Only the bench's own
+    records say a file was copied: the marker lists it with the bytes copied, or the variant's
+    previous job stamp (``stamp_path``) lists it with the sha256 copied (a cache seeded before
+    the marker). Any other file is the variant's own and stays, whatever it holds. The marker
+    forgets every file of those kinds it lists for this source, also one that is gone."""
+    kinds = [k for k in REUSE_KINDS if k not in variant.reuse]
+    if not kinds:
+        return 0
+    patterns = [p for k in kinds for p in REUSE_KINDS[k]]
+    marker = load_seeded(cache)
+    try:
+        stamped = json.loads(stamp_path.read_text(encoding="utf-8")).get("reuse")
+    except (OSError, ValueError, AttributeError):
+        stamped = None
+    stamped = stamped if isinstance(stamped, dict) else {}
+    folders = _cache_folders(source, cache, "--recursive" in variant.args)
+    removed = 0
+    for folder in folders:
+        for pattern in patterns:
+            for f in sorted(folder.glob(pattern)) if folder.is_dir() else []:
+                key = f"{folder.name}/{f.name}"
+                copied = (key in marker and is_seeded(marker, f)) or (
+                    key not in marker and key in stamped and stamped[key] == file_sha256(f)
+                )
+                if copied:
+                    f.unlink()
+                    removed += 1
+    names = {f.name for f in folders}
+    forgotten = {
+        k: v
+        for k, v in marker.items()
+        if not (
+            k.partition("/")[0] in names
+            and any(fnmatch.fnmatch(k.partition("/")[2], p) for p in patterns)
+        )
+    }
+    if forgotten != marker:
+        save_seeded(cache, forgotten)
+    return removed
+
+
 def seed_cache(
     variant: Variant,
     source: Source,
@@ -940,7 +1021,7 @@ def seed_cache(
 ) -> dict:
     """Copy the baseline's transcript and dialogue files of ``source`` (the kinds in
     ``variant.reuse``) into the variant's cache; returns ``{folder name/file: sha256}`` of the
-    files copied, for the reuse stamp.
+    files copied, for the reuse stamp, and lists them in the cache's marker (:data:`SEEDED_MARKER`).
 
     Raises:
         ValueError: The baseline's cache has none of them for this source (its run failed, or
@@ -949,6 +1030,7 @@ def seed_cache(
             seeded, ``{}`` is returned and the variant runs without reuse.
     """
     seeded: dict[str, str] = {}
+    marked: dict[str, dict[str, Any]] = {}
     recursive = "--recursive" in variant.args
     pairs = zip(
         _cache_folders(source, baseline_cache, recursive),
@@ -962,6 +1044,10 @@ def seed_cache(
                     dst_dir.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, dst_dir / f.name)
                     seeded[f"{src_dir.name}/{f.name}"] = file_sha256(f) or ""
+                    if (fp := _file_fingerprint(dst_dir / f.name)) is not None:
+                        marked[f"{dst_dir.name}/{f.name}"] = fp
+    if marked:  # remembered, so a later run without reuse knows these are the baseline's
+        save_seeded(cache, {**load_seeded(cache), **marked})
     if not seeded:
         if _silent_source(source, baseline_cache, recursive):
             logger.info(
@@ -1074,6 +1160,8 @@ def transcript_record(
       speech) is left out; a part of a recovered video (one of several) without one, or any
       unreadable one, makes it None.
       ``transcript_text_sha256`` covers the words' text alone, in order.
+    - ``transcript_reused``: the transcript was copied from the baseline's cache in this run
+      (``seeded``) or is a copy of an earlier one (the cache's marker lists it, bytes unchanged).
     - Dialogue: which reading the run used is not recorded, so it is hashed (``[name, data]``)
       only when the run read dialogue (no ``--skip dialogue``, dialogue stretches in its
       events.json) and the base folder of each video holds at most one finished
@@ -1085,6 +1173,7 @@ def transcript_record(
         for k in seeded or {}
         for p in REUSE_KINDS["transcript"]
     )
+    marker = load_seeded(cache)  # a copy from an earlier run still in the cache is shared too
     notes: list[str] = []
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
@@ -1105,6 +1194,8 @@ def transcript_record(
                     notes.append(f"no transcript in the part at {offset:g} s ({folder})")
                     known = False
                 break
+            if is_seeded(marker, found):
+                out["transcript_reused"] = True
             data = _load(found, notes)
             if not isinstance(data, list):
                 known = False
@@ -2006,8 +2097,35 @@ def same_transcription(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
     )
 
 
+AUDIO_REFUSAL = "the analysis audio differs on "  # what :func:`audio_refusal` starts with
+
+
+def audio_refusal(identity: dict[str, Any]) -> str | None:
+    """Why the gate is refused: the analysis audio differs on labelled tune sources and either
+    run reused the transcript, which hides what the change does through speech recognition.
+    Audio that is unknown, or a source without labels, does not refuse."""
+    ids = [
+        r["id"]
+        for r in identity["sources"]
+        if r["ranked"] and any(r["reused"]) and r.get("audio") == "different"
+    ]
+    if not ids:
+        return None
+    return (
+        f"{AUDIO_REFUSAL}{len(ids)} labelled source(s) ({', '.join(ids)}) and "
+        'the transcript was shared between the runs (the variant\'s "reuse" in the manifest), '
+        "which hides what this change does through speech recognition: no verdict; remove "
+        '"reuse" from that variant and run again (the transcript copied into its cache is '
+        "removed), so each side has its own transcript, which is what users get"
+    )
+
+
 def audio_warnings(
-    identity: dict[str, Any], what: str, named: bool, same_asr: bool | None
+    identity: dict[str, Any],
+    what: str,
+    named: bool,
+    same_asr: bool | None,
+    refused: bool = False,
 ) -> list[str]:
     """The comparison's warnings on the analysis audio of the ranked sources (``named``: as
     :func:`transcript_warnings`): audio that differs with a transcript reused on either side
@@ -2016,7 +2134,9 @@ def audio_warnings(
     audio with two transcripts of the runs' own (speech recognition is not repeatable, #2084).
     The last two only when ``same_asr`` (:func:`same_transcription`): runs that transcribe
     differently on purpose (another ``--model`` or ``--language``, or unknown) give neither.
-    Never a gate failure. Rows from before the fields (``audio`` missing) give none."""
+    Never a gate failure, but the first on the tune split refuses it (``refused``: the
+    refusal says it, :func:`audio_refusal`). Rows from before the fields (``audio`` missing)
+    give none."""
     ranked = [r for r in identity["sources"] if r["ranked"]]
     shared = [r for r in ranked if any(r["reused"])]
     own = [r for r in ranked if not any(r["reused"])] if same_asr else []
@@ -2045,8 +2165,8 @@ def audio_warnings(
         ),
     )
     out = []
-    for ids, text in cases:
-        if ids:
+    for i, (ids, text) in enumerate(cases):
+        if ids and not (refused and i == 0):
             names = f" ({', '.join(ids)})" if named else ""
             out.append(text.format(n=len(ids), what=what, names=names))
     return out
@@ -2397,7 +2517,10 @@ def compare_results(
     }
     warnings += transcript_warnings(tune["transcripts"], "", True)
     same_asr = same_transcription(a, b)
-    warnings += audio_warnings(tune["transcripts"], "", True, same_asr)
+    refusal = audio_refusal(tune["transcripts"])
+    if refusal:
+        refusals.append(refusal)
+    warnings += audio_warnings(tune["transcripts"], "", True, same_asr, bool(refusal))
     if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
@@ -2828,6 +2951,13 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
         "refused": "NOT GIVEN (runs not comparable)",
         "no_coverage": "NOT GIVEN (no source scored in both runs)",
     }
+    audio = [r.startswith(AUDIO_REFUSAL) for r in cmp["refusals"]]
+    if g["verdict"] == "refused" and any(audio):  # not "runs not comparable"
+        verdict["refused"] = (
+            "NOT GIVEN (the analysis audio changed and the transcript was shared)"
+            if all(audio)
+            else "NOT GIVEN (see above)"
+        )
     lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     lines += [f"- note: {n}" for n in cmp.get("transcript_notes") or []]
@@ -2949,7 +3079,21 @@ def run_bench(
             else:
                 project = bench / "runs" / variant.name / source.id
                 failed = None
-                if variant.reuse and vcache.resolve() != base_cache.resolve():
+                own_cache = vcache.resolve() != base_cache.resolve()
+                if own_cache and (
+                    n := drop_seeded(
+                        variant, source, vcache, project.with_name(project.name + STAMP_SUFFIX)
+                    )
+                ):
+                    logger.info(
+                        "%s / %s: removed %d transcript file(s) copied from the baseline "
+                        "from %s's cache: this run makes its own",
+                        variant.name,
+                        source.id,
+                        n,
+                        variant.name,
+                    )
+                if variant.reuse and own_cache:
                     try:
                         seeded = seed_cache(
                             variant,

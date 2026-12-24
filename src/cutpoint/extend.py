@@ -1005,7 +1005,7 @@ def _export_one(
         grade,
         sound=sound,
     )
-    said = "unconfirmed" if sound.unconfirmed else None  # warned sound_unconfirmed
+    said = sound.mark  # as warned: sound_unreadable or sound_unconfirmed
     if resume is not None:
         resume.add(name, read_err, sound=said)
     return read_err, pano_rec, False, said

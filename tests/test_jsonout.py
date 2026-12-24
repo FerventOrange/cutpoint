@@ -12,7 +12,7 @@ import pytest
 
 from conftest import envelope
 from cutpoint import cli, ffmpeg_utils, jsonout, reset_state
-from cutpoint.errors import FFmpegError, FFmpegNotFoundError, FolderBusyError
+from cutpoint.errors import FFmpegError, FFmpegNotFoundError, FFmpegStalled, FolderBusyError
 from cutpoint.styles import get_style
 
 
@@ -180,6 +180,9 @@ def _paths_raising(monkeypatch, err: BaseException) -> None:
     monkeypatch.setattr(cli, "_cmd_paths", boom)
 
 
+STALL = {"kind": "stall", "seconds": 120.0}
+
+
 @pytest.mark.parametrize(
     ("err", "code", "exit_code", "message"),
     [
@@ -191,6 +194,19 @@ def _paths_raising(monkeypatch, err: BaseException) -> None:
         (FFmpegError("ffmpeg not found. Install it"), "error", 1, None),
         (ModuleNotFoundError("x", name="torch"), "missing_extra", 1, "'events' extra"),
         (KeyboardInterrupt(), "interrupted", 130, "interrupted"),
+        (
+            FFmpegStalled("ffmpeg stopped making progress on 001_a.mp4 twice", **STALL, final=True),
+            "export_stalled",
+            1,
+            None,
+        ),
+        (
+            FFmpegStalled("x twice", **STALL, final=True, code="measure_stalled"),
+            "measure_stalled",
+            1,
+            None,
+        ),
+        (FFmpegStalled("x", **STALL), "error", 1, None),  # a stall that was not final
     ],
 )
 def test_cli_error_envelope(monkeypatch, capsys, err, code, exit_code, message):

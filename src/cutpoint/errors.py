@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 # An error text of a failed allocation: torch ("CUDA out of memory"), onnxruntime
 # ("Failed to allocate memory"), OpenCV ("Insufficient memory"), C++ (std::bad_alloc).
@@ -22,6 +23,31 @@ class FFmpegError(RuntimeError):
 
 class FFmpegNotFoundError(FFmpegError):
     """Raised when the ffmpeg or ffprobe executable cannot be found."""
+
+
+class FFmpegStalled(FFmpegError):
+    """A :func:`run` child was killed by its :class:`Watch`: ``kind`` "stall" (no sign of life
+    for ``seconds``) or "cap" (it ran ``seconds``, the cap). ``final``: not to be retried (the
+    child did not end after the kill, or the caller's retry stalled too). ``code``: the
+    ``--json`` ``error.code`` the caller gives a final stall (``jsonout.error_code`` reads it;
+    none: ``export_stalled`` for a final one)."""
+
+    kind: Literal["stall", "cap"]
+    seconds: float
+    final: bool
+    code: str | None
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: Literal["stall", "cap"],
+        seconds: float,
+        final: bool = False,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind, self.seconds, self.final, self.code = kind, seconds, final, code
 
 
 class EncoderUnavailableError(FFmpegError):

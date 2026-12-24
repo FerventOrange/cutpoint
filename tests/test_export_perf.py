@@ -63,7 +63,7 @@ def test_limiter_passes_burn_the_captions_and_measure_the_gain_once(monkeypatch,
 
     monkeypatch.setattr(assemble, "post_process", post_process)
     monkeypatch.setattr(assemble, "loudnorm_filter", lambda s: measured.append(s) or "volume=1dB")
-    monkeypatch.setattr(assemble, "measure_loudness", lambda p: next(results))
+    monkeypatch.setattr(assemble, "measure_loudness", lambda p, *, watch=None: next(results))
     got = assemble.normalize_with_ceiling(tmp_path / "s.mp4", tmp_path / "f.mp4", CUES, final, True)
     assert got == (-14.1, -2.5)
     assert measured == [tmp_path / "s.mp4"]  # measured once

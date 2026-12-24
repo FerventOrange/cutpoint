@@ -126,8 +126,10 @@ def runs(as_7, monkeypatch) -> list[list[str]]:
     return calls
 
 
-def _export(src: Path, out: Path, clip=CLIP, fade: float = 0.0, peaks: str = ""):
-    return encode.export_clip_checked(src, probe(src), *clip, out, FMT, False, None, fade, peaks)
+def _export(src: Path, out: Path, clip=CLIP, fade: float = 0.0, peaks: str = "", sound=None):
+    return encode.export_clip_checked(
+        src, probe(src), *clip, out, FMT, False, None, fade, peaks, sound=sound
+    )
 
 
 def _check_stops(export, runs: list[list[str]]) -> None:
@@ -420,7 +422,10 @@ def test_sound_that_cannot_be_read_is_silence_with_a_warning(tmp_path, runs, unr
     """ffmpeg knows no sample rate of the TS damaged everywhere."""
     src = _damage(_moving(tmp_path / f"src.{ext}", 0.0, 0.5, LENGTH), *where)
     out = tmp_path / "clip.mp4"
-    assert unread(lambda: _export(src, out, (5.6, 7.6))) == [_unread_warning("clip.mp4", src)]
+    sound = encode.ClipSound()
+    got = unread(lambda: _export(src, out, (5.6, 7.6), sound=sound))
+    assert got == [_unread_warning("clip.mp4", src)]
+    assert sound.mark == "unreadable"  # the manifest's "sound" (#2079)
     _check_silent(out, 2.0)
     _check_picture(src, out, 5.6)
 
@@ -574,7 +579,9 @@ def test_no_warning_where_the_recording_has_no_sound(source, tmp_path, runs, unr
     out = tmp_path / "clip.mp4"
     src = source(ext, (6.5, 8.0))
     for clip in ((1.0, 3.0), (4.4, 6.4), (8.2, 10.2), (10.0, 12.0)):
-        assert unread(lambda clip=clip: _export(src, out, clip)) == []
+        sound = encode.ClipSound()
+        assert unread(lambda clip=clip, sound=sound: _export(src, out, clip, sound=sound)) == []
+        assert sound.mark is None
         _check_silent(out, 2.0)
     assert unread(lambda: _export(src, out, (6.0, 8.0))) == []
     assert unread(lambda: _export(source(ext), out)) == []
