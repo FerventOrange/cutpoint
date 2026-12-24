@@ -5038,6 +5038,9 @@ async function pollJobs() {
 /** A clips run that kept the finished clips of a stopped export (``taken_over`` of its result, #109). */
 const takenOver = (n) => `${n} clip${n === 1 ? '' : 's'} taken over from the stopped export`;
 
+/** What a job's ``error_code`` says when the stall watchdog ended it (the second stall of a run). */
+const STALLED_JOBS = { export_stalled: 'ffmpeg got stuck twice', measure_stalled: 'a loudness measurement got stuck twice' };
+
 function jobLine(j) {
   const name = S.projects.find((p) => p.id === j.project_id)?.name ?? j.project_id;
   const n = JOB_NAMES[j.action] ?? j.action;
@@ -5047,6 +5050,8 @@ function jobLine(j) {
   if (j.status === 'completed') return `${n} finished${on}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
   if (j.status === 'cancelled') return `${n} cancelled${on}`;
   if (j.error_code === 'folder_busy') return `${n} did not run${on}: ${j.error}`; // the server's plain text
+  const stuck = STALLED_JOBS[j.error_code];
+  if (stuck && j.error) return `${n} stopped${on}: ${stuck}. ${j.error}`; // ffmpeg stuck twice; the server's text says what to do
   return `${n} failed${on}${j.error ? `: ${j.error}` : ''}`;
 }
 

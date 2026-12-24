@@ -706,14 +706,16 @@ def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice(
 
 
 @pytest.mark.slow
-def test_another_failure_keeps_its_error_line_and_reports_its_code() -> None:
+@pytest.mark.parametrize("code", ["not_found", "export_stalled", "measure_stalled"])
+def test_another_failure_keeps_its_error_line_and_reports_its_code(code: str) -> None:
     envelope = {"ok": False, "command": "clips", "schema": 1, "project": None, "outputs": {}}
-    envelope |= {"warnings": [], "error": {"code": "not_found", "message": "boom"}}
+    envelope |= {"warnings": [], "error": {"code": code, "message": "boom"}}
     script = f"print('12:00:00 ERROR boom')\nprint({json.dumps(envelope)!r})\nraise SystemExit(1)"
     job = ui.Jobs().start("p", "clips", [sys.executable, "-c", script])
     assert job.done.wait(30)
-    assert (job.status, job.error, job.error_code) == ("failed", "boom", "not_found")
-    assert job.result is not None and job.result["error"]["code"] == "not_found"
+    assert (job.status, job.error, job.error_code) == ("failed", "boom", code)
+    assert job.view()["error_code"] == code
+    assert job.result is not None and job.result["error"]["code"] == code
 
 
 @pytest.mark.slow
