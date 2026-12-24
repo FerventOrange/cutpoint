@@ -131,6 +131,38 @@ def test_ctrl_c_stops_an_unwatched_child_that_ignores_it(children, monkeypatch, 
     assert child.returncode is not None and gone(child.pid)
 
 
+@pytest.mark.parametrize("timeout", [None, 300.0], ids=["untimed", "timed"])
+def test_ctrl_c_kills_a_probe_at_once(children, monkeypatch, timeout):
+    """Review F1: an _exec child (a probe) writes nothing, so it gets no grace: killed at the
+    end of the step that saw the Ctrl+C even when the grace of run() children is long."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", OLD_S)
+    seen = interrupt_once(monkeypatch, "communicate")
+    with pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils._exec("ffprobe", ["-c", IGNORES], timeout, "x.mp4")
+    elapsed = time.monotonic() - seen[0][1]
+    assert elapsed < MARGIN_S, f"stopped in {elapsed:.1f} s"
+    (child,) = children
+    assert child.returncode is not None and gone(child.pid)
+
+
+def test_ctrl_c_before_the_watched_tree_runs_kills_the_child_at_once(children, monkeypatch):
+    """Review F3: a Ctrl+C while the tree is made finds the child not yet running (on
+    Windows still suspended: it cannot exit by itself), so it is killed without a grace."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", OLD_S)
+
+    def interrupted(_proc):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(procs, "ProcessTree", interrupted)
+    t0 = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(["ffmpeg", "-c", IGNORES], watch=Watch("t", None, None))
+    elapsed = time.monotonic() - t0
+    assert elapsed < MARGIN_S, f"stopped in {elapsed:.1f} s"
+    (child,) = children
+    assert child.returncode is not None and gone(child.pid)
+
+
 def test_ctrl_c_stops_a_watched_tree_that_ignores_it(children, monkeypatch, tmp_path):
     """Watched: the whole tree (the ffmpeg behind a wrapper too) is killed after
     INTERRUPT_GRACE_S and has ended when the KeyboardInterrupt leaves."""

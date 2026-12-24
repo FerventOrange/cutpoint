@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import io
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,8 +77,7 @@ def run(monkeypatch, fake_tools):
 
     A result is ``(stdout, stderr, returncode)``, an exception to raise, or a
     callable taking the argv and returning a ``CompletedProcess``. An ``_exec`` outside a
-    scope (its child is read in steps, not by ``subprocess.run``) gets them too; a
-    ``TimeoutExpired`` there is its timeout error.
+    scope (its child is read in steps, not by ``subprocess.run``) gets them too.
     """
     state = SimpleNamespace(results=[], cmds=[])
 
@@ -96,14 +96,14 @@ def run(monkeypatch, fake_tools):
     def exec_child(scope, cmd, timeout, tool, path):
         if scope is not None:
             return real_scoped(scope, cmd, timeout, tool, path)
-        try:
-            return fake(cmd)
-        except subprocess.TimeoutExpired as err:
-            raise FFmpegError(f"{tool} timed out after {timeout:g}s on {path}") from err
+        return fake(cmd)
 
     monkeypatch.setattr(fu.subprocess, "run", fake)
     monkeypatch.setattr(fu, "_exec_scoped", exec_child)
     return state
+
+
+HANGS = "import time; time.sleep(30)"
 
 
 class _Ran:
@@ -221,10 +221,25 @@ def test_ffprobe_json_raises_with_stderr_tail(run):
         fu.ffprobe_json("bad.mp4", show_streams=True)
 
 
-def test_timeout_becomes_ffmpeg_error(run):
-    run.results = [subprocess.TimeoutExpired("ffmpeg", 3)]
-    with pytest.raises(FFmpegError, match="timed out"):
-        fu.ffprobe_json("x.mp4", timeout=5)
+def test_timeout_becomes_ffmpeg_error(monkeypatch):
+    """A real child that never ends: killed at the timeout, in _exec's words."""
+    monkeypatch.setattr(fu, "_command", lambda t, a: [sys.executable, "-c", HANGS])
+    spawn, started = fu._spawn, []
+
+    def recording(*a, **kw):
+        started.append(spawn(*a, **kw))
+        return started[-1]
+
+    monkeypatch.setattr(fu, "_spawn", recording)
+    try:
+        with pytest.raises(FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$"):
+            fu.ffprobe_json("x.mp4", timeout=0.5)
+        (child,) = started
+        assert child.returncode is not None  # killed and reaped: no process left
+    finally:
+        for proc in started:
+            proc.kill()
+            proc.wait(10)
 
 
 def test_run_timeout_kills_and_becomes_ffmpeg_error(ran):

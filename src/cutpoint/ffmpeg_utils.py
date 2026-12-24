@@ -339,13 +339,15 @@ def _communicate(
     timeout: float | None,
     tool: str,
     where: str = "",
+    *,
+    grace: float | None = None,
 ) -> tuple[Any, Any]:
     """``(stdout, stderr)`` of ``proc`` (from :func:`_spawn`) once it exits; it leaves
     ``scope`` then. Killed after ``timeout`` seconds (:class:`FFmpegError` naming ``tool``,
     then ``where``) and on any other error (:func:`cutpoint.procs.stop_child`). The exit code
     is the caller's. It is read in steps of at most :data:`POLL_S` (up to ``timeout``): on
     Windows a wait for the child does not see Ctrl+C until it ends. After Ctrl+C the child
-    gets :data:`~cutpoint.procs.INTERRUPT_GRACE_S` to exit.
+    gets ``grace`` seconds (None: :data:`~cutpoint.procs.INTERRUPT_GRACE_S`) to exit.
 
     Raises:
         FFmpegError: If it runs longer than ``timeout`` seconds.
@@ -359,7 +361,7 @@ def _communicate(
         proc.communicate()
         raise FFmpegError(f"{tool} timed out after {timeout:g}s{where}") from err
     except BaseException as err:
-        procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S)
+        procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S if grace is None else grace)
         raise
     finally:
         if scope is not None:
@@ -476,7 +478,7 @@ def _watched(
     try:
         tree = procs.ProcessTree(proc)
     except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before it runs
-        procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S)
+        procs.stop_child(proc, err, grace=0.0)  # Windows: still suspended, it cannot exit
         if scope is not None:
             scope.discard(proc)
         if isinstance(err, OSError):
@@ -2924,7 +2926,8 @@ def _exec_scoped(
     """:func:`_exec`: the child is registered in ``scope`` (if any) and read in steps by
     :func:`_communicate`, so Ctrl+C is seen on Windows too."""
     proc = _spawn(cmd, scope, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stdout, stderr = _communicate(proc, scope, timeout, tool, f" on {path}")
+    # it writes nothing: no grace after Ctrl+C, it is killed at once
+    stdout, stderr = _communicate(proc, scope, timeout, tool, f" on {path}", grace=0.0)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
