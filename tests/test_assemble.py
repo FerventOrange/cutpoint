@@ -100,7 +100,7 @@ def test_crossfade_duration_is_whole_frames_between_one_and_the_cap(fade, fps, f
 
 def test_crossfade_passes_one_fade_to_xfade_acrossfade_and_offsets(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out, _len: graphs.append(graph))
     fps = Fraction(24)
     infos = [replace(_info(2.0, 2.0), fps=fps) for _ in range(3)]
     files = [tmp_path / f"00{i}_x.mp4" for i in range(3)]
@@ -250,7 +250,7 @@ def test_assemble_crossfade_length_matches_the_srt_offsets(tmp_path, monkeypatch
 
 def test_crossfade_trims_each_clip_audio_to_its_video(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out, _len: graphs.append(graph))
     infos = [_info(2.14, 2.0), _info(2.0, 2.0)]  # the first clip's audio runs 3.5 frames on
     files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
     fade = assemble.crossfade_duration(infos, 0.25)
@@ -804,7 +804,7 @@ def test_assemble_refuses_an_audio_crossfade_at_cuts_before_touching_anything(tm
 
 def test_fade_with_audio_cut_joins_the_audio_at_the_cut_point(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out, _len: graphs.append(graph))
     fps = Fraction(24)
     infos = [replace(_info(2.1, 2.0), fps=fps) for _ in range(3)]
     files = [tmp_path / f"00{i}_x.mp4" for i in range(3)]
@@ -838,7 +838,7 @@ def test_fade_with_audio_cut_joins_the_audio_at_the_cut_point(tmp_path, monkeypa
 
 def test_fade_with_audio_cut_adds_the_edge_fades_of_clips_without_baked_ones(tmp_path, monkeypatch):
     graphs = []
-    monkeypatch.setattr(assemble, "_encode", lambda graph, _out: graphs.append(graph))
+    monkeypatch.setattr(assemble, "_encode", lambda graph, _out, _len: graphs.append(graph))
     monkeypatch.setattr(assemble, "baked_fades", lambda _d, files: [0.25, 0.0])
     infos = [_info(2.0, 2.0), _info(2.0, 2.0)]
     files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
