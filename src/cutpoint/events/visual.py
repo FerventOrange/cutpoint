@@ -33,6 +33,12 @@ candidate, cached apart in ``cache/<source>/visual-light-<hash>.npz``
 (:func:`compute_light`). Only the AI Chat's ``look_for`` reads it
 (:func:`load_visual_light`); :func:`load_visual`, and so every ranking reader, never does. A
 full index written later replaces it.
+
+Frame times of an MPEG-TS/PS recording cached before its picture reads counted on the file's
+clock (#2097) are on the old clock: an index without ``"clock": "file"`` in its meta
+(:data:`CLOCK_MARK`). Readers serve it as it is. The full index of a ``.ts``/``.mpg``
+recording is made again once, only where a CUDA GPU runs the layer (:func:`run_layer`); the
+light index's builder (:func:`compute_light`) makes an old one again whole.
 """
 
 from __future__ import annotations
@@ -69,7 +75,15 @@ from cutpoint.events.common import (
     npz_present,
     rotation_key,
 )
-from cutpoint.ffmpeg_utils import decode_raw, ffprobe_json, find_tool, probe
+from cutpoint.ffmpeg_utils import (
+    NOKEY_CODECS,
+    decode_raw,
+    ffprobe_json,
+    find_tool,
+    picture_lead,
+    probe,
+    ts_clock,
+)
 
 if TYPE_CHECKING:
     from cutpoint.activity import Prompts
@@ -77,6 +91,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 VISUAL_VERSION = 2
+# An index written since the picture reads of an MPEG-TS/PS count on the file's clock (#2097)
+# carries ``"clock": "file"`` in its meta. One without it, of such a source, has frame times
+# on the old clock (#2098): the readers serve it, the builders make it again (the full one
+# only with a CUDA GPU); of any other source it is as good as before.
+CLOCK_MARK = "file"
 # OpenAI weights were trained with QuickGELU; plain "ViT-L-14" would load them with GELU.
 CLIP_ARCH, CLIP_PRETRAINED = "ViT-L-14-quickgelu", "openai"
 CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
@@ -170,6 +189,44 @@ def load_visual(src: Source | Path, params: VisualParams | None = None) -> Visua
 
 
 _VISUAL_ARRAYS = ("t", "emb", "det", "box_emb", "box_idx")  # what a visual cache must hold
+
+
+def _old_clock(src: Source | Path, meta: dict[str, Any], light: bool, note: bool = False) -> bool:
+    """Whether an index with ``meta`` holds frame times on the old clock (#2098): it has no
+    :data:`CLOCK_MARK` and ``src`` is a source whose picture reads #2097 moved. That is an
+    MPEG-TS/PS (:func:`ts_clock`) whose picture starts after the file (:func:`picture_lead`)
+    or, for the light index (which also seeks), whose codec is not in :data:`NOKEY_CODECS`.
+    The full index's whole pass is keyframe-only when its ``mode`` says so.
+
+    Only where a rebuild can follow (:func:`_redo_clock`, :func:`_load_light_current`): the
+    readers (:func:`load_visual`, :func:`load_visual_light`) serve such an index, a frame
+    off beats none. Cost: an index without the mark is probed (memoised per file and process;
+    the file ``source_remap`` points to), and a .ts/.mpg one also costs one memoised one-frame
+    decode (:func:`picture_lead`); other containers cost the probe only. A probe that fails
+    does not drop the index (DEBUG). ``note``: say so at INFO when it is old."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
+    if meta.get("clock") == CLOCK_MARK:
+        return False
+    path = src.io_path if isinstance(src, Source) else remap_source(src)
+    try:
+        info = probe(path)
+        if not ts_clock(info):
+            return False
+        if light:
+            old = picture_lead(path, True) > 0 or info.vcodec not in NOKEY_CODECS
+        else:
+            old = picture_lead(path, str(meta.get("mode", "")).startswith("keyframes")) > 0
+    except (OSError, ValueError, FFmpegError) as err:
+        logger.debug("%s: frame index kept, its clock was not checked: %s", src, err)
+        return False
+    if old and note:
+        logger.info(
+            "%s: frame index made again: its frame times were on the old clock of .ts/.mpg "
+            "recordings",
+            src.name,
+        )
+    return old
 
 
 def _load_npz(path: Path) -> VisualData | None:
@@ -793,6 +850,7 @@ def compute_visual(
         "elapsed_s": round(elapsed, 1),
         "gpu_s": round(gpu_s, 1),
         "person_crops": len(has),
+        "clock": CLOCK_MARK,
         "params": params.key(),
     }
     cache.save_npz(
@@ -858,13 +916,23 @@ def light_cache_path(src: Source | Path, params: LightParams | None = None) -> P
 
 def load_visual_light(src: Source | Path, params: LightParams | None = None) -> VisualData | None:
     """The cached light frame index of a source (``emb`` ``(N, 1, 768)``: the centre crop; no
-    detections), or None. Only the AI Chat's ``look_for`` reads it."""
+    detections), or None. One with frame times on the old clock is served as it is
+    (:func:`_load_light_current`). Only the AI Chat's ``look_for`` reads it."""
     try:
         path = light_cache_path(src, params)
     except OSError as err:
         logger.warning("%s: footage not reachable (%s); no frame index for it", src, err)
         return None
     return _load_npz(path)
+
+
+def _load_light_current(
+    src: Source, params: LightParams | None = None, note: bool = False
+) -> VisualData | None:
+    """:func:`load_visual_light`, but None for an index on the old clock (:func:`_old_clock`):
+    the builders make it again whole instead of adding to it (``note``: INFO)."""
+    data = load_visual_light(src, params)
+    return None if data is not None and _old_clock(src, data.meta, True, note) else data
 
 
 def drop_light(src: Source | Path) -> None:
@@ -958,7 +1026,7 @@ def light_todo(
     index: the chat reads that; an empty or damaged full index is none)."""
     if _cached(src, VisualParams()):
         return []
-    old = None if force else load_visual_light(src, params)
+    old = None if force else _load_light_current(src, params)
     done = (old.meta.get("done") or []) if old is not None else []
     have = old.t.tolist() if old is not None else []
     return light_marks(src.duration, spans, params, done, have)
@@ -990,7 +1058,7 @@ def compute_light(
         force: Ignore the cached index.
     """
     params = params or LightParams()
-    old = None if force else load_visual_light(src, params)
+    old = None if force else _load_light_current(src, params, note=True)
     marks = light_todo(src, spans, params, force)
     if not marks:
         return old
@@ -1050,6 +1118,7 @@ def compute_light(
         "elapsed_s": round(elapsed, 1),
         "clip_s": round(clip_s, 1),
         "done": sorted({round(float(x), 1) for x in done}),
+        "clock": CLOCK_MARK,
         "params": params.key(),
     }
     path = light_cache_path(src, params)
@@ -1401,8 +1470,10 @@ def run_layer(
     bad: dict[str, list[tuple[float, float]]] | None = None,
     handoff: Callable[[VisualModels], None] | None = None,
     errors: list[Exception] | None = None,
+    redo: bool = False,
 ) -> dict[str, Any]:
-    """Compute the visual layer for every source that lacks it; returns stats.
+    """Compute the visual layer for every source that lacks it; returns stats. ``redo``
+    (a CUDA GPU runs the layer): also for one cached on the old clock (:func:`_redo_clock`).
 
     ``handoff`` is called with the loaded models before they are freed, so a
     later step can keep their CLIP model (``models.clip``) instead of loading
@@ -1411,7 +1482,11 @@ def run_layer(
     (the caller decides), or without ``errors`` the last one is raised when every source
     failed. :class:`~cutpoint.errors.LowMemoryError` always propagates.
     """
-    need = [s for s in sources if force or not _cached(s, params)]
+    need = [
+        s
+        for s in sources
+        if force or not _cached(s, params) or (redo and _redo_clock(s, params, True))
+    ]
     stats: dict[str, Any] = {"cached": len(sources) - len(need), "computed": 0}
     if not need:
         return stats
@@ -1450,9 +1525,23 @@ def run_layer(
 def _cached(src: Source, params: VisualParams) -> bool:
     """Whether the visual layer of ``src`` is cached: the archive holds every array
     :func:`load_visual` needs (read from its zip directory; no array is decompressed). An
-    offline source has no cache key: not cached."""
+    offline source has no cache key: not cached. An index on the old clock still counts
+    (:func:`_redo_clock`): it is made again only where a CUDA GPU runs the layer; on the CPU
+    the cached index stays in use, whatever command asks."""
     try:
         path = cache_path(src, params)
     except OSError:
         return False
     return npz_present(path, _VISUAL_ARRAYS)
+
+
+def _redo_clock(src: Source, params: VisualParams, note: bool = False) -> bool:
+    """Whether the cached full index of ``src`` is on the old clock (:func:`_old_clock`) and
+    is to be made again: asked only by :func:`run_layer` with ``redo``, that is where a CUDA
+    GPU runs the layer (CLIP on the CPU takes about an hour per hour of footage). ``note``
+    says so at INFO."""
+    try:
+        path = cache_path(src, params)
+    except OSError:
+        return False
+    return _old_clock(src, cache.load_json(path.with_suffix(".json")) or {}, False, note)
