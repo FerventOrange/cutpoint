@@ -37,18 +37,23 @@ if n < {stalls}:
 pathlib.Path(sys.argv[-1]).write_bytes(b"joined")
 """
 EARLIER = b"an earlier final"
+# The stall window. A healthy stand-in is a fresh interpreter that has used no CPU until the
+# machine schedules it, so on a loaded runner a short window judges it stalled. Only a
+# stand-in that is not scheduled for a whole window can still be, so the window is wide (a
+# stalled one, asleep, waits it out: the cost of this file's time).
+STALL_S = 10
 
 
 @pytest.fixture
 def standin(monkeypatch, tmp_path):
-    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a 1 s stall window, the CPU
+    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a :data:`STALL_S` stall window, the CPU
     encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes ffmpeg
     :data:`STANDIN` and returns the file that counts its runs."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0, fps=Fraction(25)))
     count = tmp_path / "runs.txt"
 
@@ -60,6 +65,15 @@ def standin(monkeypatch, tmp_path):
         return count
 
     return install
+
+
+def _quick_stall(monkeypatch) -> str:
+    """The ``wait`` of a stand-in that is stopped after a second, not a stall window: busy
+    past a shrunk cap (its CPU clock is the child's own, so a loaded machine only slows it).
+    For the tests whose point is what follows a stop, not why it came."""
+    monkeypatch.setattr(assemble, "CAP_MIN_S", 1.0)
+    monkeypatch.setattr(assemble, "CAP_FACTOR", 0)
+    return "busy()"
 
 
 def _project(tmp_path: Path) -> Path:
@@ -92,7 +106,9 @@ def test_a_join_whose_ffmpeg_stalls_once_is_run_again(standin, tmp_path, monkeyp
     assert records.count(out) == 1
     [warning] = res.warnings
     assert warning["code"] == "export_stalled"
-    assert warning["message"].startswith("final.mp4: ffmpeg showed no CPU or disk activity for 1 s")
+    assert warning["message"].startswith(
+        f"final.mp4: ffmpeg showed no CPU or disk activity for {STALL_S} s"
+    )
     assert warning["message"].endswith("that step is run again (retried once)")
     assert warning["files"] == [str(out)]
 
@@ -100,7 +116,7 @@ def test_a_join_whose_ffmpeg_stalls_once_is_run_again(standin, tmp_path, monkeyp
 @pytest.mark.parametrize(
     ("wait", "kind", "text"),
     [
-        ("time.sleep(30)", "stall", "1 s without CPU or disk activity"),
+        ("time.sleep(30)", "stall", f"{STALL_S} s without CPU or disk activity"),
         ("busy()", "cap", "over its time limit of 1 s"),  # a busy child past a shrunk cap
     ],
     ids=["stall", "cap"],
@@ -133,7 +149,7 @@ def test_a_join_whose_ffmpeg_stalls_twice_stops_and_leaves_the_final_as_it_was(
 def test_a_project_join_that_stalls_twice_removes_the_temporary_clips(
     standin, tmp_path, monkeypatch
 ):
-    standin(stalls=2)
+    standin(stalls=2, wait=_quick_stall(monkeypatch))
     project = tmp_path / "proj"
     project.mkdir()
 
@@ -156,7 +172,7 @@ def test_a_relative_clips_folder_in_the_default_layout_is_named_once_in_full(
 ):
     """#2101 F6: ``cutpoint assemble clips`` in the project: the folder is named once, whole
     (``<project>/clips`` → ``<project>/final.mp4`` is one place, not two)."""
-    standin(stalls=2)
+    standin(stalls=2, wait=_quick_stall(monkeypatch))
     project = _project(tmp_path).resolve()
     monkeypatch.chdir(project)
     with pytest.raises(FFmpegStalled, match="twice") as caught:
@@ -193,7 +209,7 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
     standin, tmp_path, monkeypatch
 ):
     """Ctrl+C in the wait after the kill: interrupted (exit 130), no second run, no part file."""
-    count = standin(stalls=2)
+    count = standin(stalls=2, wait=_quick_stall(monkeypatch))
     real_kill = procs.ProcessTree.kill
 
     def kill(self):
@@ -222,7 +238,7 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
 def test_a_busy_loudness_analysis_that_writes_no_file_is_not_stopped(monkeypatch, tmp_path):
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0))
     report = json.dumps({"input_i": "-20.0", "input_tp": "-3.0"})
     code = f"{BUSY.format(n=8)}\nimport sys; sys.stderr.write({report!r})"  # about 3 s
