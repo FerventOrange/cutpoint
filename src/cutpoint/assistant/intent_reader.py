@@ -165,7 +165,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - change_factor: the share of its current length the user wants the whole video to have ("half as long" 0.5, "half that" 0.5, "double it" 2); else null.
 - clip_seconds: the length the user wants one named clip or each clip to have ("make clip 2 ten seconds", "each clip 5 s"); else null.
 - range_action, range_from, range_to: a part of the video named by two times ("2:00 to 3:00"). keep: only that part stays. cut: that part goes. Else none with null times. A span of lengths ("between 2 and 3 minutes long") is no range.
-- pauses: dead_air when it asks to take out pauses, silences or dead air, or to tighten the video or a clip with no amount of time ("tighten it", "tighten clip 2"); every_pause when it asks to cut every pause, word by word, jump cuts or a snappy pace; else none. An amount of time to cut ("tighten it by 20 s") is none.
+- pauses: dead_air when it asks to take out pauses, silences or dead air, or to tighten the video or a clip with no amount of time ("tighten it", "tighten clip 2"); every_pause when it asks to cut every pause, word by word, jump cuts or a snappy pace; else none. An amount of time to cut ("tighten it by 20 s") is none. Only a message about pauses, silence, dead air, gaps or breathing room, or one that says tighten or tighter, is pauses: one that names what to cut by its words or content ("the bit where they say ...", "the part about ...") or where the cuts land ("at the end of a sentence") is none.
 - pauses_clips: all when the pauses come out of the whole video or every clip; named when the message names the clips they come out of ("in clip 3", "the intro"); none when pauses is none.
 - edit: it asks to change the sequence or the export. advice: it is a question that asks for an opinion or how something works, not for a change. A request worded as a question ("can you ...?") is an edit, not advice.
 - remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. A clip named by one time ("the clip at 1:30") is remove, with no range. clear: it asks to empty the whole sequence or start over.
@@ -223,6 +223,7 @@ Examples:
             {"pauses": "dead_air", "pauses_clips": "all", "edit": True},
         ),
         ("tighten it", {"pauses": "dead_air", "pauses_clips": "all", "edit": True}),
+        ("cut the bit where he says hello to the chat", {"edit": True}),
         ("it runs 5 minutes now. which clip would you drop?", {"advice": True}),
         ("it runs 6 minutes, make it a third of that", {"change_factor": 0.333, "edit": True}),
         (

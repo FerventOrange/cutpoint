@@ -31,8 +31,8 @@ CUT_LINE = "Cut the part you named."
 SHORTEN_LINE = "Took the time off the part you named."
 TIGHTEN_LINE = "Took the pauses out of every clip."
 REMOVED_AT_LINE = "Removed the clip that plays at the time you named."
-# A proposal's ops that stand in for the pauses asked when the message asks no other time off
-# (Offers._tightened): code's tighten takes their place; a remove only when no removal is asked
+# A proposal's ops that take time off and stand in for the one clip removed by its time
+# (Offers._removed_at): code's remove takes their place
 STAND_INS = ("trim", "shorten", "cut_range", "keep_range", "fit_to")
 AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
@@ -199,10 +199,11 @@ class Offers(TurnHost):
           its nearer end) instead;
         - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
           minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read;
-        - the pauses of every clip, read in full (:meth:`_pauses_asked`, #1462): when ``main``
-          has no tighten (one it has always stands, ids or mode), code's tighten after ``main``'s
-          ops but those that stood in for it (:meth:`_tightened`); when those do not apply, the
-          tighten with ``main``'s set_output op alone;
+        - not the pauses (#1462, deliberate): a proposal of the model's stands beside a reading
+          of pauses, with a tighten or any other edit; the model chose an edit, and a reading
+          alone does not overrule it ("cut the bit where they say ..." read as pauses had its
+          exact cut_range replaced). Code's tighten is only offered on a turn with no proposal
+          (:meth:`_offer_tighten`), also one whose proposals were all sent back;
         - one clip removed by the time it plays at (:meth:`_removal_at`, #1462): when ``main``
           removes one other clip, code's remove of it after ``main``'s ops but that remove and
           those that stood in for it (:meth:`_removed_at`). The model chose to remove a clip,
@@ -234,10 +235,6 @@ class Offers(TurnHost):
                 output = [op for op in ops if op.get("op") == "set_output"]
                 built = self._checked_real([*part, *others])[0]
                 built = built or self._checked_real([*part, *output])[0]
-        elif (tighten := self._pauses_asked()) is not None:
-            key, line = "built_tighten", TIGHTEN_LINE
-            if not any(op.get("op") == "tighten" for op in ops):
-                built = self._tightened(tighten, ops)
         elif (sid := self._removal_at()) is not None:
             key, line = "built_remove_at", REMOVED_AT_LINE
             removes = {op.get("id") for op in ops if op.get("op") == "remove"}
@@ -318,36 +315,20 @@ class Offers(TurnHost):
         """The ``tighten`` op the reading asks in full (#1462): the pauses
         (:attr:`intent.Intent.tightens`, or ``every_pause`` with that mode) out of every clip
         (:attr:`intent.Intent.pauses_clips` all), with no max_pause (the reading has none: the
-        op's defaults) and no other time off asked: no length, change, share, clip length, time
-        taken off or range. None for anything else, an advice question or clips named (the model
-        names them) or not read."""
+        op's defaults) and nothing else asked: no length, change, share, clip length, time taken
+        off, range or removal (the turn is about that as well; time taken off already drops the
+        pauses in :func:`intent.merge`). None for anything else, an advice question or clips
+        named (the model names them) or not read."""
         read = self.intent
         if read.advice or read.pauses_clips != "all" or not (read.tightens or read.every_pause):
+            return None
+        if read.remove:
             return None
         lengths = (read.target_seconds, read.length_change, read.change_factor)
         cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
         if any(x is not None for x in (*lengths, *cuts)):
             return None
         return {"op": "tighten", "mode": "every_pause"} if read.every_pause else {"op": "tighten"}
-
-    def _tightened(
-        self, tighten: dict[str, Any], ops: list[dict[str, Any]]
-    ) -> dict[str, Any] | None:
-        """Code's proposal of :meth:`_built_from_reading` for the pauses asked: ``ops`` without
-        those that stood in for ``tighten`` (:data:`STAND_INS`, and a remove when the message
-        asks no removal), then ``tighten``; the adds, moves, names, color and set_output stay.
-        When that does not apply, ``tighten`` with the set_output op alone; None when neither
-        does."""
-        removes = self.intent.remove
-
-        def stands_in(op: dict[str, Any]) -> bool:
-            return op.get("op") in STAND_INS or (op.get("op") == "remove" and not removes)
-
-        others = [op for op in ops if not stands_in(op)]
-        output = [op for op in ops if op.get("op") == "set_output"]
-        return (
-            self._checked_real([*others, tighten])[0] or self._checked_real([tighten, *output])[0]
-        )
 
     def _keeps(self, main: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
         """Whether the proposal ``main`` (its dict ``ops``) keeps the range the message keeps,

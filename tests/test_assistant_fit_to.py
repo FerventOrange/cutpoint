@@ -1143,48 +1143,33 @@ def _pauses_turn(
 
 
 @pytest.mark.parametrize(
-    ("text", "reading", "model", "code"),
+    ("text", "reading", "model"),
     [
+        # a reading of pauses does not overrule the model's edit (#1462: "cut the bit where they
+        # say ..." read as pauses had the model's exact cut_range replaced by code's tighten)
         (
-            "cut the dead air",
+            "cut the bit where they say until just one small error",
             DEAD_AIR_ALL,
-            [*TRIMS, REMOVE_M5, NAME_M2],  # a remove that stood in for the pauses goes
-            [_real([NAME_M2])[0], {"op": "tighten"}],
+            [{"op": "cut_range", "edit_from": 60.0, "edit_to": 62.0}],
         ),
-        ("cut every pause", EVERY_ALL, TRIMS, [{"op": "tighten", "mode": "every_pause"}]),
-        (
-            "drop clip 5 and take out the silences",  # a removal asked stays
-            replace(DEAD_AIR_ALL, remove=True),
-            [REMOVE_M5, *TRIMS],
-            [{"op": "remove", "id": "k5"}, {"op": "tighten"}],
-        ),
-        ("cut the dead air", DEAD_AIR_ALL, [{"op": "shorten", "seconds": 20}], [{"op": "tighten"}]),
+        ("make every cut land at the end of a sentence", DEAD_AIR_ALL, TRIMS),
+        ("cut the dead air", DEAD_AIR_ALL, [REMOVE_M5]),
+        ("cut the dead air", DEAD_AIR_ALL, [*TRIMS, REMOVE_M5, NAME_M2]),
+        ("cut the dead air", DEAD_AIR_ALL, [{"op": "shorten", "seconds": 20}]),
+        ("cut every pause", EVERY_ALL, TRIMS),
+        ("drop clip 5 and take out the silences", replace(DEAD_AIR_ALL, remove=True), [REMOVE_M5]),
+        # the model's tighten stands as it is, its clips named; one clip as "id" too (the op
+        # takes it for ids, ops/tighten.py: code corrects nothing else of it)
+        ("cut the dead air", DEAD_AIR_ALL, [{"op": "tighten", "ids": ["m3"]}]),
+        ("cut the dead air", DEAD_AIR_ALL, [{"op": "tighten", "id": "m3"}]),
+        ("cut the dead air", replace(DEAD_AIR_ALL, pauses_clips="named"), TRIMS),
+        ("cut the dead air", replace(DEAD_AIR_ALL, pauses_clips=None), TRIMS),
     ],
 )
-def test_the_pauses_of_every_clip_get_code_s_tighten_first(
-    text: str, reading: intent.Intent, model: list[dict[str, Any]], code: list[dict[str, Any]]
+def test_a_proposal_of_the_model_s_stands_beside_a_reading_of_pauses(
+    text: str, reading: intent.Intent, model: list[dict[str, Any]]
 ) -> None:
     fake, turn = _pauses_turn(reading, _proposed(*model), text=text)
-    _code_first(fake, turn, code, model, offers.TIGHTEN_LINE)
-
-
-@pytest.mark.parametrize(
-    ("reading", "model", "off"),
-    [
-        (replace(DEAD_AIR_ALL, pauses_clips="named"), TRIMS, ()),  # the model names the clips
-        (replace(DEAD_AIR_ALL, pauses_clips=None), TRIMS, ()),  # a reading without the field
-        (DEAD_AIR_ALL, [{"op": "tighten", "ids": ["m3"]}], ()),  # the model's tighten stands
-        (DEAD_AIR_ALL, TRIMS, ("built_tighten",)),  # the eval's switch
-    ],
-)
-def test_a_pauses_proposal_goes_through_unless_every_clip_is_read(
-    monkeypatch: pytest.MonkeyPatch,
-    reading: intent.Intent,
-    model: list[dict[str, Any]],
-    off: tuple[str, ...],
-) -> None:
-    monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
-    fake, turn = _pauses_turn(reading, _proposed(*model))
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
     proposal = turn.view()["events"][0]
@@ -1193,19 +1178,28 @@ def test_a_pauses_proposal_goes_through_unless_every_clip_is_read(
 
 
 @pytest.mark.parametrize(
-    ("reading", "off", "offered"),
+    ("message", "reading", "off", "offered"),
     [
-        (DEAD_AIR_ALL, (), True),
-        (DEAD_AIR_ALL, ("built_tighten",), False),
-        (replace(DEAD_AIR_ALL, pauses_clips="named"), (), False),
+        ("cut the dead air", DEAD_AIR_ALL, (), True),
+        ("tighten it", DEAD_AIR_ALL, (), True),
+        ("cut the dead air", DEAD_AIR_ALL, ("built_tighten",), False),
+        ("cut the dead air", replace(DEAD_AIR_ALL, pauses_clips="named"), (), False),
+        # the turn asks something else as well: no fill-in (#1462)
+        ("cut the dead air", replace(DEAD_AIR_ALL, cut_range=(60.0, 90.0)), (), False),
+        ("drop clip 5 and take out the silences", replace(DEAD_AIR_ALL, remove=True), (), False),
+        ("cut the dead air", replace(DEAD_AIR_ALL, target_seconds=60.0), (), False),
     ],
 )
 def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_read(
-    monkeypatch: pytest.MonkeyPatch, reading: intent.Intent, off: tuple[str, ...], offered: bool
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    reading: intent.Intent,
+    off: tuple[str, ...],
+    offered: bool,
 ) -> None:
     monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
     text = Reply("There is some dead air in the clips.", [], {"role": "assistant"})
-    _fake, turn = _pauses_turn(reading, text, text)
+    _fake, turn = _pauses_turn(reading, text, text, text=message)
     assert turn.status == "done", turn.error
     proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
     assert [p["ops"] for p in proposals] == ([[{"op": "tighten"}]] if offered else [])
@@ -1214,6 +1208,30 @@ def test_a_turn_without_a_proposal_ends_with_code_s_tighten_when_every_clip_is_r
             "Took the pauses out of every clip (the assistant didn't propose an edit). "
         ), proposals[0]["summary"]
         assert proposals[0]["suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    ("invalid", "then", "ops"),
+    [
+        # sent back, then text only: nothing stands, so code's tighten is offered
+        ({"op": "tighten", "ids": ["m99"]}, None, [{"op": "tighten"}]),
+        ({"op": "trim", "id": "m99", "head": 1.0}, None, [{"op": "tighten"}]),
+        # sent back, then a valid edit of the model's: it stands, no code tighten
+        ({"op": "tighten", "ids": ["m99"]}, TRIMS, _real(TRIMS)),
+    ],
+)
+def test_a_proposal_sent_back_leaves_the_tighten_fill_in_to_what_stands_after(
+    invalid: dict[str, Any], then: list[dict[str, Any]] | None, ops: list[dict[str, Any]]
+) -> None:
+    """#1462: code's tighten is offered only when no proposal of the model's stands at the
+    end of the turn, also after validation sent one back (``_offer_end``)."""
+    text = Reply("There is some dead air in the clips.", [], {"role": "assistant"})
+    second = text if then is None else _proposed(*then)
+    _fake, turn = _pauses_turn(DEAD_AIR_ALL, _proposed(invalid), second, text, text)
+    assert turn.status == "done", turn.error
+    assert _kinds(turn)[0] == "rejected"
+    proposals = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert [p["ops"] for p in proposals] == [ops]
 
 
 # "delete the clip at 1:30": the model removed another clip in most turns (#1462,
