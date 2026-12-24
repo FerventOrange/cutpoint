@@ -2457,7 +2457,9 @@ into a clip renamed during review are read from its manifest entry, matched by s
   A damaged record is never written over: the next write renames it to
   `.cutpoint-written.unreadable.json` (then `-2`, `-3`, ...) and starts a new one; Cutpoint
   never deletes a record kept aside. A record written by a newer version stays as it is: the
-  files an older version writes next to it are not recorded, with a WARNING.
+  files an older version writes next to it are not recorded, with a WARNING. `360 qa` stops
+  before writing or deleting anything in a folder that holds a record kept aside when it
+  starts; the run that keeps one aside itself finishes, and the next one stops.
 - Each ffmpeg run that writes the video (the join, the pieces of a fade, the loudness and
   captions pass) is watched as a clip export is ([clips](#clips)), and so is the loudness
   measurement of `--loudnorm` that sets the gain: with no CPU or disk activity for 2 minutes,
