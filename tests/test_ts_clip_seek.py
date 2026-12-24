@@ -11,37 +11,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _tsmedia import H, W, keys, numbered, numbers
 from conftest import media_info, needs_ffmpeg
 from cutpoint import encode, ffmpeg_utils, stage
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import ClipWindow, clip_window, find_tool, key_seek, last_key, probe
 
-W, H = 96, 54
 SR = 48000
-# Each frame shows its number in 12 bars, bit k in bar k (black 0, white 1)
-NUMBERED = "geq=lum='255*mod(floor(N/pow(2,floor(X*12/W))),2)':cb=128:cr=128"
-CLICKS = "aevalsrc='0.9*lt(mod(t-0.25,1),0.003)':s=48000"  # a click at every x.25 s
-
-
-def _ts(out: Path, fps: int, length: float, *gop: str) -> Path:
-    """A ``length`` s MPEG-TS of numbered frames at ``fps`` with a click track, key frames only
-    where ``gop`` puts them."""
-    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
-    args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r={fps}:d={length}"]
-    args += ["-f", "lavfi", "-i", f"{CLICKS}:d={length}", "-vf", NUMBERED, "-c:v", "libx264"]
-    args += [*gop, "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", str(out)]
-    subprocess.run(args, check=True, timeout=120)
-    return out
-
-
-def _numbers(path: Path) -> list[int]:
-    """The number each frame of ``path`` shows."""
-    args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:V:0"]
-    args += ["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
-    data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
-    frames = np.frombuffer(data, np.uint8).reshape(-1, H, W)
-    bars = frames[:, 8:-8, [round((k + 0.5) * W / 12) for k in range(12)]].mean(axis=1) > 128
-    return [int(sum(int(b) << k for k, b in enumerate(row))) for row in bars]
 
 
 def _clicks(path: Path) -> np.ndarray:
@@ -51,13 +27,6 @@ def _clicks(path: Path) -> np.ndarray:
     data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
     loud = np.abs(np.frombuffer(data, np.float32)) > 0.3
     return np.flatnonzero(loud & ~np.concatenate(([False], loud[:-1])))
-
-
-def _keys(path: Path) -> list[float]:
-    """The key frames of ``path`` (s, from the file's start, as ``-ss`` counts)."""
-    packets = ffmpeg_utils.ffprobe_json(path, entries="packet=pts_time,flags", streams="v:0")
-    fstart = probe(path).fstart
-    return sorted(float(p["pts_time"]) - fstart for p in packets["packets"] if "K" in p["flags"])
 
 
 @needs_ffmpeg
@@ -75,16 +44,16 @@ def test_a_ts_clip_starts_on_its_frame_not_the_next_key_frame(
     picture). Its sound was and is in place. The file starts at 1.4 s on its own clock, which
     ``-ss`` does not count with ``-copyts`` either."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    src = _ts(tmp_path / "rec.ts", fps, 22.0, *gop)
+    src = numbered(tmp_path / "rec.ts", fps, 22.0, *gop)
     info = probe(src)
     assert info.fstart > 1.0
-    start = next(k for k in _keys(src) if k > 9.0) + after_key
+    start = next(k for k in keys(src) if k > 9.0) + after_key
     out = tmp_path / "clip.mp4"
     fmt = encode.OutputFormat(W, H, fps)
 
     assert encode.export_clip_checked(src, info, start, start + length, out, fmt, False) is None
 
-    got = _numbers(out)
+    got = numbers(out)
     first = (start - info.vstart) * fps  # the source frame at the start, give or take one
     assert len(got) == round(length * fps)
     assert abs(got[0] - first) <= 1, (got[0], first)

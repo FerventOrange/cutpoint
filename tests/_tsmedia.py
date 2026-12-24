@@ -1,4 +1,5 @@
-"""Short MPEG-TS parts and their binary joins, the media of the tests on timestamp jumps."""
+"""Short MPEG-TS parts and their binary joins, the media of the tests on timestamp jumps, and
+recordings whose frames show their number (the tests on seeks into them, #2091)."""
 
 from __future__ import annotations
 
@@ -6,7 +7,10 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from cutpoint.ffmpeg_utils import find_tool
+import numpy as np
+
+from cutpoint import ffmpeg_utils
+from cutpoint.ffmpeg_utils import find_tool, probe
 
 PART_S = 4  # length of one part (s)
 
@@ -156,3 +160,48 @@ def remux(src: Path, dst: Path, *, drop: int | None = None, zero: int | None = N
 def join_parts(out: Path, *parts: Path) -> Path:
     out.write_bytes(b"".join(p.read_bytes() for p in parts))
     return out
+
+
+W, H = 96, 54  # size of a numbered recording
+# Each frame shows its number in 12 bars, bit k in bar k (black 0, white 1)
+NUMBERED = "geq=lum='255*mod(floor(N/pow(2,floor(X*12/W))),2)':cb=128:cr=128"
+CLICKS = "aevalsrc='0.9*lt(mod(t-0.25,1),0.003)':s=48000"  # a click at every x.25 s
+
+
+def numbered(out: Path, fps: int, length: float, *gop: str) -> Path:
+    """A ``length`` s recording of numbered frames at ``fps`` with a click track, key frames
+    only where ``gop`` puts them: an MPEG-TS of H.264, or an MPEG-PS of MPEG-2 for a ``.mpg``
+    ``out``."""
+    ps = out.suffix == ".mpg"
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r={fps}:d={length}"]
+    args += ["-f", "lavfi", "-i", f"{CLICKS}:d={length}", "-vf", NUMBERED]
+    args += ["-c:v", "mpeg2video", "-q:v", "2"] if ps else ["-c:v", "libx264"]
+    args += [*gop, "-sc_threshold", "0", "-pix_fmt", "yuv420p"]
+    args += ["-c:a", "mp2" if ps else "aac", str(out)]
+    subprocess.run(args, check=True, timeout=120)
+    return out
+
+
+def number(frame: np.ndarray) -> int:
+    """The number a grey ``W`` x ``H`` frame of a :func:`numbered` recording shows."""
+    bars = frame[8:-8, [round((k + 0.5) * W / 12) for k in range(12)]].mean(axis=0) > 128
+    return int(sum(int(b) << k for k, b in enumerate(bars)))
+
+
+def numbers(path: Path) -> list[int]:
+    """The number each frame of ``path`` shows."""
+    args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:V:0"]
+    args += ["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
+    return [number(f) for f in np.frombuffer(data, np.uint8).reshape(-1, H, W)]
+
+
+def keys(path: Path) -> list[float]:
+    """The key frames of ``path`` (s, from the file's start, as ``-ss`` counts; an MPEG-PS
+    packet without a pts by its dts)."""
+    entries = "packet=pts_time,dts_time,flags"
+    packets = ffmpeg_utils.ffprobe_json(path, entries=entries, streams="v:0")["packets"]
+    fstart = probe(path).fstart
+    times = (float(p.get("pts_time", p.get("dts_time"))) for p in packets if "K" in p["flags"])
+    return sorted(t - fstart for t in times)
