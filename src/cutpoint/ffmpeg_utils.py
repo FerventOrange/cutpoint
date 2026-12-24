@@ -34,7 +34,7 @@ import uuid
 import wave
 from collections import deque
 from collections.abc import Callable, Generator, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
@@ -307,21 +307,28 @@ def child_scope(scope: ChildScope) -> Iterator[ChildScope]:
         _SCOPE.current = previous
 
 
-def map_in_steps[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -> list[R]:
+def map_in_steps[T, R](
+    fn: Callable[[T], R], items: Sequence[T], workers: int, *, first_error: bool = False
+) -> list[R]:
     """``list(pool.map(fn, items))`` on ``min(workers, len(items))`` threads, for calls that
     run ffmpeg (frame grabs, measurements: calls whose children write nothing that is kept).
 
-    The calls run in a :class:`ChildScope` and this thread waits for them in steps of
+    The calls run in one :class:`ChildScope` and this thread waits for them in steps of
     :data:`~cutpoint.procs.STEP_S`, so a Ctrl+C (KeyboardInterrupt) is raised within a step on
-    Windows too. When the wait ends in an exception (that KeyboardInterrupt, or a call's), the
-    calls not started never run, the running children are killed at once (as an interrupted
-    probe), and every worker has ended before the exception leaves; a second Ctrl+C meanwhile
-    kills again. When this thread is itself in a :func:`child_scope` (an export worker), a
-    cancel of that scope counts as a Ctrl+C here, seen within a step. One item or one worker:
-    the calls run in this thread, one by one (in its own scope, if any).
+    Windows too. When this thread is itself in a :func:`child_scope` (an export worker), a
+    cancel of that scope counts as a Ctrl+C here, seen within a step. When the wait ends in an
+    exception (a Ctrl+C or a call's), the calls not started never run, the running children
+    are killed at once (as an interrupted probe), and every worker has ended before the
+    exception leaves. A Ctrl+C while the workers end kills again and is raised then, instead
+    of a call's exception. ``first_error``: raise as soon as any call has failed (of the calls
+    failed by then, the first in ``items`` order), not once the calls before it end. One item
+    or one worker: the calls run in this thread, one by one (in its own scope, if any).
 
     Raises:
-        BaseException: The exception of the first call (in ``items`` order) that raised one.
+        BaseException: The exception of the first call (in ``items`` order) that raised one;
+            with ``first_error``, the first of those failed when a failure is first seen.
+        KeyboardInterrupt: On a Ctrl+C, or a cancel of this thread's scope, also while the
+            workers end.
     """
     if workers <= 1 or len(items) <= 1:
         return [fn(x) for x in items]
@@ -334,8 +341,20 @@ def map_in_steps[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -
             return fn(x)
 
     pool = ThreadPoolExecutor(min(workers, len(items)), "cutpoint-map")
-    futures = [pool.submit(call, x) for x in items]
+    futures: list[Future[R]] = []
+    leaving: BaseException | None = None  # what the wait ended in
+    interrupt: KeyboardInterrupt | None = None  # the first Ctrl+C while the workers end
     try:
+        for x in items:
+            futures.append(pool.submit(call, x))
+        pending = set(futures) if first_error else set()
+        while pending:
+            if outer is not None:
+                outer.check()
+            _, pending = wait(pending, procs.STEP_S, return_when=FIRST_EXCEPTION)
+            for f in futures:  # of the calls failed by now, the first in item order raises
+                if f.done() and f.exception() is not None:
+                    f.result()
         results: list[R] = []
         for f in futures:
             while not f.done():
@@ -344,7 +363,8 @@ def map_in_steps[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -
                 wait([f], procs.STEP_S)
             results.append(f.result())
         return results
-    except BaseException:
+    except BaseException as err:
+        leaving = err
         scope.kill()
         raise
     finally:
@@ -355,9 +375,12 @@ def map_in_steps[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -
                 wait(futures, procs.STEP_S)
                 if outer is not None:
                     outer.check()
-            except KeyboardInterrupt:
+            except KeyboardInterrupt as err:
+                interrupt = interrupt or err
                 scope.kill()
         pool.shutdown()
+        if interrupt is not None and not isinstance(leaving, KeyboardInterrupt):
+            raise interrupt  # Ctrl+C wins over a call's exception
 
 
 def _spawn(
