@@ -81,33 +81,126 @@ def test_body_raising_leaves_neither_file_nor_entry(tmp_path: Path) -> None:
     assert sorted(c.name for c in p.iterdir()) == [HIGHLIGHTS]
 
 
-@pytest.mark.parametrize(
-    ("raw", "rewritten"),
+ASIDE = ".cutpoint-written.unreadable.json"
+UNREADABLE = pytest.mark.parametrize(
+    "raw",
     [
-        (b"{not json", True),  # damaged: the reader keeps everything, a writer replaces it
-        (b'{"version": 1, "files": 3}', True),
-        (b'{"version": 2, "files": []}', False),  # newer: never written over
-        (b'{"version": 1, "files": ' + b"[" * 200_000 + b"]" * 200_000 + b"}", True),  # deep
-        (
-            json.dumps({"version": 1, "files": [{"name": "\ud800x", "stamp": _STAMP}]}).encode(),
-            True,
-        ),
-        (json.dumps({"version": 1, "files": [{"name": "a\0b", "stamp": _STAMP}]}).encode(), True),
+        b"{not json",
+        b'{"version": 1, "files": 3}',
+        b'{"version": 0, "files": []}',
+        b'{"version": 1, "files": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",  # too deep
+        json.dumps({"version": 1, "files": [{"name": "\ud800x", "stamp": _STAMP}]}).encode(),
+        json.dumps({"version": 1, "files": [{"name": "a\0b", "stamp": _STAMP}]}).encode(),
+        b'{"version": 1, "files": [{"name": "x.mp4"}, {"name": "a/b", "stamp": 1}]}',
     ],
-    ids=["bad-json", "no-list", "newer", "deep", "surrogate-name", "nul-name"],
+    ids=[
+        "bad-json",
+        "no-list",
+        "version-0",
+        "deep",
+        "surrogate-name",
+        "nul-name",
+        "no-valid-entry",
+    ],
 )
-def test_damaged_or_newer_record(tmp_path: Path, raw: bytes, rewritten: bool) -> None:
+
+
+@UNREADABLE
+def test_an_unreadable_record_is_kept_aside_and_a_new_one_started(
+    tmp_path: Path, raw: bytes
+) -> None:
+    """Bug: the next export wrote a fresh record over one Cutpoint could not read (damaged, or
+    with no valid entry). Now that record is renamed aside, byte for byte, and a new one holds
+    this run's files only."""
     p = _project(tmp_path)
     (p / written.RECORD).write_bytes(raw)
     assert written.recorded(p) == {}
     out = p / "final.mp4"
     written.save_recorded(out, b"x")
     assert out.read_bytes() == b"x"
-    if rewritten:
-        assert _owned(out)
-    else:
-        assert (p / written.RECORD).read_bytes() == raw
-        assert not _owned(out)
+    assert (p / ASIDE).read_bytes() == raw
+    assert _names(p) == ["final.mp4"] and _owned(out)
+    assert sorted(c.name for c in p.iterdir()) == sorted(
+        [ASIDE, written.RECORD, HIGHLIGHTS, "final.mp4"]
+    )
+    assert written.is_aside(ASIDE) and not written.is_aside(written.RECORD)
+
+
+def test_a_second_unreadable_record_takes_the_next_name(tmp_path: Path) -> None:
+    """A record kept aside is never written over: the next one takes ``-2``, then ``-3``."""
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(b"{first")
+    written.save_recorded(p / "final.mp4", b"x")
+    (p / written.RECORD).write_bytes(b"{second")
+    written.save_recorded(p / "final.srt", b"1")
+    (p / written.RECORD).write_bytes(b"{third")
+    written.save_recorded(p / "final.otio", b"t")
+    assert (p / ASIDE).read_bytes() == b"{first"
+    assert (p / ".cutpoint-written.unreadable-2.json").read_bytes() == b"{second"
+    assert (p / ".cutpoint-written.unreadable-3.json").read_bytes() == b"{third"
+    assert _names(p) == ["final.otio"]
+
+
+def test_a_newer_record_stays_in_place_and_nothing_is_recorded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A newer version's record stays where that version looks for it, byte for byte: no file
+    aside, no new record, one WARNING for the run's files (a later delete keeps them)."""
+    p = _project(tmp_path)
+    raw = b'{"version": 2, "files": [{"name": "final.mp4", "stamp": {"size": 1, "mtime_ns": 2}}]}'
+    (p / written.RECORD).write_bytes(raw)
+    with caplog.at_level("INFO", logger="cutpoint.written"):
+        for name in ("final.mp4", "final.srt"):
+            written.save_recorded(p / name, b"x")
+    assert (p / written.RECORD).read_bytes() == raw
+    assert sorted(c.name for c in p.iterdir()) == sorted(
+        [written.RECORD, HIGHLIGHTS, "final.mp4", "final.srt"]
+    )
+    assert not _owned(p / "final.mp4") and not _owned(p / "final.srt")
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "written by a newer version of Cutpoint" in warnings[0]
+
+
+@UNREADABLE
+def test_an_unreadable_record_that_cannot_be_renamed_is_left_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: bytes
+) -> None:
+    """Locked or read-only: nothing is written over it and nothing recorded, one WARNING for
+    the run's files (a later delete keeps them, the safe side)."""
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(raw)
+
+    def refuse(*_a: object) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(written.os, "rename", refuse)
+    monkeypatch.setattr(written.cache.time, "sleep", lambda _s: None)  # retry_locked's waits
+    with caplog.at_level("INFO", logger="cutpoint.written"):
+        for name in ("final.mp4", "final.srt"):
+            written.save_recorded(p / name, b"x")
+    assert (p / written.RECORD).read_bytes() == raw
+    assert sorted(c.name for c in p.iterdir()) == sorted(
+        [written.RECORD, HIGHLIGHTS, "final.mp4", "final.srt"]
+    )
+    assert not _owned(p / "final.mp4") and not _owned(p / "final.srt")
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "could not be renamed aside" in warnings[0].getMessage()
+
+
+def test_a_readable_record_is_updated_in_place(tmp_path: Path) -> None:
+    """No file aside, and the record is written as before: the plain JSON of its entries."""
+    p = _project(tmp_path)
+    written.save_recorded(p / "final.mp4", b"x", by="assemble")
+    written.save_recorded(p / "final.srt", b"1", by="assemble")
+    entries = [
+        {"name": n, "stamp": written.recorded(p)[written.path_key(n, p)], "by": "assemble"}
+        for n in ("final.mp4", "final.srt")
+    ]
+    expected = written.cache.json_bytes({"version": 1, "files": entries})
+    assert (p / written.RECORD).read_bytes() == expected
+    assert sorted(c.name for c in p.iterdir()) == sorted(
+        [written.RECORD, HIGHLIGHTS, "final.mp4", "final.srt"]
+    )
 
 
 @pytest.mark.parametrize(("marker", "always", "recorded"), [

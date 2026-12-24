@@ -12,6 +12,14 @@ the rename and the record leaves no entry that matches the new file; a record th
 damaged or of a newer version reads as empty (:func:`recorded`); when the record's lock stays
 busy, or the record cannot be written, nothing is recorded.
 
+A damaged record (bad JSON or UTF-8, not the shape of a version-1 record, an older version,
+or no valid entry) is never written over: the next write first renames it, in its folder, to
+the first free name of ``.cutpoint-written.unreadable.json``,
+``.cutpoint-written.unreadable-2.json``, ... (:func:`is_aside`), and then starts a new record.
+Cutpoint never reads, changes or deletes a record kept aside. When the rename fails, nothing is
+written and nothing recorded, with one WARNING. A record of a newer version is left where that
+version looks for it: nothing is recorded next to it, with one WARNING.
+
 Known limit: :func:`record` checks the file against its stamp once more under the lock, then
 writes the record (tens of milliseconds, a flush to disk). A file put at that name in between
 with the same size and exactly the same even-second time is recorded as Cutpoint's; in
@@ -29,19 +37,22 @@ for people and ignored by readers.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
+import re
 import stat
 import threading
 import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, folders
+from cutpoint import cache, folders, state
 from cutpoint.config import path_key
 from cutpoint.errors import FolderBusyError
 from cutpoint.projectfiles import HIGHLIGHTS, PANO, UI_DIR, WRITTEN
@@ -53,6 +64,13 @@ VERSION = 1
 LOCK_WAIT_S = 5.0  # how long record() waits for another run's lock on the record
 _LOCK_POLL_S = 0.05
 _IN_PROCESS = threading.Lock()  # held by the thread of this process that writes a record
+_STEM, _SUFFIX = RECORD.removesuffix(".json"), ".json"
+# the names an unreadable record is kept aside under (_keep_aside), in any case
+_ASIDE = re.compile(re.escape(_STEM) + r"\.unreadable(?:-[0-9]+)?" + re.escape(_SUFFIX), re.I)
+# the records (normcase path, entry_stamp) a WARNING named already: one per record and process
+_WARNED: set[tuple[str, tuple[int, int, int] | None]] = state.register_container(
+    __name__, "_WARNED", set()
+)
 
 
 def records_here(folder: Path) -> bool:
@@ -65,6 +83,16 @@ def records_here(folder: Path) -> bool:
         or (folder / UI_DIR).is_dir()
         or (folder / RECORD).is_file()
     )
+
+
+def is_aside(name: str) -> bool:
+    """Whether ``name`` is one an unreadable record is kept aside under: ``.cutpoint-written
+    .unreadable.json`` or ``.cutpoint-written.unreadable-<n>.json``, in any case."""
+    return _ASIDE.fullmatch(name) is not None
+
+
+def _aside_name(n: int) -> str:
+    return f"{_STEM}.unreadable{'' if n == 1 else f'-{n}'}{_SUFFIX}"
 
 
 def _stamp(raw: Any) -> dict[str, int] | None:
@@ -102,8 +130,12 @@ def _key(name: str, folder: Path) -> str:
 
 
 class _Untouchable(Exception):
-    """The record is of a newer version, not a plain file or cannot be read: it is read as
-    empty and never written over."""
+    """The record is of a newer version (:class:`_Newer`), not a plain file or cannot be read:
+    it is read as empty and never written over."""
+
+
+class _Newer(_Untouchable):
+    """The record is of a newer version: left as it is, with a WARNING (:func:`_warn_once`)."""
 
 
 def _load(folder: Path) -> list[Any] | None:
@@ -113,8 +145,9 @@ def _load(folder: Path) -> list[Any] | None:
     :func:`readable` both use it.
 
     Raises:
-        _Untouchable: If it is of a newer version, or is there but cannot be read, or is not a
-            plain file (then it is not written over either).
+        _Newer: If it is of a newer version.
+        _Untouchable: If it is there but cannot be read, or is not a plain file (then it is not
+            written over either).
     """
     path = folder / RECORD
     found = folders.entry_stamp(path)
@@ -134,7 +167,7 @@ def _load(folder: Path) -> list[Any] | None:
         return None
     version = data.get("version") if isinstance(data, dict) else None
     if isinstance(version, int) and not isinstance(version, bool) and version > VERSION:
-        raise _Untouchable(f"version {version}")
+        raise _Newer(f"version {version}")
     files = data.get("files") if isinstance(data, dict) else None
     if version != VERSION or not isinstance(files, list):
         return None
@@ -154,7 +187,6 @@ def _entry(raw: Any) -> dict[str, Any] | None:
 
 def _entries(folder: Path) -> list[dict[str, Any]]:
     """The valid entries of ``folder``'s record, in order: none when it is missing or damaged.
-    A record whose entries are all invalid is written over like a damaged one (:func:`record`).
 
     Raises:
         _Untouchable: See :func:`_load`.
@@ -199,16 +231,67 @@ def _still_ours(folder: Path, entry: dict[str, Any]) -> bool:
         return False
 
 
+def _warn_once(folder: Path, why: str) -> None:
+    """Log that nothing written into ``folder`` is recorded, because of its record (``why``):
+    a WARNING the first time for that record (by its path and stamp) in this process, INFO
+    after, so one run writing several files warns once."""
+    record = folder / RECORD
+    seen = (os.path.normcase(record), folders.entry_stamp(record))
+    if seen in _WARNED:
+        logger.info("Not recording in %s: its %s %s", folder, RECORD, why)
+        return
+    _WARNED.add(seen)
+    logger.warning(
+        "Not recording the files written into %s: its %s %s. It is left as it is; a project "
+        "delete keeps the files written there.",
+        folder,
+        RECORD,
+        why,
+    )
+
+
+def _keep_aside(folder: Path) -> bool:
+    """Rename ``folder``'s record, a damaged one, to the first free name of :func:`is_aside` in
+    ``folder`` (retried while Windows holds it: :func:`cutpoint.cache.retry_locked`). False,
+    with one WARNING per such record (:func:`_warn_once`), when that fails: it stays as it is.
+    Under the record's lock; a name taken meanwhile by another program is skipped where the
+    system says so (Windows), else replaced (POSIX renames over it)."""
+    record = folder / RECORD
+    try:
+        for n in itertools.count(1):
+            aside = folder / _aside_name(n)
+            if os.path.lexists(aside):
+                continue
+            try:
+                cache.retry_locked(partial(os.rename, record, aside), record, "rename")
+            except FileExistsError:
+                continue
+            logger.info("Kept %s aside as %s: this version cannot read it", record, aside.name)
+            return True
+    except OSError as err:
+        _warn_once(folder, f"cannot be read by this version and could not be renamed aside ({err})")
+    return False
+
+
 def _write(path: Path, stamp: dict[str, int], by: str) -> None:
-    """Add ``path`` with ``stamp`` to its folder's record, under the record's lock."""
+    """Add ``path`` with ``stamp`` to its folder's record, under the record's lock; a damaged
+    record is kept aside first (:func:`_keep_aside`), one of a newer version left alone."""
     folder, name = path.parent, path.name
     try:
-        entries = _entries(folder)
+        files = _load(folder)
+    except _Newer:
+        _warn_once(folder, "was written by a newer version of Cutpoint")
+        return
     except _Untouchable as why:
         logger.info("Not recording %s: %s is not ours to write (%s)", name, folder / RECORD, why)
         return
+    entries = [e for raw in files or [] if (e := _entry(raw)) is not None]
     if not folders.owns(folders.entry_stamp(path), stamp):  # replaced meanwhile: not ours
         logger.debug("Not recording %s: it changed before it was recorded", path)
+        return
+    # there but not readable(): damaged (None while it is there), or no valid entry
+    damaged = files is None and os.path.lexists(folder / RECORD)
+    if (damaged or (files and not entries)) and not _keep_aside(folder):
         return
     key = _key(name, folder)
     kept = [e for e in entries if _key(e["name"], folder) != key and _still_ours(folder, e)]
@@ -222,12 +305,15 @@ def record(path: Path, stamp: dict[str, int] | None, by: str) -> None:
     record of its folder, made by ``by`` (``"assemble"``, ``"360 qa"``).
 
     The entry replaces any of the same name (:func:`~cutpoint.config.path_key`, either
-    Unicode form); entries whose file is missing or no longer matches are dropped. Nothing is
-    recorded when ``stamp`` is None, when ``path`` no longer matches it, when the record is
-    of a newer version or not a plain file, when another run holds the record's lock
-    (:func:`cutpoint.folders.swap_lock`) for :data:`LOCK_WAIT_S`, or when the record cannot
-    be written: each is logged at INFO (DEBUG for a changed file) and the run goes on. A file
-    left out of the record is the user's, never the reverse. A damaged record is written over.
+    Unicode form); entries whose file is missing or no longer matches are dropped. A damaged
+    record (no valid entry, say) is first kept aside (:func:`is_aside`), then a new one is
+    started. Nothing is recorded when ``stamp`` is None, when ``path`` no longer matches it,
+    when the record is not a plain file or cannot be read, when another run holds the
+    record's lock (:func:`cutpoint.folders.swap_lock`) for :data:`LOCK_WAIT_S`, or when the
+    record cannot be written: each is logged at INFO (DEBUG for a changed file) and the run
+    goes on; nor when the record is of a newer version (left as it is) or a damaged one cannot
+    be kept aside: a WARNING (:func:`_warn_once`). A file left out of the record is the user's,
+    never the reverse.
     """
     if stamp is None:
         logger.debug("Not recording %s: its stamp could not be read", path)
