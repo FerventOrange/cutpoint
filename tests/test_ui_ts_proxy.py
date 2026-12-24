@@ -129,6 +129,23 @@ def test_a_range_proxy_whose_source_cannot_be_probed_is_read_plainly(monkeypatch
     assert "read plainly" in caplog.text
 
 
+def test_a_range_proxy_whose_key_frame_scan_fails_reads_a_lead_before_lo(
+    fake_probe, monkeypatch, caplog
+):
+    """The probe works, the scan does not: the helper reads from its lead before ``lo``, by
+    timestamps, and logs it; the preview still builds."""
+    src, _ = fake_probe("mpegts", "rec.ts")
+
+    def broken(*_a, **_k):
+        raise FFmpegError("no scan")
+
+    monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", broken)
+    with caplog.at_level(logging.DEBUG, logger=ffmpeg_utils.logger.name):
+        got = ui.proxy_args(src, Path("o.mp4"), 1, lo=19.0, hi=49.5)
+    assert got[got.index("-i") - 3 : got.index("-i")] == ["-copyts", "-ss", "7.000"]
+    assert "key frames not read" in caplog.text
+
+
 def _clicks(path: Path) -> np.ndarray:
     """Sample indices where the clicks of ``path``'s first audio track start."""
     args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0"]

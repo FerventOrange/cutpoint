@@ -24,13 +24,13 @@ from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
-    AUDIO_CLOCK,
     VideoEncoder,
     clip_window,
     clocked_mix,
     ends_unsure,
     grab_images,
     mix_cut,
+    mix_head,
     picture_seek,
     probe,
     track_starts,
@@ -106,11 +106,16 @@ def _ts_window(
     real: Path, lo: float, dur: float, audio_streams: int
 ) -> tuple[tuple[list[str], str], str] | None:
     """How a range proxy of an MPEG-TS/PS ``real`` reads ``dur`` s from ``lo``, or None for any
-    other container, or when the file cannot be probed (DEBUG): ``((input options, filters of the
-    picture), filters of each audio track)``, both placed by the file's own timestamps
-    (``-copyts``) so that the first frame is the one at ``lo``, not the next key frame (#2091).
+    other container, or when the file cannot be probed (DEBUG: the plain read as before):
+    ``((input options, filters of the picture), filters of each audio track)``, both placed by
+    the file's own timestamps (``-copyts``) so that the first frame is the one at ``lo``, not the
+    next key frame (#2091).
+
     One key frame scan (about 10 ms to 0.3 s, memoised per file) on top of the probe, which the
-    page's info call has already cached."""
+    page's info call has already cached. When the scan itself fails, the helper logs it (DEBUG,
+    "key frames not read") and the read starts 12 s before ``lo``: right for key frames up to
+    12 s apart. With no key frame within 60 s before ``lo``, up to about a minute of lead is
+    decoded (2.6 s instead of 0.76 s measured on a 1080p60 file)."""
     try:
         info = probe(real)
         if not ts_clock(info):
@@ -144,15 +149,14 @@ def proxy_args(
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     head = ""  # filters the picture goes through first (an MPEG-TS/PS read by its timestamps)
     place = None  # the same for each audio track
+    # a window always carries both lo and hi; lo without hi keeps the plain read
     if lo and hi is not None:
         window = _ts_window(real, lo, hi - lo, audio_streams)
         if window is not None:
             (start, head), place = window
-    if place is not None and audio_streams > 1:
-        mix = clocked_mix(range(audio_streams), 0, place + AUDIO_CLOCK)
+    if place is not None and audio_streams > 0:
+        mix = mix_head(range(audio_streams), 0, place).rstrip(",")
         audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
-    elif place is not None and audio_streams == 1:
-        audio = ["-filter_complex", f"[0:a:0]{place.rstrip(',')}[a]", "-map", "[a]"]
     elif audio_streams > 1:
         audio = ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
     else:
