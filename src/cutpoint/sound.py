@@ -262,7 +262,7 @@ def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
     except OSError:
         return None, None
     if found.read != read:
-        return None, "the recording changed since they were made"
+        return None, "they were made from another copy of the recording"
     for t in found.tracks:
         if t.file is None:
             continue
