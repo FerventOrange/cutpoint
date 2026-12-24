@@ -62,13 +62,10 @@ from cutpoint.clips import (
 )
 from cutpoint.config import is_absolute_any, source_path
 from cutpoint.crash import load_crashes
+from cutpoint.folders import STAMP_ROUNDING_S
 from cutpoint.pano.qa import runs_of
 from cutpoint.pano.render import free_backup_name
 from cutpoint.projectfiles import MANIFEST, MIX_REPORT
-
-# qa.json is stamped (cutpoint.folders.set_stamp) with its time rounded down to an even
-# second: a clip up to this much newer than that time is not newer than the QA
-STAMP_ROUNDING_S = 2.0
 
 logger = logging.getLogger(__name__)
 

@@ -113,7 +113,7 @@ def test_the_lut_follows_the_bt709_conversion_and_precedes_the_8_bit_format(
     lut = Lut(Path("/l/a.cube"), 1.0)
     plain = _export_args(monkeypatch, media_info(**tags))
     graded = _export_args(monkeypatch, media_info(**tags), lut)
-    assert f"{before}{lut.filter()},format=yuv420p[v];" in _graph(graded)
+    assert _graph(graded).endswith(f"{before}{lut.filter()},format=yuv420p[v]")
     assert _graph(graded) == _graph(plain).replace(
         "format=yuv420p[v]", f"{lut.filter()},format=yuv420p[v]"
     )
@@ -499,9 +499,9 @@ def test_real_clips_record_the_grade_and_extend_redoes_it(
 
     seen = []
 
-    def spy(*args):
+    def spy(*args, **kw):
         seen.append(args[-1])
-        return encode.export_clip_checked(*args)
+        return encode.export_clip_checked(*args, **kw)
 
     monkeypatch.setattr(extend, "export_clip_checked", spy)
     out = extend.extend_clips(clips_dir, Padding(0.5, 0.5), speech=SpeechSettings(enabled=False))

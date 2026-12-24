@@ -113,6 +113,7 @@ from cutpoint.ui.projects import (
     project_dir,
     prune_resume_folders,
     record_export,
+    refuse_partly_deleted,
     resumed,
     run_state,
     unrecorded_options,
@@ -753,6 +754,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
             raise bad("this project is being deleted", 409)
         if not p.is_dir():  # deleted after ``p`` was resolved
             raise bad("unknown project", 404)
+        refuse_partly_deleted(p)  # a delete since ``p`` was resolved kept part of it
         if spec.prepare:
             try:
                 spec.prepare()  # only once the job may start: a refused one leaves no file behind

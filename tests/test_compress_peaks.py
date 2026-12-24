@@ -165,8 +165,7 @@ def _clip_audio(monkeypatch, peaks: str, streams: int = 1) -> str:
     fmt = encode.OutputFormat(64, 48, 25)
     encode._encode(VideoEncoder("cpu"), info.path, info, 10.0, 11.5, Path("o.mp4"), fmt,
                    False, None, 0.25, peaks)  # fmt: skip
-    graph = calls[0][calls[0].index("-filter_complex") + 1]
-    return graph.split(";", 1)[1]
+    return calls[0][calls[0].index("-filter_complex") + 3]  # the sound's own graph
 
 
 @pytest.mark.parametrize("streams", [0, 1, 2])
@@ -369,7 +368,7 @@ def test_manifest_records_the_makeup_of_compressed_clips_only():
         crop_source=None, pad_rec=None, speech=None, payoffs=None, peak=",acompressor=x",
         makeup=6.5, grade=None, tail=SimpleNamespace(to_json=lambda: {"extension": 0.0}),
     )  # fmt: skip
-    res = SimpleNamespace(end=2.0, read_error=None, pano=None, srt=None)
+    res = SimpleNamespace(end=2.0, read_error=None, pano=None, srt=None, sound=None)
     on = clips._entry(plan, res, 0.25, "strong")
     assert on["compress_peaks"] == "strong" and on["compress_peaks_makeup_db"] == 6.5
     plan.makeup = 0.0

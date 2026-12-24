@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from cutpoint.ui.files import (
     highlights_bytes,
     highlights_of,
     highlights_version,
+    partly_deleted,
     read_meta,
 )
 from cutpoint.ui.picker import folder_opener
@@ -92,11 +94,25 @@ def list_projects():
             # a command-line 360 project (pano.json, no UI meta) is not listed
             if not d.is_dir() or ((d / PANO).exists() and not (d / UI_DIR / "meta.json").is_file()):
                 continue
-            project_dir(d.name)  # listed only if it opens: the same name, folder and link rules
+            # listed only if it opens: the same name, folder and link rules
+            project_dir(d.name, partly=True)
         except HTTPException:
             continue
         except OSError as err:  # one unreadable entry must not fail the whole list
             logger.debug("skipping %s: %s", d.name, err)
+            continue
+        if (mark := partly_deleted(d)) is not None:
+            # what a delete kept (#2067): its name and kind and the marker, nothing of the
+            # analysis or the runs, whose files are gone
+            meta = read_meta(d)
+            found.append(
+                {
+                    "id": d.name,
+                    "name": plain_text(str(meta.get("name") or d.name)),
+                    "kind": "360" if meta.get("kind") == "360" else "video",
+                    "partly_deleted": mark | {"kept": [valid_text(x) for x in mark["kept"]]},
+                }
+            )
             continue
         run = run_state(d, (d / HIGHLIGHTS).is_file())
         found.append(
@@ -432,8 +448,9 @@ def put_target(request: Request, pid: str, body: dict[str, Any]):
 @owned.post("/projects/{pid}/reveal")
 def reveal_folder(pid: str, target: str = "sources"):
     """Show a project folder in the file manager: its videos, latest clips, final or the
-    project folder itself (path from the project; ``target`` only picks which)."""
-    p = project_dir(pid)
+    project folder itself (path from the project; ``target`` only picks which). It opens a
+    partly deleted project's folder too: it changes nothing."""
+    p = project_dir(pid, partly=True)
     if target == "sources":
         folder = source_folder(p)
         if folder is None:
@@ -508,10 +525,20 @@ def delete_plan(pid: str):
     """What deleting the project removes (``size`` bytes in ``files`` files; ``deleted``, the
     finals and timelines among them), the names of what stays (``kept``) and the damaged
     projects that keep videos here, each with the reason (``damaged``); each list holds at most
-    :data:`MAX_KEPT_NAMES` entries of its ``*_count``."""
-    p = project_dir(pid)
+    :data:`MAX_KEPT_NAMES` entries of its ``*_count``. ``deleted_clips`` is non-zero when exported
+    clips go (a count of clip files and whole clips folders, not of clips) and
+    ``kept_unrecorded`` is the reason text of a file named like a final or QA file that stays
+    because no record lists it (empty when none does), for the dialog's wording.
+    ``partly_deleted``: the delete would keep something of Cutpoint's, so the project would stay
+    listed as partly deleted. A partly deleted project has its plan as any other: a fresh one."""
+    p = project_dir(pid, partly=True)
     plan = projectdelete.make_plan(p, protected_sources(p))
     return {
+        "partly_deleted": plan.will_be_partly_deleted,
+        "deleted_clips": deleted_clips(plan),
+        "kept_unrecorded": projectdelete.NOT_RECORDED
+        if any(projectdelete.NOT_RECORDED in x for x in plan.kept)
+        else "",
         "name": plain_text(str(read_meta(p).get("name") or pid)),
         "size": plan.size,
         "files": plan.files,
@@ -528,16 +555,22 @@ def delete_plan(pid: str):
 def delete_project(request: Request, pid: str, body: dict[str, Any] | None = None):
     """Delete the project's own files (:mod:`cutpoint.projectdelete`) to the Recycle Bin /
     Trash, or for good with ``permanent``. 409 with ``code`` ``no_trash`` when the trash
-    cannot be trusted with them, for the page to ask before it sends ``permanent``."""
+    cannot be trusted with them, for the page to ask before it sends ``permanent``.
+
+    ``partly_deleted``: something of Cutpoint's stayed, so the project stays listed with only
+    Delete (:func:`~cutpoint.ui.files.partly_deleted`); ``marker`` ``"failed"`` with
+    ``marker_reason`` when that mark could not be written (``highlights.json``, and ``ui/`` but
+    where the trash took it, then stay as they were, so the project stays listed and a later
+    delete finishes it). A partly deleted project is deleted as any other, from a fresh plan."""
     app, jobs, lookups = request.app, request.app.state.jobs, request.app.state.lookups
     permanent = _flag(body or {}, "permanent")
-    p = project_dir(pid)
+    p = project_dir(pid, partly=True)
     protected = protected_sources(p)  # before the lock: a slow path must not hold it
     # The mark and the check run under the jobs lock, the move (it can take long) after it:
     # once marked, project_dir answers 409 and start_job refuses a request that resolved the
     # folder before, so nothing starts on the project while its files go.
     with jobs.lock:
-        p = project_dir(pid)  # again: a delete that ran first may have removed it
+        p = project_dir(pid, partly=True)  # again: a delete that ran first may have removed it
         DELETING.add(p)  # every other route on the project answers 409 meanwhile
     removing = False  # files may have gone: what this run keeps for the project is stale
     try:
@@ -564,11 +597,9 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         except PermissionError as err:
             logger.warning("deleting %s failed: %s", p, err)
             name = in_use_name(err)
-            what = f" ({valid_text(name)})" if name else ""
             # remove_items set plan.kept to what is left: the page can say how much stayed
             return JSONResponse(
-                {"detail": f"A file is in use{what}; close it and try again."}
-                | left(plan, removing),
+                {"detail": refused_text(err, name)} | left(plan, removing),
                 status_code=409,
             )
         except OSError as err:
@@ -589,30 +620,129 @@ def delete_project(request: Request, pid: str, body: dict[str, Any] | None = Non
         "deleted": pid,
         "kept": len(plan.kept),
         # what stayed, as the dialog listed it (relative to the project folder)
-        "kept_names": [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]],
+        "kept_names": kept_names(plan),
+        **marked(plan),
     }
 
 
-def left(plan: projectdelete.Plan, removing: bool) -> dict[str, int]:
-    """``{"kept": N}`` for a failed delete's reply once removal started (:func:`remove_items`
-    then set ``plan.kept`` to what is left); empty when the lock failed first: everything is
-    still there, more than ``plan.kept`` counts."""
-    return {"kept": len(plan.kept)} if removing else {}
+def kept_names(plan: projectdelete.Plan) -> list[str]:
+    """What stayed, as the dialog listed it, cut at :data:`MAX_KEPT_NAMES` (the same lines, in
+    the same order, as the project list entry and the marker carry)."""
+    return [valid_text(x) for x in plan.kept[:MAX_KEPT_NAMES]]
+
+
+def deleted_clips(plan: projectdelete.Plan) -> int:
+    """How many items of ``plan`` are exported clips that go (a whole folder counts one): a
+    clips folder that goes whole (:attr:`Plan.stamped`, not a ``<clips>_qa`` folder of QA files)
+    or a file of a clips folder whose ``manifest.json`` goes with it (the folder's other files
+    stayed)."""
+    items = set(plan.items)
+    return sum(
+        1
+        for i in plan.items
+        if (i in plan.stamped and not i.name.endswith("_qa"))
+        or (i.name != MANIFEST and i.parent != plan.project and i.parent / MANIFEST in items)
+    )
+
+
+def left(plan: projectdelete.Plan, removing: bool) -> dict[str, Any]:
+    """``{"kept": N, "partly_deleted": ...}`` (:func:`marked`) for a failed delete's reply once
+    removal started (:func:`remove_items` then set ``plan.kept`` to what is left and the
+    marker); empty when the lock failed first: everything is still there, more than
+    ``plan.kept`` counts."""
+    if not removing:
+        return {}
+    return {"kept": len(plan.kept), "kept_names": kept_names(plan), **marked(plan)}
+
+
+def marked(plan: projectdelete.Plan) -> dict[str, Any]:
+    """What a delete reply says of the marker (:func:`cutpoint.projectdelete.remove_items`):
+    ``partly_deleted``, and ``marker`` ``"failed"`` with its ``marker_reason`` when it could not
+    be written. ``partly_deleted`` is what the list then shows (the marker as
+    :func:`~cutpoint.ui.files.partly_deleted` reads it), so the two never disagree."""
+    shown = plan.project is not None and partly_deleted(plan.project) is not None
+    out: dict[str, Any] = {"partly_deleted": plan.partly_deleted and shown}
+    if plan.marker_error:
+        out |= {"marker": "failed", "marker_reason": valid_text(plan.marker_error)}
+        if plan.marker_reason_short:  # the page prefers it: the long text is for the log
+            out["marker_reason_short"] = valid_text(plan.marker_reason_short)
+    return out
+
+
+ACCESS_DENIED = 5  # Windows error: the file is read-only or not ours to remove (32/33: in use)
+
+
+def refused_text(err: OSError, name: str | None) -> str:
+    """The 409 ``detail`` for a file the delete could not remove. Windows says "access denied"
+    (``winerror`` 5) for a read-only file and a sharing violation (32) for one in use: only the
+    first is worded as read-only. Any other error, also one without a ``winerror``, keeps the
+    "in use" wording (a pure function of the exception, so it runs on every OS)."""
+    what = f" ({valid_text(name)})" if name else ""
+    if getattr(err, "winerror", None) == ACCESS_DENIED:
+        return (
+            f"A file could not be removed{what}: it is read-only or not permitted; "
+            "change that and try again."
+        )
+    return f"A file is in use{what}; close it and try again."
 
 
 def in_use_name(err: OSError) -> str | None:
     """The name of the file ``err`` says is in use, else None. A trash call of several paths
     (send2trash on Windows) gives them all as ``filename``, the first often gone already, and
-    on Windows in their short 8.3 form: one is named only when it is the only one still there,
-    is a file and its long name can be found."""
+    on Windows in their short 8.3 form: one is named only when it is the only one still there
+    (or, of several, the only one :func:`is_held` finds held), is a file and its long name can
+    be found. A folder or a link among several left paths gives no name: a file inside it may
+    be held too, so "exactly one" cannot be known. Any doubt gives no name."""
     f = err.filename
     if isinstance(f, (list, tuple)):
         there = [Path(x) for x in f if isinstance(x, (str, Path)) and os.path.lexists(x)]
+        if len(there) > 1:  # the call stopped at the first file in use and left the rest
+            try:
+                if any(x.is_symlink() or not x.is_file() for x in there):
+                    return None
+                there = [x for x in there if is_held(x)]
+            except Exception:  # noqa: BLE001 - the error handler must never raise
+                return None
         if len(there) != 1 or there[0].is_dir():  # a folder: some file inside is in use
             return None
         name = Path(long_name(str(there[0])) or "").name
         return name if name and not re.search(r"~\d", name) else None  # still an 8.3 alias
     return Path(f).name if isinstance(f, (str, os.PathLike)) and f else None
+
+
+def is_held(path: Path) -> bool:
+    """``path``, a plain file (not a folder, not a link), is held by another process so that
+    it cannot be deleted. Windows only (elsewhere no process locks a file): ``CreateFileW`` asks
+    for DELETE access, sharing read, write and delete, and opens the existing file only; a file
+    a player holds without share-delete refuses it (sharing violation). The handle reads,
+    writes and renames nothing and is closed at once, so the file is not changed."""
+    if os.name != "nt":
+        return False
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):  # a folder, link or device
+        return False
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    delete_access, share_all, open_existing, open_reparse = 0x10000, 0x7, 3, 0x00200000
+    handle = create(str(path), delete_access, share_all, None, open_existing, open_reparse, None)
+    if handle in (None, ctypes.c_void_p(-1).value):  # INVALID_HANDLE_VALUE
+        return ctypes.get_last_error() == 32  # ERROR_SHARING_VIOLATION
+    kernel.CloseHandle(handle)
+    return False
 
 
 def long_name(path: str) -> str | None:

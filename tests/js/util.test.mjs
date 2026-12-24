@@ -90,6 +90,21 @@ test('the model picker: default and placeholder, option order, saved model with 
   assert.equal(u.aiModelChoices('claude-a', listed, { typing: true }).value, 'claude-a', 'an id the list has is chosen in the list');
 });
 
+test('soundNote names the clips whose sound was not confirmed (3 at most) with the advice; a missing key, null or another value says nothing', () => {
+  const rest = 'if that part of the recording is quiet, nothing needs doing.';
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ file: `f${i + 1}`, sound: 'unconfirmed' }));
+  const cases = [
+    [[{ file: '001_a.mp4', sound: 'unconfirmed' }], `Silent: sound not confirmed (001_a.mp4). Check it; ${rest}`],
+    [[{ file: '001_a.mp4', sound: 'unconfirmed' }, { file: '002_a.mp4' }, { file: '003_a.mp4', sound: 'unconfirmed' }], `Silent: sound not confirmed (001_a.mp4, 003_a.mp4). Check them; ${rest}`],
+    [many(3), `Silent: sound not confirmed (f1, f2, f3). Check them; ${rest}`],
+    [many(4), `Silent: sound not confirmed (f1, f2, f3 and 1 more). Check them; ${rest}`],
+    [many(10), `Silent: sound not confirmed (f1, f2, f3 and 7 more). Check them; ${rest}`],
+    [[{ file: 'a.mp4' }, { file: 'b.mp4', sound: null }, { file: 'c.mp4', sound: 'other' }], ''],
+    [undefined, ''],
+  ];
+  for (const [clips, expected] of cases) assert.equal(u.soundNote(clips), expected);
+});
+
 test('colorNote says how many clips were graded and why the others were not; a LUT or Strength 0 says nothing', () => {
   const clip = (color) => ({ color });
   const cases = [

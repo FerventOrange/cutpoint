@@ -38,6 +38,7 @@ from cutpoint import (
 )
 from cutpoint.ui import projects as ui_projects
 from cutpoint.ui import ranking as ui_ranking
+from cutpoint.ui.common import MAX_KEPT_NAMES
 from cutpoint.ui.routes import assistant as assistant_routes
 from cutpoint.ui.routes import jobs as jobs_routes
 from cutpoint.ui.routes import projects as ui_project_routes
@@ -114,7 +115,24 @@ def test_the_plan_names_the_size_and_what_stays(ui_client: TestClient) -> None:
     assert got["kept_count"] == 3
     assert sorted(got["kept"]) == ["clips/hand-made.mp4", "notes.txt", "staged/"]
     assert got["deleted"] == ["final.mp4", "trip-final.mp4"] and got["deleted_count"] == 2
+    assert got["deleted_clips"] == 3 and got["kept_unrecorded"] == ""
     assert p.joinpath("highlights.json").is_file()  # a plan removes nothing
+
+
+def test_the_plan_of_an_older_version_counts_no_final_or_clip(ui_client: TestClient) -> None:
+    """The dialog said it moves "the final videos and exported clips" for a project with no
+    record, whose finals and clips stay: the plan counts what goes, and says a final stays
+    only because no record lists it."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", json.dumps({"name": "My Trip"}))
+    write(p / "final.mp4", "v")
+    write(p / "clips" / "001_a.mp4")
+    manifest(p / "clips", ["001_a.mp4"], stamped=False)
+    got = ui_client.get("/api/projects/trip/delete-plan").json()
+    assert got["deleted_count"] == 0 and got["deleted_clips"] == 0
+    assert got["kept_unrecorded"] == projectdelete.NOT_RECORDED and any(
+        x.startswith("final.mp4 (") for x in got["kept"]
+    )
 
 
 def test_the_leftovers_of_a_killed_save_are_cutpoints_own(ui_client: TestClient) -> None:
@@ -477,6 +495,7 @@ def test_the_reply_counts_what_is_left(
         "deleted": "trip",
         "kept": 1,
         "kept_names": [f"clips/001_a.mp4 ({projectdelete.CHANGED})"],
+        "partly_deleted": False,  # a changed clip is the user's: it does not keep it listed
     }
     assert [f.relative_to(p).as_posix() for f in p.rglob("*")] == ["clips", "clips/001_a.mp4"]
 
@@ -573,7 +592,12 @@ def test_a_folder_that_cannot_be_removed_stays_and_is_counted(
     monkeypatch.setattr(os, "rmdir", rmdir)
     res = ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True})
     assert res.status_code == 200, res.text
-    assert res.json() == {"deleted": "trip", "kept": 1, "kept_names": ["clips/"]}
+    assert res.json() == {
+        "deleted": "trip",
+        "kept": 1,
+        "kept_names": ["clips/"],
+        "partly_deleted": True,  # an own folder that could not go keeps it listed (#2067)
+    }
     assert (p / "clips").is_dir() and not list((p / "clips").iterdir())
 
 
@@ -584,7 +608,8 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     """Review of #2023: a file that stays locked stops the delete (409) with what comes after it
     still there and counted. ``ui/`` went in name order, before ``visual_check/`` say, so when
     a later item failed the project had left the list (its ``ui/meta.json`` was gone) and could
-    not be deleted again; it now goes last."""
+    not be deleted again; it now goes last. Since #2067 ``ui/`` and ``highlights.json`` go after
+    the failure too, and ``ui/meta.json`` is left as the marker of a partly deleted project."""
     p = make()
     write(p / "visual_check" / "a.jpg")
     target = p / failing
@@ -610,15 +635,23 @@ def test_a_file_in_use_stops_the_delete_and_the_project_can_be_deleted_again(
     assert res.json() == {
         "detail": f"A file is in use ({target.name}); close it and try again.",
         "kept": len(plans[-1].kept),
+        "kept_names": plans[-1].kept[:MAX_KEPT_NAMES],
+        "partly_deleted": True,
     }
-    assert target.is_file() and (p / "ui" / "meta.json").is_file()
-    assert failing in plans[-1].kept and "ui/meta.json" in plans[-1].kept
-    assert ui_client.get("/api/projects/trip").status_code == 200  # still listed
+    assert target.is_file() and plans[-1].partly_deleted  # #2067: ui/meta.json is the marker
+    assert f"{failing} ({projectdelete.IN_USE})" in plans[-1].kept
+    assert not any(k.startswith("ui/meta.json") for k in plans[-1].kept)
+    marker = json.loads((p / "ui" / "meta.json").read_text(encoding="utf-8"))
+    assert marker["partly_deleted"]["kept"] == plans[-1].kept
+    assert [x["id"] for x in ui_client.get("/api/projects").json()["projects"]] == ["trip"]
+    # only Delete is available, also where highlights.json stayed: the marker has its stamp
+    assert ui_client.get("/api/projects/trip").status_code == 409
     monkeypatch.setattr(Path, "unlink", real)
     assert ui_client.request("DELETE", "/api/projects/trip", json={"permanent": True}).json() == {
         "deleted": "trip",
         "kept": 0,
         "kept_names": [],
+        "partly_deleted": False,
     }
     assert not p.exists()
 
@@ -1069,6 +1102,95 @@ def test_a_list_of_paths_names_only_the_one_still_there(
     assert ui_project_routes.in_use_name(err) == named
 
 
+@pytest.mark.parametrize(
+    ("held", "named"),
+    [
+        (["b.json"], "b.json"),
+        ([], None),
+        (["a.mp4", "c.mp4"], None),
+        (["ui"], None),
+        (["ui", "c.mp4"], None),
+        ("raises", None),
+    ],
+    ids=["one-held", "none-held", "two-held", "folder-held", "folder-and-file-held", "probe-fails"],
+)
+def test_of_several_paths_left_the_held_file_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: list[str] | str, named: str | None
+) -> None:
+    """Windows hand check: a Recycle Bin delete of a folder's files stops at the first file a
+    player holds and leaves the rest, so five paths were left and the 409 named none. The held
+    one is named when exactly one left path is held; a folder among the left paths (a file
+    inside it may be held too) gives no name; a probe that raises gives no name, never a 500.
+    Runs on every platform: the probe is stubbed (the real one is Windows only, see the next
+    test), the files are plain temp files and one folder."""
+    folder = ["ui"] if "ui" in held else []  # a folder is among the left paths in two rows
+    paths = [tmp_path / n for n in ("a.mp4", "b.json", "c.mp4", *folder)]
+    for x in paths:
+        x.mkdir() if x.name == "ui" else x.write_text("x")
+
+    def probe(path: Path) -> bool:
+        if held == "raises":
+            raise OSError("cannot probe")
+        return path.name in held
+
+    monkeypatch.setattr(ui_project_routes, "is_held", probe)
+    err = PermissionError(None, "The process cannot access the file", [str(x) for x in paths], 32)
+    assert ui_project_routes.in_use_name(err) == named
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows locks a file against delete")
+@pytest.mark.parametrize(
+    ("share", "readonly", "held"),
+    [(0x3, False, True), (0x7, False, False), (0x7, True, False)],
+    ids=["without-share-delete", "full-sharing", "read-only"],
+)
+def test_is_held_sees_a_file_opened_without_share_delete(
+    tmp_path: Path, share: int, readonly: bool, held: bool
+) -> None:
+    """A real handle, as a player holds a final: opened for reading with ``share`` (0x3 is
+    read and write without FILE_SHARE_DELETE, 0x7 adds it). The probe finds only the first held
+    (a read-only file, held with full sharing, is refused DELETE access as access denied: not held), a free file and
+    a folder are not held, and it changes nothing: size, times and attributes of both files
+    are as before."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateFileW.argtypes += [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    busy, free = tmp_path / "busy.mp4", tmp_path / "free.mp4"
+    busy.write_text("held")
+    free.write_text("free")
+    if readonly:
+        busy.chmod(0o444)
+
+    def snap(path: Path) -> tuple[int, ...]:
+        st = os.lstat(path)
+        born = getattr(st, "st_birthtime_ns", None) or st.st_ctime_ns
+        return (st.st_size, st.st_atime_ns, st.st_mtime_ns, born, st.st_file_attributes)
+
+    before = snap(busy), snap(free)
+    # GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    handle = kernel.CreateFileW(str(busy), 0x80000000, share, None, 3, 0x80, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value)
+    try:
+        assert ui_project_routes.is_held(busy) is held
+        assert ui_project_routes.is_held(free) is False
+        assert ui_project_routes.is_held(tmp_path) is False
+    finally:
+        kernel.CloseHandle(handle)
+    assert ui_project_routes.is_held(busy) is False  # the probe left no handle behind
+    assert (snap(busy), snap(free)) == before
+    assert busy.read_text() == "held" and free.read_text() == "free"
+
+
 def short_name(path: str) -> str:
     """``path`` in its 8.3 short form, as send2trash's legacy Windows backend passes it."""
     from send2trash.win.legacy import get_short_path_name  # noqa: PLC0415 - Windows only
@@ -1465,7 +1587,7 @@ def test_a_video_not_analysed_yet_in_a_picked_project_folder_stays(
     assert plan["kept"] == [f"final.mp4 {USED}", f"trip-final.mp4 {USED}", HELD]
     assert plan["deleted"] == []
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
-    assert sorted(f.name for f in p.iterdir()) == [REC, "final.mp4", "trip-final.mp4"]
+    assert sorted(f.name for f in p.iterdir()) == [REC, "final.mp4", "trip-final.mp4", "ui"]
 
 
 def test_a_clip_in_a_picked_clips_folder_stays_next_to_a_file_added_by_hand() -> None:
@@ -1487,8 +1609,16 @@ def test_a_recursive_source_above_the_projects_keeps_videos_and_nothing_else(
         HELD
     ]
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
-    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", "final.mp4", "trip-final.mp4"]
-    assert ui_client.get("/api/projects/trip").status_code == 404
+    assert sorted(f.name for f in p.iterdir()) == [
+        REC,
+        "clips",
+        "final.mp4",
+        "trip-final.mp4",
+        "ui",
+    ]
+    # partly deleted (#2067): listed, and only Delete is available
+    assert "trip" in [x["id"] for x in ui_client.get("/api/projects").json()["projects"]]
+    assert ui_client.get("/api/projects/trip").status_code == 409
 
 
 def test_a_source_above_the_projects_that_is_not_recursive_keeps_nothing() -> None:
@@ -2042,7 +2172,7 @@ def test_finals_and_clips_stay_while_another_project_is_damaged(
     assert plan["deleted"] == []
     res = ui_client.request("DELETE", "/api/projects/trip")
     assert res.status_code == 200 and res.json()["kept"] == 4
-    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", *FINALS]  # the rest went
+    assert sorted(f.name for f in p.iterdir()) == [REC, "clips", *FINALS, "ui"]  # the rest went
 
 
 def test_a_damaged_project_with_an_odd_name_still_opens_the_dialog(ui_client: TestClient) -> None:

@@ -26,7 +26,7 @@ from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import session as ai_session
 from cutpoint.errors import UserError
 from cutpoint.ui import routes
-from cutpoint.ui.common import LOOPBACK, MAX_BODY_BYTES, WEB_DIR, bad
+from cutpoint.ui.common import LOOPBACK, MAX_BODY_BYTES, WEB_DIR, PartlyDeleted, bad
 from cutpoint.ui.jobs import Jobs
 from cutpoint.ui.media import Media
 from cutpoint.ui.pano_previews import PanoPreviews
@@ -105,6 +105,13 @@ def create_app(port: int) -> FastAPI:
     app.state.login_lock, app.state.login_states = login_lock, login_states
     app.state.media_token = media_t
     app.state.review_lock = threading.Lock()  # review.json is read and rewritten by two routes
+
+    async def partly_deleted_reply(_request: Request, exc: Exception) -> JSONResponse:
+        # the guard's 409 (ui.projects.refuse_partly_deleted) with a code the page reads
+        assert isinstance(exc, PartlyDeleted)
+        return JSONResponse({"detail": exc.detail, "code": exc.code}, status_code=exc.status_code)
+
+    app.add_exception_handler(PartlyDeleted, partly_deleted_reply)
 
     class BodyCap:
         """Pure ASGI wrapper: a body read past MAX_BODY_BYTES, whatever its headers say, is 413."""

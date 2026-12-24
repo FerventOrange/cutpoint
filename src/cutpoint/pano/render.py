@@ -67,6 +67,7 @@ import numpy as np
 from cutpoint import cache, folders, jsonout, state
 from cutpoint.dsp import gauss_smooth
 from cutpoint.encode import (
+    _NO_SOUND_WRITTEN,
     BT709_TAGS,
     CLIP_SHORT_S,
     PEAK_TAG,
@@ -75,6 +76,7 @@ from cutpoint.encode import (
     Grade,
     _audio_chain,
     _clip_tracks,
+    _empty_sound_fails,
     _heard,
     _source_audio,
     bt709_filter,
@@ -463,7 +465,8 @@ def render_segment(
         ``commands``, ``read_error`` (or None).
 
     Raises:
-        FFmpegError: If ffmpeg fails with and without GPU decoding.
+        FFmpegError: If ffmpeg fails with and without GPU decoding, or if ffmpeg 7 or later
+            wrote the clip without its sound although sound may be there (#2057).
     """
     src = src or resolve_source(clip)
     cmd_every = int(cmd_every or pano_cmd_every())
@@ -527,7 +530,11 @@ def _render_checked(
     if not runs.sound.silent:
         if made.audio_streams:
             return text, made.duration
-        runs.sound.silent = True  # ffmpeg 6.1 leaves an empty audio stream out
+        # 6.1 leaves an empty audio stream out; 7+ fails then, but may write none instead with
+        # the sound in a graph of its own (#2057): then as when it fails (ClipSound.run)
+        if _empty_sound_fails() and runs.heard():
+            raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
+        runs.sound.silent = True
         text += render()
         made = probe(part)
     got = made.vstart + made.vduration
@@ -701,11 +708,10 @@ class _Runs:
         # Read moved footage through source_remap; the record keeps the original inputs.
         paths = [remap_source(inp) for inp in self.src.inputs]
         seeks, stack = [self.seek] * n, self.stack_for(dec)
-        graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v];{af}"]
         if placed:
             # The sound is placed by its file's timestamps (#1968), so each picture is too: the
             # option holds for every input. ffmpeg 9.0.2 may never end with a lavfi input
-            # beside it, or with the picture and the sound in one graph.
+            # beside it.
             windows = [placed_window(probe(p), self.span[2], self.dur, digits=6) for p in paths]
             seeks = [w.seek for w in windows]
             dl = gpu_chain(dec, None)
@@ -715,7 +721,8 @@ class _Runs:
                 stack = f"[{i}:V]{dl + ',' if dl else ''}{w.video}null[p{i}];{stack}"
             if self.sound.silent:
                 sound, af = [], f"{SILENCE}:d={self.dur:.3f},{self.silent_fmt}[a]"
-            graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v]", "-filter_complex", af]
+        # ffmpeg 9.0.2 may never end when the picture and the sound share a graph (#1968, #2057)
+        graphs = ["-filter_complex", f"{stack}{enc.chain(self.body)}[v]", "-filter_complex", af]
         for p, seek in zip(paths, seeks, strict=True):
             args += (dec.input_args() if dec else []) + seek + ["-i", str(p)]
         args += sound

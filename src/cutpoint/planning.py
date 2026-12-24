@@ -615,7 +615,8 @@ def speech_pass[P: SpeechPlan](
 
 def report_clips(out_dir: Path) -> None:
     """``--json`` outputs of a clips folder just written (``clips``, ``extend``): the folder,
-    its manifest.json and, from it, each clip with its subtitles, the count and total length."""
+    its manifest.json and, from it, each clip with its subtitles (and ``sound`` when its entry
+    has one), the count and total length."""
     if not jsonout.active():
         return
     entries = (cache.load_json(out_dir / MANIFEST) or {}).get("clips", [])
@@ -628,6 +629,7 @@ def report_clips(out_dir: Path) -> None:
             "start": e["start"],
             "end": e["end"],
             "score": e.get("score"),
+            **({"sound": e["sound"]} if e.get("sound") else {}),
         }
         for e in entries
     ]

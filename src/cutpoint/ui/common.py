@@ -46,7 +46,9 @@ FINAL_EXTS = (".mp4", ".fcpxml", ".otio", ".srt")
 # A final in the project folder: ``assemble``'s final.mp4 / final_<x>.mp4 (UI exports included)
 # and ``edit``'s <name>-final.mp4 / <name>-final_vertical.mp4, or the .fcpxml / .otio timeline
 # that ``--format`` writes instead. Partial and staging files, ``assemble <project>``'s
-# .assemble-tmp-<id> folders and their lock files start with "." and never match.
+# .assemble-tmp-<id> folders and their lock files start with "." and never match. Used for
+# display and listing only (which files the page shows as outputs); a delete is decided by the
+# folder's record (cutpoint.projectdelete), never by this pattern.
 FINAL_FILE = re.compile(r"(?:[^.].*-)?final(?:_.*)?\.(?:mp4|fcpxml|otio)")
 # A step update the CLI writes when CUTPOINT_PROGRESS=1 (``spawn`` sets it), bare or after a
 # ``HH:MM:SS LEVEL`` log prefix: ``PROGRESS {"step": ..., "index": ..., "state": ...}``.
@@ -88,7 +90,21 @@ BUSY_TEXT = "Analysis is running on this project; wait for it to finish"
 EXPORT_BUSY_TEXT = "An export is running on this project; wait for it to finish"
 CLIPS_BUSY_TEXT = "An export or join is using these clips; wait for it to finish"
 OTHER_BUSY_TEXT = "Another run is using this project; wait for it to finish"
+# The key of ``ui/meta.json`` that marks a partly deleted project (cutpoint.projectdelete
+# _write_marker), and what every route but the list, Delete and Show folder answers for one
+MARKER_KEY = "partly_deleted"
+PARTLY_DELETED_TEXT = "This project is partly deleted: only Delete is available"
 RESUME_CHECK_S = 60.0  # seconds ``cutpoint resume --dry-run`` may take (it starts the CLI)
+
+
+class PartlyDeleted(HTTPException):
+    """The guard's 409 for a partly deleted project: ``{"detail": PARTLY_DELETED_TEXT, "code":
+    "partly_deleted"}`` (the app's handler adds the code)."""
+
+    code = "partly_deleted"
+
+    def __init__(self) -> None:
+        super().__init__(409, PARTLY_DELETED_TEXT)
 
 
 def bad(detail: str, status: int = 400) -> HTTPException:

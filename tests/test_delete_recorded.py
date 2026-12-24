@@ -415,7 +415,7 @@ def test_a_final_another_project_uses_keeps_the_record_for_a_later_delete(
     plan = projectdelete.make_plan(p, sources)
     assert plan.deleted == []
     projectdelete.remove_items(plan, permanent=permanent)
-    assert names(p) == [WRITTEN, "final.mp4"]
+    assert names(p) == [WRITTEN, "final.mp4", "ui"]  # ui/: the marker
     assert sorted(plan.kept) == [
         f"{WRITTEN} ({HELD_RECORD})",
         "final.mp4 (used as a source by project Other)",

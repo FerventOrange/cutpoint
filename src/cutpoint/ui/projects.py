@@ -72,6 +72,7 @@ from cutpoint.ui.common import (
     SOURCES_CACHE_MAX,
     SOURCES_CACHE_S,
     UI_DIR,
+    PartlyDeleted,
     bad,
     cutpoint_cmd,
     finite_number,
@@ -88,6 +89,7 @@ from cutpoint.ui.files import (
     _typed_path,
     _ui_folder,
     _values,
+    partly_deleted,
     picked_filters,
     picked_inputs,
     read_meta,
@@ -106,9 +108,10 @@ from cutpoint.utils import (
 )
 
 
-def project_dir(pid: str) -> Path:
+def project_dir(pid: str, *, partly: bool = False) -> Path:
     """The project folder ``pid`` (a direct child of the projects folder), else 404; 409 while
-    it is being deleted."""
+    it is being deleted, and 409 (:func:`refuse_partly_deleted`) for a partly deleted one unless
+    ``partly`` (the list, its delete plan, Delete and Show folder take one)."""
     root = projects_dir()
     if not pid or pid.startswith(".") or any(c in pid for c in "/\\\0") or pid != pid.strip():
         raise bad("unknown project", 404)
@@ -139,7 +142,17 @@ def project_dir(pid: str) -> Path:
         ok = False
     if not ok or not _is_project(p):
         raise bad("unknown project", 404)
+    if not partly:
+        refuse_partly_deleted(p)
     return p
+
+
+def refuse_partly_deleted(p: Path) -> None:
+    """409 when ``p`` is a partly deleted project (:func:`~cutpoint.ui.files.partly_deleted`):
+    nothing but its delete may read or change it, so no job starts in it and its ``ui/meta.json``
+    (the marker) is never written over."""
+    if partly_deleted(p) is not None:
+        raise PartlyDeleted
 
 
 DELETING: set[Path] = set()  # projects being deleted now (under ``Jobs.lock``): see project_dir
