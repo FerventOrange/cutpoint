@@ -76,8 +76,12 @@ _OUTPUT_PROPS = {
     for k, v in ops.OUTPUT_FIELDS.items()
 }
 # tighten's mode (ops.TIGHTEN_MODES, the default first), optional: a small model sets
-# every_pause only from the schema and the turn's rule (#1711)
-_TIGHTEN_PROPS = {"mode": {"type": "string", "enum": list(ops.TIGHTEN_MODES)}}
+# every_pause only from the schema and the turn's rule (#1711); ids its clips, as shorten's
+# (without them a small model wrote one clip as "id", #1462)
+_TIGHTEN_PROPS = {
+    "mode": {"type": "string", "enum": list(ops.TIGHTEN_MODES)},
+    "ids": {"type": "array", "items": _STR},
+}
 # shorten takes seconds (to take off) or to (each clip's length, #1369), for ids or every clip
 _SHORTEN_PROPS = {"seconds": _NUM, "to": _NUM, "ids": {"type": "array", "items": _STR}}
 _OPTIONAL: dict[str, dict[str, Any]] = {

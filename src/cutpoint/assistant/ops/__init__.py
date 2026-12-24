@@ -104,7 +104,8 @@ Ops (positions count from 1; an ``at`` or ``to`` of 0 is the first):
   or over says so in its line, with the length it has. The ids it removes join
   :attr:`Outcome.range_removed`.
 * ``{"op": "tighten", "mode"?, "max_pause"?, "ids"?}`` (#1386, #1711): take the pauses between
-  words out of the clips ``ids`` (default: every clip). ``mode`` (:data:`TIGHTEN_MODES`) is
+  words out of the clips ``ids`` (default: every clip; an ``id`` is taken for ``ids`` of that
+  one clip, #1462). ``mode`` (:data:`TIGHTEN_MODES`) is
   ``"dead_air"`` (default): each pause longer than ``max_pause`` seconds (default
   :data:`DEAD_AIR_S`, within :data:`DEAD_AIR_BOUNDS`) shrinks to a :data:`DEAD_AIR_BEAT_S` beat
   and no piece is left under :data:`DEAD_AIR_PIECE_S`, so the exchanges stay whole; or

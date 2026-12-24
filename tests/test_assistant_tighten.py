@@ -567,12 +567,22 @@ def test_tightening_twice_says_the_clips_are_exact_pieces_already() -> None:
     )
 
 
-def test_ids_tighten_only_those_clips_and_an_unknown_id_is_an_error() -> None:
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"ids": ["c2"]},
+        # a local model's one clip as "id" tightened every clip (#1462, sc-tighten-clip-3)
+        {"id": "c2"},
+        {"id": "c2", "ids": ["c2"]},
+    ],
+)
+def test_ids_tighten_only_those_clips_and_an_unknown_id_is_an_error(named: dict[str, Any]) -> None:
     seq = [row(), row("c2", 9.5, 17.5)]
-    out = tighten(seq, {"ids": ["c2"]})
+    out = tighten(seq, named)
     assert [r["id"] for r in out.after][:2] == ["c1", "c2"] and len(out.after) == 3
     assert out.after[0] == seq[0]
     assert "not in the sequence: zz" in (tighten(seq, {"ids": ["zz"]}).error or "")
+    assert "not in the sequence: zz" in (tighten(seq, {"id": "zz"}).error or "")
     assert "ids must be" in (tighten(seq, {"ids": "c2"}).error or "")
 
 

@@ -33,6 +33,7 @@ class TurnHost(Protocol):
     _word_edges: list[tuple[str, float]]  # (source, s): both edges of each find_words hit
     _found_words: bool
     _read_talk: bool  # best_talk was called in this turn
+    _model_read: intent.Intent | None  # the reader's own reading (None: no reader or none)
     _picked: best_talk.Picked | None  # its picks, until they are proposed
     _unpicked: bool  # it picked nothing and the turn went on
     _splice: str | None

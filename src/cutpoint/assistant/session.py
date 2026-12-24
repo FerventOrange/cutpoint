@@ -284,6 +284,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._talks = bool(project.folder) and talk.enough_talk(project.talk)
         self.progress: dict[str, Any] | None = None
         self._read_talk = False  # best_talk was called in this turn
+        self._model_read: intent.Intent | None = None  # the reader's own, before the merge
         self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
         # it picked nothing and the turn went on (ToolCalls._none_picked), for what else the
         # message asks (said as not done if the turn proposes nothing)
@@ -502,6 +503,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         if self.reader is not None:
             regex = self.intent
             model = self.reader.read(self.text, cancelled=lambda: self.status != "running")
+            self._model_read = model  # Offers._removal_at: the model's own remove
             self.intent = intent.merge(self.intent, model)
             if model is not None and "settings" not in model.unread:  # for _asked_output
                 named = set(model.settings or ()) | set(regex.settings or ())
