@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from cutpoint import cache, folders, jsonout, procs, stage, state, timing
+from cutpoint import cache, folders, jsonout, procs, sound, stage, state, timing
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError, FolderBusyError
 from cutpoint.ffmpeg_utils import TS_CONTAINERS, MediaInfo, probe, run_progress
@@ -213,10 +213,17 @@ def _check_log(src: Path, io: Path, info: MediaInfo, why: FFmpegError) -> Verdic
 def _drop_stale_caches(cdir: Path) -> None:
     """Remove what a source's cache folder holds from reads of the recording cut short at the
     probed length (scene cuts, read errors, events, OCR, vision, category), when a copy is made
-    after reads of the recording itself; the audio, loudness and transcripts are kept."""
+    after reads of the recording itself; the audio, loudness and transcripts are kept. The
+    sound files (made from the recording, not the copy) go holding their lock, without waiting:
+    while another run holds it they stay, and no longer count once the copy is there
+    (:func:`cutpoint.sound.load` compares what was read)."""
+    sound_dir = cdir / sound.FOLDER
+    lock = folders.lock_path(sound_dir)
     for entry in cdir.iterdir():
         if any(entry.match(pattern) for pattern in _KEPT):
             continue
+        if entry == sound_dir or (lock is not None and entry.name == lock.name):
+            continue  # below, under the lock
         try:
             if entry.is_dir() and not entry.is_symlink():
                 shutil.rmtree(entry)
@@ -224,6 +231,16 @@ def _drop_stale_caches(cdir: Path) -> None:
                 entry.unlink()
         except OSError as err:
             logger.debug("could not remove stale cache %s: %s", entry, err)
+    if not sound_dir.is_dir():
+        return
+    try:
+        with folders.swap_lock(sound_dir):
+            (sound_dir / sound.SIDECAR).unlink(missing_ok=True)  # first: no half folder counts
+            shutil.rmtree(sound_dir)
+    except FolderBusyError:
+        logger.debug("sound files %s in use by another run; left as they are", sound_dir)
+    except OSError as err:
+        logger.debug("could not remove stale cache %s: %s", sound_dir, err)
 
 
 def ensure_copy(src: Path, verdict: Verdict) -> Path | None:

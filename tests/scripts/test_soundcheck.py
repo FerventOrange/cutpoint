@@ -11,6 +11,8 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import ffmpeg_found, load_script
+from cutpoint import ffmpeg_utils
+from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool
 
 pytestmark = pytest.mark.script
@@ -72,8 +74,10 @@ def test_the_report_of_a_recording_with_one_whole_track(tmp_path, ext, capsys):
     assert report["sound"]["error"] is None
     assert report["plays_vs_probed_s"] == pytest.approx(0, abs=0.1)
     steps = {r["step"] for r in report["rows"]}
-    assert steps == {"extract_tracks", "extract_audio", "decode_pcm", "read_pcm_window",
-                     "decode_tracks"}  # fmt: skip
+    assert steps == {"extract_tracks", "extract_audio", "analysis", "decode_pcm",
+                     "read_pcm_window", "decode_tracks"}  # fmt: skip
+    (made,) = [r for r in report["rows"] if r["step"] == "analysis"]
+    assert made["residual_db"] <= soundcheck.RESIDUAL_OK_DB  # #1978: the WAV is the files' sum
     assert all(r["error"] is None and r["wall_s"] > 0 for r in report["rows"])
     (whole,) = [r for r in report["rows"] if r["step"] == "extract_tracks"]
     assert whole["offset_ms"] == pytest.approx(0, abs=1)
@@ -120,3 +124,53 @@ def test_the_text_report_has_a_row_per_comparison():
 
     assert "extract_tracks" in out.splitlines()[-2]
     assert out.endswith("verdict: agree")
+
+
+def test_a_file_ffprobe_cannot_read_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    """#1978 (Windows measurements of PR #2040): a truncated MP4 whose moov atom is lost: the
+    report says it is unreadable, in text and JSON, and the exit code is not 0."""
+
+    def broken(_path):
+        raise FFmpegError("ffprobe failed on a.mp4: moov atom not found")
+
+    monkeypatch.setattr(ffmpeg_utils, "probe", broken)
+    src = tmp_path / "a.mp4"
+    src.write_bytes(bytes(100))
+
+    assert soundcheck.main([str(src), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "unreadable"
+    assert "moov atom not found" in report["error"]
+    assert soundcheck.main([str(src)]) == 1
+    assert "verdict: unreadable" in capsys.readouterr().out
+
+
+def test_the_level_is_the_rms_and_a_poor_fit_marks_the_gain():
+    """#1978 (Windows measurements of PR #2040): sound locally off by a few ms lowers the
+    least-squares fit, not the loudness: ``level_db`` stays about 0 and ``gain_ok`` is false."""
+    sr = soundcheck.SR
+    t = np.arange(40 * sr) / sr
+    ours = (0.3 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    theirs = ours.copy()
+    for k in range(0, 40, 2):  # every other second a quarter period late (a local offset)
+        lo, hi = k * sr, (k + 1) * sr
+        theirs[lo:hi] = 0.3 * np.sin(2 * np.pi * 1000 * (t[lo:hi] - 0.00025))
+
+    def reader(x):
+        def read(t0, t1):
+            n = round((t1 - t0) * sr)
+            out = np.zeros(n, np.float32)
+            first = round(t0 * sr)
+            a, b = max(first, 0), min(first + n, len(x))
+            if b > a:
+                out[a - first : b - first] = x[a:b]
+            return out
+
+        return read
+
+    row = soundcheck.compare(reader(ours), reader(theirs), 0.0, 40.0)
+
+    assert row["level_db"] == pytest.approx(0, abs=0.05)
+    assert row["gain_ok"] is False
+    same = soundcheck.compare(reader(ours), reader(ours), 0.0, 40.0)
+    assert same["gain_ok"] is True and same["level_db"] == pytest.approx(0, abs=1e-3)

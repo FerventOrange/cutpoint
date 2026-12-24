@@ -26,6 +26,12 @@ those of the sources its ``highlights.json``, ``progress.json``, ``pano.json``,
 The checks are made again just before a folder is removed, and once more after its rename
 (a folder used meanwhile is renamed back), as a run can mark it used at any moment.
 
+:func:`cap` removes the sound files of folders (``sound/``, :mod:`cutpoint.sound`: about 1.4 GB
+per hour of a stereo track, made again by the next ``analyze`` of the source) before any folder,
+least recently used first, of every folder that is not in use, also of projects (#1978). Each
+under the lock of its sound folder, not waiting for another run that holds it; the folder's
+modification time is put back, so it keeps its place in the order.
+
 A folder is first renamed to ``.<name>.<8 hex>.cutpoint-prune`` (atomic, so no run sees it half
 removed; on Windows a folder with an open file cannot be renamed and stays), then removed. A
 removal that fails is a warning, and what is left of it goes on the next prune. One prune at a
@@ -90,6 +96,7 @@ class Report:
     dry_run: bool
     size: int | None = None  # bytes in the cache folder before (None when it is missing)
     removed: list[Removed] = field(default_factory=list)
+    sound: list[Removed] = field(default_factory=list)  # sound/ folders of :func:`cap`
     stale: list[Removed] = field(default_factory=list)  # ``activity/``, ``pano_vl/`` files
     kept: dict[str, int] = field(default_factory=lambda: {RECENT: 0, PROJECT: 0, IN_USE: 0})
     failed: list[Path] = field(default_factory=list)
@@ -100,7 +107,7 @@ class Report:
 
     @property
     def freed(self) -> int:
-        return sum(r.bytes for r in (*self.removed, *self.stale)) + self.leftovers
+        return sum(r.bytes for r in (*self.removed, *self.sound, *self.stale)) + self.leftovers
 
 
 SIZE_UNITS = {"kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12}  # decimal, as human_size
@@ -421,6 +428,45 @@ def _remove(
     return Removed(folder, size, newest)
 
 
+def _remove_sound(folder: Path, report: Report, cutoff: float, owners: _Owners) -> Removed | None:
+    """Remove the sound files of the cache folder ``folder`` (``sound/``) if it is still unused
+    since ``cutoff``, holding their lock (not waiting); what was removed, or None (none there, in
+    use, or a warning says why they stay). The folder's modification time is put back."""
+    from cutpoint import sound  # noqa: PLC0415 - numpy and PyAV readers, only for a cap
+
+    sub = folder / sound.FOLDER
+    if not sub.is_dir() or sub.is_symlink():
+        return None
+    size = tree_stats(sub)[0]
+    if report.dry_run:
+        logger.info("Would remove the sound files %s (%s)", sub, human_size(size))
+        report.sound.append(Removed(sub, size, cutoff))
+        return report.sound[-1]
+    if (
+        _recently_used(cutoff, owners, again=True)
+        or _used_since(folder, cutoff)
+        or owners.running(folder.name)
+    ):
+        return None
+    try:
+        st = folder.stat()
+        with folders.swap_lock(sub):
+            (sub / sound.SIDECAR).unlink(missing_ok=True)  # first: no half folder counts
+            errors = _rmtree(sub)
+        os.utime(folder, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except FolderBusyError:  # another run makes them right now
+        return None
+    except OSError as err:
+        _failed(report, sub, f"they stay ({err.strerror or err})", "sound files")
+        return None
+    if errors:
+        _failed(report, sub, f"part of them is left ({errors[0]})", "sound files")
+        size -= tree_stats(sub)[0]
+    logger.info("Removed the sound files %s (%s)", sub, human_size(size))
+    report.sound.append(Removed(sub, size, cutoff))
+    return report.sound[-1]
+
+
 def _failed(report: Report, folder: Path, why: str, what: str = "cache folder") -> None:
     message = f"Could not remove the {what} {folder}: {why}"
     logger.warning("%s", message)
@@ -609,6 +655,7 @@ def cap(
         owners = _owners()
         report.size = tree_stats(root)[0]
         found: list[tuple[float, Path, int]] = []
+        spare: list[tuple[float, Path]] = []  # not in use: their sound files may go first
         stuck = {PROJECT: 0, IN_USE: 0}  # bytes kept for these reasons
         for path in _source_cache_folders(root, report):
             size, newest, complete = tree_stats(path)
@@ -621,14 +668,25 @@ def cap(
             ):
                 report.kept[IN_USE] += 1
                 stuck[IN_USE] += size
-            elif not include_projects and owners.owns(path.name):
+                continue
+            spare.append((newest, path))
+            if not include_projects and owners.owns(path.name):
                 report.kept[PROJECT] += 1
                 stuck[PROJECT] += size
             else:
                 found.append((newest, path, size))
         total = report.size - report.leftovers
+        for newest, path in sorted(spare, key=lambda f: f[0]):  # least recently used first
+            if total <= max_size:
+                break
+            if (done := _remove_sound(path, report, newest, owners)) is not None:
+                total -= done.bytes
+                if owners.owns(path.name) and not include_projects:
+                    stuck[PROJECT] -= done.bytes
+        sizes = {r.path.parent: r.bytes for r in report.sound}
         failed = 0  # bytes of folders that could not be removed
         for newest, path, size in sorted(found, key=lambda f: f[0]):  # least recently used first
+            size -= sizes.get(path, 0)  # its sound files are gone
             if total <= max_size:
                 report.kept[RECENT] += 1
             elif dry_run:
@@ -724,10 +782,13 @@ def run_configured() -> Report | None:
         )
         jsonout.log_warn("cache_cap_failed", message, logger=logger)
         return None
-    if report.removed:
+    if report.removed or report.sound:
         logger.info(
-            "Cache over its %s cap: removed %d least recently used source cache folder%s (%s)",
+            "Cache over its %s cap: removed the sound files of %d folder%s and %d least recently "
+            "used source cache folder%s (%s)",
             human_size(max_size),
+            len(report.sound),
+            "" if len(report.sound) == 1 else "s",
             len(report.removed),
             "" if len(report.removed) == 1 else "s",
             human_size(report.freed),

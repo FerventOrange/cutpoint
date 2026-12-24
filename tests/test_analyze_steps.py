@@ -433,6 +433,7 @@ def test_analyze_source_reports_extract_then_whisper(
     info = MediaInfo(src, 100.0, 100.0, 640, 360, Fraction(30), "yuv420p", "h264", 1, "aac",
                      16000, 1)  # fmt: skip
     monkeypatch.setattr(analyze, "probe", lambda path: info)
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")  # ffmpeg's extract, faked here (#1978)
     monkeypatch.setattr(analyze.cache, "source_dir", lambda s, off=0.0: tmp_path / "cache")
     if cached_wav:
         write(tmp_path / "cache" / "audio16k.wav")
@@ -3218,6 +3219,7 @@ def test_analyze_source_times_each_stage_and_flags_a_cached_source(tmp_path, mon
         write(cdir / analyze.CLOCK_FILE)
         write(cdir / "transcript-m.json", "[]")
     monkeypatch.setattr(analyze, "probe", lambda path: info)
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")  # ffmpeg's extract, faked here (#1978)
     monkeypatch.setattr(analyze.cache, "source_dir", lambda s, off=0.0: cdir)
     monkeypatch.setattr(analyze, "extract_audio", lambda *a, **k: write(a[1]))
     monkeypatch.setattr(analyze, "check_read", lambda *a: None)

@@ -1,5 +1,6 @@
-"""Development tool for #1978 step 2: compare a recording's sound files (:mod:`cutpoint.sound`)
-with what the current readers make of its sound. Not part of the package.
+"""Development tool for #1978: compare a recording's sound files (:mod:`cutpoint.sound`) with
+what ffmpeg's readers make of its sound, and with the analysis WAV made from them. Not part of
+the package.
 
 Usage::
 
@@ -12,18 +13,24 @@ runs on its own, each step in a fresh Python process, so its wall time and peak 
 
 - ``extract_tracks``: each track as a 16 kHz mono WAV, whole;
 - ``extract_audio``: the analysis WAV, every track mixed (compared with the sum of the files);
+- ``analysis``: the analysis WAV as ``analyze`` makes it from the sound files
+  (:func:`cutpoint.sound.write_mix` of every track; compared with the sum of the files);
 - ``decode_pcm`` (each track) and ``read_pcm_window`` (the mix) of :data:`WINDOW_S` at the
   seek points (on a 10 ms grid): just after the start, just after each track's end, and at 1/4,
   1/2 and 3/4;
 - ``decode_tracks`` of every track at just after the start, just after the earliest end and
   the middle.
 
+The ffmpeg readers run with ``CUTPOINT_SOUND_FILES=0``, as they read the sound files otherwise.
 All at 16 kHz mono, on ffmpeg's clock (``-ss`` counts from the container's start,
 ffprobe's ``start_time``; the files' clock counts from the earliest start in the timing map:
 ``origin_vs_fstart_ms`` is the difference, taken out before comparing). Per comparison:
 ``offset_ms`` (cross-correlation: how much later the reader has the sound than the files),
 ``start_ms``/``end_ms`` (where the sound starts and ends, reader minus files), ``residual_db``
 (what is left after that offset and the best gain, relative to the reader's sound),
+``level_db`` (the reader's RMS over the span against the files', dB), ``gain`` (the best-fit gain;
+``gain_ok`` false when the residual is above :data:`RESIDUAL_OK_DB`: the sound does not line up
+well enough for the fit to mean a level, e.g. local offsets around timestamp corrections),
 ``mismatch_s`` and ``mismatch`` (spans where one has sound and the other silence), errors, wall
 time and peak memory. The verdict is ``agree`` when every comparison is within
 :data:`OFFSET_OK_MS`, :data:`RESIDUAL_OK_DB` and :data:`MISMATCH_OK_S`.
@@ -79,6 +86,10 @@ def _peak_mb() -> dict[str, float | None]:
 def _do_step(name: str, src: Path, out: Path, args: dict[str, Any]) -> dict[str, Any]:
     """Run step ``name`` on ``src``; its samples (16 kHz mono int16, rows per track) go to
     ``out`` (``.npy``)."""
+    import os  # noqa: PLC0415
+
+    if name not in ("sound", "analysis"):
+        os.environ["CUTPOINT_SOUND_FILES"] = "0"  # ffmpeg's readers, not the files
     from cutpoint import sound  # noqa: PLC0415
     from cutpoint.config import remap_source  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import (  # noqa: PLC0415
@@ -104,6 +115,13 @@ def _do_step(name: str, src: Path, out: Path, args: dict[str, Any]) -> dict[str,
     elif name == "extract_audio":
         wav = out.with_suffix(".wav")
         extract_audio(io, wav, info, tracks=list(range(info.audio_streams)))
+        result["wavs"] = {"mix": str(wav)}
+    elif name == "analysis":
+        clocked = sound.usable(src, info)
+        if clocked is None:
+            raise ValueError("the sound files cannot be read (see the log)")
+        wav = out.with_suffix(".wav")
+        sound.write_mix(clocked, range(info.audio_streams), wav)
         result["wavs"] = {"mix": str(wav)}
     elif name == "decode_pcm":
         pcm = decode_pcm(io, sr=SR, start=args["t0"], duration=WINDOW_S, tracks=[args["track"]],
@@ -286,6 +304,11 @@ def compare(
     gain = sab / saa if saa else 0.0
     left = max(sbb - gain * sab, 0.0)
     residual = 10 * math.log10(left / sbb) if sbb and left else (-math.inf if sbb else None)
+    # the level: the whole span's RMS, reader against files; the fitted gain only counts when
+    # the sound lines up well enough after the offset (the residual within RESIDUAL_OK_DB): a
+    # local misalignment (timestamp corrections) lowers the fit, not the loudness
+    level = 10 * math.log10(sbb / saa) if saa and sbb else None
+    gain_ok = residual is not None and residual <= RESIDUAL_OK_DB
     spans = _mismatch(loud_ours, loud_theirs, t0)
 
     def first_last(loud: list[bool]) -> tuple[float | None, float | None]:
@@ -298,7 +321,9 @@ def compare(
         "start_ms": _diff_ms(s_t, s_o),
         "end_ms": _diff_ms(e_t, e_o),
         "residual_db": None if residual is None else round(max(residual, -120.0), 1),
+        "level_db": None if level is None else round(level, 3),
         "gain": round(gain, 4),
+        "gain_ok": gain_ok,
         "mismatch_s": round(sum(b - a for a, b in spans), 2),
         "mismatch": [[round(a, 2), round(b, 2)] for a, b in spans[:LISTED]],
     }
@@ -354,10 +379,14 @@ def check(src: Path, *, remake: bool = False) -> dict[str, Any]:
     """The report on ``src`` (see the module's text)."""
     from cutpoint import cache, sound  # noqa: PLC0415
     from cutpoint.config import remap_source  # noqa: PLC0415
+    from cutpoint.errors import FFmpegError  # noqa: PLC0415
     from cutpoint.ffmpeg_utils import probe  # noqa: PLC0415
 
     src = src.resolve()
-    info = probe(remap_source(src))
+    try:
+        info = probe(remap_source(src))
+    except FFmpegError as err:  # a damaged file ffprobe cannot read (a lost moov atom)
+        return {"file": str(src), "verdict": "unreadable", "error": str(err).strip()[-500:]}
     if remake:
         shutil.rmtree(cache.source_dir(src) / sound.FOLDER, ignore_errors=True)
     tmp = Path(tempfile.mkdtemp(prefix="soundcheck-"))
@@ -425,6 +454,10 @@ def _rows(src: Path, files: Any, shift: float, duration: float, tmp: Path) -> li
     wav = Path(rec.get("wavs", {}).get("mix", tmp / "missing.wav"))
     cmp = {"ours": ours(numbers), "theirs": _wav_reader(wav)} if wav.is_file() else {}
     add("extract_audio", rec, "mix", 0.0, duration, **cmp)
+    rec = run_step("analysis", src, tmp / "analysis.npy")
+    wav = Path(rec.get("wavs", {}).get("mix", tmp / "missing.wav"))
+    cmp = {"ours": ours(numbers), "theirs": _wav_reader(wav)} if wav.is_file() else {}
+    add("analysis", rec, "mix", 0.0, duration, **cmp)
 
     ends = sorted({t.end + shift for t in files.tracks if t.file is not None})
     points = {0.5, *(e + 0.5 for e in ends), duration / 4, duration / 2, 3 * duration / 4}
@@ -463,12 +496,14 @@ def _window_cmp(out: Path, row: int, t0: float, ours: Callable) -> dict[str, Any
     return {"ours": ours, "theirs": _array_reader(data[row], t0)}
 
 
-_COLUMNS = ("step", "track", "t0", "offset_ms", "start_ms", "end_ms", "residual_db",
-            "mismatch_s", "wall_s", "peak_mb", "error")  # fmt: skip
+_COLUMNS = ("step", "track", "t0", "offset_ms", "start_ms", "end_ms", "residual_db", "level_db",
+            "gain_ok", "mismatch_s", "wall_s", "peak_mb", "error")  # fmt: skip
 
 
 def text(report: dict[str, Any]) -> str:
     """The report as a text table."""
+    if report["verdict"] == "unreadable":
+        return f"{report['file']}: ffprobe cannot read it\n{report['error']}\nverdict: unreadable"
     v = report["versions"]
     lines = [
         f"{report['file']} ({report['container']})",
