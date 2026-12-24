@@ -17,6 +17,7 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -296,3 +297,87 @@ def pid_alive(pid: int, not_after: float | None = None) -> bool:
     except OSError:  # PermissionError: it exists, owned by another user
         return True
     return True
+
+
+def activity(proc: subprocess.Popen[Any]) -> tuple[float, int] | None:
+    """``(cpu_s, io_bytes)`` of the running ``proc``: its CPU time so far (user and system, in
+    seconds) and the bytes it has read and written so far; None when that cannot be read (the
+    stall watchdog of :func:`cutpoint.ffmpeg_utils.run`, #2088). Never raises.
+
+    Linux: ``/proc/<pid>/stat`` and ``/proc/<pid>/io`` (``rchar + wchar``: every read and
+    write call, so reads served from the page cache count too); ``io`` can be unreadable in
+    some containers. Windows: ``GetProcessTimes`` and ``GetProcessIoCounters`` (read and write
+    transfers; not the "other" operations). macOS: None for now; ``proc_pid_rusage`` has the
+    numbers, but its CPU times are in Mach time units and its I/O counts only what reaches the
+    disk, and neither has been checked on a Mac; so there only the watchdog's time limit
+    applies. Any other OS: None.
+    """
+    try:
+        if sys.platform.startswith("linux"):
+            return _linux_activity(proc.pid)
+        if sys.platform == "win32":
+            return _win_activity(proc)
+    except Exception as err:  # noqa: BLE001 - no reading is "cannot tell", never an error
+        logger.debug("activity of process %s not read: %s", proc.pid, err)
+    return None
+
+
+def _linux_activity(pid: int) -> tuple[float, int]:
+    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    io = Path(f"/proc/{pid}/io").read_text(encoding="ascii")
+    return stat_cpu_s(stat, os.sysconf("SC_CLK_TCK")), io_bytes(io)
+
+
+def stat_cpu_s(stat: str, ticks: int) -> float:
+    """CPU seconds (utime + stime, fields 14 and 15) of a ``/proc/<pid>/stat`` line;
+    ``ticks``: clock ticks per second. The command name (field 2, in parentheses) may hold
+    spaces and parentheses itself, so the fields are counted from its last ``)``.
+
+    Raises:
+        ValueError: If the line is not one.
+    """
+    fields = stat[stat.rindex(")") + 1 :].split()  # fields[0] is field 3, the state
+    return (int(fields[11]) + int(fields[12])) / ticks
+
+
+def io_bytes(io: str) -> int:
+    """``rchar + wchar`` of a ``/proc/<pid>/io`` text.
+
+    Raises:
+        ValueError: If either is missing.
+    """
+    values = dict(line.split(":", 1) for line in io.splitlines() if ":" in line)
+    try:
+        return int(values["rchar"]) + int(values["wchar"])
+    except KeyError as err:
+        raise ValueError(f"no {err} in /proc/<pid>/io") from None
+
+
+def win_activity(kernel: int, user: int, read: int, written: int) -> tuple[float, int]:
+    """``(cpu_s, io_bytes)`` of Windows counters: ``kernel`` and ``user`` times in 100 ns
+    units (``GetProcessTimes``), ``read`` and ``written`` the ReadTransferCount and
+    WriteTransferCount of ``GetProcessIoCounters``."""
+    return (kernel + user) / 1e7, read + written
+
+
+def _win_activity(proc: subprocess.Popen[Any]) -> tuple[float, int] | None:
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = wintypes.HANDLE(int(proc._handle))  # type: ignore[attr-defined]
+    times = [wintypes.FILETIME() for _ in range(4)]  # creation, exit, kernel, user
+    k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    # IO_COUNTERS: Read, Write, Other operation counts, then Read, Write, Other transfer counts
+    counters = (ctypes.c_uint64 * 6)()
+    k32.GetProcessIoCounters.argtypes = (wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64 * 6))
+    k32.GetProcessIoCounters.restype = wintypes.BOOL
+    if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        logger.debug("GetProcessTimes failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
+        return None
+    if not k32.GetProcessIoCounters(handle, ctypes.byref(counters)):
+        logger.debug("GetProcessIoCounters failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
+        return None
+    kernel, user = (t.dwHighDateTime << 32 | t.dwLowDateTime for t in times[2:])
+    return win_activity(kernel, user, counters[3], counters[4])

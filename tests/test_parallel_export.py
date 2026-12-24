@@ -416,6 +416,41 @@ def test_child_that_fails_just_before_the_cancel_is_a_stop_not_an_nvenc_failure(
     assert not ffmpeg_utils._GPU_ENCODE_FAILED
 
 
+def test_a_stall_in_one_worker_leaves_the_gpu_to_the_others(monkeypatch):
+    """#2088: a GPU encode stopped by the stall watchdog is redone on libx264 for its clip
+    only: during and after that redo, other workers' clips still start on the GPU."""
+    nvenc = VideoEncoder("nvenc")
+    monkeypatch.setattr(ffmpeg_utils, "video_encoder", lambda: nvenc)
+    monkeypatch.setattr(ffmpeg_utils, "_GPU_ENCODE_FAILED", set())
+    monkeypatch.setattr(ffmpeg_utils, "_GPU_ENCODE_SUSPECT", {})
+    scope = ChildScope()
+    in_redo, release = threading.Event(), threading.Event()
+    outcome: list[object] = []
+
+    def first(enc):
+        if enc.kind != "cpu":
+            raise ffmpeg_utils.FFmpegStalled("stalled", kind="stall", seconds=120.0)
+        in_redo.set()
+        assert release.wait(WAIT_S)
+        return "cpu"
+
+    def worker():
+        with child_scope(scope):
+            outcome.append(ffmpeg_utils.encode_with_fallback(first, "000_c.mp4"))
+
+    t = threading.Thread(target=worker)
+    t.start()
+    assert in_redo.wait(WAIT_S)
+    with child_scope(scope):
+        assert ffmpeg_utils.encode_with_fallback(lambda enc: enc.kind, "001_c.mp4") == "nvenc"
+    release.set()
+    t.join(WAIT_S)
+    assert outcome == ["cpu"]
+    assert not ffmpeg_utils._GPU_ENCODE_SUSPECT and not ffmpeg_utils._GPU_ENCODE_FAILED
+    with child_scope(scope):
+        assert ffmpeg_utils.encode_with_fallback(lambda enc: enc.kind, "002_c.mp4") == "nvenc"
+
+
 @pytest.mark.parametrize("redo_fails", [False, True])
 def test_clips_starting_during_a_cpu_redo_use_the_cpu(monkeypatch, redo_fails):
     """A failed GPU encode marks its codec suspect until the CPU redo ends (#464 F6): a clip

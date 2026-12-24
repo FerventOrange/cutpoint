@@ -364,16 +364,181 @@ def _communicate(
     return stdout, stderr
 
 
+# The stall watchdog of run(watch=...) (#2088): a child that shows no sign of life (CPU time
+# and I/O bytes, procs.activity) for a window is killed, and so is one that runs past a cap.
+POLL_S = 2.0  # how often the child's counters are read
+STALL_S = 120.0  # default window (CUTPOINT_STALL_TIMEOUT): an SMB read may block ~60 s and return
+JUMP_S = 10.0  # two readings further apart than this: the machine slept; the window starts again
+CPU_MIN_S = 0.5  # CPU seconds since the last sign of life that count as one
+IO_MIN_B = 1 << 20  # bytes read or written since the last sign of life that count as one
+KILL_WAIT_S = 30.0  # a killed child gets this long to end (Windows: it holds its output open)
+CAP_MIN_S = 600.0  # a clip export's cap: CAP_FACTOR times the clip's length, at least this
+CAP_FACTOR = 20
+_now = time.monotonic  # the watchdog's clock (tests replace it)
+
+
+def stall_window() -> float | None:
+    """The stall window in seconds (``CUTPOINT_STALL_TIMEOUT``, default :data:`STALL_S`);
+    None when it is 0: no stall check and no cap.
+
+    Raises:
+        ValueError: If the variable is not a number of seconds, 0 or more.
+    """
+    value = paths.env("STALL_TIMEOUT")
+    if value is None:
+        return STALL_S
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = -1.0
+    if not 0 <= seconds < float("inf"):  # also NaN
+        raise ValueError(
+            f"CUTPOINT_STALL_TIMEOUT is {value!r}; expected seconds, 0 or more (0 turns the "
+            "check off)"
+        )
+    return seconds or None
+
+
+@dataclass(frozen=True)
+class Watch:
+    """How :func:`run` watches its child (#2088). ``label`` names the run in logs;
+    ``stall_s``: kill it after this long without a sign of life (CPU or I/O, see
+    :data:`CPU_MIN_S`, :data:`IO_MIN_B`); ``cap_s``: kill it after this long in all. Either
+    may be None (no such limit). Time the machine slept counts toward neither."""
+
+    label: str
+    cap_s: float | None
+    stall_s: float | None
+
+
+class FFmpegStalled(FFmpegError):
+    """A :func:`run` child was killed by its :class:`Watch`: ``kind`` "stall" (no sign of life
+    for ``seconds``) or "cap" (it ran ``seconds``, the cap). ``final``: not to be retried (the
+    child did not end after the kill, or the caller's retry stalled too)."""
+
+    kind: Literal["stall", "cap"]
+    seconds: float
+    final: bool
+
+    def __init__(
+        self, message: str, *, kind: Literal["stall", "cap"], seconds: float, final: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.kind, self.seconds, self.final = kind, seconds, final
+
+
+def _watched(
+    proc: subprocess.Popen,
+    scope: ChildScope | None,
+    timeout: float | None,
+    tool: str,
+    watch: Watch,
+) -> tuple[Any, Any]:
+    """:func:`_communicate` of a :func:`run` child under ``watch``.
+
+    Raises:
+        FFmpegStalled: If ``watch`` killed it.
+        FFmpegError: If it runs longer than ``timeout`` seconds.
+        KeyboardInterrupt: As :func:`_communicate`, also instead of FFmpegStalled.
+    """
+    try:
+        stdout, stderr = _watch_loop(proc, timeout, tool, watch)
+    except FFmpegStalled:
+        if scope is not None:
+            scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
+        raise
+    except BaseException as err:
+        procs.stop_child(proc, err)
+        raise
+    finally:
+        if scope is not None:
+            scope.discard(proc)
+    if scope is not None:
+        scope.check()
+        if proc.returncode != 0 and scope.wait_cancelled(STOP_GRACE_S):
+            raise KeyboardInterrupt
+    return stdout, stderr
+
+
+def _watch_loop(
+    proc: subprocess.Popen, timeout: float | None, tool: str, watch: Watch
+) -> tuple[Any, Any]:
+    """``proc.communicate()``, read in :data:`POLL_S` steps (the pipes are drained all along)
+    while :func:`cutpoint.procs.activity` is sampled; kills ``proc`` as ``watch`` says."""
+    start = last = mark = _now()
+    elapsed = 0.0  # the cap's clock: without the time the machine slept
+    base = procs.activity(proc)
+    blind = base is None
+    while True:
+        try:
+            return proc.communicate(timeout=POLL_S)
+        except subprocess.TimeoutExpired:
+            pass
+        now = _now()
+        if timeout is not None and now - start >= timeout:
+            proc.kill()
+            proc.communicate()
+            raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
+        gap, last = now - last, now
+        if gap > JUMP_S:  # the machine slept (or this thread did not run): start again
+            mark, base = now, procs.activity(proc)
+            continue
+        elapsed += gap
+        if proc.poll() is not None:  # it ended: its counters stand still, it did not stall
+            continue
+        sample = procs.activity(proc)
+        if sample is None:
+            if not blind:
+                logger.debug("%s: process activity cannot be read; only the cap", watch.label)
+            blind = True
+        elif base is None or (sample[0] - base[0] >= CPU_MIN_S or sample[1] - base[1] >= IO_MIN_B):
+            mark, base = now, sample
+        elif watch.stall_s is not None and now - mark >= watch.stall_s:
+            _kill_watched(proc, watch, "stall", watch.stall_s)
+        if watch.cap_s is not None and elapsed >= watch.cap_s:
+            _kill_watched(proc, watch, "cap", watch.cap_s)
+
+
+def _kill_watched(
+    proc: subprocess.Popen, watch: Watch, kind: Literal["stall", "cap"], seconds: float
+) -> None:
+    """Kill ``proc``, wait for it to end, and raise :class:`FFmpegStalled`."""
+    what = (
+        f"showed no CPU or disk activity for {seconds:g} s"
+        if kind == "stall"
+        else f"ran {seconds:,.0f} s, its time limit"
+    )
+    logger.debug("%s: ffmpeg %s; stopping it", watch.label, what)
+    proc.kill()
+    try:
+        proc.wait(KILL_WAIT_S)
+    except subprocess.TimeoutExpired:
+        raise FFmpegStalled(
+            f"{watch.label}: ffmpeg {what} and was still running {KILL_WAIT_S:g} s after it was "
+            f"killed (pid {proc.pid})",
+            kind=kind,
+            seconds=seconds,
+            final=True,
+        ) from None
+    with suppress(subprocess.TimeoutExpired):
+        proc.communicate(timeout=KILL_WAIT_S)  # closes the pipes
+    raise FFmpegStalled(f"{watch.label}: ffmpeg {what}; it was stopped", kind=kind, seconds=seconds)
+
+
 def run(
     args: list[str],
     *,
     cwd: Path | None = None,
     timeout: float | None = None,
+    watch: Watch | None = None,
 ) -> str:
     """Run ffmpeg/ffprobe (first arg is the tool name) and return stderr+stdout.
 
+    ``watch``: kill the child when it stalls or runs past its cap (:class:`Watch`, #2088).
+
     Raises:
         FFmpegError: If the process exits non-zero or runs longer than ``timeout`` s.
+        FFmpegStalled: If ``watch`` killed it.
     """
     cmd = _command(args[0], args[1:])
     logger.debug("exec: %s", subprocess.list2cmdline(cmd))
@@ -388,7 +553,10 @@ def run(
         errors="replace",
         cwd=cwd,
     )
-    stdout, stderr = _communicate(proc, scope, timeout, args[0])
+    if watch is None:
+        stdout, stderr = _communicate(proc, scope, timeout, args[0])
+    else:
+        stdout, stderr = _watched(proc, scope, timeout, args[0], watch)
     out = (stdout or "") + (stderr or "")
     if proc.returncode != 0:
         raise FFmpegError(f"{args[0]} failed (exit {exit_code(proc.returncode)}):\n{_tail(out)}")
@@ -2202,7 +2370,8 @@ def _scoped_encode[T](
     GPU slot of the scope. When NVENC has no free session while other encodes may hold one,
     the rest of the scope runs one GPU encode at a time and this one is retried on the GPU once
     it runs alone; a failure then is the caller's, as in a sequential run. ``on_fail()`` runs
-    before a failed encode frees its slot, so a clip waiting for it sees the caller's mark.
+    before a failed encode frees its slot, so a clip waiting for it sees the caller's mark
+    (not for a stalled one, :class:`FFmpegStalled`, #2088).
 
     Raises:
         _GpuOff: With ``auto`` (``video_encoder`` "auto"), when the GPU encoder failed for the
@@ -2219,7 +2388,8 @@ def _scoped_encode[T](
         return encode(enc)
     except FFmpegError as err:
         if alone or enc.kind != "nvenc" or not nvenc_session_limit(err):
-            on_fail()
+            if not isinstance(err, FFmpegStalled):  # a stall blames only its clip (#2088)
+                on_fail()
             raise
     finally:
         scope.release_gpu()
@@ -2230,8 +2400,9 @@ def _scoped_encode[T](
         if auto and _gpu_off():
             raise _GpuOff
         return encode(enc)
-    except FFmpegError:
-        on_fail()
+    except FFmpegError as err:
+        if not isinstance(err, FFmpegStalled):
+            on_fail()
         raise
     finally:
         scope.release_gpu()
@@ -2247,7 +2418,10 @@ def encode_with_fallback[T](encode: Callable[[VideoEncoder], T], what: str) -> T
     (a bad read, a filter) failed, so any failure is retried; a failure that is not the
     encoder's fails again on the CPU and that error is raised. A CPU encode is not retried.
     In a parallel export, NVENC finding no free session is first retried on the GPU with one
-    encode at a time (:func:`_scoped_encode`).
+    encode at a time (:func:`_scoped_encode`). A GPU encode stopped by run's watchdog
+    (:class:`FFmpegStalled`, #2088) is retried on the CPU as well, logged at DEBUG only (its
+    caller warns), but blames only that clip: later clips (and those of other workers) still
+    use the GPU and its stored probe verdict stays. One marked ``final`` is raised as it is.
 
     Raises:
         FFmpegError: If the CPU encode fails, or a GPU encoder named in ``video_encoder``
@@ -2269,7 +2443,8 @@ def encode_with_fallback[T](encode: Callable[[VideoEncoder], T], what: str) -> T
     except _GpuOff:
         off = True
     except FFmpegError as err:
-        if enc.kind == "cpu":
+        # a stall the caller retried already, or a child that would not end: as it is (#2088)
+        if enc.kind == "cpu" or (isinstance(err, FFmpegStalled) and err.final):
             raise
         if choice != "auto":
             raise FFmpegError(
@@ -2279,13 +2454,16 @@ def encode_with_fallback[T](encode: Callable[[VideoEncoder], T], what: str) -> T
             ) from err
         with _GPU_FAILED_LOCK:
             again = enc.codec in _GPU_ENCODE_FORGOTTEN
+        stalled = isinstance(err, FFmpegStalled)  # the caller warned (export_stalled)
         logger.log(
-            logging.INFO if again else logging.WARNING,
+            logging.DEBUG if stalled else logging.INFO if again else logging.WARNING,
             "%s: %s failed (%s); retrying on the CPU (libx264)",
             what,
             enc.codec,
             _first_error_line(err),
         )
+        if stalled:  # only this clip is redone on the CPU; the GPU stays in use (#2088)
+            return encode(VideoEncoder("cpu"))
         mark()  # made already when a GPU slot was freed (#470)
     if off:  # failed while this clip waited (#470): a CPU encode, its failure raised as is
         return encode(VideoEncoder("cpu"))
