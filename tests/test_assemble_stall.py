@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from fractions import Fraction
 from pathlib import Path
 
@@ -444,3 +445,196 @@ def test_a_loudness_measurement_whose_length_cannot_be_read_runs_with_the_shorte
     monkeypatch.setattr(assemble, "run", lambda _a, *, cwd, watch: watches.append(watch) or report)
     assert assemble.loudnorm_filter(tmp_path / "stage.mp4") == "volume=6.00dB"
     assert watches == [Watch("stage.mp4", assemble.CAP_MIN_S, 120.0)]
+
+
+# -- the measurements: the loudness of the final and the peak plan's, one retry per final ---------
+
+SPEECH = [-30.0] * 50  # momentary loudness of the peak plan's measurement (5 s of speech)
+BURST = [-30.0] * 40 + [-10.0] * 10
+STALLED = FFmpegStalled("stalled", kind="stall", seconds=120.0)
+
+
+class Peaks:
+    """``assemble.clip_momentary`` replaced: ``stall(clip, chain)`` says whether a call
+    stalls; every call is kept as ``(clip name, chain, watch)``."""
+
+    def __init__(self, monkeypatch, stall=lambda _clip, _chain: False) -> None:
+        self.calls: list[tuple[str, str, Watch | None]] = []
+        self.stall = stall
+        self.lock = threading.Lock()
+        monkeypatch.setattr(assemble, "clip_momentary", self)
+        monkeypatch.setattr(assemble, "baked_peaks", lambda _d, files: [False] * len(files))
+
+    def __call__(self, src, _streams, chain="", *, watch=None):
+        with self.lock:
+            self.calls.append((src.name, chain, watch))
+        if self.stall(src.name, chain):
+            raise STALLED
+        if chain:
+            return [x - 4 for x in BURST]
+        return BURST if src.name == "002_b.mp4" else SPEECH
+
+
+def _measuring(monkeypatch, *, stalls: int | None = 1) -> list[Watch | None]:
+    """``assemble.measure_loudness`` replaced: its first ``stalls`` calls stall (None: all);
+    returns the watches it was given."""
+    watches: list[Watch | None] = []
+
+    def measure(_path, *, watch=None):
+        watches.append(watch)
+        if stalls is None or len(watches) <= stalls:
+            raise STALLED
+        return -14.0, -3.0
+
+    monkeypatch.setattr(assemble, "measure_loudness", measure)
+    return watches
+
+
+def test_a_loudness_measurement_that_stalls_once_is_run_again_and_the_final_is_complete(
+    fake_runs, tmp_path, monkeypatch
+):
+    fake_runs(stall_at=set())
+    watches = _measuring(monkeypatch)
+    project = _project(tmp_path)
+    with jsonout.run("assemble") as res:
+        out = assemble.assemble(project / "clips", join=assemble.JoinOptions(loudnorm=True))
+    assert out.read_bytes() == b"joined"
+    assert watches == [Watch("final.mp4", 600.0, 120.0)] * 2
+    [warning] = res.warnings
+    assert warning["code"] == "export_stalled" and warning["files"] == [str(out)]
+    assert warning["message"].startswith("final.mp4: ffmpeg showed no CPU or disk activity")
+    assert warning["message"].endswith("that step is run again (retried once)")
+    assert not [n for n in _names(project) if n.startswith(".final")]
+
+
+def test_a_join_and_a_later_loudness_measurement_that_stall_end_the_run(
+    fake_runs, tmp_path, monkeypatch
+):
+    """One retry per final: the join stalled and was run again, so the measurement's stall is
+    the second: one warning, the earlier final as it was, nothing left."""
+    fake_runs(stall_at={1})
+    watches = _measuring(monkeypatch, stalls=None)
+    project = _project(tmp_path)
+    before = _names(project)
+    with (
+        pytest.raises(FFmpegStalled, match=r"twice while assembling final\.mp4") as caught,
+        jsonout.run("assemble") as res,
+    ):
+        assemble.assemble(project / "clips", join=assemble.JoinOptions(loudnorm=True))
+    assert caught.value.final and len(watches) == 1
+    assert f"{project / 'final.mp4'} is left as it was" in str(caught.value)
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]
+    assert (project / "final.mp4").read_bytes() == EARLIER
+    assert _names(project) == before
+
+
+def test_ctrl_c_in_a_loudness_measurement_is_an_interrupt(fake_runs, tmp_path, monkeypatch):
+    fake_runs(stall_at=set())
+
+    def interrupted(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(assemble, "measure_loudness", interrupted)
+    project = _project(tmp_path)
+    before = _names(project)
+    with pytest.raises(KeyboardInterrupt), jsonout.run("assemble") as res:
+        assemble.assemble(project / "clips", join=assemble.JoinOptions(loudnorm=True))
+    assert res.warnings == []
+    assert (project / "final.mp4").read_bytes() == EARLIER
+    assert _names(project) == before
+
+
+def test_a_peak_measurement_that_stalls_once_warns_naming_the_final_and_the_run_completes(
+    fake_runs, tmp_path, monkeypatch
+):
+    """The peak plan runs in the final's context: the warning names final.mp4, not a clip."""
+    fake_runs(stall_at=set())
+    stalled: list[str] = []  # the first measurement stalls, whichever clip it is
+
+    def stall(clip, chain):
+        if chain or stalled:
+            return False
+        stalled.append(clip)
+        return True
+
+    peaks = Peaks(monkeypatch, stall)
+    monkeypatch.setattr(assemble, "measure_loudness", lambda _p, *, watch=None: (-14.0, -3.0))
+    project = _project(tmp_path)
+    with jsonout.run("assemble") as res:
+        out = assemble.assemble(
+            project / "clips", join=assemble.JoinOptions(compress_peaks="light")
+        )
+    assert out.read_bytes() == b"joined"
+    assert all(w == Watch(n, 600.0, 120.0) for n, _c, w in peaks.calls)
+    [warning] = res.warnings
+    assert warning["code"] == "export_stalled" and warning["files"] == [str(out)]
+    assert warning["message"].startswith("final.mp4: ffmpeg ")
+
+
+def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
+    fake_runs, tmp_path, monkeypatch
+):
+    """The measurements run in threads, which do not inherit the final: both stall at the same
+    moment (a barrier), one claims the final's retry, the other ends the run."""
+    fake_runs(stall_at=set())
+    barrier = threading.Barrier(2, timeout=10)
+    seen: set[str] = set()
+
+    def stall(clip, chain):
+        if chain or clip in seen:
+            return False
+        seen.add(clip)
+        barrier.wait()
+        return True
+
+    peaks = Peaks(monkeypatch, stall)
+    project = _project(tmp_path)
+    before = _names(project)
+    with (
+        pytest.raises(FFmpegStalled, match=r"twice while assembling final\.mp4") as caught,
+        jsonout.run("assemble") as res,
+    ):
+        assemble.assemble(project / "clips", join=assemble.JoinOptions(compress_peaks="light"))
+    assert caught.value.final
+    assert len(peaks.calls) == 3  # both clips, and the one retry
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]
+    assert (project / "final.mp4").read_bytes() == EARLIER
+    assert _names(project) == before
+
+
+def test_stall_timeout_0_runs_the_measurements_with_the_same_commands_and_no_watch(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(assemble, "has_soxr", lambda: True)
+    monkeypatch.setattr(assemble, "run", lambda *_a, **_kw: "")
+    monkeypatch.setattr(assemble, "baked_peaks", lambda _d, files: [False] * len(files))
+    seen: dict[str, list[tuple[list[str], Watch | None]]] = {"0": [], "120": []}
+    for_limit = {"0": 0, "120": 0}  # probes of the measurement's length
+
+    def probe(path):
+        for_limit[value] += sys._getframe(1).f_code.co_name == "_stage_length"
+        return _info(path)
+
+    def run(args, *, watch=None, **_kw):
+        seen[value].append((args, watch))
+        raise FFmpegError("stop")
+
+    monkeypatch.setattr(assemble, "probe", probe)
+    monkeypatch.setattr(ffmpeg_utils, "run", run)
+    clip = tmp_path / "001_a.mp4"
+    for value in seen:
+        monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", value)
+        with pytest.raises(FFmpegError, match="stop"):
+            assemble.normalize_with_ceiling(
+                tmp_path / ".stage.mp4", tmp_path / "final.mp4", None, loudnorm=False
+            )
+        with pytest.raises(FFmpegError, match="stop"):
+            assemble.peak_filters(tmp_path, [clip], [_info(clip)], "light")
+    assert for_limit == {"0": 0, "120": 1}
+    off, on = seen["0"], seen["120"]
+    assert len(off) == 2 and [a for a, _ in off] == [a for a, _ in on]
+    assert all(w is None for _, w in off)
+    assert [w for _, w in on] == [
+        Watch("final.mp4", 600.0, 120.0),
+        Watch("001_a.mp4", 600.0, 120.0),
+    ]
