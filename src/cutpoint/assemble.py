@@ -281,26 +281,30 @@ def _video_chain(
     )
 
 
-# The final the runs below write toward (set by _write_mp4): their stall warning and error name it.
-_FINAL: ContextVar[Path | None] = ContextVar("assemble_final", default=None)
+@dataclass
+class _Final:
+    """The final the runs of :func:`_write_mp4` make (:func:`_naming`): ``clips_dir`` holds its
+    clips, ``earlier``: a file of its name was there before; ``retried`` once one of its runs
+    stalled and was run again, the one stall retry of the whole final (:func:`_run_watched`)."""
+
+    path: Path
+    clips_dir: Path
+    earlier: bool
+    retried: bool = False
+
+
+_FINAL: ContextVar[_Final | None] = ContextVar("assemble_final", default=None)
 
 
 @contextmanager
-def _naming(final: Path) -> Iterator[None]:
-    """Name ``final`` in the stall warnings and errors of the runs in the block."""
-    token = _FINAL.set(final)
+def _naming(final: Path, clips_dir: Path) -> Iterator[None]:
+    """Make ``final`` (from ``clips_dir``) the final of the runs in the block: their stall
+    warnings and errors name it, and they share its one stall retry."""
+    token = _FINAL.set(_Final(final, clips_dir, final.exists()))
     try:
         yield
     finally:
         _FINAL.reset(token)
-
-
-@dataclass
-class _Retry:
-    """The one stall retry of an output (:func:`_run_watched`): ``used`` once it was retried,
-    carried from a GPU encode to :func:`encode_with_fallback`'s CPU redo of it."""
-
-    used: bool = False
 
 
 def _run_watched(
@@ -310,42 +314,43 @@ def _run_watched(
     *,
     cwd: Path | None = None,
     enc: VideoEncoder | None = None,
-    retry: _Retry | None = None,
 ) -> str:
     """``run(args)`` that writes ``out`` (``length`` s; for a pass that writes no file, what it
     reads) under the stall watchdog of the clip export (#2088,
     :func:`cutpoint.encode._run_watched`): ffmpeg is stopped after
     :func:`~cutpoint.ffmpeg_utils.stall_window` without CPU or disk activity, or after
-    :data:`CAP_FACTOR` times ``length`` (at least :data:`CAP_MIN_S`), and run once more: an
-    auto-chosen GPU ``enc`` by :func:`encode_with_fallback` on the CPU (``retry`` is shared
-    with it), any other at once with the same command. One WARNING (``export_stalled``) names
-    the final. ``CUTPOINT_STALL_TIMEOUT=0``: run unwatched, as before.
+    :data:`CAP_FACTOR` times ``length`` (at least :data:`CAP_MIN_S`). The first stall of any
+    run of the final (:func:`_naming`; without one, of this call) gets one WARNING
+    (``export_stalled``) and that run once more: an auto-chosen GPU ``enc`` by
+    :func:`encode_with_fallback` on the CPU, any other at once with the same command. A second
+    stall, in that run or a later one, ends the run. ``CUTPOINT_STALL_TIMEOUT=0``: run
+    unwatched, as before.
 
     Raises:
-        FFmpegStalled: If it stalled again (``final``, the text says what to do), or for the
-            GPU retry (not ``final``).
+        FFmpegStalled: If a run of the final stalled a second time (``final``, the text says
+            what to do), or for the GPU retry (not ``final``).
     """
     stall_s = ffmpeg_utils.stall_window()
     if stall_s is None:
         return run(args, cwd=cwd)
     watch = Watch(out.name, max(CAP_MIN_S, CAP_FACTOR * length), stall_s)
-    retry = retry or _Retry()
-    final = _FINAL.get() or out
+    final = _FINAL.get() or _Final(out, out.parent, earlier=False)
     try:
         return run(args, cwd=cwd, watch=watch)
     except FFmpegStalled as err:
         if err.final:
             raise
-        if retry.used:
+        if final.retried:
             raise _stalled_again(err, final) from err
-        retry.used = True
+        final.retried = True
         on_cpu = enc is not None and enc.kind != "cpu" and get_config().video_encoder == "auto"
         again = "again on the CPU (libx264)" if on_cpu else "again"
+        name = final.path.name
         message = (
-            f"{final.name}: ffmpeg {_stall_what(err)} while assembling it; it was stopped and "
-            f"that step is run {again} (retried once)"
+            f"{name}: ffmpeg {_stall_what(err)} while assembling it; it was stopped and that "
+            f"step is run {again} (retried once)"
         )
-        jsonout.log_warn("export_stalled", message, [final], logger=logger)
+        jsonout.log_warn("export_stalled", message, [final.path], logger=logger)
         if on_cpu:
             raise  # encode_with_fallback redoes it with libx264: that is the retry
     try:
@@ -363,18 +368,27 @@ def _stall_what(err: FFmpegStalled) -> str:
     return f"ran {err.seconds:,.0f} s, its time limit,"
 
 
-def _stalled_again(err: FFmpegStalled, final: Path) -> FFmpegStalled:
-    """The error of a join whose ffmpeg stalled on its retry too (:func:`_run_watched`)."""
+def _stalled_again(err: FFmpegStalled, final: _Final) -> FFmpegStalled:
+    """The error of a final whose ffmpeg stalled a second time (:func:`_run_watched`): it
+    names the folders it read and wrote (the project's for temporary clips) and what to do."""
     if err.kind == "stall":
-        what = f"{err.seconds:g} s without CPU or disk activity"
+        what = f"the second time {err.seconds:g} s without CPU or disk activity"
         longer = "To wait longer, set CUTPOINT_STALL_TIMEOUT=600; 0 turns this check off."
     else:
-        what = f"over its time limit of {err.seconds:,.0f} s"
+        what = f"the second time over its time limit of {err.seconds:,.0f} s"
         longer = "CUTPOINT_STALL_TIMEOUT=0 turns this check off."
+    clips, out = final.clips_dir, final.path
+    if clips.name.startswith(TEMP_PREFIX):  # assemble <project>: removed by now
+        where = f"the project folder ({clips.parent})"
+    else:
+        where = f"the clips folder ({clips})"
+    if out.parent != clips.parent:
+        where += f" or the output folder ({out.parent})"
+    kept = f"{out} is left as it was" if final.earlier else f"nothing was written to {out}"
     return FFmpegStalled(
-        f"ffmpeg stopped making progress on {final.name} twice ({what}). If the clips folder "
-        "is on a network share or a disk that sleeps, copy it to a local disk and run the "
-        f"command again: {final} is left as it was. {longer}",
+        f"ffmpeg stopped making progress twice while assembling {out.name} ({what}); {kept}. "
+        f"If {where} is on a network share or a disk that sleeps, use a local disk and run the "
+        f"command again. {longer}",
         kind=err.kind,
         seconds=err.seconds,
         final=True,
@@ -393,30 +407,26 @@ def _run_graph(
     length: float,
     *,
     enc: VideoEncoder | None = None,
-    retry: _Retry | None = None,
 ) -> None:
     """Run ffmpeg with ``graph`` as its filter graph and ``args`` (inputs and outputs), the
     graph read from a hidden script file next to ``out``, removed afterwards, also on failure.
     A join's graph has a chain per clip: inline, about 100 clips took the command past the
     32,767 characters Windows allows (#1480). Watched as :func:`_run_watched` (``out``
-    ``length`` s long, ``enc`` and ``retry``) says."""
+    ``length`` s long, ``enc``) says."""
     script = folders.new_temp(out.parent, f".{out.stem.lstrip('.')}", ".graph.txt")
     try:
         script.write_text(graph, encoding="utf-8")
         args = ["ffmpeg", "-y", "-v", "error", *filter_script_args(script), *args]
-        _run_watched(args, out, length, enc=enc, retry=retry)
+        _run_watched(args, out, length, enc=enc)
     finally:
         script.unlink(missing_ok=True)
 
 
 def _encode(graph: str, out: Path, length: float) -> None:
-    retry = _Retry()  # one for the GPU encode and its CPU redo
-    encode_with_fallback(lambda enc: _encode_with(enc, graph, out, length, retry), "assemble")
+    encode_with_fallback(lambda enc: _encode_with(enc, graph, out, length), "assemble")
 
 
-def _encode_with(
-    enc: VideoEncoder, graph: str, out: Path, length: float = 0.0, retry: _Retry | None = None
-) -> None:
+def _encode_with(enc: VideoEncoder, graph: str, out: Path, length: float = 0.0) -> None:
     """Encode ``graph`` (it ends in ``[v]`` and ``[a]``) into ``out`` with ``enc``, watched as
     :func:`_run_watched` says (``length`` s, 0: the cap is :data:`CAP_MIN_S`)."""
     if enc.upload:  # the graphs end in [v]: hand the frames to the GPU encoder
@@ -437,7 +447,7 @@ def _encode_with(
         "+faststart",
         str(out),
     ]
-    _run_graph(graph, out, args, length, enc=enc, retry=retry)
+    _run_graph(graph, out, args, length, enc=enc)
 
 
 def concat_copy(
@@ -826,12 +836,10 @@ def _encode_run(
     run_: Run,
     fade: float | list[float],
     out: Path,
-    retry: _Retry | None = None,
 ) -> None:
     """Encode ``run_`` into ``out`` with ``enc``: :func:`crossfade`'s video graph over its
     clips, the first read from its keyframe ``s`` on, the last cut at frame ``e``. A run holds
-    no Cut join, so all its fades (``fade``, as in :func:`crossfade`) are the same. ``retry``:
-    the piece's stall retry (:func:`_run_watched`).
+    no Cut join, so all its fades (``fade``, as in :func:`crossfade`) are the same.
 
     The movie time scale is the clips' too: in the default 1000 Hz, a window that is no whole
     number of milliseconds (44 frames at 60 fps) gets a rounded duration, and the concat
@@ -881,7 +889,7 @@ def _encode_run(
         str(packets[0].time_base.denominator),
         str(out),
     ]
-    _run_graph(graph, out, args, count / float(fps), enc=enc, retry=retry)
+    _run_graph(graph, out, args, count / float(fps), enc=enc)
 
 
 def _extract_body(file: Path, body: Body, p: VideoPackets, fps: Fraction, out: Path) -> None:
@@ -1015,12 +1023,11 @@ def crossfade_copy(
                     )
             else:
                 want = run_frames(item, frames, fade_frames[item.i])
-                retry = _Retry()  # the piece's, for each encode of it
 
                 def encode(
-                    enc: VideoEncoder, item: Run = item, piece: Path = piece, retry: _Retry = retry
+                    enc: VideoEncoder, item: Run = item, piece: Path = piece
                 ) -> VideoEncoder:
-                    _encode_run(enc, files, infos, copyable, item, fade, piece, retry=retry)
+                    _encode_run(enc, files, infos, copyable, item, fade, piece)
                     return enc
 
                 enc = (
@@ -1158,12 +1165,16 @@ def loudnorm_filter(src: Path) -> str:
 
     The gain is a ``volume`` filter, never loudnorm's second pass, which falls back to
     dynamic mode when the peaks do not fit (#523); the limiter after it takes the peaks.
-    The pass writes no file: it is watched (:func:`_run_watched`) for the length of ``src``.
+    The pass writes no file: it is watched (:func:`_run_watched`) for the length of ``src``
+    (its :func:`probe`, which the later passes over ``src`` reuse); a ``src`` that does not
+    probe gets the shortest cap, :data:`CAP_MIN_S`, and the pass still runs.
     """
     length = 0.0
-    if ffmpeg_utils.stall_window() is not None:  # no ffprobe when unwatched, as before
-        data = ffprobe_json(src, entries="format=duration")
-        length = float((data.get("format") or {}).get("duration") or 0.0)
+    if ffmpeg_utils.stall_window() is not None:  # no probe when unwatched, as before
+        try:
+            length = probe(src).duration
+        except (FFmpegError, ValueError, TypeError) as err:
+            logger.debug("%s: no length for the stall check's time limit: %s", src.name, err)
     out = _run_watched(
         [
             "ffmpeg",
@@ -1258,7 +1269,6 @@ def post_process(
         if vf is None:
             _run_watched([*args, "-c:v", "copy", *tail], target, info.duration)
         else:
-            retry = _Retry()  # one for the GPU encode and its CPU redo
             encode_with_fallback(
                 lambda enc: _run_watched(
                     [*args, "-vf", enc.chain(vf), *enc.args(), *tags, *tail],
@@ -1266,7 +1276,6 @@ def post_process(
                     info.duration,
                     cwd=cwd,
                     enc=enc,
-                    retry=retry,
                 ),
                 out.name,
             )
@@ -1747,7 +1756,7 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
         peaks = peak_filters(clips_dir, files, infos, join.compress_peaks)
         limit = join.loudnorm or join.compress_peaks != "off"
         # Written to a temporary name: final.mp4 only appears once complete, then recorded
-        with _naming(out), written.recorded_output(out, by="assemble") as part:
+        with _naming(out, clips_dir), written.recorded_output(out, by="assemble") as part:
             # never over a file of that name: the project folder holds the user's files too
             staged = limit or join.captions
             stage = folders.new_temp(out.parent, f".{out.stem}", ".stage.mp4") if staged else part
