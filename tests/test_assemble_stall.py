@@ -1,0 +1,287 @@
+"""The stall watchdog on ``assemble``'s own ffmpeg runs (#2088, as the clip export has it): a
+join that hangs is stopped, run once more, then stops the run with what to do.
+
+The watched children are small Python programs (``sys.executable``) standing in for ffmpeg, as
+in test_watchdog.py; the watchdog's constants are shrunk so a window is a second."""
+
+from __future__ import annotations
+
+import json
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from conftest import media_info
+from cutpoint import assemble, ffmpeg_utils, jsonout, procs, written
+from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
+from test_watchdog import BUSY
+
+# Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
+# then writes the whole output, its last argument. ``-version`` (the build check) is answered.
+STANDIN = """\
+import pathlib, sys, time
+if "-version" in sys.argv:
+    sys.exit(print("ffmpeg version 7.1"))
+def busy():
+    t = time.process_time() + 30
+    while time.process_time() < t: pass
+count = pathlib.Path(sys.argv[1])
+n = int(count.read_text()) if count.exists() else 0
+count.write_text(str(n + 1))
+if n < {stalls}:
+    pathlib.Path(sys.argv[-1]).write_bytes(b"half")
+    {wait}
+pathlib.Path(sys.argv[-1]).write_bytes(b"joined")
+"""
+EARLIER = b"an earlier final"
+
+
+@pytest.fixture
+def standin(monkeypatch, tmp_path):
+    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a 1 s stall window, the CPU
+    encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes ffmpeg
+    :data:`STANDIN` and returns the file that counts its runs."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
+    monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
+    monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0, fps=Fraction(25)))
+    count = tmp_path / "runs.txt"
+
+    def install(stalls: int, wait: str = "time.sleep(30)") -> Path:
+        script = tmp_path / "ffmpeg_standin.py"
+        script.write_text(STANDIN.format(stalls=stalls, wait=wait), encoding="utf-8")
+        exe = [sys.executable, str(script), str(count)]
+        monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, args: [*exe, *args])
+        return count
+
+    return install
+
+
+def _project(tmp_path: Path) -> Path:
+    """A project folder (its finals are recorded) with two clips and an earlier final."""
+    project = tmp_path / "proj"
+    clips = project / "clips"
+    clips.mkdir(parents=True)
+    (project / "highlights.json").write_text("{}", encoding="utf-8")
+    for name in ("001_a.mp4", "002_b.mp4"):
+        (clips / name).write_bytes(b"clip")
+    (project / "final.mp4").write_bytes(EARLIER)
+    return project
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
+
+
+def test_a_join_whose_ffmpeg_stalls_once_is_run_again(standin, tmp_path, monkeypatch):
+    count = standin(stalls=1)
+    project = _project(tmp_path)
+    records: list[Path] = []
+    real = written.record
+    monkeypatch.setattr(written, "record", lambda path, *a: records.append(path) or real(path, *a))
+    with jsonout.run("assemble") as res:
+        out = assemble.assemble(project / "clips")
+    assert out.read_bytes() == b"joined"
+    assert count.read_text() == "2"
+    assert not [n for n in _names(project) if n.startswith(".final")]  # no part file
+    assert records.count(out) == 1
+    [warning] = res.warnings
+    assert warning["code"] == "export_stalled"
+    assert warning["message"].startswith("final.mp4: ffmpeg showed no CPU or disk activity for 1 s")
+    assert warning["message"].endswith("that step is run again (retried once)")
+    assert warning["files"] == [str(out)]
+
+
+@pytest.mark.parametrize(
+    ("wait", "kind", "text"),
+    [
+        ("time.sleep(30)", "stall", "1 s without CPU or disk activity"),
+        ("busy()", "cap", "over its time limit of 1 s"),  # a busy child past a shrunk cap
+    ],
+    ids=["stall", "cap"],
+)
+def test_a_join_whose_ffmpeg_stalls_twice_stops_and_leaves_the_final_as_it_was(
+    standin, tmp_path, monkeypatch, wait, kind, text
+):
+    if kind == "cap":
+        monkeypatch.setattr(assemble, "CAP_MIN_S", 1.0)
+        monkeypatch.setattr(assemble, "CAP_FACTOR", 0)
+        monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "30")
+    count = standin(stalls=2, wait=wait)
+    project = _project(tmp_path)
+    before = _names(project)
+    with pytest.raises(FFmpegStalled, match="twice") as caught, jsonout.run("assemble") as res:
+        assemble.assemble(project / "clips")
+    assert caught.value.kind == kind and caught.value.final
+    message = str(caught.value)
+    assert text in message and "If the clips folder is on a network share" in message
+    assert str(project / "final.mp4") in message
+    assert ("CUTPOINT_STALL_TIMEOUT=600" in message) == (kind == "stall")
+    assert count.read_text() == "2"
+    assert (project / "final.mp4").read_bytes() == EARLIER
+    assert _names(project) == before  # no part file, no record, no .srt
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]
+
+
+def test_a_project_join_that_stalls_twice_removes_the_temporary_clips(
+    standin, tmp_path, monkeypatch
+):
+    standin(stalls=2)
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    def export(_project, *, out_dir, **_kw):
+        out_dir.mkdir()
+        for name in ("001_a.mp4", "002_b.mp4"):
+            (out_dir / name).write_bytes(b"clip")
+
+    monkeypatch.setattr(assemble, "export_clips", export)
+    with pytest.raises(FFmpegStalled, match="twice"):
+        assemble.assemble_project(project)
+    assert _names(project) == []
+
+
+def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
+    standin, tmp_path, monkeypatch
+):
+    """Ctrl+C in the wait after the kill: interrupted (exit 130), no second run, no part file."""
+    count = standin(stalls=2)
+    real_kill = procs.ProcessTree.kill
+
+    def kill(self):
+        real_kill(self)
+        proc = self.proc
+        if "wait" not in vars(proc):
+
+            def wait(*_a, **_kw):
+                del proc.wait
+                raise KeyboardInterrupt
+
+            proc.wait = wait
+
+    monkeypatch.setattr(procs.ProcessTree, "kill", kill)
+    project = _project(tmp_path)
+    before = _names(project)
+    with pytest.raises(KeyboardInterrupt), jsonout.run("assemble") as res:
+        assemble.assemble(project / "clips")
+    assert count.read_text() == "1"
+    assert res.warnings == []
+    assert (project / "final.mp4").read_bytes() == EARLIER
+    assert _names(project) == before
+
+
+@pytest.mark.slow
+def test_a_busy_loudness_analysis_that_writes_no_file_is_not_stopped(monkeypatch, tmp_path):
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
+    monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setattr(assemble, "ffprobe_json", lambda *_a, **_k: {"format": {"duration": "2"}})
+    report = json.dumps({"input_i": "-20.0", "input_tp": "-3.0"})
+    code = f"{BUSY.format(n=8)}\nimport sys; sys.stderr.write({report!r})"  # about 3 s
+    monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, _args: [sys.executable, "-c", code])
+    assert assemble.loudnorm_filter(tmp_path / "stage.mp4") == "volume=6.00dB"
+
+
+# -- the commands, watched and not ---------------------------------------------------------
+
+
+def _info(path: Path) -> ffmpeg_utils.MediaInfo:
+    return media_info(path, 2.0, fps=Fraction(25), width=64, height=48)
+
+
+def _join_runs(tmp_path: Path, path: str) -> None:
+    files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
+    infos = [_info(f) for f in files]
+    out = tmp_path / ".final.part.mp4"
+    if path == "cut-copy":
+        assemble.concat_copy(files, out, infos)
+    elif path == "cut-reencode":
+        assemble.concat_reencode(files, infos, out)
+    elif path == "fade-reencode":
+        assemble.crossfade(files, infos, out, 0.24)
+    elif path == "fade-copy":  # its pieces; the join of them is concat_copy's run
+        p = assemble.VideoPackets(50, (0, 25), (0.0, 1.0), Fraction(1, 12800), "e", 2.0)
+        assemble._extract_body(
+            files[0], assemble.Body(0, 0, 25), p, Fraction(25), tmp_path / "0.mp4"
+        )
+        run_ = assemble.Run(0, 25, 1, 25)
+        enc = VideoEncoder("cpu")
+        assemble._encode_run(enc, files, infos, [p, p], run_, 0.24, tmp_path / "1.mp4")
+    else:  # loudnorm: the analysis and the final's audio
+        assemble.post_process(
+            tmp_path / ".final.stage.mp4", tmp_path / "final.mp4", True, None, dst=out
+        )
+
+
+@pytest.mark.parametrize(
+    "path", ["cut-copy", "cut-reencode", "fade-copy", "fade-reencode", "loudnorm"]
+)
+def test_stall_timeout_0_runs_the_same_commands_unwatched(monkeypatch, tmp_path, path):
+    """``CUTPOINT_STALL_TIMEOUT=0``: the commands as before and no watch (no ffprobe for the
+    analysis); the default watches each of them with the same command."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(assemble, "probe", _info)
+    monkeypatch.setattr(assemble, "has_soxr", lambda: True)
+    probed: list[Path] = []
+    monkeypatch.setattr(
+        assemble, "ffprobe_json", lambda p, **_k: probed.append(p) or {"format": {"duration": "4"}}
+    )
+    runs: dict[str, list[tuple[list[str], Watch | None]]] = {"0": [], "120": []}
+
+    def run(args, *, cwd=None, watch=None):
+        runs[value].append((args, watch))
+        if "segment" in args:
+            for n in range(3):
+                (cwd / args[-1].replace("%d", str(n))).write_bytes(b"x")
+        return ""
+
+    monkeypatch.setattr(assemble, "run", run)
+    for value in runs:
+        monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", value)
+        _join_runs(tmp_path, path)
+        if value == "0":
+            assert probed == []
+    off, on = runs["0"], runs["120"]
+    assert off and [a for a, _ in off] == [a for a, _ in on]
+    assert all(w is None for _, w in off)
+    assert all(w is not None and w.stall_s == 120.0 and w.cap_s == 600.0 for _, w in on)
+
+
+@pytest.mark.parametrize(
+    ("stalls", "codecs"),
+    [(1, ["h264_nvenc", "libx264", "h264_nvenc"]), (2, ["h264_nvenc", "libx264"])],
+    ids=["once", "twice"],
+)
+def test_a_stalled_gpu_join_is_retried_on_the_cpu_and_the_next_join_uses_the_gpu(
+    monkeypatch, tmp_path, stalls, codecs
+):
+    """As for clips: an auto-chosen GPU encode's one retry is the CPU redo; a stall blames only
+    that join."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "auto")
+    monkeypatch.setattr(ffmpeg_utils, "video_encoder", lambda: VideoEncoder("nvenc"))
+    ran: list[str] = []
+
+    def run(args, **_kw):
+        ran.append(args[args.index("-c:v") + 1])
+        if len(ran) <= stalls:
+            raise FFmpegStalled("stalled", kind="stall", seconds=120.0)
+        return ""
+
+    monkeypatch.setattr(assemble, "run", run)
+    files = [tmp_path / "001_a.mp4", tmp_path / "002_b.mp4"]
+    infos = [_info(f) for f in files]
+    with jsonout.run("assemble") as res:
+        if stalls == 2:
+            with pytest.raises(FFmpegStalled, match="twice"):
+                assemble.crossfade(files, infos, tmp_path / "a.mp4", 0.24)
+        else:
+            for name in ("a.mp4", "b.mp4"):
+                assemble.crossfade(files, infos, tmp_path / name, 0.24)
+    assert ran == codecs
+    [warning] = res.warnings
+    assert warning["code"] == "export_stalled"
+    assert warning["message"].endswith("run again on the CPU (libx264) (retried once)")

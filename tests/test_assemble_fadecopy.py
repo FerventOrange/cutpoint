@@ -135,8 +135,8 @@ def test_a_60_fps_window_of_no_whole_milliseconds_takes_the_fast_path(
     monkeypatch.delenv("CUTPOINT_FADE_COPY")
     windows, real = [], assemble._encode_run
 
-    def encode_run(enc, files, infos, packets, run_, fade, out):
-        real(enc, files, infos, packets, run_, fade, out)
+    def encode_run(enc, files, infos, packets, run_, fade, out, retry=None):
+        real(enc, files, infos, packets, run_, fade, out, retry)
         frames = assemble.run_frames(run_, [p.frames for p in packets], round(fade * 60))
         windows.append((frames, _movie_duration(out), out.parent.name))
 
