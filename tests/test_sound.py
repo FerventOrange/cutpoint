@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -18,6 +19,8 @@ from pathlib import Path
 import av
 import numpy as np
 import pytest
+from av.audio.frame import format_dtypes
+from av.audio.plane import AudioPlane
 
 from _tsmedia import join_parts, make_recording, remux
 from conftest import StubTranscriber, ffmpeg_found
@@ -538,3 +541,110 @@ def test_a_failure_to_read_the_index_reads_every_packet(tmp_path, monkeypatch, c
 
     assert "the index could not be read (AttributeError" in caplog.text
     assert failed == _made(Path(whole))
+
+
+def _planar_frame(fmt: str, layout: str, samples: int = 16) -> av.AudioFrame:
+    """A planar frame of ``samples`` per channel, channel ``c``'s sample ``n`` = ``c + n / 100``
+    (as the format holds it), the planes written one by one (``frame.planes`` fails from 8)."""
+    frame = av.AudioFrame(format=fmt, layout=layout, samples=samples)
+    dtype = np.dtype(format_dtypes[fmt])
+    for c in range(frame.layout.nb_channels):
+        plane = AudioPlane(frame, c)
+        values = (c + np.arange(samples) / 100) * (1 if dtype.kind == "f" else 10)
+        plane.update(values.astype(dtype).tobytes().ljust(plane.buffer_size, b"\0"))
+    return frame
+
+
+@pytest.mark.parametrize("fmt", ["fltp", "s16p", "s32p", "dblp", "u8p"])
+@pytest.mark.parametrize("layout", ["stereo", "5.1"])
+def test_a_planar_frame_of_up_to_7_channels_reads_as_before(layout, fmt):
+    """Nothing changes below 8 channels: the samples are those of ``frame.to_ndarray()``."""
+    frame = _planar_frame(fmt, layout)
+    plain = frame.to_ndarray().T
+    name = frame.format.packed.name
+    want = (
+        (plain.astype(np.float32) - 128.0) / 128.0
+        if name == "u8"
+        else (plain / sound._SCALE[name]).astype(np.float32)
+        if name in sound._SCALE
+        else plain.astype(np.float32)
+    )
+    got = sound._samples(frame)
+
+    assert got.dtype == np.float32
+    assert got.tobytes() == want.tobytes()
+
+
+@pytest.mark.parametrize(("layout", "channels"), [("7.1", 8), ("hexadecagonal", 16)])
+def test_a_planar_frame_of_8_or_more_channels_is_read_plane_by_plane(layout, channels):
+    """PyAV counts a frame's planes up to an empty slot of libav's array of 8 pointers: with 8
+    channels there is none, so ``to_ndarray()`` raised "plane index 8 out of range for 8 planes"
+    and a recording with a 7.1 track got no sound files (analysis fell back to ffmpeg)."""
+    got = sound._samples(_planar_frame("fltp", layout))
+
+    assert got.shape == (16, channels)
+    want = np.arange(channels)[None, :] + np.arange(16)[:, None] / 100
+    assert np.array_equal(got, want.astype(np.float32))
+
+
+PITCHES = (300, 450, 600, 100, 900, 1050, 1200, 1350)  # Hz; the LFE one low as AAC keeps it
+
+
+def _eight_channels(tmp_path: Path, layout: str = "7.1") -> Path:
+    """A 6 s MP4 with a 7.1 AAC track, each channel a tone of its own pitch (``PITCHES``)."""
+    tones = "|".join(f"0.1*sin(2*PI*{hz}*t)" for hz in PITCHES)
+    out = tmp_path / "a.mp4"
+    subprocess.run(
+        [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc2=s=320x180:r=30:d=6", "-f", "lavfi", "-i",
+         f"aevalsrc='{tones}':s=48000:d=6:c={layout}",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "384k", str(out)],
+        check=True, timeout=120,
+    )  # fmt: skip
+    return out
+
+
+def test_a_track_of_8_channels_gets_its_sound_file(tmp_path):
+    """A 7.1 AAC track (OBS's) got no sound file: PyAV could not read an 8-channel planar frame
+    ("plane index 8 out of range for 8 planes") and the analysis read the whole recording with
+    ffmpeg. Its file now holds the decoder's samples, channel for channel, and a 7.1 WAV header."""
+    src = _eight_channels(tmp_path)
+
+    files = sound.ensure(src)
+
+    assert files is not None
+    (track,) = files.tracks
+    assert (track.channels, track.layout) == (8, "7.1")
+    assert track.file is not None
+    raw = track.file.read_bytes()[: sound._HEADER]
+    fmt = raw.index(b"fmt ") + 8  # the format chunk: tag, channels, rate, ..., mask at 20
+    assert struct.unpack_from("<HI", raw, fmt + 2) == (8, 48000)
+    assert struct.unpack_from("<I", raw, fmt + 20) == (0x63F,)  # FL FR FC LFE BL BR SL SR
+    ours = np.fromfile(track.file, "<f4", offset=sound._HEADER).reshape(-1, 8)
+    resampler = av.AudioResampler(format="flt", layout="7.1", rate=48000)
+    theirs = []
+    with av.open(str(src)) as media:
+        for frame in media.decode(audio=0):
+            theirs += [f.to_ndarray().reshape(-1, 8) for f in resampler.resample(frame)]
+    theirs = np.concatenate(theirs)
+    n = min(len(ours), len(theirs))
+    assert n > 5 * 48000
+    assert np.array_equal(ours[:n], theirs[:n])
+    assert [round(_pitch(ours[:, c], 48000)) for c in range(8)] == list(PITCHES)  # in order
+
+
+def test_a_decode_that_raises_a_value_error_makes_no_files_and_warns(tmp_path, monkeypatch, caplog):
+    """``ensure`` promised None and a WARNING when the files cannot be made, but a ValueError of
+    the decoding (PyAV's "plane index 8 out of range") escaped it."""
+    src = make_recording(tmp_path / "a.mkv", 4, [(0, None)])
+
+    def broken(frame):
+        raise ValueError("plane index 8 out of range for 8 planes")
+
+    monkeypatch.setattr(sound, "_samples", broken)
+
+    assert sound.ensure(src) is None
+    assert "a.mkv: no sound files made (ValueError: plane index 8 out of range" in caplog.text
+    assert sound.load(src) is None
+    assert not list(_folder(src).glob("*.tmp*"))
+    assert not _folder(src).exists()
