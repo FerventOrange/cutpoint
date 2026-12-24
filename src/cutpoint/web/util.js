@@ -241,13 +241,20 @@ export function colorNote(clips) {
  * The Export state's sound sentences for an export's clips (manifest entries): the clips written
  * silent because their sound could not be confirmed (``sound`` is "unconfirmed"; a missing key, null
  * or any other value says nothing), the first 3 named, with the advice to check them. '' when there are none.
+ * The clips whose sound could not be read (``sound`` is "unreadable") come first, in a sentence of their own.
  */
 export function soundNote(clips) {
-  const files = (clips ?? []).filter((c) => c?.sound === 'unconfirmed').map((c) => c.file ?? c.id ?? 'clip');
-  if (!files.length) return '';
-  const more = files.length - 3;
-  const named = files.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '');
-  return `Silent: sound not confirmed (${named}). Check ${files.length === 1 ? 'it' : 'them'}; if that part of the recording is quiet, nothing needs doing.`;
+  const named = (value) => {
+    const files = (clips ?? []).filter((c) => c?.sound === value).map((c) => c.file ?? c.id ?? 'clip');
+    const more = files.length - 3;
+    return { count: files.length, names: files.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '') };
+  };
+  const unreadable = named('unreadable');
+  const unconfirmed = named('unconfirmed');
+  return [
+    unreadable.count ? `Silent: the sound could not be read (${unreadable.names}). Check the recording's sound at that point, then export again.` : '',
+    unconfirmed.count ? `Silent: sound not confirmed (${unconfirmed.names}). Check ${unconfirmed.count === 1 ? 'it' : 'them'}; if that part of the recording is quiet, nothing needs doing.` : '',
+  ].filter(Boolean).join(' ');
 }
 
 /** The value of the Model select's last option, "Other model…": no model id has it. */
