@@ -38,7 +38,6 @@ import math
 import re
 import threading
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,7 +48,7 @@ from cutpoint import cache, state
 from cutpoint.assistant import context
 from cutpoint.assistant.providers import Capabilities, Provider, accepts_images, endpoint
 from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg
+from cutpoint.ffmpeg_utils import GRAB_WORKERS, grab_frame_jpeg, map_in_steps
 from cutpoint.projectfiles import EVENTS_JSON, UI_DIR
 from cutpoint.utils import clock
 from cutpoint.vision import _frame_times
@@ -407,8 +406,7 @@ class Viewer:
             except OSError as err:
                 logger.debug("unreadable cached sheet %s: %s", path, err)
         times = frame_times(start, end)
-        with ThreadPoolExecutor(min(len(times), GRAB_WORKERS)) as pool:  # #946
-            frames = list(pool.map(lambda t: self.grab(src, t), times))
+        frames = map_in_steps(lambda t: self.grab(src, t), times, GRAB_WORKERS)  # #946
         jpeg = timeline_sheet(frames, times, pixels)
         if path is not None and folder is not None:
             try:

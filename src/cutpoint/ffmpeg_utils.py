@@ -34,6 +34,7 @@ import uuid
 import wave
 from collections import deque
 from collections.abc import Callable, Generator, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
@@ -304,6 +305,59 @@ def child_scope(scope: ChildScope) -> Iterator[ChildScope]:
         yield scope
     finally:
         _SCOPE.current = previous
+
+
+def map_in_steps[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -> list[R]:
+    """``list(pool.map(fn, items))`` on ``min(workers, len(items))`` threads, for calls that
+    run ffmpeg (frame grabs, measurements: calls whose children write nothing that is kept).
+
+    The calls run in a :class:`ChildScope` and this thread waits for them in steps of
+    :data:`~cutpoint.procs.STEP_S`, so a Ctrl+C (KeyboardInterrupt) is raised within a step on
+    Windows too. When the wait ends in an exception (that KeyboardInterrupt, or a call's), the
+    calls not started never run, the running children are killed at once (as an interrupted
+    probe), and every worker has ended before the exception leaves; a second Ctrl+C meanwhile
+    kills again. When this thread is itself in a :func:`child_scope` (an export worker), a
+    cancel of that scope counts as a Ctrl+C here, seen within a step. One item or one worker:
+    the calls run in this thread, one by one (in its own scope, if any).
+
+    Raises:
+        BaseException: The exception of the first call (in ``items`` order) that raised one.
+    """
+    if workers <= 1 or len(items) <= 1:
+        return [fn(x) for x in items]
+    outer: ChildScope | None = getattr(_SCOPE, "current", None)
+    scope = ChildScope()
+
+    def call(x: T) -> R:
+        with child_scope(scope):
+            scope.check()
+            return fn(x)
+
+    pool = ThreadPoolExecutor(min(workers, len(items)), "cutpoint-map")
+    futures = [pool.submit(call, x) for x in items]
+    try:
+        results: list[R] = []
+        for f in futures:
+            while not f.done():
+                if outer is not None:
+                    outer.check()
+                wait([f], procs.STEP_S)
+            results.append(f.result())
+        return results
+    except BaseException:
+        scope.kill()
+        raise
+    finally:
+        for f in futures:
+            f.cancel()  # not started yet
+        while not all(f.done() for f in futures):
+            try:
+                wait(futures, procs.STEP_S)
+                if outer is not None:
+                    outer.check()
+            except KeyboardInterrupt:
+                scope.kill()
+        pool.shutdown()
 
 
 def _spawn(
