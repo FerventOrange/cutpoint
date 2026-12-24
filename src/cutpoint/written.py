@@ -316,11 +316,11 @@ def _write(path: Path, stamp: dict[str, int], by: str) -> None:
     aside = None
     if (damaged or (files and not entries)) and (aside := _keep_aside(folder)) is None:
         return
-    key = _key(name, folder)
-    kept = [e for e in entries if _key(e["name"], folder) != key and _still_ours(folder, e)]
-    kept.append({"name": name, "stamp": stamp, "by": by})
-    data = {"version": VERSION, "files": kept}
     try:
+        key = _key(name, folder)
+        kept = [e for e in entries if _key(e["name"], folder) != key and _still_ours(folder, e)]
+        kept.append({"name": name, "stamp": stamp, "by": by})
+        data = {"version": VERSION, "files": kept}
         cache.save_bytes(folder / RECORD, cache.json_bytes(data), durable=True)
     except BaseException:  # also an interrupt: never leave the aside file with no record
         if aside is not None:

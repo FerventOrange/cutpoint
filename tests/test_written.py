@@ -214,6 +214,30 @@ def test_a_record_kept_aside_goes_back_when_the_new_one_fails(
     assert not _owned(p / "final.mp4")
 
 
+def test_an_interrupt_right_after_the_rename_aside_puts_the_record_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C in the first call after the rename aside, before the new record is written: the
+    old record is back under its name, byte for byte, and no file is left aside."""
+    p = _project(tmp_path)
+    (p / written.RECORD).write_bytes(b"{damaged")
+    real = written._key
+    calls = {"n": 0}
+
+    def interrupt_once(name: str, folder: Path) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            assert (p / ASIDE).is_file()  # called after the rename aside
+            raise KeyboardInterrupt
+        return real(name, folder)
+
+    monkeypatch.setattr(written, "_key", interrupt_once)
+    with pytest.raises(KeyboardInterrupt):
+        written.save_recorded(p / "final.mp4", b"x")
+    assert (p / written.RECORD).read_bytes() == b"{damaged"
+    assert sorted(c.name for c in p.iterdir()) == sorted([written.RECORD, HIGHLIGHTS, "final.mp4"])
+
+
 def test_a_failed_rename_back_is_warned_of(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
