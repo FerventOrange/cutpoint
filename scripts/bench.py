@@ -2023,9 +2023,10 @@ def audio_refusal(identity: dict[str, Any]) -> str | None:
         return None
     return (
         f"{AUDIO_REFUSAL}{len(ids)} labelled source(s) ({', '.join(ids)}) and "
-        "the transcript was shared between the runs (reuse), which hides what this change does "
-        "through speech recognition: no verdict; run the same comparison without reuse of the "
-        "transcript, each side with its own, which is what users get"
+        'the transcript was shared between the runs (the variant\'s "reuse" in the manifest), '
+        "which hides what this change does through speech recognition: no verdict; remove "
+        '"reuse" from that variant (it keeps its own "cache") and run again, so each side '
+        "has its own transcript, which is what users get"
     )
 
 

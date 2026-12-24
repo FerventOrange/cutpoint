@@ -2299,9 +2299,10 @@ def fired(cmp) -> set[str]:
 
 REFUSAL = (
     "the analysis audio differs on 1 labelled source(s) (g1) and the transcript was shared "
-    "between the runs (reuse), which hides what this change does through speech recognition: "
-    "no verdict; run the same comparison without reuse of the transcript, each side with its "
-    "own, which is what users get"
+    'between the runs (the variant\'s "reuse" in the manifest), which hides what this change '
+    'does through speech recognition: no verdict; remove "reuse" from that variant (it keeps '
+    'its own "cache") and run again, so each side has its own transcript, which is what users '
+    "get"
 )
 REUSED = {"transcript_reused": True}
 
