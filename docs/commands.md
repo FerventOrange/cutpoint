@@ -138,7 +138,7 @@ So do these combinations:
 | `export_stalled` | `clips`, `extend`, `assemble` (so `edit`) | A clip's ffmpeg showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, default 120 s; often a network share or a disk that went to sleep), or ran past its time limit (20 times the clip's length, at least 10 minutes), so it was stopped and the clip was exported once more (on the CPU, libx264, when an auto-chosen GPU encoder was in use; later clips still use the GPU). `files` names the source, the message the clip. In `assemble` the same holds for its own ffmpeg runs (a join, a piece of a fade, the loudness pass) and its loudness measurements (the final's after each pass, the clips' for `--compress-peaks`; the limit is 20 times the length of what the run writes or reads): `files` and the message name the final, and that step is run once more, once per final. If the second try of a clip stalls too, or a second run of the same final, the run stops with an error |
 | `measure_stalled` | `clips`, `extend` (so `edit`, `assemble <project>`) | The ffmpeg that measures a clip's loudness for `--compress-peaks` showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, see `export_stalled`), or ran past its time limit, so it was stopped and the measurement was run again; `files` names the source, the message the clip. If the second try stalls too, the run stops with an error |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
-| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning. The clip's `manifest.json` entry records `"sound": "unreadable"` (not a 360 clip's) |
+| `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning. The clip's `manifest.json` entry records `"sound": "unreadable"`, a 360 clip's too |
 | `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
@@ -599,7 +599,9 @@ The "Latest export ..." facts under the options are advanced too; warnings and g
 (such as "Exported from the 360 preview (not stitched)") always show. A clip exported silent because
 Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirmed"` in the
 manifest) is named there ("Silent: sound not confirmed", the first 3 files and "and N more") with the advice to
-check it; if that part of the recording is quiet, nothing needs doing. When a change in the Cuts
+check it; if that part of the recording is quiet, nothing needs doing. A clip exported silent because
+its sound could not be read (`"sound": "unreadable"`) is named first ("Silent: the sound could not be
+read", the same list) with the advice to check the recording's sound there and export again. When a change in the Cuts
 strip or the Video transition, which is the Default of the other cuts, would make a cut come out
 differently from the final video, "Assemble again to apply the joins." shows until Assemble
 finishes, the change is undone, or a new export replaces the clips. It stays away for a final whose
@@ -716,6 +718,10 @@ Jobs run one at a time with logs and cancellation. A finished or failed job whos
 "N warnings" list under it with each message as the CLI wrote it, once, plus the files the message
 does not name; `GET /api/jobs` returns the first 20 (`warnings`, each `code`, `message`, `files`)
 and the count of the rest (`warnings_more`) with the newest job, kept in memory as the job is.
+A job that ended because ffmpeg got stuck twice (`error.code` `export_stalled` or `measure_stalled`)
+reads "<job> stopped for <project>: ffmpeg got stuck twice." followed by the CLI's message
+(a loudness measurement: "a loudness measurement got stuck twice"), and its log opens as for any
+failure.
 Results remain the usual Cutpoint files;
 review choices live under `<project>/ui/`. Exports use fresh `clips_ui_*` folders and finals use
 fresh `final_ui_*` names, so earlier exports are not overwritten (a final name is also skipped
@@ -2231,7 +2237,7 @@ Notes:
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. A clip exported silent with a `sound_unconfirmed` warning has
   `"sound": "unconfirmed"` in its entry, one with a `sound_unreadable` warning has
-  `"sound": "unreadable"` (a clip never has both); other clips (and 360 clips) have no `sound`
+  `"sound": "unreadable"` (a clip never has both); 360 clips likewise; other clips have no `sound`
   key, and any other value is ignored. Manifests without `size` or `generator` (written by earlier versions)
   still work for `assemble` and for `extend --out` into a new folder, where their clips are
   matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
@@ -2461,7 +2467,9 @@ into a clip renamed during review are read from its manifest entry, matched by s
   A damaged record is never written over: the next write renames it to
   `.cutpoint-written.unreadable.json` (then `-2`, `-3`, ...) and starts a new one; Cutpoint
   never deletes a record kept aside. A record written by a newer version stays as it is: the
-  files an older version writes next to it are not recorded, with a WARNING.
+  files an older version writes next to it are not recorded, with a WARNING. `360 qa` stops
+  before writing or deleting anything in a folder that holds a record kept aside when it
+  starts; the run that keeps one aside itself finishes, and the next one stops.
 - Each ffmpeg run that writes the video (the join, the pieces of a fade, the loudness and
   captions pass) is watched as a clip export is ([clips](#clips)), and so is the loudness
   measurement of `--loudnorm` that sets the gain: with no CPU or disk activity for 2 minutes,

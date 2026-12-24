@@ -2,11 +2,11 @@
 join that hangs is stopped, run once more, then stops the run with what to do.
 
 The watched children are small Python programs (``sys.executable``) standing in for ffmpeg, as
-in test_watchdog.py; the watchdog's constants are shrunk so a window is a second."""
+in test_watchdog.py; the watchdog's polling is shrunk, the stall window is ``STALL_S`` and the
+quick stops come from a 1 s time limit."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 import threading
@@ -23,6 +23,8 @@ from test_watchdog import BUSY
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
+# The runs are counted by the test, in the parent, when each is started (a child killed by a
+# short cap before it ran at all is still a run); the file (argument 1) includes this run.
 STANDIN = """\
 import pathlib, sys, time
 if "-version" in sys.argv:
@@ -30,27 +32,30 @@ if "-version" in sys.argv:
 def busy():
     t = time.process_time() + 30
     while time.process_time() < t: pass
-count = pathlib.Path(sys.argv[1])
-n = int(count.read_text()) if count.exists() else 0
-count.write_text(str(n + 1))
+n = int(pathlib.Path(sys.argv[1]).read_text()) - 1  # the runs before this one
 if n < {stalls}:
     pathlib.Path(sys.argv[-1]).write_bytes(b"half")
     {wait}
 pathlib.Path(sys.argv[-1]).write_bytes(b"joined")
 """
 EARLIER = b"an earlier final"
+# The stall window. A healthy stand-in is a fresh interpreter that has used no CPU until the
+# machine schedules it, so on a loaded runner a short window judges it stalled. Only a
+# stand-in that is not scheduled for a whole window can still be, so the window is wide (a
+# stalled one, asleep, waits it out: the cost of this file's time).
+STALL_S = 10
 
 
 @pytest.fixture
 def standin(monkeypatch, tmp_path):
-    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a 1 s stall window, the CPU
-    encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes ffmpeg
-    :data:`STANDIN` and returns the file that counts its runs."""
+    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a :data:`STALL_S` stall
+    window, the CPU encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes
+    ffmpeg :data:`STANDIN` and returns the file that counts its runs (started, not finished)."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0, fps=Fraction(25)))
     count = tmp_path / "runs.txt"
 
@@ -58,10 +63,25 @@ def standin(monkeypatch, tmp_path):
         script = tmp_path / "ffmpeg_standin.py"
         script.write_text(STANDIN.format(stalls=stalls, wait=wait), encoding="utf-8")
         exe = [sys.executable, str(script), str(count)]
-        monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, args: [*exe, *args])
+
+        def command(_tool, args):
+            if "-version" not in args:  # one call per spawn (ffmpeg_utils.run)
+                count.write_text(str(int(count.read_text() if count.exists() else 0) + 1))
+            return [*exe, *args]
+
+        monkeypatch.setattr(ffmpeg_utils, "_command", command)
         return count
 
     return install
+
+
+def _quick_stall(monkeypatch) -> str:
+    """The ``wait`` of a stand-in that is stopped after a second, not a stall window: busy
+    past a shrunk cap (its CPU clock is the child's own, so a loaded machine only slows it).
+    For the tests whose point is what follows a stop, not why it came."""
+    monkeypatch.setattr(assemble, "CAP_MIN_S", 1.0)
+    monkeypatch.setattr(assemble, "CAP_FACTOR", 0)
+    return "busy()"
 
 
 def _project(tmp_path: Path) -> Path:
@@ -94,7 +114,9 @@ def test_a_join_whose_ffmpeg_stalls_once_is_run_again(standin, tmp_path, monkeyp
     assert records.count(out) == 1
     [warning] = res.warnings
     assert warning["code"] == "export_stalled"
-    assert warning["message"].startswith("final.mp4: ffmpeg showed no CPU or disk activity for 1 s")
+    assert warning["message"].startswith(
+        f"final.mp4: ffmpeg showed no CPU or disk activity for {STALL_S} s"
+    )
     assert warning["message"].endswith("that step is run again (retried once)")
     assert warning["files"] == [str(out)]
 
@@ -102,7 +124,7 @@ def test_a_join_whose_ffmpeg_stalls_once_is_run_again(standin, tmp_path, monkeyp
 @pytest.mark.parametrize(
     ("wait", "kind", "text"),
     [
-        ("time.sleep(30)", "stall", "1 s without CPU or disk activity"),
+        ("time.sleep(30)", "stall", f"{STALL_S} s without CPU or disk activity"),
         ("busy()", "cap", "over its time limit of 1 s"),  # a busy child past a shrunk cap
     ],
     ids=["stall", "cap"],
@@ -135,7 +157,7 @@ def test_a_join_whose_ffmpeg_stalls_twice_stops_and_leaves_the_final_as_it_was(
 def test_a_project_join_that_stalls_twice_removes_the_temporary_clips(
     standin, tmp_path, monkeypatch
 ):
-    standin(stalls=2)
+    standin(stalls=2, wait=_quick_stall(monkeypatch))
     project = tmp_path / "proj"
     project.mkdir()
 
@@ -158,7 +180,7 @@ def test_a_relative_clips_folder_in_the_default_layout_is_named_once_in_full(
 ):
     """#2101 F6: ``cutpoint assemble clips`` in the project: the folder is named once, whole
     (``<project>/clips`` → ``<project>/final.mp4`` is one place, not two)."""
-    standin(stalls=2)
+    standin(stalls=2, wait=_quick_stall(monkeypatch))
     project = _project(tmp_path).resolve()
     monkeypatch.chdir(project)
     with pytest.raises(FFmpegStalled, match="twice") as caught:
@@ -195,7 +217,7 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
     standin, tmp_path, monkeypatch
 ):
     """Ctrl+C in the wait after the kill: interrupted (exit 130), no second run, no part file."""
-    count = standin(stalls=2)
+    count = standin(stalls=2, wait=_quick_stall(monkeypatch))
     real_kill = procs.ProcessTree.kill
 
     def kill(self):
@@ -224,7 +246,7 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
 def test_a_busy_loudness_analysis_that_writes_no_file_is_not_stopped(monkeypatch, tmp_path):
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0))
     report = json.dumps({"input_i": "-20.0", "input_tp": "-3.0"})
     code = f"{BUSY.format(n=8)}\nimport sys; sys.stderr.write({report!r})"  # about 3 s
@@ -576,26 +598,64 @@ def test_two_peak_measurements_that_stall_together_get_one_retry_then_the_error(
     fake_runs, tmp_path, monkeypatch
 ):
     """The measurements run in threads, which do not inherit the final: both stall at the same
-    moment (a barrier), one claims the final's retry, the other ends the run. Reading the
-    retry flag waits for the other thread (a second barrier): only the final's lock keeps both
-    from reading it unset; without it, two warnings and no error."""
+    moment (a barrier), one claims the final's retry, the other ends the run. The first read of
+    the retry flag waits until the other thread asks for the final's lock or reads the flag too:
+    only the lock keeps both from reading it unset; without it, two warnings and no error. The
+    second read waits until the retry has started: else the error it leads to, kept in the
+    final, can stop that retry before its measurement (2 calls, not 3; seen under load)."""
     fake_runs(stall_at=set())
     barrier = threading.Barrier(2, timeout=10)
-    race = threading.Barrier(2, timeout=1)  # broken after the first wait: the lock held it
+    seam = threading.Condition()  # guards the counts below; waits are 10 s at most
+    asked = reads = 0  # threads that asked for the final's lock, reads of the retry flag
+    retrying = False
+
+    def until(ready, what):
+        if not seam.wait_for(ready, timeout=10):
+            raise AssertionError(f"waited 10 s for {what}")
+
+    class Asked:
+        """The final's lock, counting the threads that ask for it before they block on it."""
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            nonlocal asked
+            with seam:
+                asked += 1
+                seam.notify_all()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
 
     class Racing(assemble._Final):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.lock = Asked()
+
         def __getattribute__(self, name):
+            nonlocal reads
             value = super().__getattribute__(name)
-            if name == "retried":  # read first, then wait: both have read before either writes
-                with contextlib.suppress(threading.BrokenBarrierError):
-                    race.wait()
+            if name == "retried":  # read first, then wait
+                with seam:
+                    reads += 1
+                    seam.notify_all()
+                    if reads == 1:  # the other thread is blocked on the lock, or read it too
+                        until(lambda: asked >= 2 or reads >= 2, "the other thread")
+                    elif reads == 2:
+                        until(lambda: retrying, "the retry")
             return value
 
     monkeypatch.setattr(assemble, "_Final", Racing)
     seen: set[str] = set()
 
     def stall(clip, chain):
+        nonlocal retrying
         if chain or clip in seen:
+            with seam:
+                retrying = True
+                seam.notify_all()
             return False
         seen.add(clip)
         barrier.wait()

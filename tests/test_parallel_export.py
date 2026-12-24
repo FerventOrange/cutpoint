@@ -750,7 +750,7 @@ def test_a_360_plan_is_never_pooled(monkeypatch, tmp_path):
         def export(self, source, start, end, out, **_kw):
             threads.append(threading.current_thread())
             out.write_bytes(b"x")
-            return None, {"pano": True}
+            return None, {"pano": True}, None
 
     fake_export(monkeypatch, {})
     results = clips.render_clips(
