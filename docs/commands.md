@@ -713,7 +713,7 @@ Jobs run one at a time with logs and cancellation. A finished or failed job whos
 does not name; `GET /api/jobs` returns the first 20 (`warnings`, each `code`, `message`, `files`)
 and the count of the rest (`warnings_more`) with the newest job, kept in memory as the job is.
 A job that ended because ffmpeg got stuck twice (`error.code` `export_stalled` or `measure_stalled`)
-reads "Clip export stopped for <project>: ffmpeg got stuck twice." followed by the CLI's message
+reads "<job> stopped for <project>: ffmpeg got stuck twice." followed by the CLI's message
 (a loudness measurement: "a loudness measurement got stuck twice"), and its log opens as for any
 failure.
 Results remain the usual Cutpoint files;
