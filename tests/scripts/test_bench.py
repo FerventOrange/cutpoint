@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -2002,6 +2003,202 @@ def test_a_variant_that_reuses_records_the_baselines_transcript(tmp_path, fake_r
     assert branch["audio16k_pcm_sha256"] is None  # reuse copies no analysis audio
 
 
+def own_transcripts(monkeypatch, fake_run, manifest):
+    """The analysis of the branch variant makes its own transcript when its cache has none."""
+    own = [{**SEGMENTS[0], "words": [{**SEGMENTS[0]["words"][0], "word": "mine"}]}]
+
+    def run(argv, **kw):
+        proc = fake_run(argv, **kw)
+        folder = branch_folder(manifest)
+        folder.mkdir(parents=True, exist_ok=True)
+        if "cache-b" in kw["env"]["CUTPOINT_CACHE_DIR"] and not list(folder.glob("transcript-*")):
+            (folder / "transcript-medium.json").write_text(json.dumps(own), encoding="utf-8")
+        return proc
+
+    monkeypatch.setattr(bench.subprocess, "Popen", run)
+
+
+def branch_result(manifest) -> dict:
+    runs = results_files(manifest)
+    name = max(n for n, r in runs.items() if r["variant"]["name"] == "branch")
+    return runs[name]["sources"][0]
+
+
+def test_a_rerun_without_reuse_removes_the_copied_transcript_and_makes_its_own(
+    tmp_path, fake_run, monkeypatch
+):
+    manifest = reuse_manifest(tmp_path)
+    folder = baseline_cache_files(manifest, ["dialogue-k1.json"])
+    (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    own_transcripts(monkeypatch, fake_run, manifest)
+    assert bench.main([str(manifest), *ARGV]) == 0
+    first = branch_result(manifest)
+    assert first["transcript_reused"] is True
+    marker = bench.load_seeded(manifest.parent / "cache-b")
+    mine = branch_folder(manifest)
+    assert sorted(marker) == sorted(
+        f"{mine.name}/{n}" for n in ("transcript-medium.json", "dialogue-k1.json")
+    )
+    # the same cache, without reuse: the manifest says so, the copies must not be read again
+    video = manifest.parent / "footage" / "a.mp4"
+    stamp = video.stat().st_mtime_ns  # the cache folder follows the file: write_manifest touches it
+    reuse_manifest(tmp_path, reuse=())
+    os.utime(video, ns=(stamp, stamp))
+    seen: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = seen.append  # type: ignore[method-assign]
+    bench.logger.setLevel(logging.INFO)
+    bench.logger.addHandler(handler)  # an own handler: the root logger's is not ours
+    try:
+        assert bench.main([str(manifest), *ARGV]) == 0
+    finally:
+        bench.logger.removeHandler(handler)
+    assert [
+        r.getMessage()
+        for r in seen
+        if "removed 2 transcript file(s) copied from the baseline from branch's cache"
+        in r.getMessage()
+        and "this run makes its own" in r.getMessage()
+    ]
+    second = branch_result(manifest)
+    assert second["transcript_reused"] is False
+    assert second["transcript_sha256"] != first["transcript_sha256"] is not None
+    assert second["transcript_words"] == 1
+    assert not (mine / "dialogue-k1.json").exists()
+    assert bench.load_seeded(manifest.parent / "cache-b") == {}
+    # with reuse again: the baseline's transcript is read, and said so
+    reuse_manifest(tmp_path)
+    os.utime(video, ns=(stamp, stamp))
+    assert bench.main([str(manifest), *ARGV]) == 0
+    third = branch_result(manifest)
+    assert third["transcript_reused"] is True
+    assert third["transcript_sha256"] == first["transcript_sha256"]
+
+
+def test_a_copy_still_in_the_cache_is_recorded_as_a_reused_transcript(tmp_path):
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    (base_folder,) = bench._cache_folders(src, base)[:1]
+    base_folder.mkdir(parents=True)
+    (base_folder / "transcript-medium.json").write_text("[]", encoding="utf-8")
+    bench.seed_cache(bench.Variant("v", reuse=["transcript"]), src, base, mine)
+    (f,) = (bench._cache_folders(src, mine)[0]).glob("transcript-*.json")
+    marker = bench.load_seeded(mine)
+    assert bench.is_seeded(marker, f)
+    f.write_text("[1]", encoding="utf-8")  # the variant's own, same name
+    assert not bench.is_seeded(marker, f)
+
+
+NOSTAMP = Path("no-such.stamp.json")
+
+
+def seeded_pair(tmp_path, reuse=("transcript", "dialogue")):
+    """A folder source with a transcript and a dialogue file in the baseline's cache for each
+    of its two videos, seeded into the variant's cache; returns (source, base, mine, variant)."""
+    src = folder_source(tmp_path)
+    base, mine = tmp_path / "cache", tmp_path / "cache-b"
+    for folder in bench._cache_folders(src, base, True):
+        folder.mkdir(parents=True)
+        (folder / "transcript-medium.json").write_text(f"t {folder.name}", encoding="utf-8")
+        (folder / "dialogue-k.json").write_text(f"d {folder.name}", encoding="utf-8")
+    variant = bench.Variant("v", ["--recursive"], reuse=list(reuse))
+    assert len(bench.seed_cache(variant, src, base, mine)) == 4
+    return src, base, mine, variant
+
+
+def test_the_marker_covers_every_video_and_source_and_survives_merging(tmp_path):
+    src, base, mine, variant = seeded_pair(tmp_path)
+    assert len(bench.load_seeded(mine)) == 4
+    other = bench.Source("one", src.input / "a.mp4", "gameplay", "gameplay-kills", False)
+    (folder,) = bench._cache_folders(other, base)
+    assert bench.seed_cache(variant, other, base, mine)  # a.mp4 is one of the two videos
+    assert len(bench.load_seeded(mine)) == 4
+    assert not list(mine.glob("*.tmp"))  # written atomically
+    dropped = bench.drop_seeded(bench.Variant("v"), other, mine, NOSTAMP)
+    assert dropped == 2 and len(bench.load_seeded(mine)) == 2  # the other video keeps its own
+    assert (folder.name + "/transcript-medium.json") not in bench.load_seeded(mine)
+
+
+def test_without_reuse_every_seeded_file_goes_but_a_file_the_variant_made_stays(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
+    own = next(iter(bench._cache_folders(src, mine, True))) / "transcript-medium.json"
+    own.write_text("made by the variant", encoding="utf-8")
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, mine, NOSTAMP) == 3
+    assert own.read_text(encoding="utf-8") == "made by the variant"
+    assert bench.load_seeded(mine) == {}
+    assert bench.drop_seeded(bench.Variant("v", ["--recursive"]), src, mine, NOSTAMP) == 0
+
+
+def test_reusing_one_kind_removes_only_the_copies_of_the_other_kind(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
+    variant = bench.Variant("v", ["--recursive"], reuse=["transcript"])
+    assert bench.drop_seeded(variant, src, mine, NOSTAMP) == 2  # the dialogue files
+    names = {p.name for f in bench._cache_folders(src, mine, True) for p in f.iterdir()}
+    assert names == {"transcript-medium.json"}
+    assert len(bench.load_seeded(mine)) == 2
+    assert (
+        bench.drop_seeded(bench.Variant("v", reuse=["transcript", "dialogue"]), src, mine, NOSTAMP)
+        == 0
+    )
+
+
+def test_a_cache_seeded_before_the_marker_is_known_by_the_previous_stamp_only(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
+    folders = bench._cache_folders(src, mine, True)
+    stamp = tmp_path / "v.stamp.json"
+    copied = {
+        f"{f.name}/{p.name}": bench.file_sha256(p) for f in folders for p in sorted(f.iterdir())
+    }
+    stamp.write_text(json.dumps({"reuse": copied}), encoding="utf-8")
+    (mine / bench.SEEDED_MARKER).unlink()
+    (folders[0] / "transcript-medium.json").write_text("changed", encoding="utf-8")
+    plain = bench.Variant("v", ["--recursive"])
+    assert bench.drop_seeded(plain, src, mine, stamp) == 3  # the changed one is the variant's
+    assert (folders[0] / "transcript-medium.json").exists()
+    assert bench.drop_seeded(plain, src, mine, stamp) == 0
+    stamp.write_text(json.dumps({"variant": 1}), encoding="utf-8")  # the run without reuse
+    assert bench.drop_seeded(plain, src, mine, stamp) == 0
+
+
+def test_an_own_transcript_equal_to_the_baselines_is_never_removed(tmp_path, fake_run, monkeypatch):
+    """Two code versions, each with its own cache and no ``reuse``: the same audio gives the same
+    transcript bytes (#2084), and they are the variant's own."""
+    manifest = reuse_manifest(tmp_path, reuse=())
+    folder = baseline_cache_files(manifest, [])
+    (folder / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    mine = branch_folder(manifest)
+    mine.mkdir(parents=True)
+    (mine / "transcript-medium.json").write_text(json.dumps(SEGMENTS), encoding="utf-8")
+    src = bench.Source("a", manifest.parent / "footage" / "a.mp4", "gameplay", "x", False)
+    stamp = tmp_path / "none.stamp.json"
+    for _ in range(3):
+        assert (
+            bench.drop_seeded(bench.Variant("branch"), src, manifest.parent / "cache-b", stamp) == 0
+        )
+    assert (mine / "transcript-medium.json").exists()
+    assert not (manifest.parent / "cache-b" / bench.SEEDED_MARKER).exists()
+    for _ in range(3):
+        assert bench.main([str(manifest), *ARGV, "--rerun"]) == 0
+        branch = branch_result(manifest)
+        assert branch["transcript_reused"] is False
+        assert branch["transcript_sha256"] is not None
+        assert (mine / "transcript-medium.json").exists()
+
+
+def test_a_marker_entry_whose_file_is_gone_is_forgotten(tmp_path):
+    src, _, mine, _ = seeded_pair(tmp_path)
+    folders = bench._cache_folders(src, mine, True)
+    gone = folders[0] / "transcript-medium.json"
+    text = gone.read_text(encoding="utf-8")
+    gone.unlink()  # pruned, or deleted by hand
+    plain = bench.Variant("v", ["--recursive"])
+    assert bench.drop_seeded(plain, src, mine, NOSTAMP) == 3
+    assert bench.load_seeded(mine) == {}
+    gone.write_text(text, encoding="utf-8")  # the variant's own, the same bytes
+    assert not bench.is_seeded(bench.load_seeded(mine), gone)
+    assert bench.drop_seeded(plain, src, mine, NOSTAMP) == 0 and gone.exists()
+
+
 def heard(sources, tx=None, **over):
     """``sources`` with transcript fields: hash ``h-<id>`` unless ``tx`` maps the id to another."""
     out = []
@@ -2297,25 +2494,62 @@ def fired(cmp) -> set[str]:
     return {k for k in (SHARED, FOLLOWS, REPEAT) for w in cmp["warnings"] if k in w}
 
 
-def test_analysis_audio_that_differs_with_a_shared_transcript_asks_for_own_transcripts():
-    reused = {"transcript_reused": True}
+REFUSAL = (
+    "the analysis audio differs on 1 labelled source(s) (g1) and the transcript was shared "
+    'between the runs (the variant\'s "reuse" in the manifest), which hides what this change '
+    'does through speech recognition: no verdict; remove "reuse" from that variant and run '
+    "again (the transcript copied into its cache is removed), so each side has its own "
+    "transcript, which is what users get"
+)
+REUSED = {"transcript_reused": True}
+
+
+def test_analysis_audio_that_differs_with_a_shared_transcript_refuses_the_gate(tmp_path):
     a = sounded(BASE)
-    b = sounded(BASE, {"g1": "moved"}, g1=reused | {"audio16k_reader": "sound files"})
+    b = sounded(BASE, {"g1": "moved"}, g1=REUSED | {"audio16k_reader": "sound files"})
     cmp, text = audio_compare(a, b)
-    assert fired(cmp) == {SHARED}
+    assert cmp["refusals"] == [REFUSAL]
+    assert cmp["gate"] == {"verdict": "refused", "failures": []}
+    assert fired(cmp) == set()  # the refusal says it: no second warning
+    assert f"- WARNING: {REFUSAL}; deltas only, no gate" in text
     assert (
-        "the ranking was compared with a shared transcript, but this change alters the analysis "
-        "audio of 1 labelled source(s) (g1): also run the comparison with each side's own "
-        "transcript: users get that one"
-    ) in cmp["warnings"]
-    plain, _ = audio_compare(a, sounded(BASE))
-    assert cmp["gate"] == plain["gate"]  # a warning, never a failure
+        "### Gate (tune split only): NOT GIVEN (the analysis audio changed and the transcript "
+        "was shared)"
+    ) in text and "PASS" not in text
+    both = bench.compare_results(run_result("A", a), run_result("B", b, "lite"), bench.GateRules())
+    assert "### Gate (tune split only): NOT GIVEN (see above)" in "\n".join(
+        bench.compare_lines(both)
+    )
+    # the information stays
     assert "- analysis audio identical on 6 of 7 sources (0 unknown); it differs on 1" in text
     assert (
         "- g1 (gameplay-kills): transcript identical: yes, dialogue identical: yes, words "
         "100 -> 100, reused no -> yes, analysis audio identical: no (frames 1000 -> 1000, read "
         "by ffmpeg -> sound files)"
     ) in text
+    assert "### Tune split" in text
+    pa, pb = tmp_path / "a.json", tmp_path / "b.json"
+    pa.write_text(json.dumps(run_result("A", a)))
+    pb.write_text(json.dumps(run_result("B", b)))
+    assert bench.main(["--compare", str(pa), str(pb)]) == 4
+    assert bench.main(["--compare", str(pa), str(pb), "--advice"]) == 0
+
+
+def test_the_gate_is_not_refused_when_the_analysis_audio_cannot_hide_behind_a_transcript():
+    same, _ = audio_compare(sounded(BASE), sounded(BASE, g1=REUSED))
+    assert same["refusals"] == [] and same["gate"]["verdict"] == "pass"
+    own, _ = audio_compare(sounded(BASE), sounded(BASE, {"g1": "moved"}))
+    assert own["refusals"] == [] and own["gate"]["verdict"] == "pass"
+    old, _ = audio_compare(heard(BASE), sounded(BASE, g1=REUSED))
+    assert old["refusals"] == [] and old["gate"]["verdict"] == "pass"
+    gone, _ = audio_compare(sounded(BASE), sounded(BASE, g1=REUSED | {"audio16k_pcm_sha256": None}))
+    assert gone["refusals"] == [] and gone["gate"]["verdict"] == "pass"
+    unlabelled = {**entry("u0"), "ranking": None}
+    only, text = audio_compare(
+        sounded([*BASE, unlabelled]), sounded([*BASE, unlabelled], {"u0": "moved"}, u0=REUSED)
+    )
+    assert only["refusals"] == [] and only["gate"]["verdict"] == "pass"
+    assert "- u0 (gameplay-kills): " in text and "analysis audio identical: no" in text
 
 
 def test_analysis_audio_and_own_transcripts_that_differ_attribute_the_transcript():
