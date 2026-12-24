@@ -311,7 +311,7 @@ def _make(
 
     path, read = _read_file(src)
     folder = cdir / FOLDER
-    no_room = False
+    drop_folder = False
     try:
         with folders.output_dir(folder):
             (folder / SIDECAR).unlink(missing_ok=True)  # the old files no longer count
@@ -326,7 +326,7 @@ def _make(
                     seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
                     needs = _needs(media.streams.audio, seconds)
                     if not _room(src, folder, sum(needs) + _reserve(seconds)):
-                        no_room = True
+                        drop_folder = True
                         return None
                     for n, stream in enumerate(media.streams.audio):
                         # the cap only when the length is known (a container's duration can be an
@@ -334,19 +334,27 @@ def _make(
                         cap = needs[n] if known is not None and seconds > 0 else None
                         writers[stream.index] = _Writer(n, stream, folder, cap)
                     pictures = _skip_pictures(src, path, media)
-                    found = _pass(src, path, media, writers, progress)
-                    if pictures is not None:
-                        both = {s.index: s for s in found.streams} | pictures
-                        found = timing.TimingMap(tuple(both[i] for i in sorted(both)))
-                    for w in writers.values():
-                        w.close()
+                    try:
+                        found = _pass(src, path, media, writers, progress)
+                        if pictures is not None:
+                            both = {s.index: s for s in found.streams} | pictures
+                            found = timing.TimingMap(tuple(both[i] for i in sorted(both)))
+                        for w in writers.values():
+                            w.close()
+                    except ValueError as err:  # a decoder's frame PyAV cannot read: no files
+                        drop_folder = True  # (no empty folder left behind, as for no room)
+                        logger.warning(
+                            "%s: no sound files made (%s: %s)", src.name, type(err).__name__, err
+                        )
+                        logger.debug("sound files of %s", src, exc_info=True)
+                        return None
                 origin = min((s.start for s in found.streams), default=0.0)
                 tracks = tuple(w.finish(origin) for w in writers.values())
             finally:
                 for w in writers.values():
                     w.discard()
     finally:
-        if no_room:  # no empty folder left behind (the lock file is beside it, not in it)
+        if drop_folder:  # no empty folder left behind (the lock file is beside it, not in it)
             with contextlib.suppress(OSError):
                 folder.rmdir()
     libav = {"pyav": av.__version__} | {k: ".".join(map(str, v)) for k, v in versions.items()}
@@ -618,9 +626,23 @@ class _Writer:
 
 def _samples(frame: AudioFrame) -> np.ndarray:
     """The samples of ``frame`` as float32 ``(samples, channels)`` in -1..1."""
-    arr = frame.to_ndarray()
+    from av.audio.frame import format_dtypes  # noqa: PLC0415
+    from av.audio.plane import AudioPlane  # noqa: PLC0415
+
     fmt = frame.format
-    arr = arr.T if fmt.is_planar else arr.reshape(-1, frame.layout.nb_channels)
+    if fmt.is_planar:
+        # plane by plane below the channel count: ``frame.planes`` (so ``to_ndarray``) counts
+        # them up to an empty slot of libav's 8 and fails or misreads from 8 channels on
+        dtype = np.dtype(format_dtypes[fmt.name])
+        arr = np.stack(
+            [
+                np.frombuffer(AudioPlane(frame, i), dtype, count=frame.samples)
+                for i in range(frame.layout.nb_channels)
+            ],
+            axis=1,
+        )
+    else:
+        arr = frame.to_ndarray().reshape(-1, frame.layout.nb_channels)
     name = fmt.packed.name
     if name == "u8":
         return (arr.astype(np.float32) - 128.0) / 128.0

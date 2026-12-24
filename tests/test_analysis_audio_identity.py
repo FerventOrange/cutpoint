@@ -38,7 +38,7 @@ pytestmark = [
 ]
 TAIL = 32
 SECONDS = 6
-CHANNELS = {"mono": 1, "stereo": 2, "5.1": 6}
+CHANNELS = {"mono": 1, "stereo": 2, "5.1": 6, "7.1": 8}
 
 
 def _recording(path: Path, tracks: list[dict]) -> Path:
@@ -196,6 +196,7 @@ LENGTHS = [(r, 2 * r + extra) for r in (44100, 32000, 22050) for extra in (1, 14
         pytest.param([{}], [0], id="stereo"),
         pytest.param([{"layout": "mono"}], [0], id="mono"),
         pytest.param([{"layout": "5.1"}], [0], id="5.1"),
+        pytest.param([{"layout": "7.1"}], [0], id="7.1"),
         pytest.param([{"rate": 44100}], [0], id="44.1 kHz"),
         pytest.param([{}, {"late": 0.5}], [1], id="late track"),
         pytest.param([{}, {"late": 0.5}], [0, 1], id="two tracks, one late"),
@@ -245,6 +246,7 @@ def test_the_analysis_audio_from_the_sound_files_is_ffmpegs_to_the_sample(
         [{}],
         [{}, {"late": 0.5}],
         [{"rate": 44100}, {"layout": "mono"}],
+        [{"layout": "7.1"}],
     ):
         return
     # end to end, when the ffmpeg CLI decodes the AAC as PyAV's libav does
