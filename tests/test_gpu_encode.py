@@ -348,6 +348,91 @@ def test_forced_gpu_encode_that_fails_names_the_cpu_setting_and_is_not_retried(
     assert list(tmp_path.glob("*.mp4")) == []  # no final file, no .part
 
 
+@pytest.mark.parametrize(
+    ("choice", "stalls", "codecs", "warned"),
+    [
+        ("auto", 1, ["h264_nvenc", "libx264"], "again on the CPU (libx264) (retried once)"),
+        ("auto", 2, ["h264_nvenc", "libx264"], None),
+        ("nvenc", 1, ["h264_nvenc", "h264_nvenc"], "exported again (retried once)"),
+        ("nvenc", 2, ["h264_nvenc", "h264_nvenc"], None),
+    ],
+    ids=[
+        "auto-gpu-retried-on-cpu",
+        "auto-cpu-retry-stalls",
+        "forced-gpu-same-command",
+        "forced-twice",
+    ],
+)
+def test_a_stalled_gpu_export_is_retried_once(
+    monkeypatch, tmp_path, caplog, choice, stalls, codecs, warned
+):
+    """#2088: the one retry of an auto-chosen GPU encode is encode_with_fallback's CPU redo
+    (no same-command retry first); a named GPU encoder is retried with the same command."""
+    fake_ffmpeg(monkeypatch, works={"h264_nvenc", "libx264"})
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", choice)
+    ran: list[str] = []
+
+    def run(args, watch=None):
+        assert watch is not None and watch.label == "001.mp4"
+        ran.append(args[args.index("-c:v") + 1])
+        Path(args[-1]).write_bytes(b"x")
+        if len(ran) <= stalls:
+            raise ffmpeg_utils.FFmpegStalled("stalled", kind="stall", seconds=120.0)
+        return ""
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "probe", lambda path: media_info(Path(path), duration=2.0))
+    info, fmt = _clip_job(tmp_path)
+    caplog.set_level("WARNING")
+    with jsonout.run("clips") as res:
+        if warned is None:
+            with pytest.raises(ffmpeg_utils.FFmpegStalled, match="twice") as caught:
+                encode.export_clip_checked(info.path, info, 0, 2, tmp_path / "001.mp4", fmt, False)
+            assert "CUTPOINT_VIDEO_ENCODER" not in str(caught.value)
+        else:
+            encode.export_clip_checked(info.path, info, 0, 2, tmp_path / "001.mp4", fmt, False)
+
+    assert ran == codecs
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]
+    assert [r.message for r in caplog.records if r.levelname == "WARNING"] == [
+        res.warnings[0]["message"]
+    ]
+    if warned:
+        assert res.warnings[0]["message"].endswith(warned)
+        assert (tmp_path / "001.mp4").exists()
+    else:
+        assert list(tmp_path.glob("*.mp4")) == []
+
+
+def test_after_a_stalled_gpu_clip_the_next_clip_uses_the_gpu_again(monkeypatch, tmp_path):
+    """#2088 (owner): a stall blames only its clip. Clip 1 is redone on libx264; clip 2 starts
+    on the GPU again and the stored probe verdict stays. (A real GPU failure moves the rest of
+    the run to libx264: test_auto_gpu_encode_that_fails_is_redone_on_the_cpu_and_remembered.)"""
+    fake_ffmpeg(monkeypatch, works={"h264_nvenc", "libx264"})
+    forgotten: list[str] = []
+    monkeypatch.setattr(ffmpeg_utils, "_forget_probe", forgotten.append)
+    ran: list[str] = []
+
+    def run(args, watch=None):
+        ran.append(args[args.index("-c:v") + 1])
+        Path(args[-1]).write_bytes(b"x")
+        if len(ran) == 1:
+            raise ffmpeg_utils.FFmpegStalled("stalled", kind="stall", seconds=120.0)
+        return ""
+
+    monkeypatch.setattr(encode, "run", run)
+    monkeypatch.setattr(encode, "probe", lambda path: media_info(Path(path), duration=2.0))
+    info, fmt = _clip_job(tmp_path)
+    with jsonout.run("clips") as res:
+        for name in ("001.mp4", "002.mp4"):
+            encode.export_clip_checked(info.path, info, 0, 2, tmp_path / name, fmt, False)
+
+    assert ran == ["h264_nvenc", "libx264", "h264_nvenc"]
+    assert [w["code"] for w in res.warnings] == ["export_stalled"]
+    assert forgotten == []
+    assert not ffmpeg_utils._GPU_ENCODE_FAILED and not ffmpeg_utils._GPU_ENCODE_SUSPECT
+
+
 def _checked(monkeypatch, tmp_path, texts, durations):
     """Run ``_export_checked`` with ``_export`` returning ``texts`` and probe ``durations``."""
     calls: list[float] = []
