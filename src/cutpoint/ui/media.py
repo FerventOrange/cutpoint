@@ -24,11 +24,14 @@ from cutpoint.config import remap_source
 from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    AUDIO_CLOCK,
     VideoEncoder,
+    clip_window,
     clocked_mix,
     ends_unsure,
     grab_images,
     mix_cut,
+    picture_seek,
     probe,
     track_starts,
     ts_clock,
@@ -99,6 +102,26 @@ FRAME_EVICT_SHARE = 0.05
 PROXY_PROGRESS_LINE = re.compile(r"([a-z0-9_]+)= *(\S*)")  # bitrate= 4.1kbits/s
 
 
+def _ts_window(
+    real: Path, lo: float, dur: float, audio_streams: int
+) -> tuple[tuple[list[str], str], str] | None:
+    """How a range proxy of an MPEG-TS/PS ``real`` reads ``dur`` s from ``lo``, or None for any
+    other container, or when the file cannot be probed (DEBUG): ``((input options, filters of the
+    picture), filters of each audio track)``, both placed by the file's own timestamps
+    (``-copyts``) so that the first frame is the one at ``lo``, not the next key frame (#2091).
+    One key frame scan (about 10 ms to 0.3 s, memoised per file) on top of the probe, which the
+    page's info call has already cached."""
+    try:
+        info = probe(real)
+        if not ts_clock(info):
+            return None
+        tracks = range(audio_streams)
+        return picture_seek(real, lo), clip_window(info, lo, dur, tracks).audio
+    except (FFmpegError, OSError) as err:
+        logger.debug("%s: range proxy read plainly: %s", real.name, err)
+        return None
+
+
 def proxy_args(
     real: Path,
     out: Path,
@@ -118,21 +141,31 @@ def proxy_args(
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
     """
-    audio = (
-        ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
-        if audio_streams > 1
-        else ["-map", "0:a:0?"]
-    )
+    start = ["-ss", f"{lo:.3f}"] if lo is not None else []
+    head = ""  # filters the picture goes through first (an MPEG-TS/PS read by its timestamps)
+    place = None  # the same for each audio track
+    if lo and hi is not None:
+        window = _ts_window(real, lo, hi - lo, audio_streams)
+        if window is not None:
+            (start, head), place = window
+    if place is not None and audio_streams > 1:
+        mix = clocked_mix(range(audio_streams), 0, place + AUDIO_CLOCK)
+        audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
+    elif place is not None and audio_streams == 1:
+        audio = ["-filter_complex", f"[0:a:0]{place.rstrip(',')}[a]", "-map", "[a]"]
+    elif audio_streams > 1:
+        audio = ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
+    else:
+        audio = ["-map", "0:a:0?"]
     video = (
         [*encoder.args(PROXY_GPU_QUALITY), *(PROXY_NVENC_RATE if encoder.kind == "nvenc" else [])]
         if encoder
         else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p"]
     )
     scale = "scale=-2:min(720\\,ih)"
-    vf = f"{scale},{color},format=yuv420p" if color else scale
+    vf = head + (f"{scale},{color},format=yuv420p" if color else scale)
     if encoder:
         vf = encoder.chain(vf)
-    start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
     return [
         "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), "-map", "0:V:0",
