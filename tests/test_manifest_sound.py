@@ -176,6 +176,7 @@ def test_both_marks_on_one_clip_give_unreadable():
     stronger statement (the sound is there but unreadable) is the mark."""
     sound = encode.ClipSound(silent=True, unconfirmed=True, unread=True)
     assert sound.mark == "unreadable"
+    assert encode.ClipSound(silent=True, unread=True).mark == "unreadable"  # the usual case
     assert encode.ClipSound(silent=True, unconfirmed=True).mark == "unconfirmed"
     assert encode.ClipSound().mark is None
 
@@ -248,7 +249,7 @@ def test_readers_take_a_manifest_without_the_key_or_with_another_value(home, mon
 
 @pytest.mark.parametrize(
     ("unconfirmed", "unread", "said"),
-    [(True, False, True), (True, True, False), (False, False, False)],
+    [(True, False, True), (False, True, False), (False, False, False)],
     ids=["unconfirmed", "unreadable", "with-sound"],
 )
 def test_export_tells_unconfirmed_only_with_the_warning(
@@ -258,7 +259,8 @@ def test_export_tells_unconfirmed_only_with_the_warning(
 
     def export_checked(*args):
         sound = args[-1]
-        sound.silent = sound.unconfirmed = unconfirmed
+        sound.unconfirmed = unconfirmed
+        sound.silent = unconfirmed or unread  # silence made for the clip
         args[4].write_bytes(b"clip")
 
     monkeypatch.setattr(encode, "_export_checked", export_checked)
