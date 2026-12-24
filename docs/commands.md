@@ -87,6 +87,8 @@ So do these combinations:
 | `needs_analyze` | 1 | `rerank`: the project's caches lack a feature the style needs, so it can only be re-ranked by analyzing again; `outputs.missing` names each one and `outputs.analyze_command` the command that does it (`rerank ... --analyze`; for a 360 project `360 analyze ... --style NAME`). See [rerank](#rerank) |
 | `stale` | 1 | `sequence apply --base KEY`: the sequence or `highlights.json` changed since `KEY` was read; nothing was written. See [sequence](#sequence) |
 | `low_memory` | 1 | Too little free memory to load a model, also after Cutpoint freed cached models and unloaded Ollama's; close other programs, then run the command the `ERROR` line names (`cutpoint resume <project>`, or the same command again when no `progress.json` was written yet). See [Memory guard](#memory-guard) |
+| `export_stalled` | 1 | `clips`, `extend`, `assemble` (so `edit`): ffmpeg stopped making progress twice on the same clip or final, and the run stopped; the message says what to do. The warning of the same name is the first, retried stall (in `warnings`) |
+| `measure_stalled` | 1 | As `export_stalled`, for the loudness measurement of `--compress-peaks` |
 | `interrupted` | 130 | Ctrl+C, Ctrl+Break or SIGTERM |
 | `error` | 1 | Anything else |
 

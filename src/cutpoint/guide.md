@@ -81,6 +81,7 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   `--clip-override`), `not_found`,
   `ffmpeg_missing`, `missing_extra`, `output_not_empty`, `folder_busy` (another run holds the folder's lock: wait or retry), `needs_analyze` (`rerank`: a feature the style needs is missing; `outputs.missing` names it and `outputs.analyze_command` the command that analyzes again: ask the user first, it takes minutes to hours, unless they already said to analyze again for this change), `low_memory` (too little free
   memory for a model: tell the user to close other programs, then run the command the ERROR line names (`cutpoint resume <project>`, or the same command again when no progress.json was written yet)),
+  `export_stalled` / `measure_stalled` (ffmpeg stopped making progress twice and the run stopped; the same words are the code of the first, retried stall in `warnings`),
   `interrupted` (130) or `error`.
   Read `warnings`: each has a `code` and a `message`; tell the user what the message says. Every code, the command that gives it and what it means is in the table at [docs/commands.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#json-output).
   With `CUTPOINT_PROGRESS=1`, stderr also has `PROGRESS {...}` lines per step (`analyze` has 7 steps, `edit` 9). Keys of both:

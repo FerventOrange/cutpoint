@@ -26,6 +26,7 @@ from typing import Any, TextIO
 
 from cutpoint.errors import (
     FFmpegNotFoundError,
+    FFmpegStalled,
     FolderBusyError,
     LowMemoryError,
     NeedsAnalyzeError,
@@ -47,6 +48,8 @@ LOW_MEMORY = "low_memory"  # LowMemoryError: the memory guard stopped the run (e
 NEEDS_ANALYZE = "needs_analyze"  # NeedsAnalyzeError: rerank needs analyze with the style (exit 1)
 STALE = "stale"  # StaleRankingError, StaleSequenceError: a file changed since it was read (the
 # ui's ranking apply; sequence apply --base)
+EXPORT_STALLED = "export_stalled"  # a clip export's ffmpeg stalled twice (also the warning's code)
+MEASURE_STALLED = "measure_stalled"  # a --compress-peaks measurement stalled twice
 INTERRUPTED = "interrupted"  # Ctrl+C, Ctrl+Break, SIGTERM (exit 130)
 ERROR = "error"  # anything else
 
@@ -178,6 +181,8 @@ def error_code(err: BaseException) -> str:
         return STALE
     if isinstance(err, FFmpegNotFoundError):
         return FFMPEG_MISSING
+    if isinstance(err, FFmpegStalled):  # a stall that escaped unretried keeps ``error``
+        return err.code or (EXPORT_STALLED if err.final else ERROR)
     if isinstance(err, FileExistsError):
         return OUTPUT_NOT_EMPTY
     if isinstance(err, FileNotFoundError):

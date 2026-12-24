@@ -1395,6 +1395,7 @@ def _stalled_again(
         kind=err.kind,
         seconds=err.seconds,
         final=True,
+        code=jsonout.MEASURE_STALLED if measuring else jsonout.EXPORT_STALLED,
     )
 
 
