@@ -14,7 +14,7 @@ from typing import Any
 
 from cutpoint import default_fit, pool_record
 from cutpoint.assistant import intent
-from cutpoint.assistant.amounts import WORD_EDGE_S, tolerance
+from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import TIMING_FIELDS
@@ -29,6 +29,11 @@ SAME_S = 0.5  # a length read this close to a kept range's edge or length is mad
 KEPT_LINE = "Kept only the part you named."
 CUT_LINE = "Cut the part you named."
 SHORTEN_LINE = "Took the time off the part you named."
+TIGHTEN_LINE = "Took the pauses out of every clip."
+REMOVED_AT_LINE = "Removed the clip that plays at the time you named."
+# A proposal's ops that take time off and stand in for the one clip removed by its time
+# (Offers._removed_at): code's remove takes their place
+STAND_INS = ("trim", "shorten", "cut_range", "keep_range", "fit_to")
 AS_PROPOSED = "As the assistant proposed"  # the model's own proposal, the second choice
 LEFT_OUT = "left_out"  # a proposal's set_output fields the message did not name (#1821)
 PROPOSED = "proposed"  # ... and the model's proposal with them, offered as AS_PROPOSED
@@ -193,7 +198,18 @@ class Offers(TurnHost):
           ``main`` more than :data:`FIT_OFF` off it (a window: outside it) fits to it (a window:
           its nearer end) instead;
         - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
-          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read.
+          minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read;
+        - not the pauses (#1462, deliberate): a proposal of the model's stands beside a reading
+          of pauses, with a tighten or any other edit; the model chose an edit, and a reading
+          alone does not overrule it ("cut the bit where they say ..." read as pauses had its
+          exact cut_range replaced). Code's tighten is only offered on a turn with no proposal
+          (:meth:`_offer_tighten`), also one whose proposals were all sent back;
+        - one clip removed by the time it plays at (:meth:`_removal_at`, #1462): when ``main``
+          removes one other clip, code's remove of it after ``main``'s ops but that remove and
+          those that stood in for it (:meth:`_removed_at`). The model chose to remove a clip,
+          code only corrects which: no remove is built where ``main`` has none or removes
+          several clips ("the clip at 1:30 and the one after it"). With no proposal at all,
+          :meth:`_offer_remove_at` fills it in only where the English regexes read the removal.
 
         The eval hook is told the key of :data:`BUILT` (:meth:`_fires`)."""
         read = self.intent
@@ -219,6 +235,11 @@ class Offers(TurnHost):
                 output = [op for op in ops if op.get("op") == "set_output"]
                 built = self._checked_real([*part, *others])[0]
                 built = built or self._checked_real([*part, *output])[0]
+        elif (sid := self._removal_at()) is not None:
+            key, line = "built_remove_at", REMOVED_AT_LINE
+            removes = {op.get("id") for op in ops if op.get("op") == "remove"}
+            if len(removes) == 1 and sid not in removes:  # the model's one remove, another clip
+                built = self._removed_at(sid, ops)
         if built is None and (fitted := self._fitted(main, ops)) is not None:
             (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
         if built is None and (fixed := self._minutes(ops)) is not None:
@@ -227,6 +248,95 @@ class Offers(TurnHost):
             return None
         logger.info("assistant: the proposal missed the reading; code's proposal first (%s)", key)
         return line, built
+
+    def _removal_at(self) -> str | None:
+        """The id of the one clip the reading removes by the time it plays at (#1462; the model
+        removed another clip in most turns): a removal with nothing else timed (no range, length,
+        change, share, clip length or time off), no advice or clear, and a message with one
+        time, a clock, and no other number (:func:`intent.time_tokens`: "lösche den Clip bei
+        1:30"), that names no clip another way (:func:`intent.names_one_clip`, a label of the
+        sequence; a label inside another word errs toward none). The clip playing then in the
+        edit as the turn began (its planned edges); None on a boundary (within 0.05 s), past
+        the end and for anything else.
+
+        Both readers read a clip removed: the model's own reading (:attr:`_model_read`; none
+        with no reader or a failed reading) has remove true, and the merged one has no pauses,
+        export setting or color ("remove the pauses at 1:30" is a tighten, "delete the caption
+        at 1:30" a setting). The fill-in also needs the English regexes (:meth:`_offer_remove_at`).
+
+        Known limits: the time is read as the edit's, also when the message means the source's
+        ("the part at 3:25 in the source": a new English pattern would tell them apart); a
+        model that reads a removal in a negated message and proposes removing another clip
+        gets code's clip ("lösche nicht den Clip bei 1:30": the model decided twice); a silent
+        model's "the clip at 1:30 and the one after it" gets the first clip alone."""
+        read, own = self.intent, self._model_read
+        if own is None or not own.remove:
+            return None
+        if not read.remove or read.advice or read.clear or read.clear_model:
+            return None
+        if read.tightens or read.every_pause or read.pauses_clips is not None:
+            return None
+        if read.output or read.color or read.settings:
+            return None
+        lengths = (read.target_seconds, read.length_change, read.change_factor)
+        cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
+        if any(x is not None for x in (*lengths, *cuts)):
+            return None
+        clocks, numbers = intent.time_tokens(self.text)
+        if len(clocks) != 1 or numbers or intent.names_one_clip(self.text):
+            return None
+        p = self.project
+        said = self.text.lower()
+        if any(str(s.get("label") or "").lower() in said for s in p.segments if s.get("label")):
+            return None
+        planned = p.edges.plan(p.segments) if p.edges is not None else None
+        t = clocks[0]
+        spans = edit_map(p.segments, planned)
+        return next(
+            (
+                s["id"]
+                for s, (a, z) in zip(p.segments, spans, strict=True)
+                if a + 0.05 < t < z - 0.05
+            ),
+            None,
+        )
+
+    def _removed_at(self, sid: str, ops: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Code's proposal of :meth:`_built_from_reading` for the clip ``sid`` removed by its
+        time: ``ops`` without their removes and those that stood in for it (:data:`STAND_INS`),
+        then the remove of ``sid``; one clip goes, no more. When that does not apply, the remove
+        with the set_output op alone; None when neither does."""
+        remove = {"op": "remove", "id": sid}
+        others = [op for op in ops if op.get("op") not in (*STAND_INS, "remove")]
+        output = [op for op in ops if op.get("op") == "set_output"]
+        return self._checked_real([*others, remove])[0] or self._checked_real([remove, *output])[0]
+
+    def _pauses_asked(self) -> dict[str, Any] | None:
+        """The ``tighten`` op the reading asks in full (#1462): the pauses
+        (:attr:`intent.Intent.tightens`, or ``every_pause`` with that mode) out of every clip
+        (:attr:`intent.Intent.pauses_clips` all), with no max_pause (the reading has none: the
+        op's defaults) and nothing else asked: no length, change, share, clip length, time taken
+        off, range or removal (the turn is about that as well; time taken off already drops the
+        pauses in :func:`intent.merge`). None for anything else, an advice question or clips
+        named (the model names them) or not read; None too when the English regexes read no
+        pauses and the message has a negating word or says keep (:func:`intent.negates`,
+        :func:`intent.says_keep`: "don't cut the dead air", "keep the pauses", which the local
+        reader reads as pauses). Known limits: a message in another language keeps the model's
+        reading, and one that keeps them with no such word ("leave the silences in") still gets
+        the tighten when it is read as pauses."""
+        read = self.intent
+        if read.advice or read.pauses_clips != "all" or not (read.tightens or read.every_pause):
+            return None
+        if read.remove:
+            return None
+        asked = intent.tightens(self.text) or intent.every_pause(self.text)
+        if not asked and (intent.negates(self.text) or intent.says_keep(self.text)):
+            return None
+        lengths = (read.target_seconds, read.length_change, read.change_factor)
+        cuts = (read.cut_seconds, read.clip_seconds, read.cut_range, read.keep_range)
+        if any(x is not None for x in (*lengths, *cuts)):
+            return None
+        return {"op": "tighten", "mode": "every_pause"} if read.every_pause else {"op": "tighten"}
 
     def _keeps(self, main: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
         """Whether the proposal ``main`` (its dict ``ops``) keeps the range the message keeps,
@@ -431,7 +541,8 @@ class Offers(TurnHost):
         (``ToolCalls._offer_picked``), the proposal sent back for
         its answer (:meth:`_offer_unanswered`), the export-only one sent back
         (:meth:`_offer_left_out`), the closest one sent back for its length
-        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the clear
+        (:meth:`_offer_fallback`), the range the message keeps (:meth:`_offer_keep`), the pauses
+        of every clip (:meth:`_offer_tighten`), the clear
         asked for (:meth:`_offer_clear`; before the fill, which would keep the clips) and the
         fill (:meth:`_offer_own`). False for none."""
         self._keep_wins()
@@ -441,6 +552,8 @@ class Offers(TurnHost):
             or self._offer_left_out()
             or self._offer_fallback()
             or self._offer_keep()
+            or self._offer_tighten()
+            or self._offer_remove_at()
             # best_talk found nothing to put there: no clear, no fill of other moments
             or (not self._read_talk and (self._offer_clear() or self._offer_own()))
         )
@@ -458,6 +571,38 @@ class Offers(TurnHost):
         note = self._edge_note(main, MAX_SUMMARY)
         self._noted(main)
         summary = f"Kept only the part you named (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
+    def _offer_tighten(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that asks for the pauses
+        of every clip in full (:meth:`_pauses_asked`, #1462): offer code's tighten, as
+        :meth:`_offer_keep` its keep_range. False when it is not asked, does not apply or its
+        key ``built_tighten`` is off (the eval hook, :meth:`_built_fires`)."""
+        tighten = self._pauses_asked()
+        main = self._checked_real([tighten])[0] if tighten is not None else None
+        if main is None or not self._built_fires("built_tighten", {"ops": []}):
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"{TIGHTEN_LINE[:-1]} (the assistant didn't propose an edit). {note}"
+        event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
+        return self._emit({**event, "suggestions": []})
+
+    def _offer_remove_at(self) -> bool:
+        """The turn ends with no proposal of the model's to a message that removes one clip by
+        its time (:meth:`_removal_at`, #1462): code's remove of it is offered only when the
+        English regexes read the removal too (:func:`intent.wants_removal`: "delete the clip at
+        1:30", not "don't delete ..."). A removal the model alone read (another language) may be
+        wrong ("lösche nicht den Clip bei 1:30"): nothing. False also when the key
+        ``built_remove_at`` is off (the eval hook, :meth:`_built_fires`)."""
+        sid = self._removal_at() if intent.wants_removal(self.text) else None
+        main = self._checked_real([{"op": "remove", "id": sid}])[0] if sid is not None else None
+        if main is None or not self._built_fires("built_remove_at", {"ops": []}):
+            return False
+        note = self._edge_note(main, MAX_SUMMARY)
+        self._noted(main)
+        summary = f"{REMOVED_AT_LINE[:-1]} (the assistant didn't propose an edit). {note}"
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 

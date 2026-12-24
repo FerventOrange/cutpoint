@@ -169,6 +169,13 @@ PARSED = [
     # the pauses, the export and the names
     (answer(pauses="dead_air"), Intent(tightens=True)),
     (answer(pauses="every_pause"), Intent(every_pause=True)),
+    # ... and which clips they come out of (#1462), none beside no pauses
+    (answer(pauses="dead_air", pauses_clips="all"), Intent(tightens=True, pauses_clips="all")),
+    (
+        answer(pauses="every_pause", pauses_clips="named"),
+        Intent(every_pause=True, pauses_clips="named"),
+    ),
+    (answer(pauses_clips="all"), Intent()),
     (answer(output=True, edit=True), Intent(output=True, edit=True)),
     (answer(rename=True), Intent(renames=True)),
     # new or added clips of a topic or of the talk are best_talk's, an edit whatever the flags say
@@ -242,6 +249,7 @@ INVALID = [
     answer(change_from="middle"),
     answer(range_action="trim"),
     answer(pauses="all"),
+    answer(pauses="dead_air", pauses_clips="some"),
     answer(length_direction="less"),  # #1833
     answer(length_direction=None),
     answer(length_direction=True),
@@ -308,6 +316,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "range_from",
         "range_to",
         "pauses",
+        "pauses_clips",
         *FLAGS,
         "settings",
         "subject",
@@ -321,6 +330,7 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["change_from"]["enum"] == ["any", "start", "end"]
     assert props["range_action"]["enum"] == ["none", "keep", "cut"]
     assert props["pauses"]["enum"] == ["none", "dead_air", "every_pause"]
+    assert props["pauses_clips"]["enum"] == ["none", "all", "named"]
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
     assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
     assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
@@ -332,23 +342,26 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "smart_tail",
         "speech_aware",
     ]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 8
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 9
     assert SCHEMA["additionalProperties"] is False
 
 
 def test_every_example_and_the_json_only_shape_are_valid_replies() -> None:
     """The prompt's examples and the JSON-only shape carry the current version, so a model
-    that copies them gives a reading (a "v" of another version would fail every one)."""
-    shapes = [
+    that copies them gives a reading (a "v" of another version would fail every one). The
+    examples show pauses_clips only where it is not none (#1462); the shape shows every field."""
+    examples = [
         json.loads(line.split(" -> ", 1)[1])
         for line in PROMPT.splitlines()
         if line.startswith('"') and " -> {" in line
     ]
-    assert len(shapes) >= 10
-    shapes.append(json.loads(JSON_ONLY.split("shape: ", 1)[1]))
-    for shape in shapes:
-        assert shape["v"] == INTENT_VERSION and parse(shape) is not None
-        assert set(shape) == set(intent_reader.FIELDS)
+    assert len(examples) >= 10
+    shape = json.loads(JSON_ONLY.split("shape: ", 1)[1])
+    assert set(shape) == set(intent_reader.FIELDS)
+    for reply in [*examples, shape]:
+        assert reply["v"] == INTENT_VERSION and parse(reply) is not None
+        assert set(intent_reader.FIELDS) - set(reply) <= {"pauses_clips"}
+        assert reply is shape or reply.get("pauses_clips") != "none"
 
 
 def test_the_prompt_asks_for_no_middle_of_a_span() -> None:
@@ -454,6 +467,13 @@ MERGED = [
         Intent(trim_excluded=True, by_talk="add"),
     ),
     (Intent(tightens=True), Intent(every_pause=True), Intent(every_pause=True)),
+    # which clips are the model's alone (#1462): none beside the regexes' pauses
+    (
+        Intent(tightens=True),
+        Intent(tightens=True, pauses_clips="all"),
+        Intent(tightens=True, pauses_clips="all"),
+    ),
+    (Intent(tightens=True), Intent(pauses_clips="all", unread=("pauses",)), Intent(tightens=True)),
     (Intent(clip_seconds=5), Intent(), Intent()),
     (Intent(keep_range=(120, 180)), Intent(), Intent()),
     (Intent(), Intent(keep_range=(60, 90)), Intent(keep_range=(60, 90))),
@@ -702,6 +722,38 @@ def test_the_model_unlocks_removal_only_without_an_english_trim(text: str, remov
     # its clear never opens the guard against removing every clip (#1787)
     assert merged.clear is regex.clear is False
     assert merged.clear_model is (removes and not regex.trim_excluded)
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "pauses"),
+    [
+        # no amount: the model's pauses stand, of every clip or the ones named
+        ("tighten it", Intent(tightens=True, pauses_clips="all"), "all"),
+        ("tighten clip 2", Intent(tightens=True, pauses_clips="named"), "named"),
+        # time taken off is the tighten's amount: a shorten, not the pauses (#1462)
+        ("tighten it by 20 seconds", Intent(cut_seconds=20, tightens=True), None),
+        ("tighten it by 20 seconds", Intent(length_change=-20, tightens=True), None),
+        ("tighten clip 2 by 10 seconds", Intent(cut_seconds=10, tightens=True), None),
+        ("straffe es um ein Drittel", Intent(change_factor=0.67, every_pause=True), None),
+        # a length asked besides: two asks, the pauses stay
+        (
+            "cut the dead air and make it 60 seconds",
+            Intent(target_seconds=60, tightens=True),
+            "all",
+        ),
+        ("cut the dead air, make it 30 s longer", Intent(length_change=30, tightens=True), "all"),
+    ],
+)
+def test_time_taken_off_reads_a_tighten_as_a_shorten(
+    text: str, model: Intent, pauses: str | None
+) -> None:
+    """A tighten with an amount took the pauses out instead of the time ("tighten it by 20
+    seconds": 4 of 8 chat turns, #1462): with time taken off the pauses are the regexes' (none
+    in these), as :func:`intent.tightens` reads them; a length asked keeps the model's."""
+    model = dataclasses.replace(model, edit=True, pauses_clips=model.pauses_clips or "all")
+    merged = intent.merge(Intent.from_regex(text), model)
+    assert (merged.tightens or merged.every_pause) is (pauses is not None)
+    assert merged.pauses_clips == pauses
 
 
 @pytest.mark.parametrize(
@@ -1554,6 +1606,42 @@ def test_a_range_to_cut_in_another_language_names_cut_range() -> None:
         'The user asks to cut 3 s to 8 s of the video: use {"op": "cut_range", "edit_from": 3, '
         '"edit_to": 8}, not trim or remove.'
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        # one time read as a range: the reader's slip, which its prompt now names; code keeps it
+        ("lösche den Clip bei 1:30", (90, 120)),
+        # an end in words, a range to the end, after or from one time: the user's range
+        ("cut from 1:00 for thirty seconds", (60, 90)),
+        ("schneide ab 1:00 dreißig Sekunden raus", (60, 90)),
+        ("lösche alles nach 1:30", (90, 600)),
+        ("delete everything after 1:30", (90, 600)),
+        ("cut the dead air at 1:30", (90, 95)),
+        ("cut the first thirty seconds", (0, 30)),
+        # the end given
+        ("cut 1:00 to 1:30", (60, 90)),
+        ("schneide 1:30 bis 2:00 raus", (90, 120)),
+        ("cut 30 seconds from 1:00", (60, 90)),
+    ],
+)
+def test_a_cut_range_the_model_read_is_kept_as_read(text: str, span: tuple[float, float]) -> None:
+    """Code turned a range from one time into the removal of the clip there (#1462), also a
+    range the user gave in words ("schneide ab 1:00 dreißig Sekunden raus" removed a whole
+    clip): only the model tells the two apart, so its range stands and removes no clip."""
+    lo, hi = span
+    fake = FakeProvider([reply(range_action="cut", range_from=lo, range_to=hi, edit=True)])
+    got = IntentReader(fake).read(text)
+    assert got is not None and got.cut_range == (float(lo), float(hi)) and not got.remove
+    assert not intent.merge(Intent.from_regex(text), got).remove
+
+
+def test_the_prompt_reads_a_clip_named_by_one_time_as_a_removal() -> None:
+    """A clip at one time is a remove with no range (#1462: "lösche den Clip bei 1:30" was read
+    as a cut of 1:30 to 2:00); the range rule names two times."""
+    assert 'A clip named by one time ("the clip at 1:30") is remove, with no range.' in PROMPT
+    assert "a part of the video named by two times" in PROMPT
 
 
 def test_a_range_to_keep_in_another_language_is_the_keep_range() -> None:
