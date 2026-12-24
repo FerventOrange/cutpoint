@@ -1291,11 +1291,15 @@ def key_seek(info: MediaInfo, start: float, slack: float = 1e-3) -> float:
     frame at or before it (``slack``: the rounding of ``start``), as the seek lands on a packet
     before the time asked for, or that far off by version. Looked for in the :data:`PLACE_LEAD_S` before ``start``, then in the
     :data:`KEY_SCAN_WIDE_S`; when none is found there, or the read fails (DEBUG), the read
-    starts that far before ``start``, or at the file's start."""
-    stamp = file_stamp(info.path)
+    starts that far before ``start``, or at the file's start. Read in the file ffmpeg reads (a
+    staged copy, which :func:`cutpoint.stage.unrepaired` changes), as :func:`probe` does."""
+    from cutpoint.stage import staged_path  # noqa: PLC0415
+
+    target = Path(staged_path(str(info.path)))
+    stamp = file_stamp(target)
     if stamp is None:  # unreadable here: let ffmpeg report it
         return max(0.0, start - PLACE_LEAD_S)
-    return _key_seek(info.path, stamp, info.fstart, start, slack)
+    return _key_seek(target, stamp, info.fstart, start, slack)
 
 
 @state.register_cache
@@ -1454,13 +1458,6 @@ def video_clock_args(duration: float | None = None) -> list[str]:
     output ``-t`` of the audio read, so this output stops there too."""
     dur = ["-t", f"{duration:.3f}"] if duration is not None else []
     return ["-map", "0:V:0?", "-c:v", "copy", *dur, "-f", "null", "-"]
-
-
-def sample_rates(src: Path) -> list[int]:
-    """The sample rate of each audio track of ``src``; 0 when ffprobe cannot tell it, as for a
-    track of which nothing can be decoded."""
-    streams = ffprobe_json(src, entries="stream=sample_rate", streams="a").get("streams", [])
-    return [int(s.get("sample_rate") or 0) for s in streams]
 
 
 def _map_tracks(tracks: Sequence[int]) -> list[str]:

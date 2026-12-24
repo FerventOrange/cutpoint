@@ -459,6 +459,12 @@ def test_packets_seen_with_or_without_the_parser_are_noticed(
     assert got == [_unread_warning("clip.mp4", src)]
 
 
+def _rates(src: Path) -> list[int]:
+    """The sample rate ffprobe tells of each audio track of ``src`` (0: none)."""
+    streams = ffmpeg_utils.ffprobe_json(src, entries="stream=sample_rate", streams="a")["streams"]
+    return [int(s.get("sample_rate") or 0) for s in streams]
+
+
 def _emptied(src: Path, track: int) -> Path:
     """The TS ``src`` without the packets of an audio ``track`` it still lists."""
     streams = ffmpeg_utils.ffprobe_json(src, entries="stream=id", streams="a")["streams"]
@@ -480,7 +486,7 @@ def test_a_healthy_track_is_not_silenced_by_a_broken_one(
     export stops or has the sound, and is never silent."""
     src = source("ts", (0.0, LENGTH), (delay, LENGTH))
     src = _damage(src, track=track) if broken == "unreadable" else _emptied(src, track)
-    assert [bool(r) for r in ffmpeg_utils.sample_rates(src)] == [track == 1, track == 0]
+    assert [bool(r) for r in _rates(src)] == [track == 1, track == 0]
     out = tmp_path / "clip.mp4"
 
     def export():
@@ -812,7 +818,7 @@ def test_a_broken_left_out_track_stops_nothing(copied, monkeypatch, tmp_path, un
         src = _damage(copied(ext, 0.02), 4.0, zeros=True)
     else:
         src = (_undecodable if broken == "undecodable" else _emptied)(copied(ext, 0.02), 0)
-    rates = ffmpeg_utils.sample_rates(src)
+    rates = _rates(src)
     assert bool(rates[1 - kept]) == (broken not in ("late", "empty"))
     calls: list[list[str]] = []
 

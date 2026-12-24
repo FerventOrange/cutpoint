@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from conftest import media_info, needs_ffmpeg
-from cutpoint import encode, ffmpeg_utils
+from cutpoint import encode, ffmpeg_utils, stage
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import ClipWindow, clip_window, find_tool, key_seek, last_key, probe
 
@@ -160,6 +160,30 @@ def test_the_seek_of_a_ts_clip_is_before_its_key_frame_or_a_lead(
     assert len(reads) == len(answers)
     assert reads[0] == f"{start + 1.5 - 12:.3f}%{start + 1.5 + 0.5:.3f}"
     assert bool(caplog.records) == logged
+
+
+def test_the_key_frame_is_looked_for_in_the_file_ffmpeg_reads(monkeypatch, tmp_path):
+    """A timeline copy and the recording (:func:`cutpoint.stage.unrepaired`) of one path are
+    read for their own key frames, not each given the other's (#372)."""
+    src, copy = tmp_path / "rec.ts", tmp_path / "copy.mkv"
+    src.write_bytes(b"a")
+    copy.write_bytes(b"bb")
+    keys = {src: "21.5", copy: "26.5"}
+    reads: list[Path] = []
+
+    def probed(path, **_k):
+        reads.append(path)
+        return {"packets": [{"pts_time": keys[path], "flags": "K_"}]}
+
+    monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
+    info = media_info(src, container="mpegts", fps=Fraction(10), fstart=1.5)
+    staged = {"to": copy}
+    monkeypatch.setattr(stage, "staged_path", lambda p, **_k: str(staged["to"]))
+
+    assert key_seek(info, 30.0) == pytest.approx(23.0)
+    staged["to"] = src
+    assert key_seek(info, 30.0) == pytest.approx(18.0)
+    assert reads == [copy, src]
 
 
 def test_a_ts_clip_reads_from_its_key_frame_in_file_time_and_cuts_on_the_files_clock(
