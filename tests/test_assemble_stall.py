@@ -146,14 +146,36 @@ def test_a_project_join_that_stalls_twice_removes_the_temporary_clips(
     with pytest.raises(FFmpegStalled, match="twice") as caught:
         assemble.assemble_project(project)
     assert _names(project) == []
-    assert f"If the project folder ({project}) is on a network share" in str(caught.value)
+    message = str(caught.value)
+    assert f"nothing was written to {project / 'final.mp4'}. " in message
+    assert f"If the project folder ({project}) is on a network share" in message
 
 
-@pytest.mark.parametrize("case", ["clips-folder", "project", "out-elsewhere"])
+def test_a_relative_clips_folder_in_the_default_layout_is_named_once_in_full(
+    standin, tmp_path, monkeypatch
+):
+    """#2101 F6: ``cutpoint assemble clips`` in the project: the folder is named once, whole
+    (``<project>/clips`` → ``<project>/final.mp4`` is one place, not two)."""
+    standin(stalls=2)
+    project = _project(tmp_path).resolve()
+    monkeypatch.chdir(project)
+    with pytest.raises(FFmpegStalled, match="twice") as caught:
+        assemble.assemble(Path("clips"))
+    message = str(caught.value)
+    assert f"{project / 'final.mp4'} is left as it was. " in message
+    assert f"If the clips folder ({project / 'clips'}) is on a network share" in message
+    assert "output folder" not in message
+    assert (project / "final.mp4").read_bytes() == EARLIER
+
+
+@pytest.mark.parametrize("case", ["clips-folder", "project", "out-elsewhere", "out-in-clips"])
 def test_the_second_stall_names_the_folders_and_what_became_of_the_final(tmp_path, case):
-    p = tmp_path / "p"
+    p = tmp_path.resolve() / "p"
     clips = p / (".assemble-tmp-ab12" if case == "project" else "clips")
-    out = tmp_path / "share" / "cut.mp4" if case == "out-elsewhere" else p / "final.mp4"
+    out = {
+        "out-elsewhere": tmp_path.resolve() / "share" / "cut.mp4",
+        "out-in-clips": clips / "final.mp4",
+    }.get(case, p / "final.mp4")
     final = assemble._Final(out, clips, earlier=case == "clips-folder")
     err = FFmpegStalled("stalled", kind="stall", seconds=120.0)
     message = str(assemble._stalled_again(err, final))
@@ -161,6 +183,7 @@ def test_the_second_stall_names_the_folders_and_what_became_of_the_final(tmp_pat
         "clips-folder": f"the clips folder ({clips})",
         "project": f"the project folder ({p})",  # the temporary clips are gone by then
         "out-elsewhere": f"the clips folder ({clips}) or the output folder ({out.parent})",
+        "out-in-clips": f"the clips folder ({clips})",  # one folder
     }[case]
     kept = f"{out} is left as it was" if case == "clips-folder" else f"nothing was written to {out}"
     assert f"; {kept}. If {where} is on a network share" in message
@@ -242,12 +265,18 @@ def _join_runs(tmp_path: Path, path: str) -> None:
     "path", ["cut-copy", "cut-reencode", "fade-copy", "fade-reencode", "loudnorm"]
 )
 def test_stall_timeout_0_runs_the_same_commands_unwatched(monkeypatch, tmp_path, path):
-    """``CUTPOINT_STALL_TIMEOUT=0``: the commands as before and no watch; the default watches
-    each of them with the same command."""
+    """``CUTPOINT_STALL_TIMEOUT=0``: the commands as before and no watch (and no probe for the
+    analysis's time limit); the default watches each of them with the same command."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
-    monkeypatch.setattr(assemble, "probe", _info)
     monkeypatch.setattr(assemble, "has_soxr", lambda: True)
     runs: dict[str, list[tuple[list[str], Watch | None]]] = {"0": [], "120": []}
+    for_limit: dict[str, int] = {"0": 0, "120": 0}  # probes of loudnorm_filter (the limit)
+
+    def probe(path):
+        for_limit[value] += sys._getframe(1).f_code.co_name == "loudnorm_filter"
+        return _info(path)
+
+    monkeypatch.setattr(assemble, "probe", probe)
 
     def run(args, *, cwd=None, watch=None):
         runs[value].append((args, watch))
@@ -260,6 +289,7 @@ def test_stall_timeout_0_runs_the_same_commands_unwatched(monkeypatch, tmp_path,
     for value in runs:
         monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", value)
         _join_runs(tmp_path, path)
+    assert for_limit == {"0": 0, "120": int(path == "loudnorm")}
     off, on = runs["0"], runs["120"]
     assert off and [a for a, _ in off] == [a for a, _ in on]
     assert all(w is None for _, w in off)

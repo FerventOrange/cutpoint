@@ -300,7 +300,7 @@ _FINAL: ContextVar[_Final | None] = ContextVar("assemble_final", default=None)
 def _naming(final: Path, clips_dir: Path) -> Iterator[None]:
     """Make ``final`` (from ``clips_dir``) the final of the runs in the block: their stall
     warnings and errors name it, and they share its one stall retry."""
-    token = _FINAL.set(_Final(final, clips_dir, final.exists()))
+    token = _FINAL.set(_Final(final, clips_dir.resolve(), final.exists()))
     try:
         yield
     finally:
@@ -334,7 +334,7 @@ def _run_watched(
     if stall_s is None:
         return run(args, cwd=cwd)
     watch = Watch(out.name, max(CAP_MIN_S, CAP_FACTOR * length), stall_s)
-    final = _FINAL.get() or _Final(out, out.parent, earlier=False)
+    final = _FINAL.get() or _Final(out, out.parent.resolve(), earlier=False)
     try:
         return run(args, cwd=cwd, watch=watch)
     except FFmpegStalled as err:
@@ -382,7 +382,7 @@ def _stalled_again(err: FFmpegStalled, final: _Final) -> FFmpegStalled:
         where = f"the project folder ({clips.parent})"
     else:
         where = f"the clips folder ({clips})"
-    if out.parent != clips.parent:
+    if out.resolve().parent not in (clips, clips.parent):  # by default <project>/final.mp4
         where += f" or the output folder ({out.parent})"
     kept = f"{out} is left as it was" if final.earlier else f"nothing was written to {out}"
     return FFmpegStalled(
