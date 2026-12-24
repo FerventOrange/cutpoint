@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from conftest import remap
 from cutpoint import cache
 from cutpoint.errors import FFmpegError
 from cutpoint.events import visual as V
@@ -84,9 +85,10 @@ def write(path: Path, t: list[float], crops: int, meta: dict) -> None:
     cache.save_json(path.with_suffix(".json"), meta)
 
 
-def light_index(src: Source, meta: dict) -> Path:
+def light_index(src: Source, meta: dict, t: list[float] | None = None) -> Path:
     path = V.light_cache_path(src)
-    write(path, [5.0, 15.0, 25.0], 1, {**meta, "done": [5.0, 15.0, 25.0]})
+    t = t or [5.0, 15.0, 25.0]
+    write(path, t, 1, {**meta, "done": t})
     return path
 
 
@@ -128,6 +130,34 @@ def test_a_marked_index_costs_no_probe(env) -> None:
     assert env.asked == []
 
 
+# ------------------------------------------------------------------------- the readers
+def test_the_readers_serve_an_index_on_the_old_clock_without_a_probe(tmp_path, env) -> None:
+    """A reader cannot rebuild, and a frame off beats no index (rerank, look_for, crash)."""
+    env.lead = 0.4
+    src = source(tmp_path)
+    light_index(src, {})
+    full_index(src, OLD)
+    assert V.load_visual_light(src) is not None and V.load_visual(src) is not None
+    assert env.asked == []
+
+
+def test_a_probe_follows_source_remap(tmp_path, env, home, monkeypatch) -> None:
+    """#2099 F1: the cache key reads the remapped file, so does the clock check."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    new.mkdir()
+    for name in ("a.mp4", "a.ts"):
+        (new / name).write_bytes(b"x")  # the remap applies where its target exists
+    remap(home, monkeypatch, old, new)
+    seen: list[Path] = []
+    real = V.probe
+    monkeypatch.setattr(V, "probe", lambda p: (seen.append(Path(p)), real(p))[1])
+    env.container = "mov,mp4,m4a,3gp,3g2,mj2"
+    assert V._old_clock(old / "a.mp4", OLD, True) is False
+    env.container, env.lead = "mpegts", 0.4
+    assert V._old_clock(old / "a.ts", OLD, False) is True
+    assert seen == [new / "a.mp4", new / "a.ts"]
+
+
 # ------------------------------------------------------------------------- the light index
 def test_an_unaffected_light_index_is_a_hit_and_stays_as_it_was(tmp_path, env) -> None:
     env.container = "mov,mp4,m4a,3gp,3g2,mj2"
@@ -139,13 +169,15 @@ def test_an_unaffected_light_index_is_a_hit_and_stays_as_it_was(tmp_path, env) -
     assert (path.read_bytes(), path.with_suffix(".json").read_bytes()) == before
 
 
-def test_an_affected_light_index_is_made_again_once(tmp_path, env, caplog) -> None:
+def test_an_affected_light_index_is_replaced_whole_once(tmp_path, env, caplog) -> None:
     env.lead = 0.4
     src = source(tmp_path)
-    light_index(src, {})
+    light_index(src, {}, [4.0, 14.0, 24.0])  # old times differ from the new marks
     with caplog.at_level(logging.INFO, logger=V.logger.name):
         data = V.compute_light(src, Encoder(), [])
     assert data is not None and env.decoded == 1
+    assert data.t.tolist() == [5.0, 15.0, 25.0]  # none of the old entries stays
+    assert data.meta["done"] == [5.0, 15.0, 25.0]
     assert data.meta["clock"] == CLOCK
     assert V.load_visual_light(src).meta["clock"] == CLOCK  # type: ignore[union-attr]
     infos = [r for r in caplog.records if r.levelno == logging.INFO and "old clock" in r.message]
@@ -167,8 +199,8 @@ def test_a_probe_that_fails_keeps_the_light_index(tmp_path, env, caplog) -> None
     src = source(tmp_path)
     light_index(src, {})
     with caplog.at_level(logging.DEBUG, logger=V.logger.name):
-        data = V.load_visual_light(src)
-    assert data is not None
+        data = V.compute_light(src, Encoder(), [])
+    assert data is not None and data.t.tolist() == [5.0, 15.0, 25.0] and env.decoded == 0
     assert any(r.levelno == logging.DEBUG and "kept" in r.message for r in caplog.records)
     assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
 
@@ -179,29 +211,65 @@ def test_an_unaffected_full_index_is_a_hit_and_stays_as_it_was(tmp_path, env) ->
     src = source(tmp_path)
     path = full_index(src, {"mode": "fps=1"})
     before = (path.read_bytes(), path.with_suffix(".json").read_bytes())
-    assert V.load_visual(src) is not None and V._cached(src, V.VisualParams())
+    params = V.VisualParams()
+    assert V.load_visual(src) is not None and V._cached(src, params)
+    assert not V._redo_clock(src, params)
     assert (path.read_bytes(), path.with_suffix(".json").read_bytes()) == before
 
 
 def test_an_affected_full_index_is_made_again_and_then_marked(tmp_path, env, caplog) -> None:
     env.lead = 0.4
     src = source(tmp_path)
+    params = V.VisualParams()
     full_index(src, OLD)
-    assert V.load_visual(src) is None
     with caplog.at_level(logging.INFO, logger=V.logger.name):
-        assert not V._cached(src, V.VisualParams(), note=True)
+        assert V._redo_clock(src, params, note=True)
     assert len([r for r in caplog.records if "old clock" in r.message]) == 1
-    full_index(src, NEW)  # what compute_visual writes: meta has "clock"
-    assert V.load_visual(src) is not None and V._cached(src, V.VisualParams())
+    full_index(src, NEW)
+    assert V.load_visual(src) is not None and not V._redo_clock(src, params)
+
+
+def test_compute_visual_writes_the_marker(tmp_path, env, monkeypatch) -> None:
+    """#2099 F2: without it every analyze would run the CLIP pass of an affected TS again."""
+    one = V.VisualData(
+        t=np.array([1.0], np.float32),
+        emb=np.zeros((1, 3, 768), np.float16),
+        det=np.zeros((0, 7), np.float32),
+    )
+    acc = SimpleNamespace(ts=[1.0], gpu_s=0.0, data=lambda: one)
+    monkeypatch.setattr(V, "_visual_pass", lambda *a: (acc, [1.0]))
+    monkeypatch.setattr(V, "drop_light", lambda s: None)
+    env.lead = 0.4
+    src = source(tmp_path)
+    params = V.VisualParams()
+    assert V.compute_visual(src, object(), params) is not None  # type: ignore[arg-type]
+    meta = cache.load_json(V.cache_path(src, params).with_suffix(".json"))
+    assert meta["clock"] == CLOCK
+    assert V._cached(src, params) and not V._redo_clock(src, params)
 
 
 def test_a_probe_that_fails_keeps_the_full_index(tmp_path, env, caplog) -> None:
     env.raises = OSError("moved")
     src = source(tmp_path)
+    params = V.VisualParams()
     full_index(src, OLD)
     with caplog.at_level(logging.DEBUG, logger=V.logger.name):
-        assert V.load_visual(src) is not None and V._cached(src, V.VisualParams())
+        assert not V._redo_clock(src, params) and V._cached(src, params)
     assert any(r.levelno == logging.DEBUG for r in caplog.records)
+
+
+def test_without_cuda_an_old_full_index_is_still_cached_and_used(tmp_path, env) -> None:
+    """The layer cannot run without CUDA (analyze plans visual_light instead): what it asks
+    (_has_visual, in _drop_gone, and compute_visual without models) must keep the index."""
+    from cutpoint.events import pipeline  # noqa: PLC0415
+
+    env.lead = 0.4
+    src = source(tmp_path)
+    full_index(src, OLD)
+    assert pipeline._has_visual(src, None)
+    assert V.compute_visual(src, None, V.VisualParams()) is not None
+    assert V.light_todo(src, []) == []  # the old full index still stands in for the light one
+    assert env.asked == []
 
 
 def test_the_versions_are_not_bumped() -> None:

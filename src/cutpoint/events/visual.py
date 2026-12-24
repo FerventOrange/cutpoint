@@ -178,8 +178,7 @@ def load_visual(src: Source | Path, params: VisualParams | None = None) -> Visua
     except OSError as err:
         logger.warning("%s: footage not reachable (%s); no visual data for it", src, err)
         return None
-    data = _load_npz(path)
-    return None if data is not None and _old_clock(src, data.meta, False) else data
+    return _load_npz(path)
 
 
 _VISUAL_ARRAYS = ("t", "emb", "det", "box_emb", "box_idx")  # what a visual cache must hold
@@ -190,11 +189,19 @@ def _old_clock(src: Source | Path, meta: dict[str, Any], light: bool, note: bool
     :data:`CLOCK_MARK` and ``src`` is a source whose picture reads #2097 moved. That is an
     MPEG-TS/PS (:func:`ts_clock`) whose picture starts after the file (:func:`picture_lead`)
     or, for the light index (which also seeks), whose codec is not in :data:`NOKEY_CODECS`.
-    The full index's whole pass is keyframe-only when its ``mode`` says so. A probe that
-    fails does not drop the index (DEBUG). ``note``: say so at INFO when it is old."""
+    The full index's whole pass is keyframe-only when its ``mode`` says so.
+
+    Only where a rebuild can follow (:func:`_redo_clock`, :func:`_load_light_current`): the
+    readers (:func:`load_visual`, :func:`load_visual_light`) serve such an index, a frame
+    off beats none. Cost: an index without the mark is probed (memoised per file and process;
+    the file ``source_remap`` points to), and a .ts/.mpg one also costs one memoised one-frame
+    decode (:func:`picture_lead`); other containers cost the probe only. A probe that fails
+    does not drop the index (DEBUG). ``note``: say so at INFO when it is old."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
     if meta.get("clock") == CLOCK_MARK:
         return False
-    path = src.io_path if isinstance(src, Source) else src
+    path = src.io_path if isinstance(src, Source) else remap_source(src)
     try:
         info = probe(path)
         if not ts_clock(info):
@@ -900,18 +907,24 @@ def light_cache_path(src: Source | Path, params: LightParams | None = None) -> P
     return npz_cache_path(src, "visual-light", (params or LightParams()).key() | rotation_key(src))
 
 
-def load_visual_light(
-    src: Source | Path, params: LightParams | None = None, note: bool = False
-) -> VisualData | None:
+def load_visual_light(src: Source | Path, params: LightParams | None = None) -> VisualData | None:
     """The cached light frame index of a source (``emb`` ``(N, 1, 768)``: the centre crop; no
-    detections), or None (also one with frame times on the old clock, :func:`_old_clock`:
-    ``note`` says so at INFO). Only the AI Chat's ``look_for`` reads it."""
+    detections), or None. Also one with frame times on the old clock. Only the AI Chat's
+    ``look_for`` reads it."""
     try:
         path = light_cache_path(src, params)
     except OSError as err:
         logger.warning("%s: footage not reachable (%s); no frame index for it", src, err)
         return None
-    data = _load_npz(path)
+    return _load_npz(path)
+
+
+def _load_light_current(
+    src: Source, params: LightParams | None = None, note: bool = False
+) -> VisualData | None:
+    """:func:`load_visual_light`, but None for an index on the old clock (:func:`_old_clock`):
+    the builders make it again whole instead of adding to it (``note``: INFO)."""
+    data = load_visual_light(src, params)
     return None if data is not None and _old_clock(src, data.meta, True, note) else data
 
 
@@ -1006,7 +1019,7 @@ def light_todo(
     index: the chat reads that; an empty or damaged full index is none)."""
     if _cached(src, VisualParams()):
         return []
-    old = None if force else load_visual_light(src, params)
+    old = None if force else _load_light_current(src, params)
     done = (old.meta.get("done") or []) if old is not None else []
     have = old.t.tolist() if old is not None else []
     return light_marks(src.duration, spans, params, done, have)
@@ -1038,7 +1051,7 @@ def compute_light(
         force: Ignore the cached index.
     """
     params = params or LightParams()
-    old = None if force else load_visual_light(src, params, note=True)
+    old = None if force else _load_light_current(src, params, note=True)
     marks = light_todo(src, spans, params, force)
     if not marks:
         return old
@@ -1460,7 +1473,7 @@ def run_layer(
     (the caller decides), or without ``errors`` the last one is raised when every source
     failed. :class:`~cutpoint.errors.LowMemoryError` always propagates.
     """
-    need = [s for s in sources if force or not _cached(s, params, note=True)]
+    need = [s for s in sources if force or not _cached(s, params) or _redo_clock(s, params, True)]
     stats: dict[str, Any] = {"cached": len(sources) - len(need), "computed": 0}
     if not need:
         return stats
@@ -1496,16 +1509,24 @@ def run_layer(
     return stats
 
 
-def _cached(src: Source, params: VisualParams, note: bool = False) -> bool:
+def _cached(src: Source, params: VisualParams) -> bool:
     """Whether the visual layer of ``src`` is cached: the archive holds every array
-    :func:`load_visual` needs (read from its zip directory; no array is decompressed) and
-    its frame times are not on the old clock (:func:`_old_clock`; ``note`` says so at INFO).
-    An offline source has no cache key: not cached."""
+    :func:`load_visual` needs (read from its zip directory; no array is decompressed). An
+    offline source has no cache key: not cached. An index on the old clock still counts
+    (:func:`_redo_clock`): without a CUDA GPU nothing can make it again, and it is used."""
     try:
         path = cache_path(src, params)
     except OSError:
         return False
-    if not npz_present(path, _VISUAL_ARRAYS):
+    return npz_present(path, _VISUAL_ARRAYS)
+
+
+def _redo_clock(src: Source, params: VisualParams, note: bool = False) -> bool:
+    """Whether the cached full index of ``src`` is on the old clock (:func:`_old_clock`) and
+    is to be made again: asked only where the layer runs (:func:`run_layer`, which needs
+    CUDA). ``note`` says so at INFO."""
+    try:
+        path = cache_path(src, params)
+    except OSError:
         return False
-    meta = cache.load_json(path.with_suffix(".json")) or {}
-    return not _old_clock(src, meta, False, note)
+    return _old_clock(src, cache.load_json(path.with_suffix(".json")) or {}, False, note)
