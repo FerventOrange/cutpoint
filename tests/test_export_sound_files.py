@@ -348,21 +348,18 @@ def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, mon
 def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
     tmp_path, runs, monkeypatch
 ):
-    """PyAV writes an AAC 5.1(side) track (in any container) as six channels without a speaker
-    mask, whose layout (and downmix) ffmpeg would guess: such a clip reads the recording's sound
-    as before."""
-    src = tmp_path / "a.mkv"
-    pan = "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0"
-    subprocess.run(
-        [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
-         "testsrc=size=128x96:rate=10:duration=12", "-f", "lavfi", "-i",
-         f"sine=frequency=440:sample_rate={RATE}:duration=12", "-af", pan, "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
-        check=True, capture_output=True, timeout=120,
-    )  # fmt: skip
-    files = _files(src)
-    assert files.tracks[0].channels == 6
-    assert sound.channel_mask(files.tracks[0]) == 0
+    """A track of more than two channels whose sound file names no speakers (mask 0: PyAV writes
+    some, such as an AAC 5.1(side) track from some encoders, so) is read from the recording, as
+    before: from the file ffmpeg would guess its layout, and so its downmix. The mask is written
+    into the file here, as how a track reads back depends on the ffmpeg that encoded it."""
+    src = make_recording(tmp_path / "a.mkv", 12, [(0.0, None)], channels=6, rate=RATE, codec="aac")
+    track = _files(src).tracks[0]
+    assert track.channels == 6 and track.file is not None
+    with track.file.open("r+b") as f:  # same size: the files stay usable
+        f.seek(sound._MASK_AT)
+        f.write(struct.pack("<I", 0))
+    assert sound.usable(src) is not None
+    assert sound.channel_mask(track) == 0
     monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
 
     def export() -> list[list[str]]:
