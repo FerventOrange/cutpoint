@@ -595,7 +595,9 @@ The "Latest export ..." facts under the options are advanced too; warnings and g
 (such as "Exported from the 360 preview (not stitched)") always show. A clip exported silent because
 Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirmed"` in the
 manifest) is named there ("Silent: sound not confirmed", the first 3 files and "and N more") with the advice to
-check it; if that part of the recording is quiet, nothing needs doing. When a change in the Cuts
+check it; if that part of the recording is quiet, nothing needs doing. A clip exported silent because
+its sound could not be read (`"sound": "unreadable"`) is named first ("Silent: the sound could not be
+read", the same list) with the advice to check the recording's sound there and export again. When a change in the Cuts
 strip or the Video transition, which is the Default of the other cuts, would make a cut come out
 differently from the final video, "Assemble again to apply the joins." shows until Assemble
 finishes, the change is undone, or a new export replaces the clips. It stays away for a final whose

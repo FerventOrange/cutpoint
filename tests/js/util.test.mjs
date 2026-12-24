@@ -105,6 +105,24 @@ test('soundNote names the clips whose sound was not confirmed (3 at most) with t
   for (const [clips, expected] of cases) assert.equal(u.soundNote(clips), expected);
 });
 
+test('soundNote names the clips whose sound could not be read first, with their own cap; unknown values say nothing; names stay text', () => {
+  const advice = "Check the recording's sound at that point, then export again.";
+  const rest = 'if that part of the recording is quiet, nothing needs doing.';
+  const clip = (file, sound) => ({ file, sound });
+  const unreadable = (n) => Array.from({ length: n }, (_, i) => clip(`u${i + 1}`, 'unreadable'));
+  const cases = [
+    [[clip('001_a.mp4', 'unreadable')], `Silent: the sound could not be read (001_a.mp4). ${advice}`],
+    [unreadable(5), `Silent: the sound could not be read (u1, u2, u3 and 2 more). ${advice}`],
+    [
+      [clip('c.mp4', 'unconfirmed'), clip('a.mp4', 'unreadable'), clip('b.mp4', 'unreadable')],
+      `Silent: the sound could not be read (a.mp4, b.mp4). ${advice} Silent: sound not confirmed (c.mp4). Check it; ${rest}`,
+    ],
+    [[clip('a', 7), clip('b', {}), clip('c', 'Unreadable'), clip('d', null), { file: 'e' }, null], ''],
+    [[clip('<b>x</b>', 'unreadable')], `Silent: the sound could not be read (<b>x</b>). ${advice}`],
+  ];
+  for (const [clips, expected] of cases) assert.equal(u.soundNote(clips), expected);
+});
+
 test('colorNote says how many clips were graded and why the others were not; a LUT or Strength 0 says nothing', () => {
   const clip = (color) => ({ color });
   const cases = [
