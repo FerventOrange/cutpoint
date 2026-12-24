@@ -56,9 +56,11 @@ def test_a_ts_picture_is_the_frame_asked_for_not_the_next_key_frame(
 
     [still] = _shown(grab_images(src, at, width=W))
     assert abs(still - frame) <= 1, (still, frame)
-    assert _shown(grab_images(src, at, width=W, keyframe=True)) == [
-        round((key - info.vstart) * fps)
-    ]
+    [shown] = _shown(grab_images(src, at, width=W, keyframe=True))
+    if info.vcodec == "mpeg2video":  # its key frames are not read alone: the frame at ``at``
+        assert abs(shown - frame) <= 1, (shown, frame)
+    else:
+        assert shown == round((key - info.vstart) * fps)
     burst = _shown(grab_images(src, at, count=4, duration=2.0, fps="1/0.5", width=W))
     assert len(burst) == 4 and all(abs(d - fps / 2) <= 1 for d in np.diff(burst)), burst
     assert 0 <= burst[0] - frame <= fps // 4, (burst, frame)  # fps puts 0.25 s on frame 0
@@ -134,3 +136,16 @@ def test_a_ts_still_seeks_in_file_time_and_picks_on_the_files_clock(monkeypatch,
     assert exact[exact.index("-vf") + 1] == vf
     assert key[key.index("-copyts") : key.index("-i") + 2] == seek
     assert key[key.index("-vf") + 1] == "trim=start=61.390000,scale=160:-2"
+
+
+@needs_ffmpeg
+def test_a_key_frame_grab_from_an_mpeg2_ps_is_the_frame_at_the_time_not_a_gop_earlier(tmp_path):
+    """#2091: decoding key frames only, the MPEG-2 decoder gives each one under the next one's
+    timestamp, so a key frame grab of an ``.mpg`` picked by time was a key frame interval
+    before the one at or before the time. It is the frame at the time instead."""
+    src = numbered(tmp_path / "rec.mpg", 25, 12.0, "-g", "48", "-bf", "2")
+    info = probe(src)
+    for at in (9.74, 10.22):
+        frame = round((at - info.vstart) * 25)
+        [got] = _shown(grab_images(src, at, width=W, keyframe=True))
+        assert abs(got - frame) <= 1, (at, got, frame)
