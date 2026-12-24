@@ -81,6 +81,14 @@ def _files(src: Path) -> sound.SoundFiles:
     return made
 
 
+# One AAC frame (1024 samples at 48 kHz, s): how far an encoder may round a clip's sound
+AAC_FRAME_S = 1024 / RATE
+
+
+def _rms(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64))))
+
+
 def _onset(x: np.ndarray) -> float:
     m = np.abs(x.mean(axis=1))
     return float(np.flatnonzero(m >= 0.5 * m.max())[0] / RATE)
@@ -129,8 +137,8 @@ def test_a_late_track_starts_and_an_early_one_ends_where_the_recording_has_them(
     tmp_path, runs, ext
 ):
     """A track whose sound starts at 6.5 s is heard 1.5 s into a clip from 5 s; one that ends
-    at 4 s ends about 1 s into a clip from 3 s, its fade with it (where the files' sound ends,
-    not ffprobe's end of the track)."""
+    at 4 s ends about 1 s into a clip from 3 s (where the files' sound ends, not ffprobe's end of
+    the track), unfaded, with silence after it to the clip's end, where the fade-out is."""
     codec = "mp2" if ext == "mpg" else "aac"
     src = make_recording(tmp_path / f"a.{ext}", 12, [(6.5, None)], rate=RATE, codec=codec)
     _files(src)
@@ -143,9 +151,31 @@ def test_a_late_track_starts_and_an_early_one_ends_where_the_recording_has_them(
     _export(src, tmp_path / "early.mp4", (3.0, 5.0), 0.1, PEAKS)
     assert len(runs) == 1
     pcm = np.abs(_pcm(runs)).max(axis=1)
+    assert len(pcm) / RATE == pytest.approx(2.0, abs=AAC_FRAME_S)
+    assert probe(tmp_path / "early.mp4").audio_duration == pytest.approx(2.0, abs=AAC_FRAME_S)
+    level = pcm[RATE // 2 : RATE * 8 // 10].max()
     # what the decoder gives of the last frames: up to the end padding of an AAC encode (MKV, TS)
-    assert 1.0 <= len(pcm) / RATE <= 1.05
-    assert pcm[-RATE // 100 :].max() < 0.2 * pcm[RATE // 2 : RATE * 8 // 10].max()  # faded out
+    assert pcm[RATE * 95 // 100 : RATE].max() > 0.5 * level  # not faded where its sound ends
+    assert _rms(pcm[RATE * 11 // 10 :]) < 1e-4  # silence from there to the clip's end
+    af = runs[0][runs[0].index("-filter_complex", runs[0].index("-filter_complex") + 1) + 1]
+    assert "afade=t=out:st=1.900:d=0.100" in af  # the fade-out at the clip's end
+
+
+@needs_ffmpeg
+def test_two_tracks_that_end_in_the_clip_run_to_its_end(tmp_path, runs):
+    """Several tracks whose sound all ends inside the clip are padded to the clip's end too, not
+    to the end of the one that goes on longest."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, 4.0), (0.0, 4.5)], rate=RATE, codec="aac")
+    _files(src)
+    out = tmp_path / "clip.mp4"
+
+    assert _export(src, out, (3.0, 6.0)) is None
+
+    assert len(runs) == 1
+    pcm = np.abs(_pcm(runs)).max(axis=1)
+    assert len(pcm) / RATE == pytest.approx(3.0, abs=AAC_FRAME_S)
+    assert probe(out).audio_duration == pytest.approx(3.0, abs=AAC_FRAME_S)
+    assert _rms(pcm[RATE * 16 // 10 :]) < 1e-4
 
 
 @needs_ffmpeg
@@ -228,6 +258,50 @@ def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, runs, mo
     assert len(told) == 1
     assert told[0].levelno == logging.INFO
     assert probe(out).audio_duration == pytest.approx(2.0, abs=0.025)
+
+
+def _told(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if "sound files cannot be used" in r.getMessage()]
+
+
+@needs_ffmpeg
+def test_sound_files_of_the_wrong_size_are_told_once_per_source(
+    tmp_path, runs, monkeypatch, caplog
+):
+    """A sound file cut short makes the files unusable: the clips read the recording's sound, and
+    one INFO line, for the source and not per clip, says so and why."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    wav = _files(src).tracks[0].file
+    assert wav is not None
+    with wav.open("r+b") as f:
+        f.truncate(wav.stat().st_size - 6)
+    monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
+
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        for name, clip in (("c1.mp4", (1.0, 3.0)), ("c2.mp4", (5.0, 7.0))):
+            assert _export(src, tmp_path / name, clip) is None
+
+    assert not any(a.endswith(".wav") for r in runs for a in r)
+    told = _told(caplog)
+    assert [r.levelno for r in told] == [logging.INFO]
+    assert told[0].getMessage() == (
+        "a.mp4: its sound files cannot be used (the file of audio track 1 has the wrong size); "
+        "its sound is read from the recording"
+    )
+
+
+@needs_ffmpeg
+def test_a_recording_never_analysed_says_nothing_of_sound_files(
+    tmp_path, runs, monkeypatch, caplog
+):
+    """Without any sound files (not analysed yet) the clip reads the recording's sound quietly."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
+
+    with caplog.at_level(logging.DEBUG, logger="cutpoint"):
+        assert _export(src, tmp_path / "clip.mp4", (5.0, 7.0)) is None
+
+    assert not any("sound files" in r.getMessage() for r in caplog.records)
 
 
 def _cut_mp4(src: Path, share: float) -> None:
@@ -346,7 +420,7 @@ def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, mon
 
 @needs_ffmpeg
 def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
-    tmp_path, runs, monkeypatch
+    tmp_path, runs, monkeypatch, caplog
 ):
     """A track of more than two channels whose sound file names no speakers (mask 0: PyAV writes
     some, such as an AAC 5.1(side) track from some encoders, so) is read from the recording, as
@@ -367,7 +441,14 @@ def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
         _export(src, tmp_path / "clip.mp4", (5.0, 7.0))
         return list(runs)
 
-    now = export()
-    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
-    assert export() == now
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        now = export()
+        assert [r.getMessage() for r in _told(caplog)] == [
+            "a.mkv: its sound files cannot be used (the file of audio track 1 names no speakers "
+            "for its channels); its sound is read from the recording"
+        ]
+        monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+        caplog.clear()
+        assert export() == now
+        assert _told(caplog) == []
     assert not any(a.endswith(".wav") for r in now for a in r)

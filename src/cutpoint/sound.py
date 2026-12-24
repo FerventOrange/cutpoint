@@ -39,6 +39,7 @@ import math
 import os
 import shutil
 import struct
+import threading
 import time
 import wave
 from collections import deque
@@ -241,19 +242,37 @@ def _read_file(src: Path) -> tuple[Path, dict[str, Any]]:
 def load(src: Path) -> SoundFiles | None:
     """The sound files of ``src`` when they are there and count for the file read now (the
     stream copy or not, its size, every file complete), else None."""
+    return _load(src)[0]
+
+
+def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
+    """:func:`load`, with why the files there are not to be used: None when they are, or when
+    there are none (the recording was not analysed) or the recording cannot be read."""
     folder = cache.source_dir(src, create=False) / FOLDER
-    found = SoundFiles.from_json(folder, cache.load_json(folder / SIDECAR))
+    data = cache.load_json(folder / SIDECAR)
+    if data is None:
+        return None, None
+    found = SoundFiles.from_json(folder, data)
     if found is None:
-        return None
+        if isinstance(data, dict) and data.get("version") != VERSION:
+            return None, "they were made by another version of Cutpoint"
+        return None, "the list of them cannot be read"
     try:
-        if found.read != _read_file(src)[1]:
-            return None
-        for t in found.tracks:
-            if t.file is not None and t.file.stat().st_size != _HEADER + 4 * t.channels * t.samples:
-                return None
+        read = _read_file(src)[1]
     except OSError:
-        return None
-    return found
+        return None, None
+    if found.read != read:
+        return None, "they were made from another copy of the recording"
+    for t in found.tracks:
+        if t.file is None:
+            continue
+        try:
+            size = t.file.stat().st_size
+        except OSError:
+            return None, f"the file of audio track {t.number + 1} is missing"
+        if size != _HEADER + 4 * t.channels * t.samples:
+            return None, f"the file of audio track {t.number + 1} has the wrong size"
+    return found, None
 
 
 def ensure(src: Path, progress: Callable[[float], None] | None = None) -> SoundFiles | None:
@@ -744,14 +763,18 @@ class Clocked:
         return tuple(i for i in numbers if self.files.tracks[i].file is not None)
 
 
-# (source, why) of the INFO and WARNING lines :func:`usable` logged: once per process
+# (source, why) of the INFO and WARNING lines :func:`usable` and :func:`unused` logged: once per
+# process (the export's threads read the files of one source at once)
 _TOLD: set[tuple[str, str]] = state.register_container(__name__, "_TOLD", set())
+_TOLD_LOCK = threading.Lock()
 
 
 def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
     """The sound files of ``src`` for its readers (``info``: the probe of the file read, probed
     when needed); None when they are off (:func:`enabled`), not made, or must not be used: then
     every reader of the source reads it with ffmpeg, so the two are never mixed in one WAV.
+    Files that are there but do not count for the file read now (:func:`load`): an INFO line
+    (:func:`unused`); none at all (not analysed yet): no line.
 
     Not used (an INFO line, a WARNING for what looks like a fault): a track whose packets did
     not all decode (a WARNING when none did), one :data:`TOO_LONG`, another number of tracks
@@ -762,8 +785,10 @@ def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
     if not enabled():
         return None
     try:
-        files = load(src)
+        files, unfit = _load(src)
         if files is None:
+            if unfit is not None:
+                unused(src, unfit)
             return None
         info = info if info is not None else probe(src)
     except (OSError, FFmpegError):
@@ -778,10 +803,28 @@ def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
     return Clocked(files, files.origin - info.fstart)
 
 
+def _first_time(src: Path, why: str) -> bool:
+    """Whether ``why`` was not yet told of ``src`` in this process (it is now)."""
+    with _TOLD_LOCK:
+        if (str(src), why) in _TOLD:
+            return False
+        _TOLD.add((str(src), why))
+        return True
+
+
+def unused(src: Path, why: str) -> None:
+    """Say once per process at INFO that the sound files of ``src`` cannot be used, ``why``."""
+    if _first_time(src, why):
+        logger.info(
+            "%s: its sound files cannot be used (%s); its sound is read from the recording",
+            src.name,
+            why,
+        )
+
+
 def _tell(src: Path, why: str, loud: bool) -> None:
-    if (str(src), why) in _TOLD:
+    if not _first_time(src, why):
         return
-    _TOLD.add((str(src), why))
     if loud:
         logger.warning("%s: %s; its sound is read with ffmpeg", src.name, why)
     elif why.endswith("left out"):
