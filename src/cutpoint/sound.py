@@ -923,7 +923,10 @@ def _placed(track: SoundTrack, shift: float, rate: int) -> tuple[int, int]:
     return at, at * track.rate // rate - first
 
 
-_CLOCK = dict(o.split("=") for o in AUDIO_CLOCK.removeprefix("aresample=").split(":"))
+_CLOCK: dict[str, str] = {
+    k: v
+    for k, _, v in (o.partition("=") for o in AUDIO_CLOCK.removeprefix("aresample=").split(":"))
+}
 
 
 class _Mono:
