@@ -1405,6 +1405,71 @@ def _ts_source(path: Path | str) -> MediaInfo | None:
     return info if ts_clock(info) else None
 
 
+def picture_lead(path: Path | str, keyframes: bool = False) -> float:
+    """Where (s, on the file's clock: from :attr:`MediaInfo.fstart`) the first frame of a
+    picture read of ``path`` from its start lies (key frames only with ``keyframes``), when
+    :func:`decode_raw` puts it there itself: in an MPEG-TS/PS (:func:`ts_clock`) ffmpeg counts
+    such a read (``-an``) from the video instead (6.1 and 9.0 put its first frame at 0), so
+    each stamp was early by this much (#1725). Measured by a one-frame decode
+    (:func:`first_frame_time`), memoised per file ffmpeg reads (a staged copy, as
+    :func:`probe`) and its :func:`file_stamp`. 0.0 for any other container, a source whose
+    video starts with the file, and one ffprobe or the decode fails on (its reads count as
+    ffmpeg does)."""
+    from cutpoint.stage import staged_path  # noqa: PLC0415
+
+    info = _ts_source(path)
+    if info is None:
+        return 0.0
+    target = Path(staged_path(str(path)))
+    stamp = file_stamp(target)
+    return 0.0 if stamp is None else _picture_lead(target, stamp, info.fstart, keyframes)
+
+
+@state.register_cache
+@lru_cache(maxsize=256)
+def _picture_lead(
+    path: Path, _stamp: tuple[int, int, int], fstart: float, keyframes: bool
+) -> float:
+    """:func:`picture_lead`, memoised per file and its :func:`file_stamp`; under half a tick
+    of the 90 kHz clock is 0."""
+    try:
+        lead = first_frame_time(path, keyframes=keyframes) - fstart
+    except FFmpegError as err:
+        logger.debug("%s: no first frame time (%s); its reads count as ffmpeg does", path, err)
+        return 0.0
+    return lead if lead >= 5e-6 else 0.0
+
+
+def key_read(
+    path: Path | str, start: float, timed: bool = False
+) -> tuple[list[str], list[str], str]:
+    """How a key-frame-only read of ``path`` seeks to ``start`` (s, from the file's start, 3
+    decimals): its decoder options (``-skip_frame nokey``, or none), its other input options
+    (the seek), and the filters its frames go through first (ending in a comma, or ""): the
+    key frames from ``start`` on, each at its time less ``start``, as a plain seek gives them
+    in a container that seeks exactly.
+
+    In an MPEG-TS/PS (:func:`ts_clock`) a plain seek put them up to the file's start time late
+    (1.4 s in an MPEG-TS) when the read leaves out the stream the file starts with (the
+    sound; #1725): there the read seeks :data:`PLACE_SLACK_S` earlier by the file's own
+    timestamps (``-copyts``; any key frame can be decoded where that seek lands) and drops
+    what comes before ``start``. With ``timed`` (their times are used), a codec not in
+    :data:`NOKEY_CODECS` decodes every frame and keeps its key frames (``select``): decoded
+    alone they come under another one's time. Any other container, and a source ffprobe
+    cannot read, is seeked plainly."""
+    nokey = ["-skip_frame", "nokey"]
+    info = _ts_source(path) if start > 0 else None
+    if info is None:
+        return nokey, ["-ss", f"{start:.3f}"], ""
+    clock = info.fstart + round(start, 3)
+    half = 0.5 / float(info.fps)
+    head = f"trim=start={clock - half:.6f},setpts='max(0,PTS-({clock:.6f})/TB)',"
+    if timed and info.vcodec not in NOKEY_CODECS:
+        nokey, head = [], f"select='eq(pict_type\\,I)',{head}"
+    seek = ["-noaccurate_seek", "-copyts", "-ss", f"{max(0.0, start - PLACE_SLACK_S):.3f}"]
+    return nokey, seek, head
+
+
 # Containers (ffprobe's format_name, first name) without an index of where each track starts:
 # a track whose first packet comes after the part of the file ffprobe reads (about 5.5 s late in
 # an MKV, sooner at a high bitrate) is reported to start with the file (#1878)
@@ -2927,21 +2992,23 @@ def decode_raw_args(
 
     ``hw`` adds that decoder's input options (``None`` = CPU). On CUDA with ``vf_cuda`` the frames
     also stay on the GPU and ``vf_cuda`` replaces ``vf``; VAAPI frames are downloaded before ``vf``.
-    ``start`` seeks by :func:`picture_seek`; with ``keyframes_only`` plainly, as any key frame
-    can be decoded where the seek lands.
+    ``start`` seeks by :func:`picture_seek`; with ``keyframes_only`` by :func:`key_read`, as
+    any key frame can be decoded where the seek lands. A read from the start of an MPEG-TS/PS
+    puts its first frame at its time on the file's clock (:func:`picture_lead`, #1725).
     """
     args = ["-hide_banner", "-nostats", "-v", "info" if pts else "error"]
-    if keyframes_only:
-        args += ["-skip_frame", "nokey"]
+    skip, seek, head = ["-skip_frame", "nokey"] if keyframes_only else [], [], ""
+    if start is not None and keyframes_only:
+        skip, seek, head = key_read(path, start, pts)
+    elif start is not None:
+        seek, head = picture_seek(path, start)
+    args += skip
     on_gpu = hw is not None and hw.kind == "cuda" and vf_cuda is not None
     if hw is not None:
         args += hw.input_args(keep_on_gpu=on_gpu)
-    head = ""
-    if start is not None:
-        seek = ["-ss", f"{start:.3f}"]
-        if not keyframes_only:
-            seek, head = picture_seek(path, start)
-        args += seek
+    args += seek
+    if not start and (lead := picture_lead(path, keyframes_only)):
+        head = f"setpts=PTS-STARTPTS+{lead:.6f}/TB,"
     args += ["-i", str(path)]
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
@@ -3114,11 +3181,13 @@ def decode_raw(
             rotation: ffmpeg turns only frames in memory upright (VAAPI is then not used).
         pix_fmt: Output pixel format (``-pix_fmt``): ``rgb24``, ``bgr24`` or ``gray``.
         start: Input seek (``-ss`` before ``-i``) in seconds; ``None`` = no seek. In an
-            MPEG-TS/PS from the key frame before it (:func:`picture_seek`).
+            MPEG-TS/PS from the key frame before it (:func:`picture_seek`); with
+            ``keyframes_only`` by :func:`key_read`.
         duration: Decode this many seconds (``-t``); ``None`` = to the end.
         stamp_fps: Rate the chain outputs, used only for timestamps (it adds no
             filter): frame ``k`` is stamped ``start + k / stamp_fps``. Ignored
-            with ``pts``; without either, frame ``k`` is stamped ``k``.
+            with ``pts``; without either, frame ``k`` is stamped ``k``. In an MPEG-TS/PS a
+            ``start`` before its first frame counts from that frame (:func:`picture_lead`).
         keyframes_only: Decode keyframes only (``-skip_frame nokey``).
         pts: Stamp frames with their presentation time (``showinfo`` is appended
             to the chain and frames pass through without duplication).
@@ -3161,7 +3230,10 @@ def decode_raw(
     channels = PIX_CHANNELS[pix_fmt]
     shape = (height, width, channels) if channels > 1 else (height, width)
     frame_bytes = width * height * channels
-    t_base = start or 0.0
+    # A seek before the first frame of an MPEG-TS/PS starts with that frame; a read from the
+    # start has the frames before it filled with it, as in any container (#1725)
+    lead = picture_lead(path, keyframes_only) if stamp_fps and not pts and start else 0.0
+    t_base = max(start or 0.0, lead)
     scope: ChildScope | None = getattr(_SCOPE, "current", None)  # as in run() (#470)
     for i, hw in enumerate(passes):
         args = decode_raw_args(
