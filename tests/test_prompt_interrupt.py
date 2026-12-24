@@ -302,8 +302,8 @@ def test_a_callers_timeout_is_read_in_steps_to_the_same_deadline(children, monke
         ffmpeg_utils.run(["ffmpeg", "-c", "import time; time.sleep(60)"], timeout=1.0)
     elapsed = time.monotonic() - t0
     assert err.value.__cause__.timeout == 1.0
-    timed = steps[:-1]  # the last is the communicate after the kill
-    assert steps[-1] is None and len(timed) >= 4
+    timed = steps  # after the kill only the child is waited for: no communicate
+    assert len(timed) >= 4
     assert max(timed) <= 0.3 and timed[-1] < 0.3 and sum(timed) <= 1.0 + 1e-6
     assert 1.0 <= elapsed < 1.0 + MARGIN_S, f"timed out after {elapsed:.2f} s"
     (child,) = children
@@ -326,8 +326,9 @@ class _Waits:
     """A child for ``stop_child`` that never exits by itself; ``wait`` records its timeout
     and raises ``raises[n]`` at the n-th wait."""
 
-    def __init__(self, raises: dict[int, BaseException] | None = None) -> None:
+    def __init__(self, raises: dict[int, BaseException] | None = None, killable=True) -> None:
         self.raises, self.calls, self.returncode, self.pid = raises or {}, [], None, 7
+        self.killable = killable
 
     def wait(self, timeout=None):
         self.calls.append(("wait", timeout))
@@ -342,7 +343,8 @@ class _Waits:
 
     def kill(self) -> None:
         self.calls.append(("kill",))
-        self.returncode = -9
+        if self.killable:
+            self.returncode = -9
 
 
 def test_the_grace_is_waited_in_steps_and_a_second_ctrl_c_ends_it(monkeypatch):
@@ -360,3 +362,61 @@ def test_the_grace_is_waited_in_steps_and_a_second_ctrl_c_ends_it(monkeypatch):
         procs.stop_child(proc, KeyboardInterrupt(), grace=1.0)  # type: ignore[arg-type]
     assert err.value is second
     assert proc.calls[2:] == [("kill",), ("wait", 5.0)]  # killed after the second step
+
+
+class _Tree:
+    """A :class:`procs.ProcessTree` stand-in: ``kill`` kills the child, nothing else runs."""
+
+    def __init__(self, proc: _Waits) -> None:
+        self.proc = proc
+
+    def kill(self) -> None:
+        self.proc.kill()
+
+    def alive(self) -> bool:
+        return False
+
+
+def test_every_wait_of_a_watched_stop_is_a_step(monkeypatch):
+    """Review F2: the grace and the wait after the tree's kill (KILL_WAIT_S) are steps of at
+    most STEP_S, so on Windows a second Ctrl+C is seen during either."""
+    monkeypatch.setattr(procs, "STEP_S", 0.2)
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", 0.4)
+    monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 1.0)
+    proc = _Waits(killable=False)  # it does not end even after the kill
+    ffmpeg_utils._stop_watched(proc, _Tree(proc), KeyboardInterrupt())  # type: ignore[arg-type]
+    waits = [c[1] for c in proc.calls if c[0] == "wait"]
+    assert proc.calls.count(("kill",)) == 1
+    assert len(waits) == 2 + 5 and max(waits) <= 0.2 + 1e-9
+
+
+# a child that starts a grandchild holding its pipes (a wrapper, a shim), then hangs itself
+HOLDS_PIPES = """\
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", sys.argv[1]])
+import time; time.sleep(60)
+"""
+
+
+def test_a_timed_out_child_whose_grandchild_holds_the_pipes_is_not_waited_for(
+    children, monkeypatch, tmp_path
+):
+    """Review F1: after the caller's timeout only the killed child is waited for; a process
+    it started that keeps the pipes open does not hold up the timeout error."""
+    grandchild = tmp_path / "grandchild.pid"
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(
+            ffmpeg_utils.FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$"
+        ):
+            ffmpeg_utils._exec(
+                "ffprobe", ["-c", HOLDS_PIPES, pid_line(grandchild) + IGNORES], 0.5, "x.mp4"
+            )
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5 + MARGIN_S, f"timed out after {elapsed:.1f} s"  # it sleeps 60 s
+        (child,) = children
+        assert child.returncode is not None
+    finally:
+        pid = wait_for(grandchild)
+        with suppress(OSError):
+            os.kill(pid, KILL)

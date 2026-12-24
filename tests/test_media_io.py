@@ -128,6 +128,9 @@ class _Ran:
     def kill(self) -> None:
         self.killed = True
 
+    def wait(self, timeout=None):
+        return self.returncode
+
 
 @pytest.fixture
 def ran(monkeypatch, fake_tools):

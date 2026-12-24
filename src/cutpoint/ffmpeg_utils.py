@@ -358,7 +358,9 @@ def _communicate(
         stdout, stderr = _communicate_in_steps(proc, timeout)
     except subprocess.TimeoutExpired as err:
         proc.kill()
-        proc.communicate()
+        # Only the killed child is waited for, not the rest of its output (dropped anyway): a
+        # process it started can hold the pipes open for as long as it runs
+        procs.wait_in_steps(proc, procs.SOFT_STOP_S)
         raise FFmpegError(f"{tool} timed out after {timeout:g}s{where}") from err
     except BaseException as err:
         procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S if grace is None else grace)
@@ -394,7 +396,7 @@ def _communicate_in_steps(proc: subprocess.Popen, timeout: float | None) -> tupl
         try:
             return proc.communicate(timeout=step)
         except subprocess.TimeoutExpired as err:
-            if last:
+            if last and timeout is not None:  # last is only set with a timeout
                 raise subprocess.TimeoutExpired(err.cmd, timeout, err.output, err.stderr) from None
 
 
@@ -519,10 +521,9 @@ def _stop_watched(proc: subprocess.Popen, tree: procs.ProcessTree, err: BaseExce
     finally:
         tree.kill()
         deadline = time.monotonic() + KILL_WAIT_S
-        with suppress(subprocess.TimeoutExpired):
-            proc.wait(KILL_WAIT_S)
-            while tree.alive() and time.monotonic() < deadline:
-                time.sleep(0.05)
+        procs.wait_in_steps(proc, KILL_WAIT_S)  # steps: a second Ctrl+C is seen on Windows
+        while tree.alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
 
 
 def _watch_loop(
@@ -546,8 +547,9 @@ def _watch_loop(
             pass
         now = _now()
         if timeout is not None and now - start >= timeout:
-            tree.kill()
-            proc.communicate()
+            tree.kill()  # all of it, so the pipes close; bounded all the same
+            with suppress(subprocess.TimeoutExpired):
+                _communicate_in_steps(proc, KILL_WAIT_S)
             raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
         gap, last = now - last, now
         if gap > JUMP_S:  # the machine slept (or this thread did not run): start again
