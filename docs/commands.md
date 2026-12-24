@@ -222,7 +222,11 @@ So do these combinations:
 
 ## Stopping a run
 
-Ctrl+C (and Ctrl+Break on Windows) exits `130` and removes partial files. From a program on
+Ctrl+C (and Ctrl+Break on Windows) exits `130` and removes partial files. An ffmpeg or ffprobe
+that the run is waiting for and that does not stop by itself (a hung one) is killed within a
+few seconds; a second Ctrl+C kills it at once. Work in background threads (the frame grabs of
+analysis, the loudness measurements that plan an export) still waits for its own ffmpeg first
+(see [Known limits](known-limits.md#clips-and-project-folders)). From a program on
 Windows, start Cutpoint with `CREATE_NEW_PROCESS_GROUP` and send `CTRL_BREAK_EVENT`
 (`CTRL_C_EVENT` to a process id is not delivered). To get `130`, run `.venv\Scripts\cutpoint.exe`
 (or the tool-installed `cutpoint`) directly: under `uv run`, Cutpoint still cleans up but uv

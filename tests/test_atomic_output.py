@@ -1926,8 +1926,8 @@ def test_extract_audio_leaves_no_temp_wav_when_ffmpeg_fails_midway(monkeypatch, 
 class _Child:
     """Stand-in for the ffmpeg ``Popen`` of ``run`` and ``run_progress``; it never sleeps.
 
-    ``communicate`` or a ``wait`` without timeout (``run_progress`` reads ``stdout`` in a thread
-    and waits) raises ``raises`` once (then it is running). The child exits ``exits_after`` s
+    The first ``communicate`` or ``wait`` (``run_progress`` reads ``stdout`` in a thread and
+    waits) raises ``raises`` once (then it is running). The child exits ``exits_after`` s
     into a ``wait`` (None: only when killed, never when ``unkillable``); ``on_exit`` runs as it
     exits. ``calls`` records wait/kill/close.
     """
@@ -1959,8 +1959,7 @@ class _Child:
         return self.returncode
 
     def wait(self, timeout=None):
-        if timeout is None:
-            self._raise_once()
+        self._raise_once()
         self.calls.append(("wait", timeout))
         if self.returncode is None:
             if self.exits_after is None or (timeout is not None and timeout < self.exits_after):
@@ -1983,6 +1982,8 @@ class _Child:
 def child(monkeypatch):
     """Every ffmpeg started is ``state.proc``; its argv is ``state.cmd``."""
     state = SimpleNamespace(proc=_Child(), cmd=None)
+    # the grace as one wait: these pin the policy; its steps: tests/test_prompt_interrupt.py
+    monkeypatch.setattr(procs, "STEP_S", float("inf"))
 
     def popen(cmd, **_kw):
         state.cmd = cmd
@@ -1997,7 +1998,8 @@ _RUNNERS = {
     "run": lambda: ffmpeg_utils.run(["ffmpeg", "-i", "x.mp4", "out.mp4"]),
     "run_progress": lambda: ffmpeg_utils.run_progress(["ffmpeg", "-i", "x.mp4", "o.mp4"], 9, "t"),
 }
-_SOFT = ("wait", procs.SOFT_STOP_S)
+# the wait for an interrupted child: run()'s get the shorter grace (their output is removed)
+_SOFT = {"run": ("wait", procs.INTERRUPT_GRACE_S), "run_progress": ("wait", procs.SOFT_STOP_S)}
 
 
 def _waits_and_kills(proc: _Child) -> list[tuple]:
@@ -2006,26 +2008,26 @@ def _waits_and_kills(proc: _Child) -> list[tuple]:
 
 @pytest.mark.parametrize("runner", _RUNNERS)
 def test_interrupted_ffmpeg_is_waited_for_and_the_interrupt_reraised(child, runner):
-    """It got the Ctrl+C too and exits within SOFT_STOP_S: no kill."""
+    """It got the Ctrl+C too and exits within its grace: no kill."""
     exc = KeyboardInterrupt()
-    child.proc = _Child(raises=exc, exits_after=procs.SOFT_STOP_S / 2)
+    child.proc = _Child(raises=exc, exits_after=_SOFT[runner][1] / 2)
     with pytest.raises(KeyboardInterrupt) as err:
         _RUNNERS[runner]()
     assert err.value is exc
-    assert _waits_and_kills(child.proc) == [_SOFT]
+    assert _waits_and_kills(child.proc) == [_SOFT[runner]]
     assert child.proc.returncode == 0
 
 
 @pytest.mark.parametrize("runner", _RUNNERS)
 @pytest.mark.parametrize("unkillable", [False, True], ids=["killed", "unkillable"])
 def test_interrupted_ffmpeg_still_running_after_soft_stop_is_killed(child, runner, unkillable):
-    """Still running after SOFT_STOP_S: killed and waited for again, bounded both times."""
+    """Still running after its grace: killed and waited for (SOFT_STOP_S), bounded both times."""
     exc = KeyboardInterrupt()
     child.proc = _Child(raises=exc, exits_after=None, unkillable=unkillable)
     with pytest.raises(KeyboardInterrupt) as err:
         _RUNNERS[runner]()
     assert err.value is exc
-    assert _waits_and_kills(child.proc) == [_SOFT, ("kill",), _SOFT]
+    assert _waits_and_kills(child.proc) == [_SOFT[runner], ("kill",), _SOFT["run_progress"]]
     assert (child.proc.returncode is None) is unkillable
 
 
@@ -2037,7 +2039,7 @@ def test_ffmpeg_is_killed_at_once_on_other_errors(child, runner):
     with pytest.raises(MemoryError) as err:
         _RUNNERS[runner]()
     assert err.value is exc
-    assert _waits_and_kills(child.proc) == [("kill",), _SOFT]
+    assert _waits_and_kills(child.proc) == [("kill",), ("wait", procs.SOFT_STOP_S)]
 
 
 _HOLDS_STDOUT = """\

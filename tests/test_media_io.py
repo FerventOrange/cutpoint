@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import io
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,7 +76,8 @@ def run(monkeypatch, fake_tools):
     """Queue fake ``subprocess.run`` results; records every argv in ``.cmds``.
 
     A result is ``(stdout, stderr, returncode)``, an exception to raise, or a
-    callable taking the argv and returning a ``CompletedProcess``.
+    callable taking the argv and returning a ``CompletedProcess``. An ``_exec`` outside a
+    scope (its child is read in steps, not by ``subprocess.run``) gets them too.
     """
     state = SimpleNamespace(results=[], cmds=[])
 
@@ -89,8 +91,19 @@ def run(monkeypatch, fake_tools):
         stdout, stderr, code = res
         return subprocess.CompletedProcess(cmd, code, stdout, stderr)
 
+    real_scoped = fu._exec_scoped
+
+    def exec_child(scope, cmd, timeout, tool, path):
+        if scope is not None:
+            return real_scoped(scope, cmd, timeout, tool, path)
+        return fake(cmd)
+
     monkeypatch.setattr(fu.subprocess, "run", fake)
+    monkeypatch.setattr(fu, "_exec_scoped", exec_child)
     return state
+
+
+HANGS = "import time; time.sleep(30)"
 
 
 class _Ran:
@@ -103,6 +116,7 @@ class _Ran:
     def __init__(self, cmd, first=None, finish=None, out=("", ""), returncode=0) -> None:
         self.cmd, self.first, self.finish, self.out = cmd, first, finish, out
         self.returncode, self.killed = returncode, False
+        self.stdout = self.stderr = None  # no pipes
 
     def communicate(self, timeout=None):
         if self.first is not None:
@@ -114,6 +128,9 @@ class _Ran:
 
     def kill(self) -> None:
         self.killed = True
+
+    def wait(self, timeout=None):
+        return self.returncode
 
 
 @pytest.fixture
@@ -208,16 +225,31 @@ def test_ffprobe_json_raises_with_stderr_tail(run):
         fu.ffprobe_json("bad.mp4", show_streams=True)
 
 
-def test_timeout_becomes_ffmpeg_error(run):
-    run.results = [subprocess.TimeoutExpired("ffmpeg", 3)]
-    with pytest.raises(FFmpegError, match="timed out"):
-        fu.ffprobe_json("x.mp4", timeout=5)
+def test_timeout_becomes_ffmpeg_error(monkeypatch):
+    """A real child that never ends: killed at the timeout, in _exec's words."""
+    monkeypatch.setattr(fu, "_command", lambda t, a: [sys.executable, "-c", HANGS])
+    spawn, started = fu._spawn, []
+
+    def recording(*a, **kw):
+        started.append(spawn(*a, **kw))
+        return started[-1]
+
+    monkeypatch.setattr(fu, "_spawn", recording)
+    try:
+        with pytest.raises(FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$"):
+            fu.ffprobe_json("x.mp4", timeout=0.5)
+        (child,) = started
+        assert child.returncode is not None  # killed and reaped: no process left
+    finally:
+        for proc in started:
+            proc.kill()
+            proc.wait(10)
 
 
 def test_run_timeout_kills_and_becomes_ffmpeg_error(ran):
     ran.make = lambda cmd: _Ran(cmd, first=subprocess.TimeoutExpired("ffmpeg", 3))
-    with pytest.raises(FFmpegError, match="timed out"):
-        fu.run(["ffmpeg", "-i", "x.mp4", "out.mp4"], timeout=3)
+    with pytest.raises(FFmpegError, match="timed out"):  # within one step (POLL_S)
+        fu.run(["ffmpeg", "-i", "x.mp4", "out.mp4"], timeout=fu.POLL_S / 2)
     assert ran.procs[0].killed
 
 

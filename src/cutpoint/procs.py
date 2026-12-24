@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import shutil
 import signal
@@ -28,6 +29,13 @@ SOFT_STOP_S = 5.0  # a stopped child (ffmpeg; a UI job after CTRL_BREAK) gets th
 # ffmpeg, then kills it and waits SOFT_STOP_S again, and only then removes the partial file;
 # the rest is for that removal and the interpreter's exit (#257).
 JOB_STOP_S = 2 * SOFT_STOP_S + 2.0
+# An interrupted ffmpeg_utils.run() child (Ctrl+C, a parallel export's stop) gets this long
+# instead: its partial output is removed whatever its exit, so a clean exit buys nothing and a
+# hung one is killed sooner.
+INTERRUPT_GRACE_S = 2.0
+# The longest single wait of a grace (wait_in_steps): on Windows a wait for a child does not
+# see Ctrl+C until it ends, so a second Ctrl+C takes effect within a step.
+STEP_S = 0.2
 
 
 def isolated_kwargs() -> dict[str, Any]:
@@ -53,16 +61,20 @@ def nice_prefix(args: list[str]) -> list[str]:
 
 
 def stop_child(
-    proc: subprocess.Popen[Any], err: BaseException | None, *, label: str | None = None
+    proc: subprocess.Popen[Any],
+    err: BaseException | None,
+    *,
+    label: str | None = None,
+    grace: float | None = None,
 ) -> None:
     """Let ``proc`` exit before the caller removes its partial output (#199, #229).
 
     On Windows a running ffmpeg keeps its output open, so removing a ``.part`` or
     ``.tmp.wav`` file right after Ctrl+C fails. After a KeyboardInterrupt (Ctrl+C,
-    Ctrl+Break, the UI's cancel) the child got the same event, so it is given
-    ``SOFT_STOP_S`` to exit; after any other error, ``err`` None (a timeout), or when it is
-    still running then, it is killed and waited for (again at most ``SOFT_STOP_S``). The
-    caller re-raises ``err``.
+    Ctrl+Break, the UI's cancel) the child got the same event, so it is given ``grace``
+    seconds (None: ``SOFT_STOP_S``) to exit; after any other error, ``err`` None (a timeout),
+    or when it is still running then, it is killed and waited for (at most ``SOFT_STOP_S``).
+    The caller re-raises ``err``.
 
     ``label``: when ``proc`` is still running after the kill, log a warning naming it (the
     360 stitcher's MediaSDKTest). The UI's cancel also gives a job ``SOFT_STOP_S`` before
@@ -70,9 +82,8 @@ def stop_child(
     """
     try:
         if isinstance(err, KeyboardInterrupt):
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(SOFT_STOP_S)
-    finally:  # a second Ctrl+C during the wait still kills it
+            wait_in_steps(proc, SOFT_STOP_S if grace is None else grace)
+    finally:  # a second Ctrl+C during the wait still kills it (within a step on Windows)
         if proc.poll() is None:
             proc.kill()
             try:
@@ -80,6 +91,19 @@ def stop_child(
             except subprocess.TimeoutExpired:
                 if label:
                     logger.warning("%s (pid %s) did not exit after kill", label, proc.pid)
+
+
+def wait_in_steps(proc: subprocess.Popen[Any], seconds: float) -> None:
+    """Wait up to ``seconds`` for ``proc`` to exit, as equal timed waits of at most
+    :data:`STEP_S`, so a KeyboardInterrupt is raised within a step on Windows too. Returns
+    whether or not it exited (``proc.poll()`` tells)."""
+    steps = max(1, math.ceil(seconds / STEP_S - 1e-9))
+    for _ in range(steps):
+        try:
+            proc.wait(seconds / steps)
+        except subprocess.TimeoutExpired:
+            continue
+        return
 
 
 def join_tree_job(proc: subprocess.Popen[str]) -> None:

@@ -347,6 +347,9 @@ class _StopChild:
 
 @pytest.fixture
 def stop_child(monkeypatch):
+    # the grace as one wait: these pin the policy; its steps: tests/test_prompt_interrupt.py
+    monkeypatch.setattr(procs, "STEP_S", float("inf"))
+
     def use(**kw) -> _StopChild:
         proc = _StopChild(**kw)
         monkeypatch.setattr(stitch.subprocess, "Popen", lambda *a, **k: proc)

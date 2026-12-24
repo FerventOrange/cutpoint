@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 
 import pytest
 
@@ -101,6 +102,7 @@ class _Proc:
     def __init__(self, cmd, outcome=(b"out", b"err"), returncode=0, **kwargs) -> None:
         self.cmd, self.kwargs, self.outcome, self.returncode = cmd, kwargs, outcome, returncode
         self.pid, self.killed, self.calls = 7, False, 0
+        self.stdout = self.stderr = None  # no pipes
 
     def communicate(self, timeout=None):
         self.calls += 1
@@ -172,13 +174,34 @@ def test_spawn_stops_the_child_when_a_ctrl_c_hits_right_after_the_start(monkeypa
     assert proc not in scope._procs
 
 
-def test_communicate_times_out_with_the_callers_words() -> None:
+class _Hangs(_Proc):
+    """Never ends by itself: a timed ``communicate`` waits its timeout and raises."""
+
+    def __init__(self, cmd) -> None:
+        super().__init__(cmd)
+        self.steps: list[float] = []
+
+    def communicate(self, timeout=None):
+        if self.killed or timeout is None:
+            return b"", b""
+        self.steps.append(timeout)
+        time.sleep(timeout)
+        raise fu.subprocess.TimeoutExpired(self.cmd, timeout)
+
+
+def test_communicate_times_out_with_the_callers_words(monkeypatch) -> None:
+    """Read in POLL_S steps that end at the caller's deadline; then killed, in its words."""
+    monkeypatch.setattr(fu, "POLL_S", 0.2)
     scope = fu.ChildScope()
-    proc = _Proc(["ffmpeg"], outcome=fu.subprocess.TimeoutExpired("ffmpeg", 5))
+    proc = _Hangs(["ffmpeg"])
     scope.add(proc)
-    with pytest.raises(fu.FFmpegError, match=r"^ffprobe timed out after 5s on x\.mp4$"):
-        fu._communicate(proc, scope, 5, "ffprobe", " on x.mp4")
-    assert proc.killed and proc.calls == 2 and proc not in scope._procs
+    t0 = time.monotonic()
+    with pytest.raises(fu.FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$") as err:
+        fu._communicate(proc, scope, 0.5, "ffprobe", " on x.mp4")
+    assert time.monotonic() - t0 >= 0.5
+    assert len(proc.steps) >= 3 and max(proc.steps) <= 0.2 and sum(proc.steps) <= 0.5 + 1e-6
+    assert err.value.__cause__.timeout == 0.5  # the TimeoutExpired of the caller's timeout
+    assert proc.killed and proc not in scope._procs
 
 
 def test_communicate_returns_the_output_and_leaves_the_exit_code_to_the_caller() -> None:
