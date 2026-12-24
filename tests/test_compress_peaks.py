@@ -310,7 +310,8 @@ def test_extend_does_not_reuse_or_keep_compressed_clips():
 def test_clips_peak_filters_measure_each_span_with_the_export_tracks(monkeypatch):
     seen: list[tuple] = []
 
-    def momentary(src, streams, start, duration, chain=""):
+    def momentary(src, streams, start, duration, chain="", watch=None):
+        assert watch is not None and watch.label == "001_a.mp4"
         seen.append((src.name, streams, start, duration, bool(chain)))
         return list(np.asarray(BURST) - 3) if chain else BURST
 
@@ -319,6 +320,7 @@ def test_clips_peak_filters_measure_each_span_with_the_export_tracks(monkeypatch
 
     class Plan:  # the ClipPlan fields peak_filters reads
         def __init__(self, start, pano=False):
+            self.name = "001_a.mp4"
             self.src, self.info, self.start, self.end, self.pano = (
                 info.path,
                 info,
@@ -354,7 +356,7 @@ def test_a_360_clip_gets_the_peak_filter_of_a_flat_one(tmp_path):
     info = ffmpeg_utils.probe(src)
 
     def peaks(pano):
-        plan = SimpleNamespace(src=src, info=info, start=1.0, end=5.0, pano=pano)
+        plan = SimpleNamespace(name="001_s.mov", src=src, info=info, start=1.0, end=5.0, pano=pano)
         return clips.peak_filters([plan], "light")
 
     assert "acompressor" in peaks(True)[0][0]

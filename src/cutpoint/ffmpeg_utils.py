@@ -415,6 +415,18 @@ class Watch:
     stall_s: float | None
 
 
+def measure_watch(label: str, seconds: float) -> Watch | None:
+    """The :class:`Watch` of a measurement run of ``label`` over ``seconds`` of media: the
+    stall window of :func:`stall_window` and the cap of a clip export (:data:`CAP_FACTOR`
+    times ``seconds``, at least :data:`CAP_MIN_S`). None when the check is off (a window of 0).
+
+    Raises:
+        ValueError: As :func:`stall_window`.
+    """
+    stall_s = stall_window()
+    return None if stall_s is None else Watch(label, max(CAP_MIN_S, CAP_FACTOR * seconds), stall_s)
+
+
 class FFmpegStalled(FFmpegError):
     """A :func:`run` child was killed by its :class:`Watch`: ``kind`` "stall" (no sign of life
     for ``seconds``) or "cap" (it ran ``seconds``, the cap). ``final``: not to be retried (the
@@ -1883,8 +1895,14 @@ _INTEGRATED_RE = re.compile(r"Integrated loudness:\s*I:\s*(-?[\d.]+|-inf) LUFS")
 _TRUE_PEAK_RE = re.compile(r"True peak:\s*Peak:\s*(-?[\d.]+|-inf) dBFS")
 
 
-def measure_loudness(path: Path) -> tuple[float, float]:
-    """Integrated loudness (LUFS) and true peak (dBTP) of ``path``'s audio."""
+def measure_loudness(path: Path, *, watch: Watch | None = None) -> tuple[float, float]:
+    """Integrated loudness (LUFS) and true peak (dBTP) of ``path``'s audio.
+
+    ``watch``: stop ffmpeg when it stalls (:func:`run`, :func:`measure_watch`).
+
+    Raises:
+        FFmpegStalled: If ``watch`` killed ffmpeg (not retried here).
+    """
     out = run(
         [
             "ffmpeg",
@@ -1898,7 +1916,8 @@ def measure_loudness(path: Path) -> tuple[float, float]:
             "-f",
             "null",
             "-",
-        ]
+        ],
+        watch=watch,
     )
     i_m, tp_m = _INTEGRATED_RE.findall(out), _TRUE_PEAK_RE.findall(out)
     if not i_m or not tp_m:
@@ -1946,6 +1965,8 @@ def clip_momentary(
     start: float | None = None,
     duration: float | None = None,
     chain: str = "",
+    *,
+    watch: Watch | None = None,
 ) -> list[float]:
     """Momentary loudness (LUFS, 400 ms blocks every 100 ms) of a clip's audio.
 
@@ -1954,7 +1975,8 @@ def clip_momentary(
     track 0 only.
     ``start``/``duration`` (s) cut a source span (input seek, as the export). ``chain``
     (filters ending in a comma) is applied before the measurement. Returns ``[]`` for
-    ``streams`` 0 or no blocks.
+    ``streams`` 0 or no blocks. ``watch``: stop ffmpeg when it stalls (:func:`run`,
+    :func:`measure_watch`); :class:`FFmpegStalled` is raised, not retried here.
     """
     from cutpoint.audio_tracks import export_tracks  # noqa: PLC0415 - it imports this module
 
@@ -1986,7 +2008,8 @@ def clip_momentary(
             "-f",
             "null",
             "-",
-        ]
+        ],
+        watch=watch,
     )
     return [-120.0 if m.group(2) == "-inf" else float(m.group(2)) for m in _EBUR_RE.finditer(out)]
 

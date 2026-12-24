@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from conftest import media_info
-from cutpoint import encode, ffmpeg_utils, jsonout, procs
+from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
 
 # CPU work counted in CPU time, not wall time, so a loaded machine only makes it slower: n
@@ -463,3 +463,165 @@ def test_the_counters_keep_what_an_ended_process_did(tmp_path):
         proc.stdout.close()  # type: ignore[union-attr]
     assert during is not None and after is not None
     assert during.cpu_s >= 0.25 and after.cpu_s >= during.cpu_s and after.changed
+
+
+# -- the loudness measurements --------------------------------------------------------------
+
+METER = """\
+import pathlib, sys, time
+count = pathlib.Path(sys.argv[1])
+n = int(count.read_text()) if count.exists() else 0
+count.write_text(str(n + 1))
+if n < {stalls}:
+    time.sleep(30)
+for _ in range({busy}):
+    t = time.process_time() + 0.1
+    while time.process_time() < t: pass
+    time.sleep(0.3)
+sys.stderr.write("t: 0.5    TARGET:-23 LUFS    M: -20.0 S: -20.0\\nt: 0.6    TARGET:-23 LUFS    M: -inf\\n")
+"""
+
+
+@pytest.fixture
+def meter(monkeypatch, tmp_path, spawned):
+    """``ffmpeg_utils``' ffmpeg is :data:`METER`: it stalls its first ``stalls`` runs, then
+    works ``busy`` rounds and prints two momentary blocks; returns the run counter's path."""
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
+    count = tmp_path / "meter.txt"
+
+    def install(stalls: int, busy: int = 0) -> Path:
+        script = tmp_path / "meter_standin.py"
+        script.write_text(METER.format(stalls=stalls, busy=busy), encoding="utf-8")
+        monkeypatch.setattr(
+            ffmpeg_utils, "_command", lambda _t, args: [sys.executable, str(script), str(count)]
+        )
+        return count
+
+    return install
+
+
+def test_measure_watch_has_the_exports_cap_and_the_stall_window(monkeypatch):
+    monkeypatch.delenv("CUTPOINT_STALL_TIMEOUT", raising=False)
+    assert ffmpeg_utils.measure_watch("a", 10.0) == Watch("a", 600.0, 120.0)
+    assert ffmpeg_utils.measure_watch("a", 100.0) == Watch("a", 2000.0, 120.0)
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "0")
+    assert ffmpeg_utils.measure_watch("a", 10.0) is None
+
+
+def test_an_unwatched_measurement_is_run_as_before(spawned, monkeypatch):
+    """No ``watch``: the same argv, no process tree, no creation flags."""
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake(args, **kw):
+        calls.append((args, kw))
+        return "t: 0.5 TARGET:-23 LUFS M: -20.0"
+
+    monkeypatch.setattr(ffmpeg_utils, "run", fake)
+    with pytest.raises(ffmpeg_utils.FFmpegError):  # no loudness lines: only the argv matters
+        ffmpeg_utils.measure_loudness(Path("v.mp4"))
+    assert ffmpeg_utils.clip_momentary(Path("v.mp4"), 1) == [-20.0]
+    assert calls[0][0] == [
+        *["ffmpeg", "-hide_banner", "-nostats", "-i", "v.mp4", "-vn", "-af"],
+        *["ebur128=peak=true:framelog=quiet", "-f", "null", "-"],
+    ]
+    assert calls[1][0] == [
+        *["ffmpeg", "-nostats", "-hide_banner", "-i", "v.mp4", "-filter_complex"],
+        *["[0:a:0]ebur128=peak=none", "-vn", "-sn", "-dn", "-f", "null", "-"],
+    ]
+    assert all(kw.get("watch") is None for _, kw in calls)
+
+
+def test_an_unwatched_measurement_makes_no_tree_and_passes_no_creationflags(meter, monkeypatch):
+    def tree(_proc):
+        raise AssertionError("an unwatched run made a ProcessTree")
+
+    popen = subprocess.Popen
+    options: list[dict] = []
+
+    def recording(*a, **kw):
+        options.append(kw)
+        return popen(*a, **kw)
+
+    count = meter(stalls=0)
+    monkeypatch.setattr(procs, "ProcessTree", tree)
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    assert ffmpeg_utils.clip_momentary(Path("v.mp4"), 1) == [-20.0, -120.0]
+    with pytest.raises(ffmpeg_utils.FFmpegError):  # the stand-in prints no loudness summary
+        ffmpeg_utils.measure_loudness(Path("v.mp4"))
+    assert count.read_text() == "2"
+    assert options and all("creationflags" not in kw for kw in options)
+
+
+def test_a_watched_measurement_that_stalls_is_stopped_and_leaves_no_process(meter, spawned):
+    count = meter(stalls=2)
+    t0 = time.monotonic()
+    with pytest.raises(FFmpegStalled) as caught:
+        ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=Watch("001_a.mp4", None, 1.0))
+    assert time.monotonic() - t0 < 20
+    assert (caught.value.kind, caught.value.seconds, caught.value.final) == ("stall", 1.0, False)
+    assert count.read_text() == "1"  # the function does not retry
+    assert [p.poll() is not None for p in spawned] == [True]
+    with pytest.raises(FFmpegStalled):
+        ffmpeg_utils.measure_loudness(Path("v.mp4"), watch=Watch("final.mp4", None, 1.0))
+
+
+@pytest.mark.slow
+def test_a_healthy_watched_measurement_is_not_stopped(meter):
+    meter(stalls=0, busy=8)  # about 3 s of work in a 1 s window
+    got = ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=Watch("001_a.mp4", None, 1.0))
+    assert got == [-20.0, -120.0]
+
+
+def test_the_peak_plan_measures_again_after_one_stall(meter):
+    count = meter(stalls=1)
+    with jsonout.run("clips") as res:
+        got = encode.measure_watched(
+            lambda w: ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=w),
+            Path("v.mp4"),
+            2.0,
+            "001_a.mp4",
+        )
+    assert got == [-20.0, -120.0] and count.read_text() == "2"
+    [warning] = res.warnings
+    assert warning["code"] == "measure_stalled"
+    assert "001_a.mp4" in warning["message"] and "for 1 s" in warning["message"]
+    assert warning["files"] == [str(Path("v.mp4").resolve())]
+
+
+def test_the_peak_plan_stops_the_run_when_the_measurement_stalls_twice(meter):
+    """As a measurement that fails (an FFmpegError of ``plan_set`` ends the run), no clip is
+    exported without compression."""
+    count = meter(stalls=2)
+    with jsonout.run("clips") as res, pytest.raises(FFmpegStalled, match="twice") as caught:
+        encode.measure_watched(
+            lambda w: ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=w),
+            Path("v.mp4"),
+            2.0,
+            "001_a.mp4",
+        )
+    assert "measuring the loudness of 001_a.mp4" in str(caught.value)
+    assert "CUTPOINT_STALL_TIMEOUT=600" in str(caught.value) and caught.value.final
+    assert count.read_text() == "2"
+    assert [w["code"] for w in res.warnings] == ["measure_stalled"]
+
+
+def test_clips_peak_filters_hand_the_watch_to_the_measurement_and_stop_on_a_stall(monkeypatch):
+    monkeypatch.delenv("CUTPOINT_STALL_TIMEOUT", raising=False)
+    seen: list[Watch | None] = []
+
+    def momentary(src, streams, start, duration, chain="", watch=None):
+        seen.append(watch)
+        raise FFmpegStalled("stall", kind="stall", seconds=120.0)
+
+    monkeypatch.setattr(clips, "clip_momentary", momentary)
+    info = media_info(Path("s.mp4"), 100.0, audio_streams=1)
+
+    class Plan:
+        def __init__(self):
+            self.name, self.src, self.info = "001_a.mp4", info.path, info
+            self.start, self.end, self.pano = 10.0, 15.0, False
+
+    with jsonout.run("clips") as res, pytest.raises(FFmpegStalled, match="twice"):
+        clips.peak_filters([Plan()], "light")
+    assert seen == [Watch("001_a.mp4", 600.0, 120.0)] * 2
+    assert [w["code"] for w in res.warnings] == ["measure_stalled"]

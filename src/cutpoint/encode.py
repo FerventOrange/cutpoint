@@ -1309,8 +1309,7 @@ def _run_watched(
         FFmpegStalled: If it stalled again (``final``, the text says what to do), or for the
             GPU retry (not ``final``).
     """
-    stall_s = ffmpeg_utils.stall_window()
-    watch = None if stall_s is None else Watch(name, max(CAP_MIN_S, CAP_FACTOR * dur), stall_s)
+    watch = ffmpeg_utils.measure_watch(name, dur)
     try:
         return run(args, watch=watch)
     except FFmpegStalled as err:
@@ -1337,6 +1336,36 @@ def _run_watched(
         raise _stalled_again(err, name, src) from err
 
 
+def measure_watched(
+    measure: Callable[[Watch | None], list[float]], src: Path, dur: float, name: str
+) -> list[float]:
+    """``measure(watch)`` (a :func:`~cutpoint.ffmpeg_utils.clip_momentary` of ``dur`` s of
+    ``src`` for the peak plan, clip ``name``) under the stall watchdog (#2088), run once more
+    after a stall with one WARNING (``measure_stalled``). A measurement that fails stops the
+    run (as :func:`plan_set` has it), so does one that stalls again.
+
+    Raises:
+        FFmpegStalled: If it stalled again (``final``, the text says what to do).
+    """
+    watch = ffmpeg_utils.measure_watch(name, dur)
+    try:
+        return measure(watch)
+    except FFmpegStalled as err:
+        if err.final:
+            raise
+        message = (
+            f"{name}: ffmpeg {_stall_what(err, dur)} while measuring the loudness of "
+            f"{src.name}; it was stopped and the measurement is run again (retried once)"
+        )
+        jsonout.log_warn("measure_stalled", message, [src], logger=logger)
+    try:
+        return measure(watch)
+    except FFmpegStalled as err:
+        if err.final:
+            raise
+        raise _stalled_again(err, name, src, measuring=True) from err
+
+
 def _stall_what(err: FFmpegStalled, dur: float) -> str:
     """What ffmpeg did that got it stopped (:func:`_run_watched`)."""
     if err.kind == "stall":
@@ -1346,18 +1375,23 @@ def _stall_what(err: FFmpegStalled, dur: float) -> str:
     return f"ran {err.seconds:,.0f} s, the time limit for a clip of {dur:g} s,"
 
 
-def _stalled_again(err: FFmpegStalled, name: str, src: Path) -> FFmpegStalled:
-    """The error of a clip whose ffmpeg stalled on its retry too (:func:`_run_watched`)."""
+def _stalled_again(
+    err: FFmpegStalled, name: str, src: Path, measuring: bool = False
+) -> FFmpegStalled:
+    """The error of a clip whose ffmpeg stalled on its retry too (:func:`_run_watched`;
+    ``measuring``: :func:`measure_watched`)."""
     if err.kind == "stall":
         what = f"{err.seconds:g} s without CPU or disk activity"
         longer = "To wait longer, set CUTPOINT_STALL_TIMEOUT=600; 0 turns this check off."
     else:
         what = f"over its time limit of {err.seconds:,.0f} s"
         longer = "CUTPOINT_STALL_TIMEOUT=0 turns this check off."
+    task = "measuring the loudness of" if measuring else "on"
+    kept = "" if measuring else ": clips already finished are kept"
     return FFmpegStalled(
-        f"ffmpeg stopped making progress on {name} twice ({what}; source {src}). If the "
+        f"ffmpeg stopped making progress {task} {name} twice ({what}; source {src}). If the "
         "recording is on a network share or a disk that sleeps, copy it to a local disk and run "
-        f"the command again: clips already finished are kept. {longer}",
+        f"the command again{kept}. {longer}",
         kind=err.kind,
         seconds=err.seconds,
         final=True,
