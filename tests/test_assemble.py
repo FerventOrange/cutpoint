@@ -323,12 +323,12 @@ def _flash_and_beep(path: Path) -> tuple[float, float]:
 
 @needs_ffmpeg
 @pytest.mark.parametrize(
-    ("transition", "copies"),
-    [("cut", []), ("fade", [True, True])],
-    ids=["cut-join", "crossfade-copy"],
+    ("transition", "audio", "copies"),
+    [("cut", None, []), ("fade", None, [True, True]), ("fade", "cut", [True, True])],
+    ids=["cut-join", "crossfade-copy", "fade-audio-cut"],
 )
 def test_assemble_short_audio_clip_does_not_shift_the_clip_after_it(
-    tmp_path, monkeypatch, transition, copies
+    tmp_path, monkeypatch, transition, audio, copies
 ):
     """A clip that outlasts its recording's sound has audio only as long as that sound (the
     export never pads it). The joins pad it to the clip's length (#242, #249): without it the
@@ -355,7 +355,7 @@ def test_assemble_short_audio_clip_does_not_shift_the_clip_after_it(
         for kept in clips.iterdir():
             shutil.copy(kept, clips_dir)
         _short_audio_clip(clips_dir / "002_b.mp4", tone)
-        join = assemble.JoinOptions(transition=transition, fade_dur=0.25)
+        join = assemble.JoinOptions(transition=transition, fade_dur=0.25, audio_transition=audio)
         final = assemble.assemble(clips_dir, join=join)
         flash, beep = _flash_and_beep(final)
         durations = _stream_durations(final)
