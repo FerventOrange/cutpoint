@@ -1122,8 +1122,8 @@ class _ExportPool:
     ffmpeg command. ffmpeg runs in a :class:`~cutpoint.ffmpeg_utils.ChildScope`: the first
     failure kills the encodes in flight, starts no more and is raised. On Ctrl+C or Ctrl+Break
     (KeyboardInterrupt in this thread; ffmpeg got the same event) the running encodes get
-    ``SOFT_STOP_S`` to exit and are then killed (a second Ctrl+C kills them at once), and every
-    worker has removed its partial file before the exception leaves, as sequentially.
+    ``INTERRUPT_GRACE_S`` to exit and are then killed (a second Ctrl+C kills them at once), and
+    every worker has removed its partial file before the exception leaves, as sequentially.
     """
 
     def __init__(self, jobs: list[Callable[[], Any]], workers: int) -> None:
@@ -1172,7 +1172,7 @@ class _ExportPool:
         deadline = None
         if isinstance(err, KeyboardInterrupt):
             self.scope.cancel()  # ffmpeg got the same Ctrl+C: let it exit first
-            deadline = time.monotonic() + procs.SOFT_STOP_S
+            deadline = time.monotonic() + procs.INTERRUPT_GRACE_S  # their part files go
         elif err is not None:
             self.scope.kill()
         for f in self.futures:

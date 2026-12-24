@@ -1,0 +1,330 @@
+"""Ctrl+C stops a :func:`ffmpeg_utils.run` promptly even when its ffmpeg does not die of it.
+
+On Windows an untimed ``communicate`` or ``wait`` does not see Ctrl+C while the child runs; a
+timed one raises KeyboardInterrupt when its step ends. So an untimed child wait is made of
+:data:`ffmpeg_utils.POLL_S` steps, and an interrupted ``run()`` child (its output is removed
+anyway) gets :data:`procs.INTERRUPT_GRACE_S`, not ``SOFT_STOP_S``, before the kill. The
+children are small Python programs standing in for ffmpeg; ``SOFT_STOP_S`` is made long, so a
+stop that still waited for it would be far over the bounds."""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+
+from cutpoint import ffmpeg_utils, procs
+from cutpoint.ffmpeg_utils import Watch
+
+GRACE_S = 0.5  # INTERRUPT_GRACE_S of the tests
+OLD_S = 30.0  # SOFT_STOP_S of the tests: the wait an interrupted child got before
+MARGIN_S = 8.0  # a kill and its reaping take milliseconds; this is for a loaded machine
+# The base interpreter: on Windows a venv's python.exe is a launcher whose kill would leave
+# the real interpreter running
+PYTHON = getattr(sys, "_base_executable", sys.executable)
+IGNORES = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)\n"
+WRAP = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def pid_line(path: Path) -> str:
+    tmp = f"{path}.tmp"
+    return f"import os; open({tmp!r}, 'w').write(str(os.getpid())); os.replace({tmp!r}, {str(path)!r})\n"
+
+
+def wait_for(path: Path) -> int:
+    deadline = time.monotonic() + 60
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} never written"
+        time.sleep(0.02)
+    return int(path.read_text())
+
+
+def gone(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while procs.pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)  # a killed process of another parent is reaped by init
+    if procs.pid_alive(pid) and sys.platform.startswith("linux"):
+        with suppress(OSError, IndexError):  # a zombie has ended
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    return not procs.pid_alive(pid)
+
+
+@pytest.fixture
+def children(monkeypatch, tmp_path):
+    """``run(["ffmpeg", *args])`` runs ``PYTHON *args``; the list gets every child started, and
+    each of them, and every pid written to ``tmp_path/*.pid``, is killed afterwards."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", GRACE_S)
+    monkeypatch.setattr(procs, "SOFT_STOP_S", OLD_S)
+    monkeypatch.setattr(ffmpeg_utils, "_command", lambda _tool, args: [PYTHON, *args])
+    started: list[subprocess.Popen] = []
+    spawn = ffmpeg_utils._spawn
+
+    def recording(*a, **kw):
+        started.append(spawn(*a, **kw))
+        return started[-1]
+
+    monkeypatch.setattr(ffmpeg_utils, "_spawn", recording)
+    yield started
+    for proc in started:
+        with suppress(OSError):
+            proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            subprocess.Popen.wait(proc, 10)
+    for pid_file in tmp_path.glob("*.pid"):
+        pid = int(pid_file.read_text())
+        if procs.pid_alive(pid):
+            with suppress(OSError):
+                os.kill(pid, KILL)
+
+
+def interrupt_once(monkeypatch, method: str) -> list:
+    """The first ``Popen.<method>`` call raises KeyboardInterrupt, as a timed wait does on
+    Windows after a Ctrl+C; it records the call's timeout and the time it was raised."""
+    real = getattr(subprocess.Popen, method)
+    seen: list = []
+
+    def interrupted(self, *a, **kw):
+        if not seen:
+            seen.append((a[0] if a else kw.get("timeout"), time.monotonic()))
+            raise KeyboardInterrupt
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, method, interrupted)
+    return seen
+
+
+_UNWATCHED = {
+    "run": ("communicate", lambda: ffmpeg_utils.run(["ffmpeg", "-c", IGNORES])),
+    "untimed-probe": (
+        "communicate",
+        lambda: ffmpeg_utils._exec("ffprobe", ["-c", IGNORES], None, "x.mp4"),
+    ),
+    "run_progress": (
+        "wait",
+        lambda: ffmpeg_utils.run_progress(["ffmpeg", "-c", IGNORES], 9, "t"),
+    ),
+}
+
+
+@pytest.mark.parametrize("runner", _UNWATCHED)
+def test_ctrl_c_stops_an_unwatched_child_that_ignores_it(children, monkeypatch, runner):
+    """An untimed child wait is made of POLL_S steps (so Ctrl+C is seen on Windows), and a
+    run() child that does not exit is killed after INTERRUPT_GRACE_S, not SOFT_STOP_S.
+    run_progress keeps SOFT_STOP_S (its output is not always removed): only its steps count."""
+    method, call = _UNWATCHED[runner]
+    if runner == "run_progress":
+        monkeypatch.setattr(procs, "SOFT_STOP_S", GRACE_S)
+    seen = interrupt_once(monkeypatch, method)
+    with pytest.raises(KeyboardInterrupt):
+        call()
+    elapsed = time.monotonic() - seen[0][1]
+    assert seen[0][0] == ffmpeg_utils.POLL_S
+    assert elapsed < GRACE_S + MARGIN_S, f"stopped in {elapsed:.1f} s"
+    (child,) = children
+    assert child.returncode is not None and gone(child.pid)
+
+
+def test_ctrl_c_stops_a_watched_tree_that_ignores_it(children, monkeypatch, tmp_path):
+    """Watched: the whole tree (the ffmpeg behind a wrapper too) is killed after
+    INTERRUPT_GRACE_S and has ended when the KeyboardInterrupt leaves."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
+    grandchild = tmp_path / "grandchild.pid"
+    raised: list[float] = []
+    real = procs.ProcessTree.sample
+
+    def sample(self):
+        if grandchild.exists() and not raised:
+            raised.append(time.monotonic())
+            raise KeyboardInterrupt
+        return real(self)
+
+    monkeypatch.setattr(procs.ProcessTree, "sample", sample)
+    with pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(
+            ["ffmpeg", "-c", WRAP, pid_line(grandchild) + IGNORES], watch=Watch("t", None, None)
+        )
+    elapsed = time.monotonic() - raised[0]
+    assert elapsed < GRACE_S + MARGIN_S, f"stopped in {elapsed:.1f} s"
+    (child,) = children
+    assert child.returncode is not None
+    assert gone(int(grandchild.read_text()))
+
+
+# Runs one run() whose child ignores SIGINT, and exits 130 on KeyboardInterrupt.
+DRIVER = """\
+import sys
+from cutpoint import ffmpeg_utils, procs
+
+mode, pid_file = sys.argv[1], sys.argv[2]
+procs.SOFT_STOP_S = float(sys.argv[3])
+tmp = pid_file + ".tmp"
+child = (
+    f"import os; open({tmp!r}, 'w').write(str(os.getpid())); os.replace({tmp!r}, {pid_file!r})\\n"
+    + sys.argv[4]
+)
+ffmpeg_utils._command = lambda _tool, args: [sys.executable, *args]
+watch = ffmpeg_utils.Watch("t", None, None) if mode == "watched" else None
+try:
+    ffmpeg_utils.run(["ffmpeg", "-c", child], watch=watch)
+except KeyboardInterrupt:
+    sys.exit(130)
+sys.exit(1)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.parametrize("mode", ["unwatched", "watched"])
+@pytest.mark.parametrize("target", ["group", "python-only"])
+def test_a_real_sigint_stops_a_run_whose_child_ignores_it(tmp_path, mode, target):
+    """The terminal's Ctrl+C (SIGINT to the group) or an IDE's stop (SIGINT to Python only):
+    exit 130 within INTERRUPT_GRACE_S and a margin, the child gone."""
+    pid_file = tmp_path / "child.pid"
+    driver = subprocess.Popen(
+        [sys.executable, "-c", DRIVER, mode, str(pid_file), str(OLD_S), IGNORES],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    child = None
+    try:
+        child = wait_for(pid_file)
+        time.sleep(0.3)  # the driver is in its wait for the child by now
+        t0 = time.monotonic()
+        if target == "group":
+            os.killpg(driver.pid, signal.SIGINT)
+        else:
+            os.kill(driver.pid, signal.SIGINT)
+        out = driver.communicate(timeout=OLD_S + MARGIN_S)[0]
+        elapsed = time.monotonic() - t0
+        assert driver.returncode == 130, out.decode(errors="replace")
+        assert elapsed < procs.INTERRUPT_GRACE_S + MARGIN_S, f"exited in {elapsed:.1f} s"
+        assert gone(child)
+    finally:
+        with suppress(OSError):
+            os.killpg(driver.pid, signal.SIGKILL)
+        with suppress(subprocess.TimeoutExpired):
+            driver.communicate(timeout=10)
+        if child is not None and procs.pid_alive(child):
+            with suppress(OSError):
+                os.kill(child, signal.SIGKILL)
+
+
+# a line to stdout and one to stderr at once, then every 0.5 s for 3 s, the last as it exits
+TALKS = """\
+import sys, time
+for i in range(7):
+    if i:
+        time.sleep(0.5)
+    print(f"o{i}", flush=True)
+    print(f"e{i}", file=sys.stderr, flush=True)
+"""
+
+
+def test_the_steps_keep_all_the_output_in_order(children, monkeypatch):
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.3)
+    real = subprocess.Popen.communicate
+    steps: list = []
+
+    def counted(self, *a, **kw):
+        steps.append(kw.get("timeout"))
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", counted)
+    out = ffmpeg_utils.run(["ffmpeg", "-c", TALKS])
+    lines = [f"o{i}\n" for i in range(7)] + [f"e{i}\n" for i in range(7)]
+    assert out == "".join(lines)  # stdout, then stderr: each whole, once, in order
+    assert len(steps) >= 3 and set(steps) == {0.3}  # several steps went by
+
+
+def spy_steps(monkeypatch, interrupt_at: int | None = None) -> list:
+    """Record the timeout of every ``Popen.communicate``; the ``interrupt_at``-th (1-based)
+    raises KeyboardInterrupt instead (Ctrl+C at the end of that step); its time is kept."""
+    real = subprocess.Popen.communicate
+    steps: list = []
+
+    def counted(self, *a, **kw):
+        steps.append(kw.get("timeout"))
+        if len(steps) == interrupt_at:
+            steps.append(time.monotonic())
+            raise KeyboardInterrupt
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", counted)
+    return steps
+
+
+def test_a_callers_timeout_is_read_in_steps_to_the_same_deadline(children, monkeypatch):
+    """1.0 s with POLL_S 0.3: steps 0.3, 0.3, 0.3 and the rest, so the error comes at 1.0 s,
+    not at a step's end (0.3 or 1.2), with the caller's words; the child is killed."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.3)
+    steps = spy_steps(monkeypatch)
+    t0 = time.monotonic()
+    with pytest.raises(ffmpeg_utils.FFmpegError, match=r"^ffmpeg timed out after 1s$") as err:
+        ffmpeg_utils.run(["ffmpeg", "-c", "import time; time.sleep(60)"], timeout=1.0)
+    elapsed = time.monotonic() - t0
+    assert err.value.__cause__.timeout == 1.0
+    timed = steps[:-1]  # the last is the communicate after the kill
+    assert steps[-1] is None and len(timed) >= 4
+    assert max(timed) <= 0.3 and timed[-1] < 0.3 and sum(timed) <= 1.0 + 1e-6
+    assert 1.0 <= elapsed < 1.0 + MARGIN_S, f"timed out after {elapsed:.2f} s"
+    (child,) = children
+    assert child.returncode is not None and gone(child.pid)
+
+
+def test_ctrl_c_during_a_callers_timeout_is_raised_at_once(children, monkeypatch):
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.3)
+    steps = spy_steps(monkeypatch, interrupt_at=2)
+    with pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(["ffmpeg", "-c", IGNORES], timeout=60)
+    elapsed = time.monotonic() - steps[2]
+    assert steps[:2] == [0.3, 0.3]
+    assert elapsed < GRACE_S + MARGIN_S, f"stopped in {elapsed:.1f} s"
+    (child,) = children
+    assert child.returncode is not None and gone(child.pid)
+
+
+class _Waits:
+    """A child for ``stop_child`` that never exits by itself; ``wait`` records its timeout
+    and raises ``raises[n]`` at the n-th wait."""
+
+    def __init__(self, raises: dict[int, BaseException] | None = None) -> None:
+        self.raises, self.calls, self.returncode, self.pid = raises or {}, [], None, 7
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if len(self.calls) in self.raises:
+            raise self.raises[len(self.calls)]
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self) -> None:
+        self.calls.append(("kill",))
+        self.returncode = -9
+
+
+def test_the_grace_is_waited_in_steps_and_a_second_ctrl_c_ends_it(monkeypatch):
+    """On Windows a wait does not see Ctrl+C until it ends: the grace is equal waits of at
+    most STEP_S, and a second Ctrl+C in one of them kills the child at once."""
+    monkeypatch.setattr(procs, "STEP_S", 0.2)
+    monkeypatch.setattr(procs, "SOFT_STOP_S", 5.0)
+    proc = _Waits()
+    procs.stop_child(proc, KeyboardInterrupt(), grace=1.0)  # type: ignore[arg-type]
+    waits = [c[1] for c in proc.calls[:-2]]
+    assert waits == pytest.approx([0.2] * 5) and proc.calls[-2:] == [("kill",), ("wait", 5.0)]
+    second = KeyboardInterrupt()
+    proc = _Waits(raises={2: second})
+    with pytest.raises(KeyboardInterrupt) as err:
+        procs.stop_child(proc, KeyboardInterrupt(), grace=1.0)  # type: ignore[arg-type]
+    assert err.value is second
+    assert proc.calls[2:] == [("kill",), ("wait", 5.0)]  # killed after the second step

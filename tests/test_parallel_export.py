@@ -204,7 +204,7 @@ def test_first_failure_is_raised_starts_no_more_and_kills_the_encodes_in_flight(
 
 @pytest.fixture
 def soft_stop(monkeypatch):
-    monkeypatch.setattr(procs, "SOFT_STOP_S", 0.3)
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", 0.3)
     return 0.3
 
 
@@ -268,9 +268,9 @@ def test_soft_interrupt_gives_ffmpeg_the_soft_stop_time_then_kills_it(
 def test_soft_interrupt_lets_ffmpeg_that_got_the_ctrl_c_exit_without_a_kill(
     monkeypatch, tmp_path, kids, main_thread_interrupt
 ):
-    """Within SOFT_STOP_S the children exit by themselves (the same Ctrl+C reached them): the
-    non-zero exit is the stop, not an ffmpeg failure, and nothing is killed."""
-    monkeypatch.setattr(procs, "SOFT_STOP_S", float(WAIT_S))
+    """Within INTERRUPT_GRACE_S the children exit by themselves (the same Ctrl+C reached them):
+    the non-zero exit is the stop, not an ffmpeg failure, and nothing is killed."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", float(WAIT_S))
     seen = interruptible_encodes(monkeypatch, kids)
 
     def interrupt_when_running(self, clip, source, start, end):
@@ -291,7 +291,7 @@ def test_soft_interrupt_lets_ffmpeg_that_got_the_ctrl_c_exit_without_a_kill(
 @pytest.mark.slow
 def test_second_interrupt_kills_ffmpeg_at_once(monkeypatch, tmp_path, kids, main_thread_interrupt):
     soft_stop = 2.0 * WAIT_S  # the stop time a missing kill would wait for
-    monkeypatch.setattr(procs, "SOFT_STOP_S", soft_stop)
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", soft_stop)
     seen = interruptible_encodes(monkeypatch, kids)
     fired_at: list[float] = []
 

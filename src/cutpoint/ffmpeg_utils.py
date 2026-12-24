@@ -342,7 +342,9 @@ def _communicate(
     """``(stdout, stderr)`` of ``proc`` (from :func:`_spawn`) once it exits; it leaves
     ``scope`` then. Killed after ``timeout`` seconds (:class:`FFmpegError` naming ``tool``,
     then ``where``) and on any other error (:func:`cutpoint.procs.stop_child`). The exit code
-    is the caller's.
+    is the caller's. It is read in steps of at most :data:`POLL_S` (up to ``timeout``): on
+    Windows a wait for the child does not see Ctrl+C until it ends. After Ctrl+C the child
+    gets :data:`~cutpoint.procs.INTERRUPT_GRACE_S` to exit.
 
     Raises:
         FFmpegError: If it runs longer than ``timeout`` seconds.
@@ -350,13 +352,13 @@ def _communicate(
             :data:`STOP_GRACE_S` after a failed exit (it got the Ctrl+C first).
     """
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
+        stdout, stderr = _communicate_in_steps(proc, timeout)
     except subprocess.TimeoutExpired as err:
         proc.kill()
         proc.communicate()
         raise FFmpegError(f"{tool} timed out after {timeout:g}s{where}") from err
     except BaseException as err:
-        procs.stop_child(proc, err)
+        procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S)
         raise
     finally:
         if scope is not None:
@@ -366,6 +368,31 @@ def _communicate(
         if proc.returncode != 0 and scope.wait_cancelled(STOP_GRACE_S):
             raise KeyboardInterrupt  # ffmpeg got the Ctrl+C before the scope was cancelled
     return stdout, stderr
+
+
+def _communicate_in_steps(proc: subprocess.Popen, timeout: float | None) -> tuple[Any, Any]:
+    """``proc.communicate(timeout=timeout)`` as timed steps of at most :data:`POLL_S`, the last
+    one ending at the same deadline, so a Ctrl+C is raised at the end of a step. A
+    ``communicate`` after a TimeoutExpired goes on with the output read so far (no input is
+    sent: none was given).
+
+    Raises:
+        subprocess.TimeoutExpired: As ``communicate`` with ``timeout``, once the step that
+            reaches the deadline ends.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        last = False
+        step = POLL_S
+        if deadline is not None:
+            left = max(0.0, deadline - time.monotonic())
+            last = left <= POLL_S
+            step = min(POLL_S, left)
+        try:
+            return proc.communicate(timeout=step)
+        except subprocess.TimeoutExpired as err:
+            if last:
+                raise subprocess.TimeoutExpired(err.cmd, timeout, err.output, err.stderr) from None
 
 
 # The stall watchdog of run(watch=...) (#2088): a child that shows no sign of life (CPU time
@@ -464,7 +491,7 @@ def _watched(
     try:
         tree = procs.ProcessTree(proc)
     except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before it runs
-        procs.stop_child(proc, err)
+        procs.stop_child(proc, err, grace=procs.INTERRUPT_GRACE_S)
         if scope is not None:
             scope.discard(proc)
         if isinstance(err, OSError):
@@ -480,8 +507,7 @@ def _watched(
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
         raise
     except BaseException as err:
-        procs.stop_child(proc, err)
-        tree.kill()  # what it started (a wrapper's ffmpeg) is outside stop_child's reach
+        _stop_watched(proc, tree, err)
         raise
     finally:
         if not tree.alive():
@@ -493,6 +519,23 @@ def _watched(
         if proc.returncode != 0 and scope.wait_cancelled(STOP_GRACE_S):
             raise KeyboardInterrupt
     return stdout, stderr
+
+
+def _stop_watched(proc: subprocess.Popen, tree: procs.ProcessTree, err: BaseException) -> None:
+    """Stop a watched child on ``err``: after a KeyboardInterrupt it gets
+    :data:`~cutpoint.procs.INTERRUPT_GRACE_S` to exit (a second Ctrl+C ends the wait), then all
+    of ``tree`` is killed (a wrapper's ffmpeg too) and waited for, at most :data:`KILL_WAIT_S`,
+    so that on Windows its part file is free before the caller removes it."""
+    try:
+        if isinstance(err, KeyboardInterrupt):
+            procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
+    finally:
+        tree.kill()
+        deadline = time.monotonic() + KILL_WAIT_S
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(KILL_WAIT_S)
+            while tree.alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
 
 
 def _watch_loop(
@@ -716,7 +759,9 @@ def run_progress(
         reader.start()
         try:
             if cancel is None:
-                proc.wait()
+                while proc.poll() is None:  # timed steps: on Windows an untimed wait misses Ctrl+C
+                    with suppress(subprocess.TimeoutExpired):
+                        proc.wait(POLL_S)
             else:
                 while proc.poll() is None:
                     if cancel.wait(CANCEL_POLL_S):
@@ -2885,18 +2930,14 @@ def _exec(
     cmd = _command(tool, args)
     logger.debug("exec: %s", subprocess.list2cmdline(cmd))
     scope: ChildScope | None = getattr(_SCOPE, "current", None)
-    if scope is not None:
-        return _exec_scoped(scope, cmd, timeout, tool, path)
-    try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired as err:
-        raise FFmpegError(f"{tool} timed out after {timeout:g}s on {path}") from err
+    return _exec_scoped(scope, cmd, timeout, tool, path)
 
 
 def _exec_scoped(
-    scope: ChildScope, cmd: list[str], timeout: float | None, tool: str, path: Path | str
+    scope: ChildScope | None, cmd: list[str], timeout: float | None, tool: str, path: Path | str
 ) -> subprocess.CompletedProcess:
-    """:func:`_exec` of a thread in ``scope``: the child is registered there."""
+    """:func:`_exec`: the child is registered in ``scope`` (if any) and read in steps by
+    :func:`_communicate`, so Ctrl+C is seen on Windows too."""
     proc = _spawn(cmd, scope, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stdout, stderr = _communicate(proc, scope, timeout, tool, f" on {path}")
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

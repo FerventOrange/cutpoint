@@ -75,7 +75,9 @@ def run(monkeypatch, fake_tools):
     """Queue fake ``subprocess.run`` results; records every argv in ``.cmds``.
 
     A result is ``(stdout, stderr, returncode)``, an exception to raise, or a
-    callable taking the argv and returning a ``CompletedProcess``.
+    callable taking the argv and returning a ``CompletedProcess``. An ``_exec`` outside a
+    scope (its child is read in steps, not by ``subprocess.run``) gets them too; a
+    ``TimeoutExpired`` there is its timeout error.
     """
     state = SimpleNamespace(results=[], cmds=[])
 
@@ -89,7 +91,18 @@ def run(monkeypatch, fake_tools):
         stdout, stderr, code = res
         return subprocess.CompletedProcess(cmd, code, stdout, stderr)
 
+    real_scoped = fu._exec_scoped
+
+    def exec_child(scope, cmd, timeout, tool, path):
+        if scope is not None:
+            return real_scoped(scope, cmd, timeout, tool, path)
+        try:
+            return fake(cmd)
+        except subprocess.TimeoutExpired as err:
+            raise FFmpegError(f"{tool} timed out after {timeout:g}s on {path}") from err
+
     monkeypatch.setattr(fu.subprocess, "run", fake)
+    monkeypatch.setattr(fu, "_exec_scoped", exec_child)
     return state
 
 
@@ -216,8 +229,8 @@ def test_timeout_becomes_ffmpeg_error(run):
 
 def test_run_timeout_kills_and_becomes_ffmpeg_error(ran):
     ran.make = lambda cmd: _Ran(cmd, first=subprocess.TimeoutExpired("ffmpeg", 3))
-    with pytest.raises(FFmpegError, match="timed out"):
-        fu.run(["ffmpeg", "-i", "x.mp4", "out.mp4"], timeout=3)
+    with pytest.raises(FFmpegError, match="timed out"):  # within one step (POLL_S)
+        fu.run(["ffmpeg", "-i", "x.mp4", "out.mp4"], timeout=fu.POLL_S / 2)
     assert ran.procs[0].killed
 
 
