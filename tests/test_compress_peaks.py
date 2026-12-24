@@ -273,7 +273,7 @@ def test_peak_filters_skip_baked_clips_and_measure_nothing_when_off(monkeypatch,
     measured: list[Path] = []
     chains: list[tuple[str, str]] = []
 
-    def momentary(f, streams, chain=""):
+    def momentary(f, streams, chain="", *, watch=None):
         if chain:
             chains.append((f.name, chain))
             return list(np.asarray(BURST) - 4)
