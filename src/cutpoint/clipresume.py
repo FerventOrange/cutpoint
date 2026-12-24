@@ -173,7 +173,8 @@ class ClipResume:
             read_error = c.get("read_error")
             if read_error and not complete:
                 continue
-            # recorded before the manifest told a clip's sound (#2079); a 360 clip has none
+            # recorded before the manifest told a clip's sound (#2079); a 360 clip's is taken
+            # as recorded (None from a version whose 360 clips had none)
             if "sound" not in c and name not in self.pano:
                 continue
             # as recorded when it was finished (size and time): else not provably Cutpoint's
@@ -222,7 +223,7 @@ class ClipResume:
 
     def export_pano(
         self, pano: Any, source: str, start: float, end: float, out: Path, **kw: Any
-    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    ) -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
         """:meth:`~cutpoint.pano.render.PanoExporter.export` of ``pano``, unless the clip with
         the same :func:`pano_key` was taken over: then its records, without a render."""
         name = out.name
@@ -235,6 +236,8 @@ class ClipResume:
             if held is not None and key is not None and held.get("key") == key:
                 self.keys[name] = key
                 self.taken[name] = held.get("read_error")
+                if isinstance(held.get("sound"), str):
+                    self.sound[name] = held["sound"]
                 raise _TakenOver
             if held is not None:
                 del self.data["clips"][name]
@@ -248,15 +251,15 @@ class ClipResume:
         # export plans the camera path, then renders: the key is made of the path it renders
         pano.path_for = path_for
         try:
-            read_error, rec = pano.export(source, start, end, out, **kw)
+            read_error, rec, sound = pano.export(source, start, end, out, **kw)
         except _TakenOver:
             logger.info("  %s: finished in an interrupted run, taken over", name)
             jsonout.output("taken_over", len(self.taken))
-            return self.taken[name], self.data["clips"][name]["pano"]
+            return self.taken[name], self.data["clips"][name]["pano"], self.sound.get(name)
         finally:
             vars(pano).pop("path_for", None)
-        self.add(name, read_error, rec)
-        return read_error, rec
+        self.add(name, read_error, rec, sound)
+        return read_error, rec, sound
 
     def add(
         self,

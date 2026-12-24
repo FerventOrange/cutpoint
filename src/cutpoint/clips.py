@@ -1280,7 +1280,7 @@ def render_clips(
                 if pano is None:
                     raise ValueError(f"{plan.name}: 360 plan needs a PanoExporter")
                 render = pano.export if resume is None else partial(resume.export_pano, pano)
-                read_err, pano_rec = render(
+                read_err, pano_rec, said = render(
                     m["source"],
                     plan.start,
                     end,

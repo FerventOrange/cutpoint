@@ -977,7 +977,7 @@ def _export_one(
     if pano is not None and pano_rec:
         old = Path(pano_rec["path_file"]) if pano_rec.get("path_file") else None
         render = pano.export if resume is None else partial(resume.export_pano, pano)
-        read_err, pano_rec = render(
+        read_err, pano_rec, said = render(
             e["source"],
             start,
             end,
@@ -989,7 +989,7 @@ def _export_one(
             grade=grade,
             peaks=peak,
         )
-        return read_err, pano_rec, False, None
+        return read_err, pano_rec, False, said
     sound = ClipSound()
     read_err = export_clip_checked(
         src,
