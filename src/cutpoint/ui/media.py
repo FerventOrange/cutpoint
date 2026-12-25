@@ -142,7 +142,8 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
     files, every one of its ``audio_streams`` tracks mixed as from the recording; None when it
     is read from the recording: the files are off, not made (a preview makes none) or not to be
     used (:func:`~cutpoint.encode._file_sound`), or they were made from its timeline copy, whose
-    clock the recording read here may not have (DEBUG). Decided once per build, so that its
+    clock the recording read here may not have, or the recording now has another number of
+    tracks (re-muxed since; both DEBUG). Decided once per build, so that its
     libx264 retry has the same sound."""
     if not audio_streams or hi <= lo:
         return None
@@ -159,8 +160,16 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
             real.name,
         )
         return None
+    if info.audio_streams != audio_streams:  # re-muxed since the lookup: read as before
+        logger.debug(
+            "%s: preview sound read from the recording: it has %d audio tracks, not %d",
+            real.name,
+            info.audio_streams,
+            audio_streams,
+        )
+        return None
     name = f"proxy of {real.name}"
-    return _file_sound(real, info, lo, hi, name, tracks=range(audio_streams))
+    return _file_sound(real, info, lo, hi, name, tracks=range(info.audio_streams))
 
 
 def _files_gone(name: str, real: Path) -> None:

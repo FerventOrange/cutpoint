@@ -1150,7 +1150,12 @@ def _file_sound(
     not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
     channels has none the WAV format names (ffmpeg would guess their layout, and the downmix):
     that once per source at INFO (:func:`cutpoint.sound.unused`). ``tracks``: those instead, as
-    they are; ``digits``: the decimals the range's ends are rounded to."""
+    they are; ``digits``: the decimals the range's ends are rounded to.
+
+    A given ``tracks`` names each track at most once, each one of the recording's (else
+    ValueError); empty, it gives no spans: silence. A track without a sound file gives no span;
+    the sound counts as undecodable only when the files flag one of ``tracks`` ``undecodable``.
+    """
     if not info.audio_streams:
         return None
     clocked = sound_files.usable(src, info)
@@ -1158,6 +1163,12 @@ def _file_sound(
         return None
     if tracks is None:
         tracks = _clip_tracks(src, info, start, end)
+    else:
+        n = len(clocked.files.tracks)
+        for k, i in enumerate(tracks):
+            if not 0 <= i < n or i in tracks[:k]:
+                why = "out of range" if not 0 <= i < n else "given twice"
+                raise ValueError(f"{src.name}: audio track index {i} {why} (of {n} tracks)")
     t0 = round(start, digits)
     t1 = t0 + round(end - start, digits)
     spans = []

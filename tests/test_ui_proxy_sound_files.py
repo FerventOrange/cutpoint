@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import struct
 import subprocess
 from pathlib import Path
 
@@ -151,23 +152,60 @@ def test_without_usable_files_the_proxy_command_is_the_one_before(tmp_path, monk
 
 
 @needs_ffmpeg
-def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("case", ["timeline copy", "re-muxed"])
+def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, caplog, case):
     """The UI's ffmpeg reads the recording itself, not its timeline copy: files on the copy's
-    clock are not used (one DEBUG line), the command is the one before."""
+    clock are not used (one DEBUG line), the command is the one before. The same when the
+    recording has another number of tracks than the cached lookup said (re-muxed since): no
+    track index past its own."""
     src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
     project = tmp_path / "p"
     project.mkdir()
     clocked = _files(src)
-    copy = dataclasses.replace(clocked.files, read={**clocked.files.read, "timeline": True})
-    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(copy, clocked.shift))
+    n = probe(src).audio_streams
+    if case == "timeline copy":
+        copy = dataclasses.replace(clocked.files, read={**clocked.files.read, "timeline": True})
+        monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(copy, clocked.shift))
+        told = "timeline copy"
+    else:
+        n, told = n + 1, f"has {n} audio tracks, not {n + 1}"
     encodes = Encodes()
+    media = _media(monkeypatch, encodes)
+    proxy = project / "ui" / "proxy" / "k.mp4"
     with caplog.at_level(logging.DEBUG, logger="cutpoint"):
+        media._build(project, src, proxy, "k", n, "", probe(src).duration)
+    assert encodes.calls == [ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", n)]
+    assert [r.levelno for r in caplog.records if told in r.getMessage()] == [logging.DEBUG]
+
+
+@needs_ffmpeg
+def test_a_track_whose_file_names_no_speakers_keeps_the_preview_as_before(
+    tmp_path, monkeypatch, caplog
+):
+    """Every track of a preview is read from the files, also one the export leaves out: a
+    second track of more than two channels whose file names no speakers (mask 0, written here
+    as in tests/test_export_sound_files.py) sends the preview back to the command before, with
+    one INFO line."""
+    src = make_recording(
+        tmp_path / "a.mkv", 12, [(0.0, None), (0.0, None)], channels=6, rate=RATE, codec="aac"
+    )
+    track = _files(src).files.tracks[1]
+    assert track.channels == 6 and track.file is not None
+    with track.file.open("r+b") as f:  # same size: the files stay usable
+        f.seek(sound._MASK_AT)
+        f.write(struct.pack("<I", 0))
+    assert sound.channel_mask(track) == 0
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes()
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
         _whole(_media(monkeypatch, encodes), project, src)
-    info = probe(src)
-    assert encodes.calls == [
-        ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", info.audio_streams)
+    tmp = project / "ui" / "proxy" / "k.part.mp4"
+    assert encodes.calls == [ui_media.proxy_args(src, tmp, 2)]
+    assert [r.getMessage() for r in caplog.records if "sound files" in r.getMessage()] == [
+        "a.mkv: its sound files cannot be used (the file of audio track 2 names no speakers "
+        "for its channels); its sound is read from the recording"
     ]
-    assert "timeline copy" in caplog.text
 
 
 def _span(track: int, lead: int = 0, end: int = 2 * RATE) -> sound.Span:
@@ -249,17 +287,39 @@ def test_the_proxy_sound_is_the_samples_of_the_files(tmp_path, monkeypatch, ext,
     assert made.vduration == pytest.approx(made.audio_duration, abs=FRAME_S)
 
 
+WINDOW = (5.0, 7.0)
+
+
+def _lane(media: ui.Media, project: Path, src: Path, lane: str) -> tuple[Path, dict]:
+    """Build the whole proxy or the window :data:`WINDOW` of ``src``: its temporary file and the
+    range arguments of :func:`~cutpoint.ui.media.proxy_args` for it."""
+    if lane == "whole":
+        _whole(media, project, src)
+        return project / "ui" / "proxy" / "k.part.mp4", {}
+    _window(media, project, src, *WINDOW)
+    lo, hi = WINDOW
+    name = f"k.w{round(lo * 100)}-{round(hi * 100)}.part.mp4"
+    return project / "ui" / "proxy" / name, {"lo": lo, "hi": hi}
+
+
 @needs_ffmpeg
-def test_the_libx264_retry_reads_the_same_sound(tmp_path, monkeypatch):
+@pytest.mark.parametrize("lane", ["whole", "window"])
+def test_the_libx264_retry_reads_the_same_sound(tmp_path, monkeypatch, lane):
     """The sound is decided once per build: a failed GPU encode is redone on the CPU with the
-    same WAVs and graph."""
+    same WAVs and graph, though the files are switched off between the two."""
     src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
     _files(src)
     project = tmp_path / "p"
     project.mkdir()
-    encodes = Encodes(fail=lambda _a, n: n == 1)
 
-    _whole(_media(monkeypatch, encodes, NVENC), project, src)
+    def gpu_fails(_args, n) -> bool:
+        if n == 1:  # anything decided from now on would read the recording
+            monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+        return n == 1
+
+    encodes = Encodes(fail=gpu_fails)
+
+    _lane(_media(monkeypatch, encodes, NVENC), project, src, lane)
 
     first, retry = encodes.calls
     assert [a[a.index("-c:v") + 1] for a in encodes.calls] == ["h264_nvenc", "libx264"]
@@ -269,7 +329,8 @@ def test_the_libx264_retry_reads_the_same_sound(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
-def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("lane", ["whole", "window"])
+def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, monkeypatch, caplog, lane):
     """The cache limit removes sound files first: removed between the decision and ffmpeg's
     read, the proxy is built again with the recording's sound (one INFO line), with the same
     encoder: the libx264 retry is not used up."""
@@ -289,17 +350,16 @@ def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, monkeypa
     encodes = Encodes(fail=removed)
     media = _media(monkeypatch, encodes, NVENC)
     with caplog.at_level(logging.INFO, logger="cutpoint"):
-        _whole(media, project, src)
+        tmp, window = _lane(media, project, src, lane)
 
     told = [r for r in caplog.records if "sound files" in r.getMessage()]
     assert [r.levelno for r in told] == [logging.INFO]
-    tmp = project / "ui" / "proxy" / "k.part.mp4"
     info = probe(src)
-    fallback = ui_media.proxy_args(src, tmp, info.audio_streams, encoder=NVENC)
+    fallback = ui_media.proxy_args(src, tmp, info.audio_streams, encoder=NVENC, **window)
     assert len(encodes.calls) == 2
     assert _wavs(encodes.calls[0])
     assert encodes.calls[1] == fallback
-    assert (project / "ui" / "proxy" / "k.mp4").is_file()
+    assert tmp.with_name(tmp.name.replace(".part", "")).is_file()
     assert not media.gpu_failed
 
 

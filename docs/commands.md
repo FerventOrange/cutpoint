@@ -755,7 +755,9 @@ For codecs the browser cannot preview directly, selecting a source starts a loca
 under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview, all of them (clip export leaves out tracks that
 copy another one).
 The proxy of an analysed recording takes its sound from the recording's sound files, as clips do:
-48 kHz stereo, its tracks mixed, as long as the preview. A proxy made before keeps its sound; a
+48 kHz stereo, its tracks mixed, as long as the preview. It is stereo also for a mono or a 5.1
+recording: a mono recording's preview plays at its exported clip's level, about 3 dB lower than
+previews made before, and a 5.1 recording is mixed down by Cutpoint. A proxy made before keeps its sound; a
 preview never makes the sound files.
 While that whole-source proxy builds, a short proxy of the selected moment (10 s before it to
 20 s after it) is encoded first, so the moment can be previewed and trimmed within seconds.
