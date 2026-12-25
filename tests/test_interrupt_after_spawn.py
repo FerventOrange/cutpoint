@@ -8,11 +8,13 @@ with the ``Popen`` methods as they were before the test."""
 
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import subprocess
 import sys
 import time
+import warnings
 from contextlib import suppress
 from pathlib import Path
 
@@ -140,6 +142,40 @@ def test_a_probe(trap, monkeypatch, tmp_path):
     with ffmpeg_utils.child_scope(ChildScope()) as scope, pytest.raises(KeyboardInterrupt):
         ffmpeg_utils._exec("ffprobe", [], None, "x.mp4")
     assert_stopped(trap, MARGIN_S, scope)
+
+
+_HELD = {
+    "run": lambda: ffmpeg_utils.run(["ffmpeg"]),
+    "probe": lambda: ffmpeg_utils._exec("ffprobe", [], None, "x.mp4"),
+    "run_progress": lambda: ffmpeg_utils.run_progress(["ffmpeg"], 9, "t"),
+    "decode_raw": lambda: next(ffmpeg_utils.decode_raw("x.mp4", size=(2, 2), hwaccel=None)),
+}
+
+
+@pytest.mark.parametrize("call", _HELD)
+def test_the_stopped_childs_pipes_are_closed(trap, monkeypatch, tmp_path, call):
+    """Review note (b): the guard closes the output pipes it stopped (none was read yet), so
+    none is left to the garbage collector (an "unclosed file" ResourceWarning)."""
+    monkeypatch.setattr(procs, "SOFT_STOP_S", GRACE_S)  # run_progress's grace
+    pid = tmp_path / "child.pid"
+    stand_in(monkeypatch, pid_line(pid) + IGNORES)
+    with warnings.catch_warnings():  # what earlier tests of this worker left: not counted
+        warnings.simplefilter("ignore", ResourceWarning)
+        gc.collect()
+    trap.arm(pid)
+    with pytest.raises(KeyboardInterrupt):
+        _HELD[call]()
+    (child,) = trap.started
+    assert child.returncode is not None, "the child was left running"
+    pipes = [p for p in (child.stdout, child.stderr) if p is not None]
+    assert pipes and all(p.closed for p in pipes), "a pipe of the stopped child is open"
+    trap.started.clear()  # the last reference: its pid file still has it for the teardown
+    del child, pipes
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", ResourceWarning)
+        gc.collect()
+    left = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
+    assert not left, f"left to the garbage collector: {left}"
 
 
 def test_a_probe_interrupted_inside_spawn(trap, monkeypatch, tmp_path):

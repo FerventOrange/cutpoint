@@ -452,23 +452,32 @@ def _stop_held(
     *,
     grace: float | None,
     watched: bool = False,
+    reading: Sequence[Any] = (),
 ) -> None:
     """The guard of a caller of :func:`_spawn` (``held``): ``err`` left before the code that
     waits for the child took it over (that code empties ``held``), so the child is stopped here
     as that code would (:func:`cutpoint.procs.stop_child` with ``grace``) and leaves ``scope``.
     ``watched`` (:func:`_watched`, no tree made yet): killed at once with all it started
-    (POSIX: it ran from the start), and left in ``scope`` as long as any of that runs.
+    (POSIX: it ran from the start), and left in ``scope`` as long as any of that runs. Its
+    output pipes are closed then (no ``communicate`` reads them yet, on Windows neither), but
+    not those in ``reading``: a thread of the caller may read them (a close would wait for it).
     """
     for proc in held:
+        tree = None
         if watched and sys.platform != "win32":  # Windows: still suspended, it started nothing
             tree = procs.ProcessTree(proc)
             proc.watch_tree = tree  # type: ignore[attr-defined]  # as in _watched
             _kill_tree(proc, tree)
+        else:
+            procs.stop_child(proc, err, grace=grace)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None and pipe not in reading:
+                with suppress(OSError):
+                    pipe.close()
+        if tree is not None:
             if tree.alive():
                 continue
             tree.close()
-        else:
-            procs.stop_child(proc, err, grace=grace)
         if scope is not None:
             scope.discard(proc)
     held.clear()
@@ -902,6 +911,7 @@ def run_progress(
 
     with tempfile.TemporaryFile() as err:
         held: list[subprocess.Popen] = []
+        reading: list[Any] = []
         try:
             proc = _spawn(
                 cmd,
@@ -917,6 +927,7 @@ def run_progress(
             # The pipe reaches EOF only when every copy of its write end is closed, which a
             # process other than ffmpeg can delay forever (#338); so the exit of ffmpeg ends the
             # run.
+            reading.append(proc.stdout)  # before its reader exists: never closed under it
             reader = threading.Thread(
                 target=read_progress, args=(proc.stdout,), name="ffmpeg-progress", daemon=True
             )
@@ -931,7 +942,8 @@ def run_progress(
                         raise RunCancelled(label)
             reader.join(PROGRESS_DRAIN_S)
         except BaseException as exc:
-            _stop_held(held, None, exc, grace=None)  # from the start on: killing it ends reader
+            # from the start on: killing it ends reader
+            _stop_held(held, None, exc, grace=None, reading=reading)
             raise
         if reader.is_alive():
             logger.debug("%s: progress pipe still open after ffmpeg exited; not waiting", label)
@@ -3491,6 +3503,7 @@ def decode_raw(
         logger.debug("exec: %s", subprocess.list2cmdline(cmd))
         log = _StderrLog(pts, stderr_lines)
         held: list[subprocess.Popen] = []
+        reading: list[Any] = []
         deadline: _Deadline | None = None
         watch: _CancelWatch | None = None
         stopped = False  # killed here because the consumer stopped early
@@ -3506,13 +3519,14 @@ def decode_raw(
                 stderr=subprocess.PIPE,
                 bufsize=frame_bytes * 4,
             )
+            reading.append(proc.stderr)  # before its reader exists: never closed under it
             reader = threading.Thread(target=log.read, args=(proc.stderr,), daemon=True)
             reader.start()
             assert proc.stdout is not None  # stdout=PIPE
             deadline = _Deadline(proc, timeout) if timeout is not None else None
             watch = _CancelWatch(proc, cancel) if cancel is not None else None
         except BaseException as err:  # before the read: killed at once, as an early stop
-            _stop_held(held, scope, err, grace=0.0)
+            _stop_held(held, scope, err, grace=0.0, reading=reading)
             if deadline is not None:
                 deadline.finish()
             if watch is not None:
