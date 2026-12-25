@@ -1195,10 +1195,12 @@ class Media:
             self._drop_frames([*stale, *folder.glob("*.part")])
 
     @staticmethod
-    def _envelope_name(content: str, cut: bool) -> str:
+    def _envelope_name(content: str, cut: bool, files: bool = False) -> str:
         """The file name of the envelope of the source with key ``content``; ``cut``: it is one
-        of ``cut_mixes``, so an envelope of the usual name made before #1917 is not used."""
-        return f"{content}-{ENVELOPE_VERSION}{'-end' if cut else ''}.json"
+        of ``cut_mixes``, so an envelope of the usual name made before #1917 is not used;
+        ``files``: made from its sound files (``-s``), so one made before from the recording
+        is made again once."""
+        return f"{content}-{ENVELOPE_VERSION}{'-end' if cut else ''}{'-s' if files else ''}.json"
 
     def envelope(self, project: Path, path: str) -> dict[str, Any] | None:
         """The audio envelope of ``path``: ``{"step": seconds per value, "peaks": [0-1, ...]}``,
@@ -1206,10 +1208,13 @@ class Media:
         ``{"pending": True}`` while its decode runs: the first call queues it, later ones
         (the page asks again) find it cached.
 
-        Cached as ``ui/envelope/<content key>-<version>.json`` (:meth:`_envelope_name`);
-        decoded one source at a time on its own worker, once even when requested concurrently
-        (see :mod:`cutpoint.envelope`), at low priority and streamed, so a long source costs no
-        memory. A cached source answers at once, whatever decodes.
+        Cached as ``ui/envelope/<content key>-<version>.json`` (:meth:`_envelope_name`), or
+        ``...-s.json`` when made from the recording's sound files: one of those is used first,
+        else the files when they can be used (:func:`~cutpoint.envelope.usable_files`), else
+        one of the first name, made from the recording. Decoded one source at a time on its own
+        worker, once even when requested concurrently (see :mod:`cutpoint.envelope`), at low
+        priority and streamed, so a long source costs no memory. A cached source answers at
+        once, whatever decodes.
 
         Raises:
             FFmpegError: If the decode of an earlier call failed or ran longer than
@@ -1221,11 +1226,17 @@ class Media:
             return None
         if res[2] == 0:
             return {"step": audio_envelope.BASE_S, "peaks": []}
-        name = self._envelope_name(content, content in self.cut_mixes)
-        out = _own(project, f"{UI_DIR}/envelope/{name}")
-        hit = cache.load_json(out)
+        cut = content in self.cut_mixes
+        made = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut, True)}")
+        hit = cache.load_json(made)
         if isinstance(hit, dict) and isinstance(hit.get("peaks"), list):
             return hit
+        out = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut)}")
+        files = audio_envelope.usable_files(real, res[2]) is not None
+        if not files:
+            hit = cache.load_json(out)
+            if isinstance(hit, dict) and isinstance(hit.get("peaks"), list):
+                return hit
         with self.lock:
             if content in self.envelope_errors:
                 raise FFmpegError(self.envelope_errors.pop(content))
@@ -1234,15 +1245,30 @@ class Media:
             self.envelope_asked[content] = time.monotonic()
             if content not in self.envelopes_running:
                 self.envelopes_running.add(content)
-                self.envelope_pool.submit(
-                    self._decode_envelope, project, real, content, res[2], out
-                )
+                if files:
+                    self.envelope_pool.submit(
+                        self._decode_envelope, project, real, content, res[2], made, out
+                    )
+                else:
+                    self.envelope_pool.submit(
+                        self._decode_envelope, project, real, content, res[2], out
+                    )
         return {"pending": True}
 
-    def _decode_envelope(self, project: Path, real: Path, content: str, tracks: int, out: Path):
+    def _decode_envelope(
+        self,
+        project: Path,
+        real: Path,
+        content: str,
+        tracks: int,
+        out: Path,
+        fallback: Path | None = None,
+    ):
         """Decode one source's envelope into ``out`` (on the envelope worker); a failure is kept
         in ``envelope_errors`` for the next ``envelope`` call. A job nobody asked for in the last
-        ``ENVELOPE_STALE_S`` (the page moved on to another source) is dropped unrun."""
+        ``ENVELOPE_STALE_S`` (the page moved on to another source) is dropped unrun.
+        ``fallback``: ``out`` is made from the sound files, and when they were removed meanwhile
+        (the cache limit) the recording is decoded into ``fallback`` instead, once."""
         try:
             with self.lock:
                 asked = self.envelope_asked.get(content, 0.0)
@@ -1250,7 +1276,15 @@ class Media:
                 return
             hit = cache.load_json(out)
             if not (isinstance(hit, dict) and isinstance(hit.get("peaks"), list)):
-                self._write_envelope(project, real, tracks, out)
+                if fallback is None:
+                    self._write_envelope(project, real, tracks, out)
+                elif not self._write_envelope(project, real, tracks, out, files=True):
+                    logger.info(
+                        "%s: its sound files were removed meanwhile; its waveform is read from "
+                        "the recording",
+                        real.name,
+                    )
+                    self._write_envelope(project, real, tracks, fallback)
         except Exception as err:
             logger.exception("envelope decode of %s failed", real.name)
             with self.lock:
@@ -1260,13 +1294,22 @@ class Media:
                 self.envelopes_running.discard(content)
                 self.envelope_asked.pop(content, None)
 
-    def _write_envelope(self, project: Path, real: Path, tracks: int, out: Path) -> None:
+    def _write_envelope(
+        self, project: Path, real: Path, tracks: int, out: Path, *, files: bool = False
+    ) -> bool:
+        """Decode the envelope of ``real`` into ``out`` with ffmpeg or, ``files``, from its sound
+        files (:func:`~cutpoint.envelope.files_args`, run as ffmpeg is). False: the files could
+        not be used (removed meanwhile), nothing written."""
         _ui_folder(project, "envelope")
-        # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064); judged by the
-        # file ffmpeg reads here, the recording itself, not the timeline copy probe() would see
-        with stage.unrepaired():
-            ts = ts_clock(probe(real))
-        args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
+        if files:
+            args = audio_envelope.files_args(str(real), tracks)
+        else:
+            # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064); judged by
+            # the file ffmpeg reads here, the recording itself, not the timeline copy probe()
+            # would see
+            with stage.unrepaired():
+                ts = ts_clock(probe(real))
+            args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")
@@ -1296,12 +1339,15 @@ class Media:
                 self.procs.discard(proc)
         if timed_out.is_set():
             raise FFmpegError(f"decoding the audio took longer than {ENVELOPE_TIMEOUT_S:.0f} s")
+        if files and proc.returncode == audio_envelope.FILES_GONE:
+            return False
         if proc.returncode != 0:
             raise FFmpegError(f"ffmpeg could not decode the audio (exit {proc.returncode})")
         step, values = audio_envelope.shrink(peaks)
         cache.save_bytes(
             out, json.dumps({"step": step, "peaks": values}, separators=(",", ":")).encode()
         )
+        return True
 
     def prune_envelopes(self, project: Path, paths: list[str]) -> None:
         """Once per run and project: delete the envelopes of sources that changed or left."""
@@ -1312,10 +1358,11 @@ class Media:
         if not folder.is_dir() or not _inside(project, f"{UI_DIR}/envelope"):
             return
         keep = {
-            self._envelope_name(key, cut)
+            self._envelope_name(key, cut, files)
             for path in paths
             if (key := self.key(remap_source(path)))
             for cut in (False, True)  # not probed yet, so which one it uses is not known
+            for files in (False, True)  # nor whether its sound files are used
         }
         for f in folder.glob("*.json"):
             if f.name not in keep:

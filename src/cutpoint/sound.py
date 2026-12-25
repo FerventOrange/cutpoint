@@ -43,7 +43,7 @@ import threading
 import time
 import wave
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -908,11 +908,39 @@ def write_mix(
     clipped, from frames of :data:`FRAME` samples as ffmpeg's are.
     Written to a temp file (:func:`~cutpoint.ffmpeg_utils.unique_tmp`, its growth can be
     watched) moved in place once complete. Returns the length written (s)."""
-    live = [clocked.files.tracks[i] for i in clocked.live(numbers)]
-    cap = None if duration is None else max(round(duration * rate), 0)
     dst.parent.mkdir(parents=True, exist_ok=True)
     sweep_tmp(dst)
     tmp = unique_tmp(dst)
+    blocks = mix_blocks(clocked, numbers, rate, duration=duration)
+    n = 0
+    try:
+        with wave.open(str(tmp), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            for block in blocks:
+                w.writeframes(block.tobytes())
+                n += len(block)
+        tmp.replace(dst)
+    except BaseException:
+        with contextlib.suppress(OSError):  # still open (Windows, right after Ctrl+C)
+            tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        blocks.close()
+    return n / rate
+
+
+def mix_blocks(
+    clocked: Clocked, numbers: Sequence[int], rate: int, *, duration: float | None = None
+) -> Generator[np.ndarray]:
+    """The samples :func:`write_mix` writes, as 16-bit (``<i2``) blocks of :data:`BLOCK_S`
+    (the last shorter), in order. The block size is part of the result: the mono reads and the
+    last resampler are asked for these blocks and give it frames of :data:`FRAME` samples, whose
+    16-bit conversion rounds differently on ARM otherwise; keep it as it is. Closing the
+    iterator closes the files it reads."""
+    live = [clocked.files.tracks[i] for i in clocked.live(numbers)]
+    cap = None if duration is None else max(round(duration * rate), 0)
     if len(live) > 1:  # at the first one's rate, which ffmpeg's filters agree on for the sum
         at = live[0].rate
         monos = [_Sum([_Mono(t, clocked.shift, at, 0.0) for t in live], rate, pcm=True)]
@@ -920,31 +948,21 @@ def write_mix(
         monos = [_Mono(t, clocked.shift, rate, 0.0, pcm=True, clock=True) for t in live]
     n = 0
     try:
-        with wave.open(str(tmp), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(rate)
-            step = round(BLOCK_S * rate)
-            for m in monos:  # one: as long as its resampler makes it, as ffmpeg's
-                while cap is None or n < cap:
-                    hi = n + step if cap is None else min(n + step, cap)
-                    mix = m.take(n, hi)
-                    last = m.end()
-                    if last is not None and last < hi:
-                        mix = mix[: max(last - n, 0)]
-                    w.writeframes(mix.astype("<i2").tobytes())
-                    n += len(mix)
-                    if last is not None and last <= n:
-                        break
-        tmp.replace(dst)
-    except BaseException:
-        with contextlib.suppress(OSError):  # still open (Windows, right after Ctrl+C)
-            tmp.unlink(missing_ok=True)
-        raise
+        step = round(BLOCK_S * rate)
+        for m in monos:  # one: as long as its resampler makes it, as ffmpeg's
+            while cap is None or n < cap:
+                hi = n + step if cap is None else min(n + step, cap)
+                mix = m.take(n, hi)
+                last = m.end()
+                if last is not None and last < hi:
+                    mix = mix[: max(last - n, 0)]
+                yield mix.astype("<i2")
+                n += len(mix)
+                if last is not None and last <= n:
+                    break
     finally:
         for m in monos:
             m.close()
-    return n / rate
 
 
 def read_window(
