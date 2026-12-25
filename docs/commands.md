@@ -2279,9 +2279,11 @@ Notes:
   When the recording has sound files (`analyze` makes them, and so does the export, first, of a
   recording without them, with a `Reading the sound of <name> for its sound files (once)` line;
   see `CUTPOINT_SOUND_FILES` in
-  [configuration](configuration.md#environment-variables)), a flat clip's sound is read from them
-  in its one ffmpeg run, and they tell whether it has sound in its range: no check of the
-  recording, no `sound_unconfirmed` warning.
+  [configuration](configuration.md#environment-variables)), a clip's sound, a 360 clip's too, is
+  read from them in its one ffmpeg run, and they tell whether it has sound in its range: no check
+  of the recording, no `sound_unconfirmed` warning. A 360 export does not make the files: it
+  reads them when they are there and usable (made by `analyze` or by an export of that
+  recording's flat clips), else the recording.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
   the clip (from the sound files: a track of its mix none of whose sound decodes). Reading the
   recording's own sound (no usable sound files), in a `.ts` or `.mpg` recording with
