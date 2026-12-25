@@ -16,6 +16,7 @@ import sys
 import time
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +29,8 @@ MARGIN_S = 8.0  # a kill and its reaping take milliseconds; this is for a loaded
 # The base interpreter: on Windows a venv's python.exe is a launcher whose kill would leave
 # the real interpreter running
 PYTHON = getattr(sys, "_base_executable", sys.executable)
-IGNORES = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)\n"
+IGNORE_SIGINT = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+IGNORES = IGNORE_SIGINT + "time.sleep(60)\n"
 WRAP = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
 KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
@@ -38,11 +40,15 @@ def pid_line(path: Path) -> str:
     return f"import os; open({tmp!r}, 'w').write(str(os.getpid())); os.replace({tmp!r}, {str(path)!r})\n"
 
 
-def wait_for(path: Path) -> int:
+def until_exists(path: Path) -> None:
     deadline = time.monotonic() + 60
     while not path.exists():
         assert time.monotonic() < deadline, f"{path.name} never written"
         time.sleep(0.02)
+
+
+def wait_for(path: Path) -> int:
+    until_exists(path)
     return int(path.read_text())
 
 
@@ -218,18 +224,30 @@ def test_ctrl_c_stops_a_watched_tree_that_ignores_it(children, monkeypatch, tmp_
     assert gone(int(grandchild.read_text()))
 
 
-# Runs one run() whose child ignores SIGINT, and exits 130 on KeyboardInterrupt.
+# Runs one run() whose child ignores SIGINT, and exits 130 on KeyboardInterrupt. The child
+# writes its pid once it ignores SIGINT; the driver writes ``<pid_file>.waiting`` as it enters
+# its wait for the child (a Ctrl+C before that is not what the test is about).
 DRIVER = """\
-import sys
+import subprocess, sys
 from cutpoint import ffmpeg_utils, procs
 
 mode, pid_file = sys.argv[1], sys.argv[2]
 procs.SOFT_STOP_S = float(sys.argv[3])
 tmp = pid_file + ".tmp"
 child = (
-    f"import os; open({tmp!r}, 'w').write(str(os.getpid())); os.replace({tmp!r}, {pid_file!r})\\n"
-    + sys.argv[4]
+    sys.argv[4]
+    + f"import os; open({tmp!r}, 'w').write(str(os.getpid())); os.replace({tmp!r}, {pid_file!r})\\n"
+    + "import time; time.sleep(60)\\n"
 )
+communicate = subprocess.Popen.communicate
+
+
+def waiting(self, *a, **kw):
+    open(pid_file + ".waiting", "w").close()
+    return communicate(self, *a, **kw)
+
+
+subprocess.Popen.communicate = waiting
 ffmpeg_utils._command = lambda _tool, args: [sys.executable, *args]
 watch = ffmpeg_utils.Watch("t", None, None) if mode == "watched" else None
 try:
@@ -248,7 +266,7 @@ def test_a_real_sigint_stops_a_run_whose_child_ignores_it(tmp_path, mode, target
     exit 130 within INTERRUPT_GRACE_S and a margin, the child gone."""
     pid_file = tmp_path / "child.pid"
     driver = subprocess.Popen(
-        [sys.executable, "-c", DRIVER, mode, str(pid_file), str(OLD_S), IGNORES],
+        [sys.executable, "-c", DRIVER, mode, str(pid_file), str(OLD_S), IGNORE_SIGINT],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=True,
@@ -256,7 +274,8 @@ def test_a_real_sigint_stops_a_run_whose_child_ignores_it(tmp_path, mode, target
     child = None
     try:
         child = wait_for(pid_file)
-        time.sleep(0.3)  # the driver is in its wait for the child by now
+        # the order: the child ignores SIGINT (its pid file), the driver is in its wait for it
+        until_exists(Path(f"{pid_file}.waiting"))
         t0 = time.monotonic()
         if target == "group":
             os.killpg(driver.pid, signal.SIGINT)
@@ -331,11 +350,21 @@ def spy_steps(monkeypatch, children: Started, interrupt_at: int | None = None) -
     return steps
 
 
+def stepped_clock(monkeypatch, steps: list) -> None:
+    """``ffmpeg_utils``' monotonic clock advances by exactly the timeout of each step taken
+    (``steps``), so the steps' arithmetic does not depend on how late a loaded runner wakes a
+    timed ``communicate``; the real waits still take place."""
+    base = time.monotonic()
+    clock = SimpleNamespace(**{**vars(time), "monotonic": lambda: base + sum(steps)})
+    monkeypatch.setattr(ffmpeg_utils, "time", clock)
+
+
 def test_a_callers_timeout_is_read_in_steps_to_the_same_deadline(children, monkeypatch):
     """1.0 s with POLL_S 0.3: steps 0.3, 0.3, 0.3 and the rest, so the error comes at 1.0 s,
     not at a step's end (0.3 or 1.2), with the caller's words; the child is killed."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.3)
     steps = spy_steps(monkeypatch, children)
+    stepped_clock(monkeypatch, steps)
     t0 = time.monotonic()
     with pytest.raises(ffmpeg_utils.FFmpegError, match=r"^ffmpeg timed out after 1s$") as err:
         ffmpeg_utils.run(["ffmpeg", "-c", "import time; time.sleep(60)"], timeout=1.0)
@@ -444,7 +473,18 @@ def test_a_timed_out_child_whose_grandchild_holds_the_pipes_is_not_waited_for(
     """Review F1: after the caller's timeout only the killed child is waited for; a process
     it started that keeps the pipes open does not hold up the timeout error."""
     grandchild = tmp_path / "grandchild.pid"
-    t0 = time.monotonic()
+    real = subprocess.Popen.communicate
+    seen: list[float] = []
+
+    def once_the_grandchild_runs(self, *a, **kw):
+        # the order: the grandchild holds the pipes before the timed wait whose end kills
+        # the child (a slow start would let the timeout kill the child before it started one)
+        if not seen and children.live:
+            wait_for(grandchild)
+            seen.append(time.monotonic())
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", once_the_grandchild_runs)
     try:
         with pytest.raises(
             ffmpeg_utils.FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$"
@@ -452,7 +492,7 @@ def test_a_timed_out_child_whose_grandchild_holds_the_pipes_is_not_waited_for(
             ffmpeg_utils._exec(
                 "ffprobe", ["-c", HOLDS_PIPES, pid_line(grandchild) + IGNORES], 0.5, "x.mp4"
             )
-        elapsed = time.monotonic() - t0
+        elapsed = time.monotonic() - seen[0]
         assert elapsed < 0.5 + MARGIN_S, f"timed out after {elapsed:.1f} s"  # it sleeps 60 s
         (child,) = children
         assert child.returncode is not None

@@ -211,14 +211,16 @@ def test_a_second_run_waits_for_the_files(tmp_path):
 
     thread = threading.Thread(target=other_run)
     thread.start()
-    held.wait(10)
+    assert held.wait(10), "the other run never took the lock"
+    t0 = time.monotonic()  # before the timer starts: the release comes 0.5 s after t0 or later
     threading.Timer(0.5, release.set).start()
-    t0 = time.monotonic()
     files = sound.ensure(src)
+    elapsed = time.monotonic() - t0  # ensure's own wait, before the join (which waits too)
+    assert release.is_set(), "ensure returned while the other run held the lock"
     thread.join()
 
     assert files is not None
-    assert time.monotonic() - t0 >= 0.4
+    assert elapsed >= 0.4
 
 
 def test_a_failed_pass_leaves_no_files_that_count(tmp_path, monkeypatch, caplog):

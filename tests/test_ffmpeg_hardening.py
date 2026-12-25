@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import stat
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -195,6 +196,11 @@ def test_communicate_times_out_with_the_callers_words(monkeypatch) -> None:
     scope = fu.ChildScope()
     proc = _Hangs(["ffmpeg"])
     scope.add(proc)
+    # fu's clock advances by exactly each step's wait, so a late wake-up of a loaded runner's
+    # sleep cannot merge the steps; the real sleeps still take place
+    base = time.monotonic()
+    clock = SimpleNamespace(**{**vars(time), "monotonic": lambda: base + sum(proc.steps)})
+    monkeypatch.setattr(fu, "time", clock)
     t0 = time.monotonic()
     with pytest.raises(fu.FFmpegError, match=r"^ffprobe timed out after 0\.5s on x\.mp4$") as err:
         fu._communicate(proc, scope, 0.5, "ffprobe", " on x.mp4")
