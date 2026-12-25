@@ -224,8 +224,9 @@ So do these combinations:
 
 Ctrl+C (and Ctrl+Break on Windows) exits `130` and removes partial files. An ffmpeg or ffprobe
 that the run is waiting for and that does not stop by itself (a hung one) is killed within a
-few seconds; a second Ctrl+C kills it at once. Work in background threads (the frame grabs of
-analysis, the loudness measurements that plan an export) still waits for its own ffmpeg first
+few seconds; a second Ctrl+C kills it at once. The frame grabs of analysis and the loudness
+measurements that plan an export (of more than one clip) kill their ffmpeg at once; the
+frame grabs of AI Chat's watching still wait for their own ffmpeg first
 (see [Known limits](known-limits.md#clips-and-project-folders)). From a program on
 Windows, start Cutpoint with `CREATE_NEW_PROCESS_GROUP` and send `CTRL_BREAK_EVENT`
 (`CTRL_C_EVENT` to a process id is not delivered). To get `130`, run `.venv\Scripts\cutpoint.exe`
