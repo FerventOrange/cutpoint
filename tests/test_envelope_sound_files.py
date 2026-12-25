@@ -152,21 +152,44 @@ def _shrunk(pcm: bytes) -> tuple[float, list[float]]:
     return envelope.shrink(envelope.read_peaks(io.BytesIO(pcm)))
 
 
+# The envelope's values are on a grid of 0.001 (envelope.shrink); two values one step apart can
+# differ by a little more than 0.001 as floats (0.092 - 0.091), hence half a step more.
+ONE_STEP = 0.0015
+# The files are decoded by PyAV's ffmpeg libraries (the pinned av), the reference by the ffmpeg
+# found, which may be older (6.1 is supported), and their AAC decodes can differ a little (on
+# ffmpeg 6.1.1 the MP4 matched and an MKV, which that ffmpeg starts 20 ms early, was 0.004 off).
+# 0.01 leaves room for other versions and stays under a wrong mix of the three tracks: one track
+# 20 ms late 0.04, one missing 0.07, one 3 dB off 0.07.
+AAC_TOL = 0.01
+
+
 @needs_ffmpeg
-@pytest.mark.parametrize("tracks", [1, 2, 3])
-@pytest.mark.parametrize("ext", ["mp4", "mkv"])
-def test_the_files_envelope_is_the_ffmpeg_envelope(tmp_path, ext, tracks):
-    """An MP4 or MKV of one to three tracks (the second ending early): the envelope from the
-    files has as many values as ffmpeg's, each within 0.001 of it."""
-    spans = [(0.0, None), (0.0, 4.0), (0.0, None)][:tracks]
-    src = make_recording(tmp_path / f"a.{ext}", 6, spans, channels=2, rate=RATE, codec="aac")
+@pytest.mark.parametrize(
+    ("ext", "tracks", "codec", "tol", "extra_ok"),
+    [
+        ("mkv", 1, "pcm_s16le", ONE_STEP, 0),
+        ("mkv", 2, "pcm_s16le", ONE_STEP, 0),
+        ("mkv", 3, "pcm_s16le", ONE_STEP, 0),
+        ("mp4", 3, "aac", AAC_TOL, 1),
+    ],
+)
+def test_the_files_envelope_is_the_ffmpeg_envelope(tmp_path, ext, tracks, codec, tol, extra_ok):
+    """One to three tracks, the second ending early: the envelope from the files is ffmpeg's.
+    PCM, which every ffmpeg decodes alike, has the same length and each value within one rounding
+    step; an AAC MP4 (what most recordings are) within ``AAC_TOL``, where an older ffmpeg may
+    keep the codec's end padding and give one more value at the end."""
+    # The second track ends 25 ms into a 50 ms bucket, so a fraction of a millisecond more or
+    # less of it does not move a value into the next bucket (at exactly 4.0 s it would).
+    spans = [(0.0, None), (0.0, 4.025), (0.0, None)][:tracks]
+    src = make_recording(tmp_path / f"a.{ext}", 6, spans, channels=2, rate=RATE, codec=codec)
     _files(src)
     child, ffmpeg = _child_and_ffmpeg(src, tracks)
     (step, got), (step_ff, want) = _shrunk(child), _shrunk(ffmpeg)
 
     assert step == step_ff
-    assert len(got) == len(want) > 100
-    assert max(abs(a - b) for a, b in zip(got, want, strict=True)) <= 0.001
+    assert len(got) > 100
+    assert 0 <= len(want) - len(got) <= extra_ok  # the files side is never the longer one
+    assert max(abs(a - b) for a, b in zip(got, want, strict=False)) <= tol
 
 
 @needs_ffmpeg
