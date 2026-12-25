@@ -20,7 +20,14 @@ from conftest import media_info
 from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
-from test_watchdog import BUSY, _counted, alive_from, spawned, started  # noqa: F401 - a fixture
+from test_watchdog import (  # noqa: F401 - a fixture
+    BUSY,
+    WIDE_S,
+    _counted,
+    alive_from,
+    spawned,
+    started,
+)
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
@@ -256,7 +263,8 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
 def test_a_busy_loudness_analysis_that_writes_no_file_is_not_stopped(monkeypatch, tmp_path):
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
+    # a child that must NOT be stopped is judged by its real readings: the wider window
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(WIDE_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0))
     report = json.dumps({"input_i": "-20.0", "input_tp": "-3.0"})
     start = started(monkeypatch, tmp_path)  # judged once its first line has run
