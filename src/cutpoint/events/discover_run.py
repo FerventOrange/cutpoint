@@ -29,6 +29,7 @@ from cutpoint.events.pipeline import (
     USER_PRESET_KEYS,
     _mark_ocr_failure,
     check_game_key,
+    game_key_problem,
     logger,
     ocr_failure,
 )
@@ -239,8 +240,45 @@ class DiscoverRun:
                 if used is not None:
                     self._record_old_decision(path, key, used)
             if named:  # --game decides the footage too
+                if problem := hud.game_key_clash(key, self.project):  # before any discovery
+                    raise jsonout.ArgumentError(problem)
                 self._record_footage(path, key, "game")
+            else:  # a detected key: the existing spelling of it, never an error
+                got = self._adopt(key, path)
+                if got is None:
+                    continue
+                key = got
             self.by_game.setdefault(key, []).append(s)
+
+    def _adopt(self, key: str, path: str) -> str | None:
+        """The detected ``key``, already spelt as an existing HUD preset or discovery folder
+        spells it when they differ only in case or Unicode form (:func:`hud.adopt_key`, which
+        :func:`hud.game_key_for_path` applies): one INFO line says so, and that preset is used,
+        no second file or folder made. Applied again here for the key of a decision or a
+        record, which may be spelt otherwise. None when the existing ones
+        spell it in more than one way: a WARNING naming them, the source gets no discovery and
+        no preset here (it is read as one whose preset does not load)."""
+        got, twins = hud.adopt_key(key, self.project)
+        if twins:
+            logger.warning(
+                "%s: its detected game %r matches several HUD presets or folders that differ "
+                "only in case (%s); using none of them",
+                path,
+                key,
+                ", ".join(str(p) for p in twins),
+            )
+            return None
+        detected = hud.first_guess(path, self.project)
+        if got != detected and hud._fold(got) == hud._fold(detected):
+            logger.info(
+                "using the HUD preset %r for the detected game %r (the names differ only in "
+                "case or Unicode form)",
+                got,
+                detected,
+            )
+        if path in self.guesses:
+            self.guesses[path] = got
+        return got
 
     def _record_footage(self, path: str, key: str, how: str, moved_from: str | None = None) -> None:
         """Write the footage's record (:func:`hud.save_footage_key`) when it is not what this
@@ -322,9 +360,10 @@ class DiscoverRun:
         loads = self.load_preset(key, self.project) is not None
         guess = hud.first_guess(path, self.project)
         logger.warning(
-            "HUD preset %s names its game %r, which is no plain name (no /, \\, :, '..'); %s",
+            "HUD preset %s names its game %r, which is no usable name (%s); %s",
             preset or "(unknown file)",
             key,
+            (game_key_problem(key) or "").split(": ", 1)[-1],
             f"{path} is read with it but it is not refitted or discovered again"
             if loads
             else f"using {guess!r} for {path}",
@@ -1128,7 +1167,11 @@ class DiscoverRun:
         else:
             folder = cutpoint_paths.presets_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        target = hud.key_path(folder, check_game_key(game), ".json")
+        if problem := hud.game_key_clash(check_game_key(game), self.project):
+            # a key made during the run (a misfit's): never write beside the other spelling
+            logger.warning("Not installing the discovered HUD preset: %s", problem)
+            return
+        target = hud.key_path(folder, game, ".json")
         old = cache.load_json(target) if target.is_file() else None
         if isinstance(old, dict) and hud.stale_mapping(old):
             # a preset made with an older frame mapping: keep it aside and carry over what

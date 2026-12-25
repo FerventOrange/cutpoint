@@ -9,6 +9,7 @@ keep their own wording for what a name cannot be (a built-in style or profile).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -36,13 +37,20 @@ def reserved_problem(name: str) -> str | None:
     return None
 
 
-def case_clash_problem(files: dict[str, Path], name: str, kind: str) -> str | None:
-    """The message for a file of ``files`` whose name differs from ``name`` only in case."""
-    clash = next((s for s in files if s.lower() == name.lower() and s != name), None)
+def case_clash_problem(
+    files: Iterable[str] | dict[str, Path],
+    name: str,
+    kind: str,
+    fold: Callable[[str], str] = str.lower,
+    differ: str = "case",
+) -> str | None:
+    """The message for a file of ``files`` whose name differs from ``name`` only in case
+    (``fold`` maps names to what the file systems compare; ``differ`` says how they differ)."""
+    clash = next((s for s in files if fold(s) == fold(name) and s != name), None)
     if clash is None:
         return None
     return (
-        f"a {kind} named {clash!r} exists; names that differ only in case clash on "
+        f"a {kind} named {clash!r} exists; names that differ only in {differ} clash on "
         "Windows and macOS"
     )
 
