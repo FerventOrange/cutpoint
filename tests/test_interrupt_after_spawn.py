@@ -423,7 +423,8 @@ class _Win:
     job, class and LimitFlags), and each close records whether the tree still had the handle
     set then. ``resume``: NtResumeProcess's status; ``after_resume``: raised once it has
     resumed (a Ctrl+C as the call returns); ``limit_ok``, ``assign_ok``: those calls' results
-    (0: failed)."""
+    (0: failed); ``active``: the job's process count its accounting reads (None: the query
+    fails), 0 once the job is terminated."""
 
     def __init__(
         self,
@@ -431,8 +432,10 @@ class _Win:
         after_resume: BaseException | None = None,
         limit_ok: int = 1,
         assign_ok: int = 1,
+        active: int | None = None,
     ) -> None:
         self.calls: list[tuple] = []
+        self.active = active
         self.child = _FakeChild()
         self.resume, self.after_resume = resume, after_resume
 
@@ -449,13 +452,23 @@ class _Win:
             lambda job, _h: self.calls.append(("assign", job)) or assign_ok
         )
         self.TerminateJobObject = fn(self._terminate)
-        self.QueryInformationJobObject = fn(lambda *a: self.calls.append(("query",)) or 0)
+        self.QueryInformationJobObject = fn(self._query)
         self.NtResumeProcess = fn(self._resume)
         self.CloseHandle = fn(self._close)
 
     def _terminate(self, job, _code):
         self.calls.append(("terminate", job))
         self.child.kill()
+        if self.active is not None:
+            self.active = 0
+        return 1
+
+    def _query(self, _job, _klass, buf, size, _ret):
+        self.calls.append(("query",))
+        if self.active is None:
+            return 0
+        acct = procs.JOB_ACCOUNTING.pack(0, 0, 0, 0, 0, 2, self.active, 0, 0, 0, 0, 0, 0, 0)
+        ctypes.memmove(buf, acct, size)
         return 1
 
     def _resume(self, _handle):
@@ -632,3 +645,26 @@ def test_stop_held_names_a_child_that_outlives_its_kill(monkeypatch, caplog, lab
     assert child.kills == 1
     warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warned == (["MediaSDKTest (pid 1005) did not exit after kill"] if label else [])
+
+
+class _Exits(_FakeChild):
+    """A child that has exited by the watch loop's first read (its output read to the end)."""
+
+    def communicate(self, timeout=None):
+        self.returncode = 0
+        return "", ""
+
+
+@pytest.mark.parametrize("left", [1, 0])
+def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, left):
+    """F3: at a watched run's normal end, a process the child left running in the job is ended
+    there (one TerminateJobObject, no taskkill: the child has exited) and the job is closed,
+    unset first; with nothing left, the job is only closed, as before."""
+    fake = win(active=left)
+    fake.child = _Exits()
+    out = ffmpeg_utils._watched(fake.child, None, None, "ffmpeg", Watch("t", None, None))  # type: ignore[arg-type]
+    assert out == ("", "")
+    after = [c for c in fake.calls[4:] if c[0] != "query"]  # after create, limit, assign, resume
+    ended = [("terminate", 77)] if left else []
+    assert after == [*ended, ("close", 77, False)]
+    assert fake.child.watch_tree._job is None

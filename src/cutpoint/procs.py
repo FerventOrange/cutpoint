@@ -1,7 +1,8 @@
 """Child processes: isolate, lower the priority of, stop and kill them, and tie them to Python.
 
-On Windows a child goes in a job object (:func:`kill_with_parent`, :func:`join_tree_job`); on
-Linux it gets SIGTERM when Python exits (:func:`pdeathsig_hook`). The Windows-only modules
+On Windows a child goes in a job object (:func:`kill_with_parent`, :func:`join_tree_job`, and
+the job of a :class:`ProcessTree`, which ends its tree when its handle is closed); on Linux it
+gets SIGTERM when Python exits (:func:`pdeathsig_hook`). The Windows-only modules
 (``ctypes``) are imported inside the functions that need them, never at import time.
 """
 
@@ -369,11 +370,12 @@ class ProcessTree:
     accounting includes processes that have exited, so a launcher that has ended never reads
     as a stall while its ffmpeg works. The job ends what is still in it once its handle is
     closed (KILL_ON_JOB_CLOSE): by the system when Python ends without stopping the run (a
-    crash, a kill, a closed console), so the tree ends with Cutpoint; by :meth:`close` or the
-    finalizer of a tree dropped unclosed, so a process that outlived ``proc`` ends then. A
-    session whose job forbids a nested one, or a job whose limit cannot be set: no job, no
-    readings (only the cap), and the kill is ``taskkill /T /F`` while ``proc`` runs. Linux: ``/proc``; the processes found
-    are remembered (by pid and start time), so a descendant whose parent exited is still one.
+    crash, a kill, a closed console), so the tree ends with Cutpoint; at the run's end by
+    :meth:`end`, so a process that outlived ``proc`` ends then (or by the finalizer of a tree
+    dropped unclosed). A session whose job forbids a nested one, or a job whose limit cannot be
+    set: no job, no readings (only the cap), and the kill is ``taskkill /T /F`` while ``proc``
+    runs. Linux: ``/proc``; the processes found are remembered (by pid and start time), so a
+    descendant whose parent exited is still one.
     Other systems: no readings; the kill takes the descendants the live ``proc`` has (``ps``).
 
     The tree sets itself as ``proc.watch_tree`` before it starts anything, so a Ctrl+C inside
@@ -536,8 +538,8 @@ class ProcessTree:
 
     def close(self) -> None:
         """Release the job handle (Windows) once the tree has ended; again: nothing. The close
-        ends whatever is still in the job (KILL_ON_JOB_CLOSE): the callers close a tree only
-        once :meth:`alive` is False, so nothing normally is.
+        ends whatever is still in the job (KILL_ON_JOB_CLOSE): the callers close a tree once
+        :meth:`alive` is False, or at the run's end once its job was ended (:meth:`end`).
 
         The handle is unset before it is closed: a Ctrl+C between the two leaves it open (the
         finalizer closes it with the tree, else the system at Python's exit, ending what is still
@@ -545,6 +547,21 @@ class ProcessTree:
         job got its value."""
         self._job = None
         self._close()
+
+    def end(self) -> None:
+        """At the run's end (``proc`` has exited): Windows, whatever is still in the job (a
+        process that outlived ``proc``) is ended there and the job closed, not when the tree is
+        collected or Python exits; no ``taskkill`` (``proc`` has exited). Without a job (POSIX,
+        or a session that refused one) nothing: a leftover is left alone, as before."""
+        job = self._job  # read once: close() may set it to None meanwhile
+        if job is None:
+            return
+        try:
+            if self.alive():
+                self._win_terminate(job)
+        except Exception as err:  # noqa: BLE001
+            logger.debug("process tree of %s not ended: %s", self.proc.pid, err)
+        self.close()
 
     # -- Windows ---------------------------------------------------------------------------
 

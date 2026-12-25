@@ -647,7 +647,9 @@ def _watched(
     """:func:`_communicate` of a :func:`run` child under ``watch``: the child and every process
     it starts (:class:`cutpoint.procs.ProcessTree`; a wrapper's or launcher's ffmpeg) are
     watched and killed together. The child stays in ``scope`` until all of them have ended, so
-    the scope's :meth:`~ChildScope.kill` reaches them too. ``held``: as in :func:`_communicate`.
+    the scope's :meth:`~ChildScope.kill` reaches them too. At its normal end, a process the
+    child left running is ended on Windows (:meth:`~cutpoint.procs.ProcessTree.end`) and left
+    alone elsewhere, as before. ``held``: as in :func:`_communicate`.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
@@ -671,6 +673,7 @@ def _watched(
     try:
         proc.watch_tree = tree  # type: ignore[attr-defined]  # the tree set it; a stand-in may not
         stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
+        tree.end()  # Windows: what the child left running ends now; POSIX: nothing (as before)
     except FFmpegStalled:
         if scope is not None:
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
