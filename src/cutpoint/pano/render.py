@@ -100,6 +100,7 @@ from cutpoint.ffmpeg_utils import (
     placed_window,
     probe,
     run,
+    video_end,
 )
 from cutpoint.insta360 import imu_source
 from cutpoint.pano import director as D
@@ -558,7 +559,9 @@ def _render_checked(
     """Render into ``part``: ffmpeg's messages and the length (s) :func:`_read_error` judges.
     With silence as audio, or the sound files' (which go on where the recording's read stopped),
     that is the video's (#1952), and a short render is made again with the audio as long as its
-    video. A render from the sound files without audio fails: they always deliver."""
+    video. With the recording's sound it is the clip's, unless the video stops before it where
+    the inputs go on (a lens file cut off, #1960): then as with silence. A render from the
+    sound files without audio fails: they always deliver."""
     from cutpoint.config import remap_source  # noqa: PLC0415
 
     def render() -> str:
@@ -566,14 +569,23 @@ def _render_checked(
 
     text = render()
     made = probe(part)
+
+    def sources() -> list[MediaInfo]:
+        # the input whose picture goes on longest: a lens file that ends before the other one
+        # (written shorter) is cut off there too (#1960)
+        return [max((probe(remap_source(f)) for f in runs.src.inputs), key=video_end)]
+
     if runs.files is None and not runs.sound.silent and made.audio_streams:
-        return text, made.duration
-    if _sound_missing(runs, made, name):
+        # the recording's sound goes on where a lens file cut off stops the picture (#1960)
+        if made.duration < end - start - CLIP_SHORT_S or video_complete(
+            sources(), start, end, made.vstart + made.vduration
+        ):
+            return text, made.duration
+    elif _sound_missing(runs, made, name):
         text += render()
         made = probe(part)
     got = made.vstart + made.vduration
-    sources = (probe(remap_source(f)) for f in runs.src.inputs)
-    if video_complete(sources, start, end, got):
+    if video_complete(sources(), start, end, got):
         return text, end - start
     from_files = runs.files is not None
     runs.shorten(got)
@@ -755,13 +767,18 @@ class _Runs:
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
-        are not). Where hstack cuts the last frame, a held copy of it takes the cut (#1899);
-        elsewhere the copy would show when the span runs past the end of the picture."""
+        are not). The join ends where either lens file's picture ends: by default hstack would
+        repeat the last frame of a lens file cut off before the other, so that the clip kept its
+        length with half of it standing still (#1960); short, it is made again and reported as
+        a cut-off picture (:func:`_render_checked`). Where hstack cuts the last frame, a held
+        copy of it takes the cut (#1899); elsewhere the copy would show when the span runs past
+        the end of the picture. (9.0.2 cuts the last frame of the lens file that ends first
+        where the other goes on: such a clip ends a frame before it.)"""
         dl = gpu_chain(dec, None)
         if not (self.src.projection == "dfisheye" and len(self.src.inputs) == 2):
             return f"[0:V]{dl}," if dl else "[0:V]"
         hold = "tpad=stop=1:stop_mode=clone," if hstack_cuts_last_frame() else ""
-        stack = f"hstack=inputs=2,{hold}"
+        stack = f"hstack=inputs=2:shortest=1,{hold}"
         if not dl:
             return f"[0:V][1:V]{stack}"
         return f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]{stack}"
@@ -846,12 +863,13 @@ class _Runs:
     def shorten(self, dur: float) -> None:
         """Render ``dur`` s from now on (a short picture). The sound files are decided again for
         that range, as a flat export is made again with its safe end: the fade-out at the new
-        end, the WAV reads no longer than it needs; gone by now, the recording's sound is read."""
+        end, the WAV reads no longer than it needs; gone by now, the recording's sound is read,
+        also with its fade-out at the new end."""
         self.dur = dur
-        if self.files is None:  # the recording's sound or silence: as before
-            return
         read, info, start, _end, fade, peaks = self.span
         self.span = (read, info, start, start + dur, fade, peaks)
+        if self.files is None:  # the recording's sound or silence
+            return
         self.files = _file_sound(read, info, start, start + dur, self.name, digits=SOUND_DIGITS)
         _decide_sound(self.sound, self.files, info)
 

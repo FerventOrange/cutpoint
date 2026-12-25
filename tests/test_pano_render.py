@@ -463,7 +463,8 @@ class TestRenderSegmentSendcmd:
         assert args.count("-hwaccel_device") == 2  # one per fisheye input, not the audio input
         dl = "hwdownload,format=nv12,format=yuv420p"
         graph = self._filter(args)
-        assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];[d0][d1]hstack=inputs=2,v360")
+        stack = "[d0][d1]hstack=inputs=2:shortest=1,v360"  # ends with either lens file (#1960)
+        assert graph.startswith(f"[0:V]{dl}[d0];[1:V]{dl}[d1];{stack}")
 
     @pytest.mark.parametrize("dec", [None, ffmpeg_utils.HwDecoder("vaapi", "/dev/dri/renderD128")])
     @pytest.mark.parametrize(
@@ -480,7 +481,7 @@ class TestRenderSegmentSendcmd:
         path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
         render.render_segment(clip, path, 3.0, 4.0, tmp_path / "d.mp4", src=src, work_dir=tmp_path)
         graph = self._filter(ffmpeg[0])
-        assert f"hstack=inputs=2,{hold}v360" in graph
+        assert f"hstack=inputs=2:shortest=1,{hold}v360" in graph
 
     @pytest.mark.parametrize(("rotation", "vaapi_inputs"), [(0, 2), (90, 0)])
     def test_rotated_inputs_are_not_decoded_on_vaapi(
