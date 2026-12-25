@@ -2289,7 +2289,8 @@ Notes:
   of the recording, no `sound_unconfirmed` warning.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
   the clip (from the sound files: a track of its mix none of whose sound decodes).
-  A recording whose sound did not all decode is read from its sound files too: the clip has the
+  A recording whose sound did not all decode is read from its sound files too by a flat clip
+  (a 360 clip reads such a recording itself): the clip has the
   sound that decodes, on its place, and silence where it is damaged; a clip that reaches into
   such a stretch, or mixes a track none of whose sound decodes, gets a `sound_damaged` warning
   naming the tracks and where in the clip. A clip that has no sound at all for one continuous stretch
