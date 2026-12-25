@@ -2283,6 +2283,8 @@ Notes:
   audio track as long as the clip; the check for silent truncation then looks at its video.
   When the recording has sound files (`analyze` makes them, and so does the export, first, of a
   recording without them, with a `Reading the sound of <name> for its sound files (once)` line;
+  the web workspace's Jobs status line then reads "Reading the sound of <name> (42%)", or
+  "Waiting for another run to read the sound of <name>", until the export goes on;
   see `CUTPOINT_SOUND_FILES` in
   [configuration](configuration.md#environment-variables)), a clip's sound, a 360 clip's too, is
   read from them in its one ffmpeg run, and they tell whether it has sound in its range: no check
