@@ -8,6 +8,7 @@ quick stops come from a 1 s time limit."""
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 from fractions import Fraction
@@ -19,12 +20,19 @@ from conftest import media_info
 from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
-from test_watchdog import BUSY
+from test_watchdog import (  # noqa: F401 - a fixture
+    BUSY,
+    WIDE_S,
+    _counted,
+    alive_from,
+    spawned,
+    started,
+)
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
-# The runs are counted by the test, in the parent, when each is started (a child killed by a
-# short cap before it ran at all is still a run); the file (argument 1) includes this run.
+# Its run number (0 first) is argument 1, counted by the test as it starts the run (``_counted``),
+# not by the stand-in: a run killed before its first line ran counts too.
 STANDIN = """\
 import pathlib, sys, time
 if "-version" in sys.argv:
@@ -32,44 +40,53 @@ if "-version" in sys.argv:
 def busy():
     t = time.process_time() + 30
     while time.process_time() < t: pass
-n = int(pathlib.Path(sys.argv[1]).read_text()) - 1  # the runs before this one
+n = int(sys.argv[1])
 if n < {stalls}:
     pathlib.Path(sys.argv[-1]).write_bytes(b"half")
     {wait}
 pathlib.Path(sys.argv[-1]).write_bytes(b"joined")
 """
 EARLIER = b"an earlier final"
-# The stall window. A healthy stand-in is a fresh interpreter that has used no CPU until the
-# machine schedules it, so on a loaded runner a short window judges it stalled. Only a
-# stand-in that is not scheduled for a whole window can still be, so the window is wide (a
-# stalled one, asleep, waits it out: the cost of this file's time).
-STALL_S = 10
+# The stall window. A run that must work is read as alive (``alive_from``, ``started``), so a
+# fresh interpreter slow to start on a loaded runner is never judged; only the idle ones are.
+# Short, well under ffmpeg_utils.JUMP_S: a reading that comes late (the test's thread not run
+# for JUMP_S) starts the window again, and a window as long as JUMP_S let one such gap carry an
+# idle run past its 30 s sleep, unstopped (CI: one run, no warning).
+STALL_S = 2
 
 
 @pytest.fixture
-def standin(monkeypatch, tmp_path):
-    """Shrunk watchdog constants (as test_watchdog's ``spawned``), a :data:`STALL_S` stall
-    window, the CPU encoder and clips that probe as 2 s long; ``install(stalls, wait)`` makes
-    ffmpeg :data:`STANDIN` and returns the file that counts its runs (started, not finished)."""
-    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
-    monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
-    monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
+def standin(monkeypatch, tmp_path, spawned):  # noqa: F811 - fixture
+    """test_watchdog's ``spawned`` (shrunk watchdog constants, the children killed after), a
+    :data:`STALL_S` stall window, the CPU encoder and clips that probe as 2 s long;
+    ``install(stalls, wait)`` makes ffmpeg :data:`STANDIN`, whose runs after the stalled ones
+    are read as alive, and returns the file that counts its runs (started, not finished)."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0, fps=Fraction(25)))
     count = tmp_path / "runs.txt"
+    runs: list[subprocess.Popen] = []  # the counted ones: ``spawned`` has the build check too
+    spawn = ffmpeg_utils._spawn
+
+    def spawn_run(cmd, *args, **kwargs):
+        proc = spawn(cmd, *args, **kwargs)
+        if "-version" not in cmd:
+            runs.append(proc)
+        return proc
+
+    monkeypatch.setattr(ffmpeg_utils, "_spawn", spawn_run)
 
     def install(stalls: int, wait: str = "time.sleep(30)") -> Path:
         script = tmp_path / "ffmpeg_standin.py"
         script.write_text(STANDIN.format(stalls=stalls, wait=wait), encoding="utf-8")
-        exe = [sys.executable, str(script), str(count)]
+        exe = [sys.executable, str(script)]
+        counted = _counted(count, exe)
 
-        def command(_tool, args):
-            if "-version" not in args:  # one call per spawn (ffmpeg_utils.run)
-                count.write_text(str(int(count.read_text() if count.exists() else 0) + 1))
-            return [*exe, *args]
+        def command(tool, args):
+            return [*exe, "-", *args] if "-version" in args else counted(tool, args)
 
         monkeypatch.setattr(ffmpeg_utils, "_command", command)
+        alive_from(monkeypatch, runs, stalls)
         return count
 
     return install
@@ -246,10 +263,12 @@ def test_ctrl_c_while_a_stalled_join_is_killed_is_an_interrupt_not_a_retry(
 def test_a_busy_loudness_analysis_that_writes_no_file_is_not_stopped(monkeypatch, tmp_path):
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
-    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(STALL_S))
+    # a child that must NOT be stopped is judged by its real readings: the wider window
+    monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", str(WIDE_S))
     monkeypatch.setattr(assemble, "probe", lambda p: media_info(Path(p), 2.0))
     report = json.dumps({"input_i": "-20.0", "input_tp": "-3.0"})
-    code = f"{BUSY.format(n=8)}\nimport sys; sys.stderr.write({report!r})"  # about 3 s
+    start = started(monkeypatch, tmp_path)  # judged once its first line has run
+    code = f"{start}{BUSY.format(n=8)}\nimport sys; sys.stderr.write({report!r})"  # about 3 s
     monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, _args: [sys.executable, "-c", code])
     assert assemble.loudnorm_filter(tmp_path / "stage.mp4") == "volume=6.00dB"
 
