@@ -633,6 +633,16 @@ def _resolve_crop(
     return parsed, origin
 
 
+def _crop_asked(m: dict[str, Any], cli_crop: str | None) -> bool:
+    """Whether the user asked for a crop of moment ``m`` (its own ``"crop"`` or ``--crop``: not
+    ``none``, not a spec that does not parse)."""
+    spec = m.get("crop", cli_crop)
+    try:
+        return parse_spec(spec) is not None
+    except ValueError:
+        return False
+
+
 @dataclass
 class ClipPlan:
     """One clip of a ``cutpoint clips`` run, ready to render (see :func:`plan_clips`).
@@ -1083,6 +1093,8 @@ def plan_clips(
     for plan in plans:
         if pano is not None and pano.handles(plan.entry["source"]):
             plan.pano, plan.crop_source = True, "360"
+            if _crop_asked(plan.entry, crop):
+                logger.info("%s: crop ignored (360 clips are not cropped)", plan.name)
         else:
             plan.crop, plan.crop_source = _resolve_crop(
                 plan.entry, plan.src, plan.info, crop, project_cfg, detected
@@ -1847,6 +1859,12 @@ def _export_format(
             )
         fmt = OutputFormat(width=w, height=h, fps=fmt.fps)
     if pano is not None:  # 360 renders are 1920x1080 (or 1080x1920): match them
+        if size is not None and not vertical and size != (pano.fmt.width, pano.fmt.height):
+            logger.info(
+                "--size ignored: this export has 360 clips (%dx%d)",
+                pano.fmt.width,
+                pano.fmt.height,
+            )
         fmt = OutputFormat(pano.fmt.width, pano.fmt.height, fmt.fps)
         pano.fmt = type(pano.fmt)(fmt.width, fmt.height, fmt.fps)
     return fmt
