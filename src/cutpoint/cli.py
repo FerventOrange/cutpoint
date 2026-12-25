@@ -1896,14 +1896,15 @@ def _add_export_arguments(
         type=parse_size,
         metavar="WxH",
         help="output resolution, e.g. 1920x1080 (default: the orientation with most "
-        "footage, short side capped at 1080); ignored with --vertical",
+        "footage, short side capped at 1080); ignored with --vertical and when the export has "
+        "360 clips (all its clips are then 1920x1080, or 1080x1920 with --vertical)",
     )
     p.add_argument("--force", action="store_true", help=force)
     p.add_argument(
         "--crop",
         metavar="auto|none|W:H:X:Y",
         help="crop before scaling: auto = cropdetect per source (cached); "
-        "default: project.json per-source setting, else none",
+        "default: project.json per-source setting, else none; 360 clips are not cropped",
     )
     p.add_argument(
         "--smart-tail",

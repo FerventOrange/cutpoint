@@ -274,7 +274,9 @@ def _valid(entry: Any) -> dict[str, Any] | None:
 
 #: Reasons :func:`cached_path` gives for a key mismatch, in this order: key fields to reason.
 _MISS_REASONS = (
-    (("kind", "params"), "settings changed"),
+    # first: another kind gives other director params too, so it must not read "settings changed"
+    (("kind",), "the moment's kind differs from 360 analyze"),
+    (("params",), "settings changed"),
     (("clip", "inputs"), "layers changed"),
     (("prompts",), "activity captions changed"),
     (("v", "path_version", "cutpoint", "code"), "planning code changed"),
@@ -285,6 +287,8 @@ _MISS_REASONS = (
 def _miss_reason(cached: dict[str, Any], key: dict[str, Any]) -> str:
     """Why the cached key ``cached`` differs from ``key`` (reasons joined by ``, ``)."""
     out = [r for fields, r in _MISS_REASONS if any(cached.get(f) != key.get(f) for f in fields)]
+    if len(out) > 1 and out[0] == _MISS_REASONS[0][1] and out[1] == "settings changed":
+        del out[1]  # the other kind is why the params differ
     return ", ".join(out) or "key changed"
 
 
@@ -304,9 +308,9 @@ def cached_path(
     Returns ``(path, None)`` on a hit, ``(None, None)`` when ``360 analyze`` cached no
     paths in ``project`` and ``(None, reason)`` otherwise: ``span differs from 360 analyze``
     (no entry for this exact span, such as one moved by a tail or padding), ``9:16 not
-    planned by 360 analyze`` (``vertical``: ``360 analyze`` plans 16:9 only), ``settings
-    changed``, ``layers changed``, ``planning code changed`` (see :data:`_MISS_REASONS`),
-    ``older cache`` or ``source not reachable``.
+    planned by 360 analyze`` (``vertical``: ``360 analyze`` plans 16:9 only), ``the moment's
+    kind differs from 360 analyze``, ``settings changed``, ``layers changed``, ``planning
+    code changed`` (see :data:`_MISS_REASONS`), ``older cache`` or ``source not reachable``.
     """
     folder = project / CACHE_DIR
     if not folder.is_dir():
