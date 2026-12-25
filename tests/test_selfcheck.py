@@ -515,17 +515,35 @@ def test_apply_records_findings_and_clears_them_when_none() -> None:
     assert "self_checks" not in hl["settings"]
 
 
-def test_apply_copies_the_feed_rediscovered_sources_of_events_json() -> None:
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("feed_rediscovered", [{"source": "D:/v/a.mp4", "from": "neon-drift", "to": "a"}]),
+        (
+            "discovery_cut_short",  # #1759
+            [
+                {
+                    "preset": "neon-drift",
+                    "sources": ["D:/v/a.mp4"],
+                    "steps": ["feed labels"],
+                    "tries": 1,
+                    "cap": 3,
+                }
+            ],
+        ),
+    ],
+)
+def test_apply_copies_the_settings_records_of_events_json(key: str, value: Any) -> None:
     """#1491: the sources the OCR layer gave a HUD of their own for a misplaced feed reach
-    highlights.json, and a later events.json without any clears them."""
-    moved = [{"source": "D:/v/a.mp4", "from": "neon-drift", "to": "a"}]
+    highlights.json, and a later events.json without any clears them; #1759: so do the presets
+    a vision timeout left incomplete."""
     ev = ev_of({"a.mp4": stat(400, 1.0)})
-    ev["settings"]["feed_rediscovered"] = moved
+    ev["settings"][key] = value
     hl = hl_of()
     selfcheck.apply(hl, ev)
-    assert hl["settings"]["feed_rediscovered"] == moved
+    assert hl["settings"][key] == value
     selfcheck.apply(hl, ev_of({"a.mp4": stat(400, 1.0)}))
-    assert "feed_rediscovered" not in hl["settings"]
+    assert key not in hl["settings"]
 
 
 def test_apply_changes_no_ranking(caplog: pytest.LogCaptureFixture) -> None:

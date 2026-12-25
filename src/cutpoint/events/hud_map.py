@@ -70,6 +70,7 @@ from cutpoint.events.discover import (
 )
 from cutpoint.events.feed_labels import (
     LABEL_BUDGET,
+    LABEL_VERSION,
     STOP_AFTER,
     SkipCall,
     StopLabelling,
@@ -1340,6 +1341,88 @@ def mark_timed_out(game: str, model: str, preset_path: Any, why: str) -> int:
     except OSError:
         logger.debug("Could not record the timed-out discovery in %s", path, exc_info=True)
     return n
+
+
+def tried_why(game: str, model: str, preset_path: Any) -> str:
+    """Why ``game``'s preset is not tried again with ``model`` (:func:`tried`), as a log line
+    says it: ``N tries timed out`` (:func:`mark_timed_out`) or the reason an attempt gave
+    nothing (:func:`mark_tried`)."""
+    from cutpoint import paths as cutpoint_paths  # noqa: PLC0415
+
+    data = cache.load_json(cutpoint_paths.cache_dir() / TRIED_FILE)
+    rec = data.get(_tried_key(game, model)) if isinstance(data, dict) else None
+    rec = rec if isinstance(rec, dict) and rec.get("preset") == _stamp(preset_path) else {}
+    n = rec.get("timeouts")
+    if isinstance(n, int) and not isinstance(n, bool):
+        return f"{n} tries timed out"
+    return str(rec.get("why") or "an earlier attempt gave nothing")
+
+
+def cut_short_state(game: str, preset_path: Any, model: str | None = None) -> dict[str, Any]:
+    """Whether ``game``'s preset at ``preset_path``, which a vision timeout left incomplete
+    (:func:`~cutpoint.events.feed_labels.incomplete`), is discovered again for the vision
+    model's answers (#1759), read from the attempt records of ``model`` (None: of any model,
+    the most of one) while the preset file stays as it is: ``tries``, the discoveries again a
+    timeout cut short (:func:`mark_timed_out`), ``cap`` (:data:`TIMEOUT_TRIES`) and ``stopped``,
+    why it is not discovered again (``tries`` reached the cap, or an attempt gave nothing for
+    another reason, :func:`mark_tried`), absent when it is."""
+    from cutpoint import paths as cutpoint_paths  # noqa: PLC0415
+
+    data = cache.load_json(cutpoint_paths.cache_dir() / TRIED_FILE)
+    stamp = _stamp(preset_path)
+    tries, why = 0, None
+    # the attempts of the discovery again for the labels (DiscoverRun._maybe_relabel), whose
+    # stamp an incomplete preset always has
+    suffix = f"|label{LABEL_VERSION}"
+    prefix = f"{game}|" if model is None else f"{game}|{model}{suffix}"
+    for key, rec in (data if isinstance(data, dict) else {}).items():
+        if not (str(key).startswith(prefix) and str(key).endswith(suffix)):
+            continue
+        if model is not None and str(key) != prefix:
+            continue
+        if not isinstance(rec, dict) or stamp is None or rec.get("preset") != stamp:
+            continue
+        n = rec.get("timeouts")
+        if isinstance(n, int) and not isinstance(n, bool):
+            tries = max(tries, n)
+        elif why is None:
+            why = str(rec.get("why") or "no answer")
+    out: dict[str, Any] = {"tries": tries, "cap": TIMEOUT_TRIES}
+    if tries >= TIMEOUT_TRIES:
+        out["stopped"] = f"timed out {tries} times"
+    elif why is not None:
+        out["stopped"] = why
+    return out
+
+
+def cut_short_hint(
+    state: dict[str, Any], preset_path: Any, *, model_known: bool, vision: bool | None
+) -> str:
+    """How a preset a vision timeout left incomplete is discovered again (its
+    :func:`cut_short_state`), the last sentences of the ``discovery_timed_out`` warning.
+    ``model_known``: ``state`` is of the model the next discovery uses (this run's), else the
+    most of any model, so it only says "up to" and that another model tries again; ``vision``
+    False: this run had no vision model (None: not known, its discovery did not run)."""
+    tries, cap, stopped = state["tries"], state["cap"], state.get("stopped")
+    lead = (
+        "This run had no vision model, so it could not discover it again. "
+        if vision is False
+        else ""
+    )
+    used = f"{'' if model_known or not tries else 'up to '}{tries} of {cap} tries used"
+    if stopped is None:
+        if vision is False:
+            return f"{lead}Run again with the vision model answering to discover it again ({used})"
+        return f"The next run with a vision model that answers discovers it again ({used})"
+    which, other = ("this", "") if model_known else ("one", " (another vision model tries again)")
+    if tries >= cap:
+        why = f"It was discovered again {tries} times with {which} vision model while it timed out"
+    else:
+        why = f"Discovering it again with {which} vision model gave nothing ({stopped})"
+    return (
+        f"{lead}{why}, so it is not discovered again with that model until the preset changes; "
+        f"delete {preset_path} to discover it again{other}"
+    )
 
 
 def describe(hud: dict[str, Any]) -> str:
