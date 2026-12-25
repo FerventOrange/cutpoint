@@ -18,7 +18,7 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import cache, cli, encode, ffmpeg_utils, sound
+from cutpoint import cache, cli, encode, ffmpeg_utils, progress, sound, sources
 from cutpoint.ffmpeg_utils import probe
 
 pytestmark = [pytest.mark.slow, pytest.mark.ffmpeg]
@@ -227,9 +227,10 @@ def test_a_ctrl_c_while_they_are_made_leaves_none_that_count(home, monkeypatch):
 
 
 @needs_ffmpeg
-def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog):
+def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, capsys):
     """Another run holds the lock of the source's sound folder: the export waits (as the
-    analysis does) and uses that run's files, never making them a second time."""
+    analysis does), its step saying so, and uses that run's files, never making them a second
+    time."""
     src = make_recording(_dir(home) / "a.mp4", 6, [(0.0, None)], rate=48000, codec="aac")
     info = probe(src)
     waiting = threading.Event()
@@ -259,17 +260,82 @@ def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog):
     cdir = cache.source_dir(src)
     other = threading.Thread(target=export, name="export", daemon=True)
     caplog.set_level(logging.INFO, logger="cutpoint")  # the line the export waits with
+    monkeypatch.setenv(progress.ENV, "1")
     try:
-        with sound._lock(cdir, src):  # the other run
-            other.start()
-            assert waiting.wait(20), "the export did not wait for the lock"
-            import av  # noqa: PLC0415
+        with progress.run(progress.EDIT_STEPS) as steps:
+            steps.start("clips")
+            with sound._lock(cdir, src):  # the other run
+                other.start()
+                assert waiting.wait(20), "the export did not wait for the lock"
+                import av  # noqa: PLC0415
 
-            assert sound._make(src, cdir, av.library_versions) is not None
-        other.join(30)
-        assert not other.is_alive(), "the export did not finish after the lock was released"
+                assert sound._make(src, cdir, av.library_versions) is not None
+            other.join(30)
+            assert not other.is_alive(), "the export did not finish after the lock was released"
     finally:
         logging.getLogger("cutpoint.sound").removeHandler(handler)
     assert done.error is None
+    lines = [json.loads(x.split(" ", 1)[1]) for x in capsys.readouterr().err.splitlines()]
+    details = [x["detail"] for x in lines if x["step"] == "clips" and x["state"] == "running"]
+    seen = [d for i, d in enumerate(details) if i == 0 or d != details[i - 1]]
+    assert seen == [
+        None,
+        "reading the sound of a.mp4",
+        "waiting for another run to read the sound of a.mp4",
+        "reading the sound of a.mp4",
+        None,
+    ]
     assert passes == ["MainThread"]
     assert sound.load(src) is not None
+
+
+@needs_ffmpeg
+def test_several_recordings_to_read_are_counted(home, caplog):
+    """Only the recordings whose files are missing are counted, in the line of each."""
+    made = make_recording(_dir(home) / "a.mp4", 4, [(0.0, None)], rate=48000, codec="aac")
+    assert sound.ensure(made) is not None
+    srcs = [
+        made,
+        *(make_recording(home / n, 4, [(0.0, None)], codec="aac") for n in ("b.mp4", "c.mkv")),
+    ]
+
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        sound.for_export([(s, probe(s)) for s in srcs])
+
+    assert _making(caplog) == [
+        f"{MAKING} b.mp4 for its sound files (once; 1 of 2)",
+        f"{MAKING} c.mkv for its sound files (once; 2 of 2)",
+    ]
+
+
+@needs_ffmpeg
+def test_the_clip_plan_reads_the_files_made_for_it(home, runs, monkeypatch):
+    """The smart tail of a transcribed recording without an analysis WAV or sound files (the
+    cache limit removed them) reads sound windows while the clips are planned: those come from
+    the files made first, never from the recording."""
+    src = make_recording(_dir(home) / "a.mkv", 10, [(0.0, None)], rate=48000, codec="aac")
+    words = [("hello", 1.2, 1.6), ("there", 1.8, 2.4), ("friend", 2.5, 2.9)]
+    segment = {
+        "start": 1.2,
+        "end": 2.9,
+        "text": " hello there friend",
+        "words": [{"word": f" {w}", "start": a, "end": b, "probability": 0.9} for w, a, b in words],
+    }
+    (cache.source_dir(src) / "transcript-small.json").write_text(json.dumps([segment]))
+    read: list[tuple[float, float]] = []
+    decoded: list[object] = []
+    real_window, real_decode = sources.read_pcm_window, ffmpeg_utils.decode_pcm
+    monkeypatch.setattr(
+        sources,
+        "read_pcm_window",
+        lambda s, i, a, b: read.append((a, b)) or real_window(s, i, a, b),
+    )
+    monkeypatch.setattr(
+        ffmpeg_utils, "decode_pcm", lambda *a, **k: decoded.append(a) or real_decode(*a, **k)
+    )
+
+    assert _clips(_project(home, src)) == 0
+
+    assert read, "the plan read no sound window (no smart tail?)"
+    assert decoded == [], "a sound window was read from the recording"
+    assert all(any(i.endswith(".wav") for i in _inputs(r)) for r in _exports(runs))

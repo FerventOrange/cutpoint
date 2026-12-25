@@ -279,14 +279,19 @@ def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
 
 
 def ensure(
-    src: Path, progress: Callable[[float], None] | None = None, *, then: str = ""
+    src: Path,
+    progress: Callable[[float], None] | None = None,
+    *,
+    then: str = "",
+    waiting: Callable[[bool], None] | None = None,
 ) -> SoundFiles | None:
     """The sound files of ``src`` (offset 0 only), made when missing or out of date; None when
     they cannot be made (a WARNING says why: the file cannot be read, too little free space;
     ``then`` ends it, :data:`READ_INSTEAD` for an export).
     ``progress`` gets the share of the file read so far (0-1) while they are made.
 
-    One run at a time makes them (a lock beside the folder); another waits and uses its files.
+    One run at a time makes them (a lock beside the folder); another waits and uses its files:
+    ``waiting`` gets True when this one starts to wait, False once it holds the lock after that.
     """
     found = load(src)
     if found is not None:
@@ -296,7 +301,7 @@ def ensure(
 
     cdir = cache.source_dir(src)
     try:
-        with _lock(cdir, src):
+        with _lock(cdir, src, waiting):
             found = load(src)  # made by the run this one waited for
             if found is not None:
                 return found
@@ -307,10 +312,11 @@ def ensure(
 
 
 @contextlib.contextmanager
-def _lock(cdir: Path, src: Path) -> Iterator[None]:
-    """Hold the lock of ``cdir``'s sound folder, waiting for another run that holds it."""
+def _lock(cdir: Path, src: Path, waiting: Callable[[bool], None] | None = None) -> Iterator[None]:
+    """Hold the lock of ``cdir``'s sound folder, waiting for another run that holds it
+    (``waiting``: told True when the wait starts, False when the lock is taken after it)."""
     held = ExitStack()
-    waiting = False
+    waiting_on = False
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         try:
@@ -319,10 +325,14 @@ def _lock(cdir: Path, src: Path) -> Iterator[None]:
         except FolderBusyError:
             if time.monotonic() >= deadline:
                 raise
-            if not waiting:
-                waiting = True
+            if not waiting_on:
+                waiting_on = True
                 logger.info("%s: waiting for another run to finish its sound files", src.name)
+                if waiting is not None:
+                    waiting(True)
             time.sleep(0.2)
+    if waiting is not None and waiting_on:
+        waiting(False)
     with held:
         yield
 
@@ -474,6 +484,7 @@ def for_export(sources: Iterable[tuple[Path, MediaInfo]]) -> None:
     if not enabled():
         return
     seen: set[Path] = set()
+    missing: list[Path] = []  # decided first: the lines count them
     for src, info in sources:
         if src in seen or not info.audio_streams:
             continue
@@ -483,21 +494,30 @@ def for_export(sources: Iterable[tuple[Path, MediaInfo]]) -> None:
                 continue
         except OSError:  # an unreadable recording: the export says so as before
             continue
-        _make_for_export(src)
+        missing.append(src)
+    for k, src in enumerate(missing, 1):
+        _make_for_export(src, f"{k} of {len(missing)}" if len(missing) > 1 else "")
 
 
-def _make_for_export(src: Path) -> None:
-    """:func:`for_export` of one source without files."""
-    logger.info("Reading the sound of %s for its sound files (once)", src.name)
+def _make_for_export(src: Path, count: str = "") -> None:
+    """:func:`for_export` of one source without files; ``count``: which of those made in this
+    run it is (``2 of 5``; empty for the only one)."""
+    logger.info(
+        "Reading the sound of %s for its sound files (once%s)",
+        src.name,
+        f"; {count}" if count else "",
+    )
     run = progress.current()
     before = run.detail if run is not None else None
-    what = f"reading the sound of {src.name}"
+    what = f"reading the sound of {src.name}" + (f" ({count})" if count else "")
+    wait = f"waiting for another run to read the sound of {src.name}"
     if run is not None:
         run.note(what)
     told = (lambda frac: run.update(detail=f"{what}: {frac:.0%}")) if run is not None else None
+    waiting = (lambda on: run.note(wait if on else what)) if run is not None else None
     t0 = time.monotonic()
     try:
-        files = ensure(src, told, then=READ_INSTEAD)
+        files = ensure(src, told, then=READ_INSTEAD, waiting=waiting)
     except Exception as err:  # never stops the export (a read-only cache, say)
         logger.warning(
             "%s: no sound files made (%s: %s)%s", src.name, type(err).__name__, err, READ_INSTEAD
