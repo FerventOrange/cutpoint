@@ -798,7 +798,9 @@ level again fits the view to the clip, and Ctrl+wheel over the rail zooms. The s
 values for a long source, 0 to 1, `peaks` empty without audio; all audio tracks mixed; decoded once with ffmpeg at low
 priority, one source at a time, and cached in `<project>/ui/envelope/`, keyed on the source's path,
 size and modification time; the call answers `202` with `{"pending": true}` while the decode runs,
-and the page asks again every 5 s). A time ruler runs under the rail. Below it, the events `analyze` and `events`
+and the page asks again every 5 s). The level of an analysed recording is computed from its sound
+files instead, every track mixed as for the analysis audio, by a child process at the same low
+priority; a level drawn before is computed again once. A time ruler runs under the rail. Below it, the events `analyze` and `events`
 found (`GET /api/projects/<id>/events`, from `events.json`: sounds such as laughter, on-screen
 text such as kill feeds, and camera crashes, with their time and confidence; the model's
 descriptions are left out) are marked in the view with a short label, at least 80 px apart, the
