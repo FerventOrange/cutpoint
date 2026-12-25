@@ -2,7 +2,7 @@
 // multi-track one) says so on the Jobs status line, from its log lines, instead of looking stuck.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boot, importPure, makeProject } from './harness.mjs';
+import { boot, importPure, makeProject, reply } from './harness.mjs';
 
 // top-level await, not a before() hook: older Node 22 releases start tests before an async hook finishes
 const u = await importPure('util.js');
@@ -51,7 +51,8 @@ const job = (over = {}) => ({ id: 'j1', project_id: 'p1', action: 'clips', statu
 async function statusLine(t, j) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = { jobs: [j] };
-  const page = await boot({ project: makeProject(), routes: { 'GET /api/jobs': () => ({ jobs: s.jobs }) } });
+  // ``s.fail``: the next polls' answer instead of the jobs (it may throw: a network error)
+  const page = await boot({ project: makeProject(), routes: { 'GET /api/jobs': () => (s.fail ? s.fail() : { jobs: s.jobs }) } });
   t.after(() => page.close());
   const $ = (sel) => page.document.querySelector(sel);
   s.st = $('#jobStatus');
@@ -93,6 +94,25 @@ test('a running export reading the sound says so in the live status line, its pe
   await s.poll();
   assert.equal(s.st.textContent, 'Clip export running for Project One');
   assert.equal(s.pct().hidden, true);
+});
+
+test('a failed jobs poll and an expired session take the percent away with the status they replace', async (t) => {
+  const reading = job({ logs: [READ('a.mp4'), PCT('a.mp4', 42)] });
+  const s = await statusLine(t, reading);
+  assert.equal(s.pct().textContent, '42%');
+  s.fail = () => { throw new TypeError('fetch failed'); }; // the server is gone
+  await s.poll();
+  assert.match(s.st.textContent, /^Can't reach the cutpoint server/);
+  assert.equal(s.pct().hidden, true, 'no percent beside the error');
+  assert.equal(s.pct().textContent, '');
+  s.fail = null; // back: the percent with it
+  await s.poll();
+  assert.equal(s.pct().textContent, '42%');
+  s.fail = () => reply(403, { detail: 'missing or wrong session token' }); // not this run's token (ui/app.py)
+  await s.poll();
+  assert.equal(s.st.textContent, '', 'the banner says why');
+  assert.equal(s.pct().hidden, true, 'no lone percent once polling stops');
+  assert.equal(s.pct().textContent, '');
 });
 
 test('a one-click edit shows it from its log too (its clips step detail is not shown in the Jobs panel)', async (t) => {

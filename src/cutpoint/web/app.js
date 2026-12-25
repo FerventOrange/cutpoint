@@ -402,6 +402,7 @@ whenExpired((e) => {
   const st = $('#jobStatus'); // an earlier failed poll may have left "Can't reach the server…"
   st.textContent = '';
   st.dataset.status = '';
+  jobPct(null);
 });
 
 function preserveFocus(fn) {
@@ -5031,6 +5032,7 @@ async function pollJobs() {
     if (S.expired) return; // the banner says why; polling stops
     $('#jobStatus').textContent = e.message;
     $('#jobStatus').dataset.status = 'failed';
+    jobPct(null); // not beside an error
   }
   S.jobTimer = setTimeout(pollJobs, S.active ? 1000 : 5000);
 }
@@ -5084,6 +5086,13 @@ function renderJobWarnings(j) {
   $('#jobWarningsList').replaceChildren(...(n ? j.warnings.map((w) => h('li', { text: warningLine(w) })) : []), ...more);
 }
 
+// The percent beside the Jobs line (#jobPct, not announced): shown while there is one.
+function jobPct(pct) {
+  const share = $('#jobPct');
+  share.hidden = pct == null;
+  share.textContent = pct == null ? '' : `${pct}%`;
+}
+
 function renderJobs() {
   const j = S.active ?? S.jobs[S.jobs.length - 1];
   const st = $('#jobStatus');
@@ -5093,10 +5102,7 @@ function renderJobs() {
   if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
   // the share of a recording's sound read, beside the live region and hidden from screen readers
   // (as a running step's detail is left out of the steps' live summary): a new percent is not announced
-  const pct = j?.status === 'running' ? (soundReading(j.logs)?.pct ?? null) : null;
-  const share = $('#jobPct');
-  share.hidden = pct == null;
-  share.textContent = pct == null ? '' : `${pct}%`;
+  jobPct(j?.status === 'running' ? (soundReading(j.logs)?.pct ?? null) : null);
   renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;
