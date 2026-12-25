@@ -98,7 +98,10 @@ def test_a_clip_over_damaged_sound_has_the_rest_on_its_place_and_a_warning(tmp_p
     [(a, b)] = _spots(warnings[0]["message"])
     assert 1.5 <= a <= 2.5 and 3.5 <= b <= 4.5  # 8-10 s of the recording, in the clip
     assert len(got) == len(want)
-    assert int(np.argmax(np.abs(got))) == pytest.approx(int(np.argmax(np.abs(want))), abs=2)
+    # MKV keeps its timestamps to the millisecond, so sound placed after the damage may sit up
+    # to half a millisecond from the undamaged recording's (16 samples on ffmpeg 9, 0 on 6.1)
+    near = 2 + (round(0.0005 * RATE) if ext == "mkv" else 0)
+    assert int(np.argmax(np.abs(got))) == pytest.approx(int(np.argmax(np.abs(want))), abs=near)
     assert np.abs(got[round(2.8 * RATE) : round(3.2 * RATE)]).max() < 1e-4  # silence inside it
     # the peak plan measures it from the files too (None: from the recording); ebur128 may
     # print the blocks of the silent stretch as nan, which are not read: not counted here
