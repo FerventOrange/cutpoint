@@ -1170,7 +1170,7 @@ class _FileSound:
     (``clips`` of :func:`_file_sound`): where in the clip (track, start, end; s from its start)
     a track of its mix did not decode (``damaged``, :func:`cutpoint.sound.trouble`; an end of inf
     for a track of which none decodes) and where (start, end) the clip has no sound for a gap
-    (``gaps``, :func:`_troubles`: more than :data:`GAP_WARN_S` of them in all, else none)."""
+    (``gaps``, :func:`_troubles`: each one stretch longer than :data:`GAP_WARN_S`)."""
 
     spans: tuple[sound_files.Span, ...]
     undecodable: bool
@@ -1185,8 +1185,8 @@ class _FileSound:
 # A sound file's read (``-t``) goes on this much (s) past its span, so that the rounding of the
 # time to microseconds never cuts its last sample; ``atrim`` ends it to the sample
 FILE_READ_MARGIN_S = 0.1
-# A clip without sound for more than this in all (s) where a track of its mix has a gap in its
-# packets (and no other one sounds) gets the ``sound_gap`` warning (#1957)
+# A clip without sound for one stretch longer than this (s) where a track of its mix has a gap
+# in its packets (and no other one sounds) gets the ``sound_gap`` warning (#1957)
 GAP_WARN_S = 0.5
 
 
@@ -1264,12 +1264,15 @@ def _troubles(
     """``damaged`` and ``gaps`` of :class:`_FileSound` for the range ``t0``-``t1`` of ffmpeg's
     clock, from :func:`cutpoint.sound.trouble` of each of ``tracks``.
 
-    ``damaged``: per track, the part of its damaged stretches in the range. ``gaps``: where in
-    the range every track is silent and at least one of them has a gap (no packets, sound
-    after it); a track is silent in its gaps, its damaged stretches, before its first sample
-    and after its last one, and throughout without a file. So a gap in one track under the
-    sound of another is no gap of the clip, and neither is a stretch where the tracks have
-    only ended or not started yet. None when they are :data:`GAP_WARN_S` or less in all."""
+    ``damaged``: per track, the part of its damaged stretches in the range. ``gaps``: each
+    continuous stretch of the range longer than :data:`GAP_WARN_S` in which every track is
+    silent and at least one of them has a gap (no packets, sound after it); a track is silent
+    where its file has silence written for missing or damaged sound (``silence`` of
+    :func:`cutpoint.sound.trouble`, not the sound decoded between errors), before its first
+    sample and after its last one, and throughout without a file. Stretches are judged one by
+    one, not summed: the jitter of a recorder's timestamps (many gaps of a frame or so, with
+    sound between) is no gap of the clip. Neither is a gap in one track under the sound of
+    another, nor a stretch where the tracks have only ended or not started yet."""
     a, b = t0 - clocked.shift, t1 - clocked.shift  # on the files' clock
     damaged: list[tuple[int, float, float]] = []
     silent: list[tuple[float, float]] = [(a, b)]  # where every track so far is silent
@@ -1281,24 +1284,26 @@ def _troubles(
             if lo < b and hi >= a:
                 end = hi if math.isinf(hi) else min(hi, b) - a
                 damaged.append((i, max(lo, a) - a, end))
-        quiet = [*found.gaps, *found.damaged]
+        quiet = list(found.silence)
         if track.file is not None:
             quiet += [(-math.inf, track.start), (track.end, math.inf)]
             silent = _overlap(silent, quiet)
         gaps += found.gaps
-    holes = _overlap(silent, gaps)
-    if sum(hi - lo for lo, hi in holes) <= GAP_WARN_S:
-        return tuple(damaged), ()
+    holes = [(lo, hi) for lo, hi in _overlap(silent, gaps) if hi - lo > GAP_WARN_S]
     return tuple(damaged), tuple((lo - a, hi - a) for lo, hi in holes)
+
+
+_MEET_S = 2e-6  # two stretches of the sidecar's times this close meet (it rounds to 1 µs)
 
 
 def _overlap(
     spans: Sequence[tuple[float, float]], other: Sequence[tuple[float, float]]
 ) -> list[tuple[float, float]]:
-    """Where ``spans`` (apart, in order) and ``other`` (any) overlap: apart, in order."""
+    """Where ``spans`` (apart, in order) and ``other`` (any) overlap: apart, in order. Those of
+    ``other`` that overlap or meet (to :data:`_MEET_S`, the sidecar's rounding) are one."""
     merged: list[list[float]] = []
     for lo, hi in sorted(other):
-        if merged and lo <= merged[-1][1]:
+        if merged and lo <= merged[-1][1] + _MEET_S:
             merged[-1][1] = max(merged[-1][1], hi)
         else:
             merged.append([lo, hi])

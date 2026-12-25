@@ -201,14 +201,56 @@ def test_errors_and_the_silence_written_for_them_are_one_damaged_stretch():
 
 @pytest.mark.parametrize(
     ("gaps", "warned"),
-    [(((3.0, 0.3), (5.0, 0.3)), True), (((3.0, 0.5),), False), (((1.0, 2.0),), True)],
-    ids=["two short ones over 0.5 s in all", "0.5 s", "begins before the clip"],
+    [
+        (((3.0, 0.3), (5.0, 0.3)), False),
+        (((3.0, 0.51),), True),
+        (((3.0, 0.49),), False),
+        (((3.0, 0.3), (3.3, 0.3)), True),  # abutting: one stretch
+        (((3.0, 0.3), (3.3002, 0.3)), False),  # 0.2 ms of sound between them
+        (((1.0, 2.0),), True),
+    ],
+    ids=["two 0.3 s holes", "0.51 s", "0.49 s", "abutting", "sound between", "before the clip"],
 )
-def test_gaps_are_told_over_half_a_second_in_all_in_the_clip(gaps, warned):
+def test_one_stretch_over_half_a_second_is_told(gaps, warned):
+    """Each silent stretch is judged on its own: they are not summed."""
     files = sound.SoundFiles(Path(), 0.0, 20.0, (_track(gaps=gaps, gap_count=len(gaps)),))
     _, told = encode._troubles(sound.Clocked(files, 0.0), [0], 2.0, 10.0)
     assert bool(told) is warned
-    assert all(0.0 <= a < b <= 8.0 for a, b in told)
+    assert all(0.0 <= a < b <= 8.0 and b - a > encode.GAP_WARN_S for a, b in told)
+
+
+def test_timestamp_jitter_is_no_gap():
+    """As a real recording's sidecar has it (23 s, single-track AAC): 57 gaps of 20-79 ms, 1.45 s
+    in all, between 19 samples dropped, some 0.145 ms apart. None is a stretch of its own."""
+    rng = np.random.default_rng(7)
+    lengths = rng.uniform(0.020, 0.079, 57)
+    lengths *= 1.45 / lengths.sum()
+    entries, t = [], 0.5
+    for k, length in enumerate(lengths):
+        entries.append((t, float(length)))
+        t += float(length)
+        if k % 3 == 0:  # samples dropped right after the gap: the next sound came early
+            t += 0.000145
+            entries.append((t, -0.022))
+        t += 0.000145 if k % 3 == 0 else 0.3  # at least a little sound before the next gap
+    assert t < 23.0
+    track = _track(gaps=tuple(entries), gap_count=len(entries))
+    found = sound.trouble(track)
+    assert len(found.gaps) == 57 and max(b - a for a, b in found.gaps) < 0.08
+    files = sound.SoundFiles(Path(), 0.0, 23.0, (track,))
+    assert encode._troubles(sound.Clocked(files, 0.0), [0], 0.0, 23.0) == ((), ())
+
+
+def test_sound_decoded_between_errors_is_not_silence():
+    """Errors 0.9 s apart are one damaged stretch for the warning, but only the silence written
+    for them (the gaps after them) is silent: with a gap of the other track over it all, the clip
+    has no stretch over half a second without sound."""
+    errors = tuple((t, "Invalid data") for t in (4.0, 4.9, 5.8))
+    damaged = _track(errors=errors, error_count=3, **_gaps((4.0, 0.03), (4.9, 0.03), (5.8, 0.03)))
+    files = sound.SoundFiles(Path(), 0.0, 20.0, (damaged, _track(1, **_gaps((4.0, 2.0)))))
+    found = encode._troubles(sound.Clocked(files, 0.0), [0, 1], 2.0, 10.0)
+    assert found[0] == ((0, 2.0, pytest.approx(3.83)),)
+    assert found[1] == ()
 
 
 def _gaps(*gaps: tuple[float, float]) -> dict:
@@ -240,3 +282,43 @@ def test_tracks_that_only_end_or_start_are_no_gap():
     late = _track(1, start_sample=8 * RATE, samples=2 * RATE)
     files = sound.SoundFiles(Path(), 0.0, 20.0, (ended, late))
     assert encode._troubles(sound.Clocked(files, 0.0), [0, 1], 2.0, 10.0) == ((), ())
+
+
+def _segment(path: Path, seconds: int, channels: int, offset: int) -> bytes:
+    args = ["-f", "lavfi", "-i", f"testsrc2=size=64x48:rate=25:duration={seconds}"]
+    args += ["-f", "lavfi", "-i", f"sine=440:d={seconds}", "-c:v", "libx264", "-preset"]
+    args += ["ultrafast", "-c:a", "aac", "-ar", str(RATE), "-ac", str(channels)]
+    _ffmpeg(*args, "-output_ts_offset", str(offset), "-f", "mpegts", str(path))
+    return path.read_bytes()
+
+
+@pytest.mark.slow
+@needs_ffmpeg
+def test_sound_that_changes_channels_is_read_the_old_way(tmp_path, monkeypatch):
+    """A TV-style ``.ts`` whose sound is mono for 4-6 s, stereo around it (MPEG-TS segments
+    joined as they are). The files leave the mono frames out (another layout): that is sound
+    the recording has, not damage, so its clips read the recording as before the files: the
+    same commands as with them off, the mono sound there, no warning."""
+    src = tmp_path / "switch.ts"
+    parts = [(4, 2, 0), (2, 1, 4), (6, 2, 6)]
+    src.write_bytes(b"".join(_segment(tmp_path / f"{k}.ts", *p) for k, p in enumerate(parts)))
+    files = sound.ensure(src)
+    assert files is not None and files.tracks[0].error_count  # the mono frames left out
+    assert sound.usable(src) is None and sound.for_clips(src) is None
+    calls: list[list[str]] = []
+    real = encode.run
+
+    def run(args, **kw):
+        calls.append(list(args))
+        return real(args, **kw)
+
+    monkeypatch.setattr(encode, "run", run)
+    said, warnings, got = _export(src, tmp_path / "clip.mp4", (3.0, 8.0))
+    with_files, calls[:] = list(calls), []
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    _export(src, tmp_path / "off.mp4", (3.0, 8.0))
+
+    assert not said.from_files and said.mark is None and warnings == []
+    assert [c[:-1] for c in with_files] == [c[:-1] for c in calls]  # all but the output
+    mono = got[round(1.3 * RATE) : round(2.7 * RATE)]  # 4.3-5.7 s of the recording
+    assert np.sqrt(np.mean(mono**2)) > 0.01  # 0.0000 when the files are read
