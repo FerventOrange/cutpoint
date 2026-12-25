@@ -12,6 +12,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -57,15 +59,17 @@ def _zombie(pid: int) -> bool:
 
 
 @pytest.fixture
-def spawned(monkeypatch) -> list[subprocess.Popen]:
+def spawned(monkeypatch) -> Iterator[list[subprocess.Popen]]:
     """Shrunk constants; ``run(["python", *args])`` runs ``sys.executable *args``; the list
-    gets every child started."""
+    gets every child started, and each of them is killed and waited for afterwards (a test
+    that fails early leaves no 30 s stand-in running), with the ``Popen`` methods unpatched."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "CPU_MIN_S", 0.05)
     monkeypatch.setattr(ffmpeg_utils, "KILL_WAIT_S", 5.0)
     monkeypatch.setattr(ffmpeg_utils, "_command", lambda _tool, args: [sys.executable, *args])
     children: list[subprocess.Popen] = []
     spawn = ffmpeg_utils._spawn
+    kill, wait = subprocess.Popen.kill, subprocess.Popen.wait
 
     def recording(*a, **kw):
         proc = spawn(*a, **kw)
@@ -73,7 +77,12 @@ def spawned(monkeypatch) -> list[subprocess.Popen]:
         return proc
 
     monkeypatch.setattr(ffmpeg_utils, "_spawn", recording)
-    return children
+    yield children
+    for proc in children:
+        with suppress(OSError):
+            kill(proc)
+        with suppress(subprocess.TimeoutExpired):
+            wait(proc, 10)
 
 
 def _run(*args: str, stall: float | None = 1.0, cap: float | None = None) -> str:
@@ -203,7 +212,9 @@ def test_ctrl_c_wins_over_the_stall(spawned, monkeypatch, where):
         real = procs.ProcessTree.sample
 
         def sample(self):
-            if next(calls) == 3:
+            # the first sample in the loop (0 is the base): raised before any stall judgement,
+            # so slow polls of a loaded runner cannot let the 0.3 s window stop the child first
+            if next(calls) == 1:
                 raise KeyboardInterrupt
             return real(self)
 
@@ -439,27 +450,32 @@ def test_the_short_read_retry_and_the_silent_export_share_the_one_stall_retry(mo
 def test_the_counters_keep_what_an_ended_process_did(tmp_path):
     """A descendant that exits (reaped by its own parent, not the watched child) takes its
     counters with it; the tree's stay where they were, and the change counts as life."""
+    # The worker exits only once the test has sampled it (a line on its stdin), not after a
+    # sleep that a loaded runner can outlast before the sample
     worker = (
-        "import time\nt = time.process_time() + 0.3\nwhile time.process_time() < t: pass\n"
-        "print('busy', flush=True)\ntime.sleep(0.5)"
+        "import sys, time\nt = time.process_time() + 0.3\nwhile time.process_time() < t: pass\n"
+        "print('busy', flush=True)\nsys.stdin.readline()"
     )
     middle = (
         f"import subprocess, sys, time; subprocess.call([sys.executable, '-c', {worker!r}]); "
         "print('done', flush=True); time.sleep(30)"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", WRAP, middle], stdout=subprocess.PIPE, text=True,
-        **procs.watched_popen(),
+        [sys.executable, "-c", WRAP, middle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        text=True, **procs.watched_popen(),
     )  # fmt: skip
     tree = procs.ProcessTree(proc)
     try:
         assert proc.stdout is not None and proc.stdout.readline() == "busy\n"
         during = tree.sample()
+        proc.stdin.write("sampled\n")  # type: ignore[union-attr]
+        proc.stdin.flush()  # type: ignore[union-attr]
         assert proc.stdout.readline() == "done\n"
         after = tree.sample()
     finally:
         tree.kill()
         proc.wait(5)
+        proc.stdin.close()  # type: ignore[union-attr]
         proc.stdout.close()  # type: ignore[union-attr]
     assert during is not None and after is not None
     assert during.cpu_s >= 0.25 and after.cpu_s >= during.cpu_s and after.changed
