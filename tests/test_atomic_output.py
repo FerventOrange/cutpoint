@@ -1938,6 +1938,7 @@ class _Child:
         self.returncode = None
         self.calls: list[tuple] = []
         self.stdout = self  # run_progress reads and closes it
+        self.stderr = None  # as a real Popen whose stderr is no pipe
 
     def _raise_once(self) -> None:
         if self.raises is not None:
