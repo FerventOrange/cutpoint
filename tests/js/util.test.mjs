@@ -109,7 +109,7 @@ test('soundNote names the clips whose sound could not be read first, then the da
   const advice = "Check the recording's sound at that point, then export again.";
   const rest = 'if that part of the recording is quiet, nothing needs doing.';
   const clip = (file, sound) => ({ file, sound });
-  const damaged = (names) => `Part of the sound is silent: it could not be decoded in the recording (${names}). The recording is damaged there; exporting again will not help.`;
+  const damaged = (names) => `Part of the sound is silent: it could not be decoded in the recording (${names}). Check the recording's sound there.`;
   const unreadable = (n) => Array.from({ length: n }, (_, i) => clip(`u${i + 1}`, 'unreadable'));
   const cases = [
     [[clip('001_a.mp4', 'unreadable')], `Silent: the sound could not be read (001_a.mp4). ${advice}`],

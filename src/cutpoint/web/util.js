@@ -255,7 +255,7 @@ export function soundNote(clips) {
   const unconfirmed = named('unconfirmed');
   return [
     unreadable.count ? `Silent: the sound could not be read (${unreadable.names}). Check the recording's sound at that point, then export again.` : '',
-    damaged.count ? `Part of the sound is silent: it could not be decoded in the recording (${damaged.names}). The recording is damaged there; exporting again will not help.` : '',
+    damaged.count ? `Part of the sound is silent: it could not be decoded in the recording (${damaged.names}). Check the recording's sound there.` : '',
     unconfirmed.count ? `Silent: sound not confirmed (${unconfirmed.names}). Check ${unconfirmed.count === 1 ? 'it' : 'them'}; if that part of the recording is quiet, nothing needs doing.` : '',
   ].filter(Boolean).join(' ');
 }
