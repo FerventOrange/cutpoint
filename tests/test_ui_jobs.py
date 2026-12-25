@@ -24,6 +24,7 @@ from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEX
 from cutpoint.ui.jobs import MAX_WARNING_CHARS, MAX_WARNING_FILES, MAX_WARNINGS, busy_text
 from ui_helpers import (
     PROC_WAIT_S,
+    UP_S,
     JobSpy,
     _pid_alive,
     cli_project,
@@ -290,7 +291,9 @@ def test_jobs_shutdown_does_not_term_a_cancelling_job_twice(
 
 @pytest.mark.slow
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects and CTRL_BREAK")
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
+    # -S: the stand-ins need no site packages, so each start is the bare interpreter
     grandchild = (
         "import signal, time\n"
         "signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
@@ -300,18 +303,18 @@ def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
     )
     leader = (
         "import subprocess, sys, time\n"
-        f"c = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        f"c = subprocess.Popen([sys.executable, '-S', '-c', {grandchild!r}])\n"
         "print('child', c.pid, flush=True)\n"
         "time.sleep(600)\n"
     )
     jobs = ui.Jobs()
-    job = jobs.start("p", "analyze", [sys.executable, "-c", leader])
+    job = jobs.start("p", "analyze", [sys.executable, "-S", "-c", leader])
     child = 0
     try:
-        # two interpreter starts can be slow under a loaded suite
+        # two interpreter starts; the cancel's own bound starts only once both are up
         wait_until(
             lambda: job.status != "running" or "ready" in list(job.logs),
-            PROC_WAIT_S,
+            UP_S,
             "the grandchild's ready line",
         )
         logs = list(job.logs)

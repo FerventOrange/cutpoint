@@ -99,6 +99,26 @@ PORT = 8765
 # The longest wait for a real process to start, print, be cancelled or die: generous, as two
 # interpreter starts can be slow under a loaded suite; a passing run never waits it out.
 PROC_WAIT_S = 60.0
+# The one wait for a job's real child to be up (started and printed its first line, or exited):
+# a fresh interpreter at below-normal priority took 45 s under a CPU hog (#1890), one at normal
+# priority a few seconds; a passing run never waits it out. The tests' later timings start after.
+UP_S = 120.0
+
+
+@pytest.fixture
+def normal_priority_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Jobs start through the real ``spawn`` (own process group, process-tree job, progress
+    lines) at normal priority. For tests about cancel, one job at a time or what a job reads: a
+    below-normal child gets almost no CPU while normal-priority work fills every core, and a
+    real ``cutpoint analyze`` had not printed its first line after 275 s (#1890). The priority
+    itself: test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines (a real
+    child) and test_spawn_keeps_its_own_process_group_on_windows (a job's process, ``Jobs``)."""
+    real = ui.spawn
+
+    def spawn(args: list[str], **kw: Any) -> subprocess.Popen[Any]:
+        return real(args, **{**kw, "low_priority": False})
+
+    patch_ui(monkeypatch, "spawn", spawn)
 
 
 @pytest.fixture
@@ -157,10 +177,21 @@ def wait_job(client: TestClient, timeout: float = 600) -> dict:
         if jobs and jobs[-1]["status"] != "running":
             return jobs[-1]
         time.sleep(0.5)
-    for job in client.get("/api/jobs").json()["jobs"]:
+    jobs = client.get("/api/jobs").json()["jobs"]
+    for job in jobs:
         if job["status"] == "running":
             client.post(f"/api/jobs/{job['id']}/cancel")  # do not leave it running past the test
-    raise AssertionError("job did not finish")
+    if not jobs:
+        raise AssertionError(f"no job after {timeout:.0f} s")
+    # what the server last reported for the job: a stuck or slow one says what it was doing
+    last = jobs[-1]  # the list's last job carries its log
+    steps = last.get("progress", {}).get("steps") or []
+    step = f"{steps[-1].get('label')} ({steps[-1].get('state')})" if steps else "none"
+    tail = "\n".join(last.get("logs", [])[-15:]) or "(empty)"
+    raise AssertionError(
+        f"job {last['action']} did not finish in {timeout:.0f} s: status {last['status']}, "
+        f"last step {step}, cancelled now; last log lines:\n{tail}"
+    )
 
 
 def ffmpeg(*args: str) -> None:
