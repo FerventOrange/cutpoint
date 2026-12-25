@@ -540,27 +540,37 @@ def _render_checked(
 
     text = render()
     made = probe(part)
-    if runs.files is not None:
-        if not runs.sound.silent and not made.audio_streams:
-            # the sound files always deliver: not a clip without sound (#2057 is of the source)
-            raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
-    elif not runs.sound.silent:
-        if made.audio_streams:
-            return text, made.duration
-        # 6.1 leaves an empty audio stream out; 7+ fails then, but may write none instead with
-        # the sound in a graph of its own (#2057): then as when it fails (ClipSound.run)
-        if _empty_sound_fails() and runs.heard():
-            raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
-        runs.sound.silent = True
+    if runs.files is None and not runs.sound.silent and made.audio_streams:
+        return text, made.duration
+    if _sound_missing(runs, made, name):
         text += render()
         made = probe(part)
     got = made.vstart + made.vduration
     sources = (probe(remap_source(f)) for f in runs.src.inputs)
     if video_complete(sources, start, end, got):
         return text, end - start
+    from_files = runs.files is not None
     runs.shorten(got)
     render()
+    # from the recording, the render made again is silent (it is made only for silence)
+    if from_files and _sound_missing(runs, probe(part), name):
+        render()
     return text, got
+
+
+def _sound_missing(runs: _Runs, made: MediaInfo, name: str) -> bool:
+    """Whether the render ``made`` of :func:`_render_checked` lacks its sound and is to be made
+    again silent (``runs.sound`` now says so). Raises FFmpegError when that lack is a failure:
+    from the sound files (they always deliver), or on ffmpeg 7+ where the span may have sound."""
+    if runs.sound.silent or made.audio_streams:
+        return False
+    # the sound files always deliver: not a clip without sound (#2057 is of the source).
+    # 6.1 leaves an empty audio stream out; 7+ fails then, but may write none instead with the
+    # sound in a graph of its own (#2057): then as when it fails (ClipSound.run)
+    if runs.files is not None or (_empty_sound_fails() and runs.heard()):
+        raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
+    runs.sound.silent = True
+    return True
 
 
 def _render_orientation(

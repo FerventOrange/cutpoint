@@ -357,6 +357,75 @@ def test_a_short_picture_without_sound_in_its_range_is_rendered_again_silent(tmp
 
 
 @needs_ffmpeg
+def test_sound_files_removed_before_the_short_render_are_not_a_failure(
+    tmp_path, runs, monkeypatch, caplog
+):
+    """Removed by the cache limit after the first render, the files are not there when the short
+    picture's render decides its sound again: it reads the recording's sound for the shorter
+    range, with the line the export's decision gives then (once per source)."""
+    src = make_recording(tmp_path / "a.mp4", LENGTH, [(0.0, None)], rate=RATE, codec="aac")
+    files = _files(src)
+    recorded = render.run
+
+    def run(args, **kw):
+        text = recorded(args, **kw)
+        for t in files.tracks:  # after the first render
+            if t.file is not None:
+                t.file.unlink(missing_ok=True)
+        return text
+
+    monkeypatch.setattr(render, "run", run)
+    out = tmp_path / "clip.mp4"
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        rec = _render(src, out, 5.0, 11.0, picture=_cut_picture(tmp_path))
+
+    told = [(r.levelno, r.getMessage()) for r in caplog.records if "sound files" in r.getMessage()]
+    assert told == [
+        (
+            logging.INFO,
+            "a.mp4: its sound files cannot be used (the file of audio track 1 is missing); its "
+            "sound is read from the recording",
+        )
+    ]
+    assert len(runs) == 2 and any(a.endswith(".wav") for a in runs[0])
+    assert not any(a.endswith(".wav") for a in runs[1]) and str(src) in runs[1]
+    assert encode.SILENCE not in " ".join(runs[1])
+    assert rec["sound"] is None
+    got = probe(out)
+    assert got.audio_streams == 1
+    assert got.audio_duration == pytest.approx(rec["read_error"]["end"] - 5.0, abs=0.1)
+
+
+@needs_ffmpeg
+def test_a_short_render_from_the_files_that_writes_no_sound_fails(tmp_path, runs, monkeypatch):
+    """The short picture's render from the files is checked as the first one is: without its
+    sound it fails, not kept as complete."""
+    src = make_recording(tmp_path / "a.mp4", LENGTH, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    recorded = render.run
+
+    def mute_second(args, **kw):
+        if len(runs) == 1:  # the first render made: ffmpeg writes the next one's picture only
+            args = _mute(args)
+        return recorded(args, **kw)
+
+    monkeypatch.setattr(render, "run", mute_second)
+    with pytest.raises(FFmpegError, match="without sound"):
+        _render(src, tmp_path / "clip.mp4", 5.0, 11.0, picture=_cut_picture(tmp_path))
+    assert len(runs) == 2
+
+
+def _mute(args: list[str]) -> list[str]:
+    """``args`` without the sound: ffmpeg writing the picture only."""
+    args = list(args)
+    at = [i for i, a in enumerate(args) if a == "-filter_complex"][1]
+    del args[at : at + 2]
+    at = args.index("[a]")
+    del args[at - 1 : at + 1]
+    return args
+
+
+@needs_ffmpeg
 def test_a_render_from_the_files_that_writes_no_sound_fails(tmp_path, runs, monkeypatch):
     """The files always deliver a clip's sound: a render without it is ffmpeg's fault, not a
     clip without sound (#2057), and fails instead of being rendered again silent."""
