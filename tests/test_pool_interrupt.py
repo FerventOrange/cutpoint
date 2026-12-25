@@ -146,8 +146,17 @@ def _hold_failed_workers(monkeypatch, started) -> None:
 
     class Held(ThreadPoolExecutor):
         def submit(self, fn, /, *args, **kwargs):
-            future = super().submit(fn, *args, **kwargs)
+            # The call starts once the hold is added: a future already done gets its callback
+            # run by the thread that adds it, the helper's (which then held up its own kill)
+            added = threading.Event()
+
+            def gated(*a, **kw):
+                added.wait(WAIT_S)
+                return fn(*a, **kw)
+
+            future = super().submit(gated, *args, **kwargs)
             future.add_done_callback(hold)  # run by the worker before it takes the next item
+            added.set()
             return future
 
     monkeypatch.setattr(ffmpeg_utils, "ThreadPoolExecutor", Held)
