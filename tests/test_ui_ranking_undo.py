@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from conftest import patch_ui
 from cutpoint import analyze, cache, projectfiles, reanalyze, rerank, ui
 from cutpoint.styles import get_style
+from cutpoint.ui.projects import DAMAGED_META_TEXT, protected_sources
 from test_rerank import lite_layers, make_project, read  # noqa: F401 (lite_layers: a fixture)
+from test_ui_detection import DAMAGED_META
 from test_ui_ranking import (  # noqa: F401 (torch_imports: a fixture)
     apply,
     hold_lock,
@@ -80,6 +82,28 @@ def ranking(project: Path) -> tuple[str, list[tuple[str, float, float]]]:
 
 def temps(project: Path) -> list[Path]:
     return [f for f in project.iterdir() if f.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("route", ["apply", "undo"])
+@pytest.mark.parametrize("damaged", DAMAGED_META.values(), ids=DAMAGED_META.keys())
+def test_a_ranking_change_never_writes_over_a_damaged_meta_json(
+    home, tmp_path, client, route: str, damaged: bytes
+):
+    """#2154: the chosen style was saved as a new ui/meta.json holding only it; now the ranking
+    is refused before it changes, and every file stays as it was."""
+    project = make_project(home, tmp_path)
+    if route == "undo":
+        applied(client)
+    base = preview(client).json()["base"] if route == "apply" else page(client)["ranking_key"]
+    (project / "ui").mkdir(exist_ok=True)
+    (project / "ui" / "meta.json").write_bytes(damaged)
+    before = snapshot(project)
+    res = apply(client, base) if route == "apply" else swap(client, base)
+    assert res.status_code == 409 and res.json()["detail"] == DAMAGED_META_TEXT
+    assert snapshot(project) == before and not ui.RERANKING
+    assert protected_sources(ui.projects_dir() / "other").unknown == [
+        "project p: its ui/meta.json cannot be read"
+    ]
 
 
 # --------------------------------------------------------------------------- the round trip

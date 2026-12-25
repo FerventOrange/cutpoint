@@ -307,6 +307,25 @@ def _read_there(d: Path, name: str, locks: _LockWait, wait: bool = True) -> dict
     return data
 
 
+DAMAGED_META_TEXT = (
+    f"This project's {META_FILE} cannot be read, so Cutpoint did not write over it and nothing "
+    "was changed. Delete the project, or analyze its videos again in a new project."
+)
+
+
+def meta_to_change(p: Path) -> dict[str, Any]:
+    """``p``'s ``ui/meta.json`` for a change to be merged into, read as :func:`protected_sources`
+    reads it: {} when there is none (a command-line project gets one). 409 when a link takes it
+    outside the project (:func:`_own`), and :data:`DAMAGED_META_TEXT` when it is there but cannot
+    be read as a JSON object: the change would write over the name and sources it may still hold
+    (#2154). :func:`read_meta` gives {} for such a file, so the page still opens the project."""
+    _own(p, META_FILE)
+    try:
+        return _read_there(p, META_FILE, _LockWait()) or {}
+    except ValueError:
+        raise bad(DAMAGED_META_TEXT, 409) from None
+
+
 def _all_paths(values: Any) -> bool:
     return isinstance(values, list) and all(isinstance(x, str) and x for x in values)
 
