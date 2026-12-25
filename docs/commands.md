@@ -139,6 +139,8 @@ So do these combinations:
 | `measure_stalled` | `clips`, `extend` (so `edit`, `assemble <project>`) | The ffmpeg that measures a clip's loudness for `--compress-peaks` showed no CPU or disk activity for the stall window (`CUTPOINT_STALL_TIMEOUT`, see `export_stalled`), or ran past its time limit, so it was stopped and the measurement was run again; `files` names the source, the message the clip. If the second try stalls too, the run stops with an error |
 | `read_errors_in_clip` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is complete but ffmpeg reported read errors inside it (a damaged spot in the source); it was kept as exported. `files` names the source, the message the clip and the errors |
 | `sound_unreadable` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip is silent although its recording has sound there: none of it could be decoded (a damaged spot, or a damaged audio track). `files` names the source, the message the clip. A clip where the recording has no sound gives no warning. The clip's `manifest.json` entry records `"sound": "unreadable"`, a 360 clip's too |
+| `sound_damaged` | `clips`, `extend` (so `edit`, `assemble <project>`) | Part of a clip's sound could not be decoded (a damaged spot in the recording, or a damaged audio track) and is silent in the clip; the rest of its sound is on its place. The message names the clip, each track and where in the clip (s from its start; `throughout` for a track none of whose sound decodes); `files` names the source. Flat clips whose sound is read from the sound files only. The clip's `manifest.json` entry records `"sound": "damaged"` |
+| `sound_gap` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip has no sound for more than 0.5 s in all because the recording has no sound packets there: a track of its mix has a gap (its sound goes on later) and no other track of the mix sounds at that time (each is in a gap or a damaged stretch, has not started or has ended). The message names the clip and the length and place in the clip (s from its start) of each such stretch; `files` names the source. A gap in one track under another one's sound, and a stretch where the tracks have only ended or not started yet, give no warning. Flat clips whose sound is read from the sound files only; no manifest mark |
 | `sound_unconfirmed` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip of an MPEG-TS/PS recording (`.ts`, `.mpg`) with several audio tracks, whose sound was read from the recording (it has no usable sound files), came out without sound and was exported with a silent track, but for such a recording Cutpoint cannot confirm that it has no sound in the clip's range (no audio packet of its tracks reaches into that range). `files` names the source, the message the clip. Check the clip; if that part of the recording is quiet, nothing needs doing. The clip's `manifest.json` entry records `"sound": "unconfirmed"` |
 | `nested_clip_dropped` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip's range lies inside a longer clip of the same source, or inside an exact clip of it; it was left out (the longer clip shows its footage), the message names it |
 | `step_failed` | `analyze` (so `edit`), `crashes`, `events` | An analysis step (reactions, keyframes or crashes) failed with an `ERROR` line; the run went on without it. The dialogue step adds it too when there was not enough free memory for its text model (`Dialogue skipped: ...`). A failed HUD OCR (keyframes for `gaming` and `funny`) is a `WARNING` instead, whose message names the effect (menu filtering and HUD events skipped) and the source it failed on; `files` lists the sources it did not read. So is a source whose telemetry (or IMU) could not be read, in the action-cam telemetry step and in crash detection (`<file>: telemetry not read (<error>); scored without it`): `files` names it, it is scored without telemetry and keeps its crash moments (found from sound, speech and the visual layer), its contact sheets are not masked, and it is warned for once per step (the telemetry step and crash detection each name it). So is a source whose cached layers crash detection could not read (`<file>: crash detection skipped this source (<error>)`): `files` names it, it gets no crash moments and the other sources keep theirs. A GPU out of memory in a step's per-source work or in the HUD OCR is no `step_failed`: the run stops with `low_memory` (see the errors above). A background OCR read that runs out of memory is first read again in its turn |
@@ -2245,7 +2247,8 @@ Notes:
   `"speech_aware": false`, records `false`). `extend` and
   `assemble` read it. A clip exported silent with a `sound_unconfirmed` warning has
   `"sound": "unconfirmed"` in its entry, one with a `sound_unreadable` warning has
-  `"sound": "unreadable"` (a clip never has both); 360 clips likewise; other clips have no `sound`
+  `"sound": "unreadable"` (a clip never has both); 360 clips likewise; a flat clip with a
+  `sound_damaged` warning has `"sound": "damaged"`. Other clips have no `sound`
   key, and any other value is ignored. Manifests without `size` or `generator` (written by earlier versions)
   still work for `assemble` and for `extend --out` into a new folder, where their clips are
   matched by name only; a manifest without stamps stops `clips --force`, `extend` and `edit`
@@ -2283,7 +2286,15 @@ Notes:
   in its one ffmpeg run, and they tell whether it has sound in its range: no check of the
   recording, no `sound_unconfirmed` warning.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
-  the clip (from the sound files: a track of its mix none of whose sound decodes). Reading the
+  the clip (from the sound files: a track of its mix none of whose sound decodes).
+  A recording whose sound did not all decode is read from its sound files too: the clip has the
+  sound that decodes, on its place, and silence where it is damaged; a clip that reaches into
+  such a stretch, or mixes a track none of whose sound decodes, gets a `sound_damaged` warning
+  naming the tracks and where in the clip. A clip that has no sound at all for more than 0.5 s in
+  all where a track of its mix has a gap (no packets, more sound after it) gets a `sound_gap`
+  warning: every track is silent there (in a gap, a damaged stretch, before it starts or after it
+  ends). A gap in one track under another one's sound gets none, nor does a stretch where the
+  tracks have only ended or not started yet. Reading the
   recording's own sound (no usable sound files), in a `.ts` or `.mpg` recording with
   several audio tracks Cutpoint cannot confirm that
   a clip has no sound: such a clip is exported silent with a `sound_unconfirmed` warning naming

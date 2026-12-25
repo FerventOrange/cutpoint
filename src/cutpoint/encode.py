@@ -559,13 +559,20 @@ class ClipSound:
     # its sound is read from the recording's sound files (_file_sound, #1978): ``silent`` then
     # says that they have none in its range, ``unread`` that a track of its mix did not decode
     from_files: bool = False
+    # from the files, where in the clip a track of its mix did not decode (``sound_damaged``)
+    # and where the clip has no sound for a gap in them (``sound_gap``): _FileSound's
+    damaged: tuple[tuple[int, float, float], ...] = ()
+    gaps: tuple[tuple[float, float], ...] = ()
 
     @property
     def mark(self) -> str | None:
         """The manifest ``sound`` of the clip: ``"unreadable"`` (``sound_unreadable`` warning),
-        ``"unconfirmed"`` (``sound_unconfirmed`` warning) or None. The warnings exclude each
-        other (a clip warned as unreadable is not unconfirmed); unreadable is the stronger one."""
-        return "unreadable" if self.unread else "unconfirmed" if self.unconfirmed else None
+        ``"damaged"`` (``sound_damaged``), ``"unconfirmed"`` (``sound_unconfirmed`` warning) or
+        None. The warnings exclude each other (a clip warned as unreadable is neither damaged
+        nor unconfirmed: it is silent, a damaged one is not); unreadable is the strongest one."""
+        if self.unread:
+            return "unreadable"
+        return "damaged" if self.damaged else "unconfirmed" if self.unconfirmed else None
 
     def run(
         self,
@@ -647,6 +654,36 @@ def _warn_unread(name: str, src: Path) -> None:
     """The ``sound_unreadable`` warning of the clip ``name`` of ``src``."""
     message = f"{name} is silent: its sound in {src.name} could not be read"
     jsonout.log_warn("sound_unreadable", message, [src], logger=logger)
+
+
+def _spot(a: float, b: float) -> str:
+    """A stretch of a clip, ``a``-``b`` s from its start, as the warnings name it."""
+    return f"{a:.1f} s" if f"{a:.1f}" == f"{b:.1f}" else f"{a:.1f}-{b:.1f} s"
+
+
+def warn_damaged(name: str, src: Path, damaged: Sequence[tuple[int, float, float]]) -> None:
+    """The ``sound_damaged`` warning of the clip ``name`` of ``src``: ``damaged`` (track, start,
+    end in the clip, s; an end of inf: none of the track decodes) is silent there."""
+    parts = []
+    for i in dict.fromkeys(i for i, _a, _b in damaged):
+        at = [(a, b) for k, a, b in damaged if k == i]
+        if any(math.isinf(b) for _a, b in at):
+            parts.append(f"audio track {i + 1} throughout (none of it decodes)")
+        else:
+            parts.append(f"audio track {i + 1} at {', '.join(_spot(a, b) for a, b in at)}")
+    message = (
+        f"{name}: part of its sound in {src.name} could not be decoded and is silent in the clip: "
+        f"{'; '.join(parts)}"
+    )
+    jsonout.log_warn("sound_damaged", message, [src], logger=logger)
+
+
+def warn_gaps(name: str, src: Path, gaps: Sequence[tuple[float, float]]) -> None:
+    """The ``sound_gap`` warning of the clip ``name`` of ``src``: ``gaps`` (start, end in the
+    clip, s) where it has no sound for a gap in the recording's (:attr:`_FileSound.gaps`)."""
+    spots = ", ".join(f"{b - a:.1f} s at {a:.1f} s" for a, b in gaps)
+    message = f"{name}: {src.name} has no sound for {spots} of the clip"
+    jsonout.log_warn("sound_gap", message, [src], logger=logger)
 
 
 def warn_unconfirmed(name: str, src: Path) -> None:
@@ -1028,12 +1065,15 @@ def _export(
         ffmpeg's stderr (check it for read errors; ffmpeg exits 0 after them).
     """
     warn_if_log(src, info, start)
-    files = _file_sound(src, info, start, end, name)
+    files = _file_sound(src, info, start, end, name, clips=True)
     sound.silent, sound.unconfirmed = info.audio_streams == 0, False
     sound.from_files = files is not None
+    sound.damaged = sound.gaps = ()
     if files is not None:
         sound.silent = not files.spans
         sound.unread = sound.silent and files.undecodable
+        if not sound.silent:
+            sound.damaged, sound.gaps = files.damaged, files.gaps
 
     def encode(enc: VideoEncoder) -> str:
         nonlocal files
@@ -1054,6 +1094,7 @@ def _export(
                 )
                 files = None
                 sound.silent, sound.unread, sound.from_files = info.audio_streams == 0, False, False
+                sound.damaged = sound.gaps = ()
         return sound.run(
             lambda silent: _encode(
                 enc, src, info, start, end, out, fmt, vertical, crop, audio_fade, peaks, grade,
@@ -1125,10 +1166,16 @@ def _source_audio(
 class _FileSound:
     """A clip's sound from the recording's sound files (:func:`_file_sound`): the span of each
     track of its mix that has sound in its range (none: it is silent there), and whether a track
-    of the mix has packets that did not decode (``undecodable``: no file)."""
+    of the mix has packets that did not decode (``undecodable``: no file). For an export
+    (``clips`` of :func:`_file_sound`): where in the clip (track, start, end; s from its start)
+    a track of its mix did not decode (``damaged``, :func:`cutpoint.sound.trouble`; an end of inf
+    for a track of which none decodes) and where (start, end) the clip has no sound for a gap
+    (``gaps``, :func:`_troubles`: more than :data:`GAP_WARN_S` of them in all, else none)."""
 
     spans: tuple[sound_files.Span, ...]
     undecodable: bool
+    damaged: tuple[tuple[int, float, float], ...] = ()
+    gaps: tuple[tuple[float, float], ...] = ()
 
     def present(self) -> bool:
         """Whether the files of its spans are still there (the cache limit removes them)."""
@@ -1138,6 +1185,9 @@ class _FileSound:
 # A sound file's read (``-t``) goes on this much (s) past its span, so that the rounding of the
 # time to microseconds never cuts its last sample; ``atrim`` ends it to the sample
 FILE_READ_MARGIN_S = 0.1
+# A clip without sound for more than this in all (s) where a track of its mix has a gap in its
+# packets (and no other one sounds) gets the ``sound_gap`` warning (#1957)
+GAP_WARN_S = 0.5
 
 
 def _file_sound(
@@ -1149,13 +1199,16 @@ def _file_sound(
     *,
     tracks: Sequence[int] | None = None,
     digits: int = 3,
+    clips: bool = False,
 ) -> _FileSound | None:
     """The sound of a clip ``start``-``end`` of ``src`` from its sound files, with the tracks it
     mixes (:func:`_clip_tracks`); None when its sound is read from the source: the files are off,
     not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
     channels has none the WAV format names (ffmpeg would guess their layout, and the downmix):
     that once per source at INFO (:func:`cutpoint.sound.unused`). ``tracks``: those instead, as
-    they are; ``digits``: the decimals the range's ends are rounded to.
+    they are; ``digits``: the decimals the range's ends are rounded to. ``clips``: for a flat
+    clip's export or its peak plan, which also take the sound of a recording whose packets did
+    not all decode (:func:`cutpoint.sound.for_clips`) and are told where (``damaged``, ``gaps``).
 
     A given ``tracks`` names each track at most once, each one of the recording's (else
     ValueError); empty, it gives no spans: silence. A track without a sound file gives no span;
@@ -1163,7 +1216,7 @@ def _file_sound(
     """
     if not info.audio_streams:
         return None
-    clocked = sound_files.usable(src, info)
+    clocked = (sound_files.for_clips if clips else sound_files.usable)(src, info)
     if clocked is None:
         return None
     if tracks is None:
@@ -1193,6 +1246,7 @@ def _file_sound(
         if got is not None:
             spans.append(got)
     undecodable = any(clocked.files.tracks[i].flag == "undecodable" for i in tracks)
+    damaged, gaps = _troubles(clocked, tracks, t0, t1) if clips else ((), ())
     logger.debug(
         "%s: sound of tracks %s from the sound files of %s (%d with sound in range; made with %s)",
         name,
@@ -1201,7 +1255,59 @@ def _file_sound(
         len(spans),
         clocked.files.libav,
     )
-    return _FileSound(tuple(spans), undecodable)
+    return _FileSound(tuple(spans), undecodable, damaged, gaps)
+
+
+def _troubles(
+    clocked: sound_files.Clocked, tracks: Sequence[int], t0: float, t1: float
+) -> tuple[tuple[tuple[int, float, float], ...], tuple[tuple[float, float], ...]]:
+    """``damaged`` and ``gaps`` of :class:`_FileSound` for the range ``t0``-``t1`` of ffmpeg's
+    clock, from :func:`cutpoint.sound.trouble` of each of ``tracks``.
+
+    ``damaged``: per track, the part of its damaged stretches in the range. ``gaps``: where in
+    the range every track is silent and at least one of them has a gap (no packets, sound
+    after it); a track is silent in its gaps, its damaged stretches, before its first sample
+    and after its last one, and throughout without a file. So a gap in one track under the
+    sound of another is no gap of the clip, and neither is a stretch where the tracks have
+    only ended or not started yet. None when they are :data:`GAP_WARN_S` or less in all."""
+    a, b = t0 - clocked.shift, t1 - clocked.shift  # on the files' clock
+    damaged: list[tuple[int, float, float]] = []
+    silent: list[tuple[float, float]] = [(a, b)]  # where every track so far is silent
+    gaps: list[tuple[float, float]] = []  # the gaps of any track
+    for i in tracks:
+        track = clocked.files.tracks[i]
+        found = sound_files.trouble(track)
+        for lo, hi in found.damaged:
+            if lo < b and hi >= a:
+                end = hi if math.isinf(hi) else min(hi, b) - a
+                damaged.append((i, max(lo, a) - a, end))
+        quiet = [*found.gaps, *found.damaged]
+        if track.file is not None:
+            quiet += [(-math.inf, track.start), (track.end, math.inf)]
+            silent = _overlap(silent, quiet)
+        gaps += found.gaps
+    holes = _overlap(silent, gaps)
+    if sum(hi - lo for lo, hi in holes) <= GAP_WARN_S:
+        return tuple(damaged), ()
+    return tuple(damaged), tuple((lo - a, hi - a) for lo, hi in holes)
+
+
+def _overlap(
+    spans: Sequence[tuple[float, float]], other: Sequence[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Where ``spans`` (apart, in order) and ``other`` (any) overlap: apart, in order."""
+    merged: list[list[float]] = []
+    for lo, hi in sorted(other):
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    out = []
+    for lo, hi in spans:
+        for c, d in merged:
+            if max(lo, c) < min(hi, d):
+                out.append((max(lo, c), min(hi, d)))
+    return out
 
 
 def _file_audio(
@@ -1281,7 +1387,7 @@ def file_momentary(
     says (:func:`cutpoint.sound.usable`'s INFO line, once per source): nothing is said here, so
     the removal is told once, as without the peak plan. ``watch`` as in
     :func:`~cutpoint.ffmpeg_utils.clip_momentary`."""
-    files = _file_sound(src, info, start, end, name)
+    files = _file_sound(src, info, start, end, name, clips=True)
     if files is None:
         return None
     if not files.spans:
@@ -1670,6 +1776,9 @@ def export_clip_checked(
     :class:`ClipSound`) is told how the export ended: ``unconfirmed`` stays set only for a clip
     that got the ``sound_unconfirmed`` warning (manifest ``"sound": "unconfirmed"``, #2079) and
     ``unread`` is set for one that got ``sound_unreadable`` (``"sound": "unreadable"``, #2079).
+    A clip with sound from the files is warned of where a track of its mix did not decode
+    (``sound_damaged``, ``"sound": "damaged"``) or has a gap (``sound_gap``; #1957), as the
+    files of its last export (the trimmed one's range) say.
 
     Returns:
         None if the clip is complete and ffmpeg printed no read error, else a record for
@@ -1685,6 +1794,11 @@ def export_clip_checked(
     if sound.silent and info.audio_streams and sound.from_files:
         if sound.unread:  # the sound files have none in its range, and a track did not decode
             _warn_unread(out.name, src)
+    elif sound.from_files:  # of the files' troubles in its range (of the trimmed one: its own)
+        if sound.damaged:
+            warn_damaged(out.name, src, sound.damaged)
+        if sound.gaps:
+            warn_gaps(out.name, src, sound.gaps)
     elif sound.silent and info.audio_streams:
         end = rec["end"] if rec else end
         tracks = _clip_tracks(src, info, start, end)
