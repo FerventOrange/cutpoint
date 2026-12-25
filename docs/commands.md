@@ -2151,6 +2151,7 @@ Optional per-segment keys:
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
 | `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` on each edge they move on a plain clip |
+| `kind` | The moment's dominant feature, as a name (`cutpoint mix` writes it into its segments). The manifest records it, `extend` passes it on again, and for a 360 clip it picks the director's settings; the camera path `360 analyze` saved for that exact range is reused only when the row names the kind the analysis gave the moment; without it, or with another, the path is planned again (the log says the moment's kind differs) |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |
