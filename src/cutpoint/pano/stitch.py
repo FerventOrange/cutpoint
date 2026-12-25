@@ -434,8 +434,8 @@ def run_sdk(cmd: list[str], label: str = "", timeout_s: float | None = None) -> 
             threading.Thread(target=read_stdout, daemon=True),
             threading.Thread(target=read_stderr, daemon=True),
         ]
-        reading.extend((proc.stdout, proc.stderr))  # before their readers: never closed under them
-        for th in readers:
+        for pipe, th in zip((proc.stdout, proc.stderr), readers, strict=True):
+            reading.append(pipe)  # before its reader: never closed under it
             th.start()
         timed_out = interrupted = False
         try:
