@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from conftest import needs_ffmpeg
+from conftest import media_info, needs_ffmpeg
 from cutpoint import encode, jsonout, sound
 from cutpoint.ffmpeg_utils import find_tool, probe
 
@@ -285,6 +285,57 @@ def test_tracks_that_only_end_or_start_are_no_gap():
     late = _track(1, start_sample=8 * RATE, samples=2 * RATE)
     files = sound.SoundFiles(Path(), 0.0, 20.0, (ended, late))
     assert encode._troubles(sound.Clocked(files, 0.0), [0, 1], 2.0, 10.0) == ((), ())
+
+
+FAILED = ((8.0, "Invalid data found when processing input"),)
+CHANGED = ((4.0, f"{sound.CHANGED}48000 Hz mono"),)
+FFMPEG = "; its sound is read with ffmpeg"
+
+
+@pytest.mark.parametrize(
+    ("track", "shift", "analysis", "clips"),
+    [
+        (
+            {"errors": FAILED, "error_count": 1},
+            0.0,
+            f"1 packet(s) of audio track 1 did not decode{FFMPEG}, but a flat clip export can take it "
+            "from the sound files",
+            None,
+        ),
+        (
+            {"errors": FAILED, "error_count": 1},
+            1.0,
+            f"1 packet(s) of audio track 1 did not decode{FFMPEG}",
+            f"its sound starts +1.000 s off the container's start time{FFMPEG}",
+        ),
+        (
+            {"errors": FAILED, "error_count": 2},  # one not listed: it may be a change
+            0.0,
+            f"2 packet(s) of audio track 1 did not decode{FFMPEG}",
+            f"2 packet(s) of audio track 1 did not decode{FFMPEG}",
+        ),
+        *(
+            (
+                {"errors": errors, "error_count": len(errors)},
+                0.0,
+                "the sound of audio track 1 changes its sample rate or channel layout during the "
+                f"recording{FFMPEG}",
+                "the sound of audio track 1 changes its sample rate or channel layout during the "
+                f"recording{FFMPEG}",
+            )
+            for errors in (CHANGED, CHANGED * 3 + FAILED)
+        ),
+    ],
+    ids=["did not decode", "and starts off", "not all listed", "changes", "changes and failed"],
+)
+def test_the_line_of_unusable_files_says_what_its_reader_does(track, shift, analysis, clips):
+    """Only a frame that did not decode is called so (a change of rate or layout is sound that
+    decoded), and the analysis is told a flat clip export still takes the sound from the files
+    only when that export does (:func:`cutpoint.sound.for_clips`)."""
+    files = sound.SoundFiles(Path(), shift, 20.0, (_track(**track),))
+    info = media_info(container="mpegts")
+    assert sound._unusable(files, info) == (analysis, False)
+    assert sound._unusable(files, info, clips=True) == (clips, False)
 
 
 def _segment(path: Path, seconds: int, channels: int, offset: int) -> bytes:

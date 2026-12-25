@@ -229,8 +229,8 @@ def test_a_ctrl_c_while_they_are_made_leaves_none_that_count(home, monkeypatch):
 @needs_ffmpeg
 def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, capsys):
     """Another run holds the lock of the source's sound folder: the export waits (as the
-    analysis does), its step saying so, and uses that run's files, never making them a second
-    time."""
+    analysis does), its INFO line and its step saying so in the same words, and uses that run's
+    files, never making them a second time nor saying it reads the sound."""
     src = make_recording(_dir(home) / "a.mp4", 6, [(0.0, None)], rate=48000, codec="aac")
     info = probe(src)
     waiting = threading.Event()
@@ -243,7 +243,7 @@ def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, 
 
     class Waiting(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            if "waiting for another run" in record.getMessage():
+            if record.getMessage().startswith("Waiting for another run"):
                 waiting.set()
 
     handler = Waiting()
@@ -278,13 +278,10 @@ def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, 
     lines = [json.loads(x.split(" ", 1)[1]) for x in capsys.readouterr().err.splitlines()]
     details = [x["detail"] for x in lines if x["step"] == "clips" and x["state"] == "running"]
     seen = [d for i, d in enumerate(details) if i == 0 or d != details[i - 1]]
-    assert seen == [
-        None,
-        "reading the sound of a.mp4",
-        "waiting for another run to read the sound of a.mp4",
-        "reading the sound of a.mp4",
-        None,
-    ]
+    assert seen == [None, "waiting for another run to read the sound of a.mp4", None]
+    told = [r.getMessage() for r in caplog.records]
+    assert "Waiting for another run to read the sound of a.mp4 for its sound files" in told
+    assert _making(caplog) == []
     assert passes == ["MainThread"]
     assert sound.load(src) is not None
 
