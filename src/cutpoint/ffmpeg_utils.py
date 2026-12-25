@@ -34,6 +34,7 @@ import uuid
 import wave
 from collections import deque
 from collections.abc import Callable, Generator, Iterator, Sequence
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fractions import Fraction
@@ -304,6 +305,103 @@ def child_scope(scope: ChildScope) -> Iterator[ChildScope]:
         yield scope
     finally:
         _SCOPE.current = previous
+
+
+class _Refused(Exception):
+    """A :func:`map_in_steps` call that started after another call failed (``first_error``)."""
+
+
+def map_in_steps[T, R](
+    fn: Callable[[T], R], items: Sequence[T], workers: int, *, first_error: bool = False
+) -> list[R]:
+    """``list(pool.map(fn, items))`` on ``min(workers, len(items))`` threads, for calls that
+    run ffmpeg (frame grabs, measurements: calls whose children write nothing that is kept).
+
+    The calls run in one :class:`ChildScope` and this thread waits for them in steps of
+    :data:`~cutpoint.procs.STEP_S`, so a Ctrl+C (KeyboardInterrupt) is raised within a step on
+    Windows too. When this thread is itself in a :func:`child_scope` (an export worker), a
+    cancel of that scope counts as a Ctrl+C here, seen within a step. When the wait ends in an
+    exception (a Ctrl+C or a call's), the calls still queued then never run, the running
+    children are killed at once (as an interrupted probe), and every worker has ended before
+    the exception leaves; a worker whose call failed may start the next queued call before
+    this thread has seen the failure, and that call's children are killed at once. A Ctrl+C
+    while the workers end kills again and is raised then, instead of a call's exception.
+    ``first_error``: raise as soon as any call has failed (of the calls failed by then, the
+    first in ``items`` order), not once the calls before it end; a call that starts after
+    another call has failed does not run ``fn`` at all. One item or one worker: the calls run
+    in this thread, one by one (in its own scope, if any).
+
+    Raises:
+        BaseException: The exception of the first call (in ``items`` order) that raised one;
+            with ``first_error``, the first of those failed when a failure is first seen.
+        KeyboardInterrupt: On a Ctrl+C, or a cancel of this thread's scope, also while the
+            workers end.
+    """
+    if workers <= 1 or len(items) <= 1:
+        return [fn(x) for x in items]
+    outer: ChildScope | None = getattr(_SCOPE, "current", None)
+    scope = ChildScope()
+    refuse = threading.Event()  # a call has failed: with first_error, later calls refuse
+
+    def call(x: T) -> R:
+        with child_scope(scope):
+            scope.check()
+            if first_error and refuse.is_set():
+                raise _Refused
+            try:
+                return fn(x)
+            except BaseException:
+                refuse.set()  # before its future is done: a refused call can end first
+                raise
+
+    pool = ThreadPoolExecutor(min(workers, len(items)), "cutpoint-map")
+    futures: list[Future[R]] = []
+    leaving: BaseException | None = None  # what the wait ended in
+    interrupt: KeyboardInterrupt | None = None  # the first Ctrl+C while the workers end
+    try:
+        for x in items:
+            futures.append(pool.submit(call, x))
+        # Invariant: a _Refused exists only after some call's fn raised, and that call's
+        # future becomes done with its own exception (it stays in ``pending`` until then).
+        # So the scan skips refusals and finds the real failure within a step or, at the
+        # latest, once ``pending`` is empty: the loop raises it and _Refused never leaves.
+        # The item-order pass below meets no _Refused: without first_error no call refuses,
+        # with it the pass is reached only when no call failed.
+        pending = set(futures) if first_error else set()
+        while pending:
+            if outer is not None:
+                outer.check()
+            _, pending = wait(pending, procs.STEP_S, return_when=FIRST_EXCEPTION)
+            for f in futures:  # of the calls failed by now, the first in item order raises
+                failed = f.exception() if f.done() else None
+                if failed is not None and not isinstance(failed, _Refused):
+                    f.result()
+        results: list[R] = []
+        for f in futures:
+            while not f.done():
+                if outer is not None:
+                    outer.check()
+                wait([f], procs.STEP_S)
+            results.append(f.result())
+        return results
+    except BaseException as err:
+        leaving = err
+        scope.kill()
+        raise
+    finally:
+        for f in futures:
+            f.cancel()  # not started yet
+        while not all(f.done() for f in futures):
+            try:
+                wait(futures, procs.STEP_S)
+                if outer is not None:
+                    outer.check()
+            except KeyboardInterrupt as err:
+                interrupt = interrupt or err
+                scope.kill()
+        pool.shutdown()
+        if interrupt is not None and not isinstance(leaving, KeyboardInterrupt):
+            raise interrupt  # Ctrl+C wins over a call's exception
 
 
 def _spawn(

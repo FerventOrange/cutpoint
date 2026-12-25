@@ -840,3 +840,18 @@ def test_a_sheets_frames_are_grabbed_at_once_in_time_order(proj_dir: Path, src: 
     fail.append(watch.frame_times(10.0, 20.0)[2])
     with pytest.raises(FFmpegError):
         viewer(proj_dir, FakeProvider([]), src, grab).sheet("w9", "/v/a.mp4", 10.0, 20.0)
+
+
+def test_a_sheets_grabs_wait_in_steps(proj_dir: Path, src: Path, monkeypatch) -> None:
+    """A sheet's grabs go through map_in_steps (Ctrl+C on Windows) with GRAB_WORKERS."""
+    seen: list = []
+
+    def recorder(fn, items, workers):
+        seen.append((len(items), workers))
+        return [fn(x) for x in items]
+
+    monkeypatch.setattr(watch, "map_in_steps", recorder)
+    viewer(proj_dir, FakeProvider([]), src, lambda _s, _t: jpeg(640, 360)).sheet(
+        "w", "/v/a.mp4", 10.0, 20.0
+    )
+    assert len(seen) == 1 and seen[0][0] > 1 and seen[0][1] == watch.GRAB_WORKERS, seen
