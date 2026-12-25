@@ -358,6 +358,12 @@ class ProcessTree:
     are remembered (by pid and start time), so a descendant whose parent exited is still one.
     Other systems: no readings; the kill takes the descendants the live ``proc`` has (``ps``).
 
+    The tree sets itself as ``proc.watch_tree`` before it starts anything, so a Ctrl+C inside
+    the start or as it returns still finds it (the caller's stop kills what ``proc`` started,
+    :func:`cutpoint.ffmpeg_utils._stop_held`); :meth:`kill` and :meth:`alive` work on a tree whose
+    start was cut short. Its job handle is never left closed but set: :meth:`close` sets it to
+    None first.
+
     Raises (when made):
         OSError: On Windows, if the suspended ``proc`` could not be resumed (it was killed).
     """
@@ -370,6 +376,7 @@ class ProcessTree:
         self._last: dict[int, tuple[int, int]] = {}  # pid -> (CPU in clock ticks, I/O bytes)
         self._gone = (0, 0)  # what members that ended did (whole ticks: the sums only grow)
         self._blind = False
+        proc.watch_tree = self  # type: ignore[attr-defined]  # first: see the class docstring
         if sys.platform == "win32":
             self._win_start()
         elif sys.platform.startswith("linux"):
@@ -388,8 +395,9 @@ class ProcessTree:
         if self._blind:
             return None
         try:
-            if self._job is not None:
-                return self._win_sample()
+            job = self._job  # read once: close() may set it to None meanwhile
+            if job is not None:
+                return self._win_sample(job)
             return self._linux_sample()
         except Exception as err:  # noqa: BLE001 - no reading is "cannot tell", never an error
             logger.debug("activity of process %s not read: %s", self.proc.pid, err)
@@ -399,8 +407,9 @@ class ProcessTree:
         """Whether any process of the tree still runs (``proc`` alone where the tree cannot be
         read)."""
         try:
-            if self._job is not None:
-                acct = _win_query(self._job)
+            job = self._job  # read once: close() may set it to None meanwhile
+            if job is not None:
+                acct = _win_query(job)
                 if acct is not None:
                     return acct.active > 0
             elif sys.platform.startswith("linux") and not self._blind:
@@ -436,6 +445,11 @@ class ProcessTree:
     def _live(self) -> dict[int, StatFields]:
         """Linux: the members that still exist (same start time) and their descendants."""
         stats = {pid: st for pid in _pids() if (st := _proc_stat(pid)) is not None}
+        root = stats.get(self.proc.pid)
+        if not self._members and root is not None and self.proc.returncode is None:
+            # made, but its start was cut short (a Ctrl+C) before the root was listed: list it
+            # now (not reaped yet, so the pid is still its own)
+            self._members[self.proc.pid] = root.start
         live = {
             p: stats[p]
             for p, start in self._members.items()
@@ -454,11 +468,13 @@ class ProcessTree:
     # -- killing ---------------------------------------------------------------------------
 
     def kill(self) -> None:
-        """Kill every process of the tree (``proc`` too); the caller waits (:meth:`alive`)."""
+        """Kill every process of the tree (``proc`` too); the caller waits (:meth:`alive`). Its
+        job part does nothing once the job handle is closed (:meth:`close`)."""
         try:
-            if self._job is not None:
-                self._win_terminate()
-            elif os.name == "nt":  # no job of its own: the best that can be done
+            job = self._job  # read once: close() may set it to None meanwhile
+            if job is not None:
+                self._win_terminate(job)
+            elif os.name == "nt":  # no job of its own (or closed): the best that can be done
                 subprocess.run(
                     ["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
                     capture_output=True,
@@ -497,7 +513,12 @@ class ProcessTree:
         return tree_pids(self.proc.pid, parse_ps(out.stdout))
 
     def close(self) -> None:
-        """Release the job handle (Windows) once the tree has ended."""
+        """Release the job handle (Windows) once the tree has ended; again: nothing.
+
+        The handle is unset before it is closed: a Ctrl+C between the two leaves it open (the
+        finalizer closes it with the tree), never closed but set, where a later :meth:`kill`
+        would end whatever job got its value."""
+        self._job = None
         self._close()
 
     # -- Windows ---------------------------------------------------------------------------
@@ -527,36 +548,38 @@ class ProcessTree:
             k32.CloseHandle(job)
         else:
             self._job = job
-            self._close = weakref.finalize(self, k32.CloseHandle, wintypes.HANDLE(job))
+            close = weakref.finalize(self, k32.CloseHandle, wintypes.HANDLE(job))
+            close.atexit = False  # at exit the system closes it: no closed handle while set
+            self._close = close
         if self._job is None:
             self._blind = True
         ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
         ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
         ntdll.NtResumeProcess.restype = ctypes.c_long
         status = ntdll.NtResumeProcess(handle)
-        if status != 0:
+        if status != 0:  # the tree is on proc already: close() unsets the handle first
             self.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.proc.wait(SOFT_STOP_S)
             self.close()
             raise OSError(f"process {self.proc.pid} could not be resumed (NTSTATUS {status:#x})")
 
-    def _win_sample(self) -> Activity | None:
-        acct = _win_query(self._job)
+    def _win_sample(self, job: Any) -> Activity | None:
+        acct = _win_query(job)
         if acct is None:
             return None
         changed = bool(self._last) and self._last.get(0) != (acct.total, acct.active)
         self._last = {0: (acct.total, acct.active)}
         return Activity(acct.cpu_s, acct.io_bytes, changed, acct.active > 0)
 
-    def _win_terminate(self) -> None:
+    def _win_terminate(self, job: Any) -> None:
         import ctypes  # noqa: PLC0415 - Windows only
         from ctypes import wintypes  # noqa: PLC0415
 
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
         k32.TerminateJobObject.restype = wintypes.BOOL
-        if not k32.TerminateJobObject(self._job, 1):
+        if not k32.TerminateJobObject(job, 1):
             logger.debug("TerminateJobObject failed: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
 
 
