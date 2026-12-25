@@ -407,7 +407,7 @@ def test_clear_chat_during_a_turn_returns_and_never_saves_it() -> None:
 
     def slow(_messages) -> Reply:
         asked.set()
-        release.wait(10)
+        release.wait(30)  # outlasts the clear's join below: a clear that waits on it fails
         return Reply("too late")
 
     turns = session.Turns()
@@ -417,8 +417,8 @@ def test_clear_chat_during_a_turn_returns_and_never_saves_it() -> None:
     assert asked.wait(10)
     clearing = threading.Thread(target=turns.clear, args=("k",))
     clearing.start()
-    clearing.join(3)
-    assert not clearing.is_alive()
+    clearing.join(10)
+    assert not clearing.is_alive(), "clearing the turns waited on the open request"
     assert turn.status == "cancelled" and saved == []
     release.set()
     assert turn.done.wait(10)
