@@ -463,7 +463,7 @@ def run_sdk(cmd: list[str], label: str = "", timeout_s: float | None = None) -> 
                         READER_JOIN_S,
                     )
     except BaseException as err:  # before the wait had it: stopped as the wait would (SOFT_STOP_S)
-        _stop_held(held, None, err, grace=None, reading=reading)
+        _stop_held(held, None, err, grace=None, reading=reading, label="MediaSDKTest")
         raise
     run = SdkRun(
         None if timed_out or interrupted else proc.returncode,
