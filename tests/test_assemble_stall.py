@@ -16,18 +16,11 @@ from pathlib import Path
 
 import pytest
 
+from _watchdog import BUSY, WIDE_S, _counted, alive_from, started
 from conftest import media_info
 from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
-from test_watchdog import (  # noqa: F401 - a fixture
-    BUSY,
-    WIDE_S,
-    _counted,
-    alive_from,
-    spawned,
-    started,
-)
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
@@ -56,8 +49,8 @@ STALL_S = 2
 
 
 @pytest.fixture
-def standin(monkeypatch, tmp_path, spawned):  # noqa: F811 - fixture
-    """test_watchdog's ``spawned`` (shrunk watchdog constants, the children killed after), a
+def standin(monkeypatch, tmp_path, spawned):
+    """``spawned`` of ``_watchdog.py`` (shrunk watchdog constants, the children killed after), a
     :data:`STALL_S` stall window, the CPU encoder and clips that probe as 2 s long;
     ``install(stalls, wait)`` makes ffmpeg :data:`STANDIN`, whose runs after the stalled ones
     are read as alive, and returns the file that counts its runs (started, not finished)."""

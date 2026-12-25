@@ -50,6 +50,7 @@ pytest_plugins = [
     "planning_helpers",
     "timeout_helpers",
     "ui_helpers",
+    "_watchdog",
 ]
 
 

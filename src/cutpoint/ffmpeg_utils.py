@@ -2162,7 +2162,14 @@ def measure_loudness(path: Path, *, watch: Watch | None = None) -> tuple[float, 
     return num(i_m[-1]), num(tp_m[-1])
 
 
-_EBUR_RE = re.compile(r"t:\s*([\d.]+)\s+TARGET:.*?M:\s*(-?[\d.]+|-inf)")
+# a block of digital silence may be printed ``nan`` or ``-nan`` (seen on ffmpeg 6.1.1 at 48 kHz,
+# after sound); it is read as silence, as ``-inf`` is, and keeps its place in time
+_EBUR_RE = re.compile(r"t:\s*([\d.]+)\s+TARGET:.*?M:\s*(-?[\d.]+|-inf|-?nan)")
+
+
+def _momentary(value: str) -> float:
+    """One ``M:`` value of :data:`_EBUR_RE` (LUFS): -120 for silence (``-inf``, ``nan``)."""
+    return -120.0 if value in ("-inf", "nan", "-nan") else float(value)
 
 
 def momentary_loudness(wav: Path) -> tuple[list[float], list[float]]:
@@ -2185,8 +2192,7 @@ def momentary_loudness(wav: Path) -> tuple[list[float], list[float]]:
     values: list[float] = []
     for m in _EBUR_RE.finditer(out):
         times.append(float(m.group(1)))
-        val = m.group(2)
-        values.append(-120.0 if val == "-inf" else float(val))
+        values.append(_momentary(m.group(2)))
     if not times:
         raise FFmpegError(f"Could not parse ebur128 output for {wav}")
     return times, values
@@ -2249,7 +2255,7 @@ def graph_momentary(inputs: list[str], graph: str, *, watch: Watch | None = None
         ],
         watch=watch,
     )
-    return [-120.0 if m.group(2) == "-inf" else float(m.group(2)) for m in _EBUR_RE.finditer(out)]
+    return [_momentary(m.group(2)) for m in _EBUR_RE.finditer(out)]
 
 
 VIDEO_CODECS = {"nvenc": "h264_nvenc", "amf": "h264_amf", "vaapi": "h264_vaapi", "cpu": "libx264"}
