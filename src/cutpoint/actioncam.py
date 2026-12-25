@@ -84,6 +84,8 @@ import numpy as np
 from cutpoint import cache, features, scorer
 from cutpoint.config import path_key, source_path
 from cutpoint.dsp import bin_of
+from cutpoint.events import audio_events
+from cutpoint.events.common import SourceGuard
 from cutpoint.intervals import overlaps
 from cutpoint.projectfiles import EVENTS_JSON, TELEMETRY
 from cutpoint.telemetry import DT, Telemetry, extract, join_runs, paint_spans
@@ -189,7 +191,6 @@ def prepare(
         raise_if_all_failed: Raise the last error when every source's telemetry failed to read.
         quiet: Leave out the INFO line about the order of clips on different clocks.
     """
-    from cutpoint.events.pipeline import SourceGuard  # noqa: PLC0415
 
     tels: dict[str, Telemetry | None] = {}
     guard = SourceGuard(
@@ -326,7 +327,7 @@ def build_features(
         f["short_clip"][:] = 1.0
     f["speech"] = sig.get("speech", np.zeros(n))[:n]
     social = sig.get("laughter", np.zeros(n))[:n].copy()
-    norm = {"Laughter": 0.12, "Scream": 0.3, "Cheering": 0.3}
+    norm = {audio_events.LAUGHTER: 0.12, audio_events.SCREAM: 0.3, audio_events.CHEERING: 0.3}
     spans = [
         (
             e["start"] - offset - 0.5,
