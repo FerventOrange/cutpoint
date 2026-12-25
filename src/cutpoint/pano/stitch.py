@@ -40,7 +40,7 @@ from typing import Any
 
 from cutpoint import cache, folders, jsonout, paths, procs
 from cutpoint.errors import FolderBusyError
-from cutpoint.ffmpeg_utils import exit_code
+from cutpoint.ffmpeg_utils import _spawn, _stop_held, exit_code
 from cutpoint.pano.project import (
     EQUIRECT_META_VERSION,
     SDK_EXE_NAME,
@@ -398,62 +398,73 @@ def run_sdk(cmd: list[str], label: str = "", timeout_s: float | None = None) -> 
             Ctrl-C (see :func:`cutpoint.procs.stop_child`), carrying the output captured so far.
     """
     t0 = time.perf_counter()
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        encoding="utf-8",
-        errors="replace",
-        env=sdk_env(cmd[0]),
-    )
-    out_chunks: list[str] = []
-    err_chunks: list[str] = []
-    throttle = ProgressThrottle()
-
-    def read_stdout() -> None:
-        assert proc.stdout is not None
-        # text mode = universal newlines: readline() also stops at a bare CR
-        for chunk in iter(proc.stdout.readline, ""):
-            out_chunks.append(chunk)
-            for pct in parse_progress(chunk):
-                if throttle.should_log(pct, time.perf_counter()):
-                    logger.info("%s: %d%% (%.0fs)", label, pct, time.perf_counter() - t0)
-
-    def read_stderr() -> None:
-        assert proc.stderr is not None
-        err_chunks.append(proc.stderr.read())
-
-    readers = [
-        threading.Thread(target=read_stdout, daemon=True),
-        threading.Thread(target=read_stderr, daemon=True),
-    ]
-    for th in readers:
-        th.start()
-    timed_out = interrupted = False
+    held: list[subprocess.Popen] = []
+    reading: list[Any] = []
     try:
-        while proc.poll() is None:
-            if timeout_s is not None and time.perf_counter() - t0 > timeout_s:
-                timed_out = True
-                procs.stop_child(proc, None, label="MediaSDKTest")
-                break
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=0.5)
-    except KeyboardInterrupt as exc:
-        interrupted = True
-        # a second Ctrl+C during the soft wait kills it; SdkInterrupted is still raised
-        with contextlib.suppress(KeyboardInterrupt):
-            procs.stop_child(proc, exc, label="MediaSDKTest")
-    finally:
-        for th in readers:
-            th.join(timeout=READER_JOIN_S)
-            if th.is_alive():
-                logger.warning(
-                    "%s: output reader still running after %.0fs; the captured "
-                    "output (and log) may be truncated",
-                    label or "MediaSDKTest",
-                    READER_JOIN_S,
-                )
+        # held: a Ctrl+C (or a failed thread start) before the wait below has it stops it too
+        proc = _spawn(
+            cmd,
+            None,
+            held=held,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            env=sdk_env(cmd[0]),
+        )
+        out_chunks: list[str] = []
+        err_chunks: list[str] = []
+        throttle = ProgressThrottle()
+
+        def read_stdout() -> None:
+            assert proc.stdout is not None
+            # text mode = universal newlines: readline() also stops at a bare CR
+            for chunk in iter(proc.stdout.readline, ""):
+                out_chunks.append(chunk)
+                for pct in parse_progress(chunk):
+                    if throttle.should_log(pct, time.perf_counter()):
+                        logger.info("%s: %d%% (%.0fs)", label, pct, time.perf_counter() - t0)
+
+        def read_stderr() -> None:
+            assert proc.stderr is not None
+            err_chunks.append(proc.stderr.read())
+
+        readers = [
+            threading.Thread(target=read_stdout, daemon=True),
+            threading.Thread(target=read_stderr, daemon=True),
+        ]
+        for pipe, th in zip((proc.stdout, proc.stderr), readers, strict=True):
+            reading.append(pipe)  # before its reader: never closed under it
+            th.start()
+        timed_out = interrupted = False
+        try:
+            held.clear()  # this stops it from here on
+            while proc.poll() is None:
+                if timeout_s is not None and time.perf_counter() - t0 > timeout_s:
+                    timed_out = True
+                    procs.stop_child(proc, None, label="MediaSDKTest")
+                    break
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.5)
+        except KeyboardInterrupt as exc:
+            interrupted = True
+            # a second Ctrl+C during the soft wait kills it; SdkInterrupted is still raised
+            with contextlib.suppress(KeyboardInterrupt):
+                procs.stop_child(proc, exc, label="MediaSDKTest")
+        finally:
+            for th in readers:
+                th.join(timeout=READER_JOIN_S)
+                if th.is_alive():
+                    logger.warning(
+                        "%s: output reader still running after %.0fs; the captured "
+                        "output (and log) may be truncated",
+                        label or "MediaSDKTest",
+                        READER_JOIN_S,
+                    )
+    except BaseException as err:  # before the wait had it: stopped as the wait would (SOFT_STOP_S)
+        _stop_held(held, None, err, grace=None, reading=reading)
+        raise
     run = SdkRun(
         None if timed_out or interrupted else proc.returncode,
         "".join(out_chunks),
