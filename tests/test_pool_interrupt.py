@@ -146,8 +146,17 @@ def _hold_failed_workers(monkeypatch, started) -> None:
 
     class Held(ThreadPoolExecutor):
         def submit(self, fn, /, *args, **kwargs):
-            future = super().submit(fn, *args, **kwargs)
+            # The call starts once the hold is added: a future already done gets its callback
+            # run by the thread that adds it, the helper's (which then held up its own kill)
+            added = threading.Event()
+
+            def gated(*a, **kw):
+                added.wait(WAIT_S)
+                return fn(*a, **kw)
+
+            future = super().submit(gated, *args, **kwargs)
             future.add_done_callback(hold)  # run by the worker before it takes the next item
+            added.set()
             return future
 
     monkeypatch.setattr(ffmpeg_utils, "ThreadPoolExecutor", Held)
@@ -357,6 +366,29 @@ def test_first_error_starts_no_call_after_a_failure(children, monkeypatch):  # n
     assert sorted(entered) == [0, 1], entered
     assert len(children) == 1, f"{len(children)} children started, not 1"
     _all_gone(children)
+
+
+def test_default_mode_refuses_no_call_after_a_failure():
+    """Without ``first_error`` a failed item stops nothing before the helper reaches it in item
+    order: item 1 fails at once while item 0 is still running, and items 2 and 3 still enter
+    the call (item 3 releases item 0); the error of item 1 leaves after item 0 has ended."""
+    entered: list[int] = []
+    item_3_entered = threading.Event()
+
+    def fn(x: int) -> int:
+        entered.append(x)
+        if x == 0:
+            assert item_3_entered.wait(WAIT_S), "item 3 never entered the call"
+        elif x == 1:
+            raise ValueError(1)
+        elif x == 3:
+            item_3_entered.set()
+        return x * 10
+
+    caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(4), 2))
+    err = caller.join("item 1 failed")
+    assert isinstance(err, ValueError) and err.args == (1,), err
+    assert sorted(entered) == [0, 1, 2, 3], entered
 
 
 def test_first_error_never_raises_a_refusal_that_ends_first(monkeypatch):
