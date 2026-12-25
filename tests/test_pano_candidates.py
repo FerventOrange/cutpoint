@@ -219,6 +219,7 @@ def test_clips_logs_why_it_re_plans(project, home, monkeypatch, caplog) -> None:
     # both differ: the kind comes first and alone
     both = lines("001_f.mp4", 4.0, 12.5, "speed", overrides={"max_speed": 30})
     assert "(the moment's kind differs from 360 analyze)" in both
+    assert "settings changed" not in both
     caplog.clear()
     with caplog.at_level(logging.INFO):
         R.PanoExporter(proj, proj / "clips", vertical=True).path_for(

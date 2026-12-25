@@ -2103,7 +2103,7 @@ no run is active.
 | `--max-total S` | Keep the best-scoring moments that fit in S seconds. An automatic pick skips a candidate that mostly overlaps one already picked from the same source. |
 | `--order` | `chronological`, `score`, `story` (default, except `commentary`: `chronological`; opens with the second-best moment, ends with the best) or `arc` (the default with `--mix`) |
 | `--vertical` | Centre-crop to 9:16, 1080x1920. Default folder `clips_vertical` |
-| `--size WxH` | Output resolution (even numbers). Default: the orientation with most footage (by moment length), its largest source's size, short side capped at 1080. Ignored with `--vertical`, and for 360 clips (always 1920x1080, or 1080x1920 with `--vertical`) |
+| `--size WxH` | Output resolution (even numbers). Default: the orientation with most footage (by moment length), its largest source's size, short side capped at 1080. Ignored with `--vertical`, and when the export has 360 clips (all its clips are then 1920x1080, or 1080x1920 with `--vertical`) |
 | `--crop auto\|none\|W:H:X:Y` | Crop borders before scaling (`off` or `no` also mean `none`; `WxH+X+Y` also works). 360 clips are not cropped |
 | `--smart-tail` / `--no-smart-tail`, `--tail-min`, `--tail-max` | Extend clips that end on speech until the reaction settles |
 | `--event-tails` / `--no-event-tails`, `--event-window S` | Extend to cover a payoff event (needs `events.json`) |

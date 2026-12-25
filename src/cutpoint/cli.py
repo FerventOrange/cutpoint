@@ -1896,8 +1896,8 @@ def _add_export_arguments(
         type=parse_size,
         metavar="WxH",
         help="output resolution, e.g. 1920x1080 (default: the orientation with most "
-        "footage, short side capped at 1080); ignored with --vertical and for 360 clips "
-        "(always 1920x1080, or 1080x1920 with --vertical)",
+        "footage, short side capped at 1080); ignored with --vertical and when the export has "
+        "360 clips (all its clips are then 1920x1080, or 1080x1920 with --vertical)",
     )
     p.add_argument("--force", action="store_true", help=force)
     p.add_argument(
