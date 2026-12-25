@@ -241,7 +241,8 @@ export function colorNote(clips) {
  * The Export state's sound sentences for an export's clips (manifest entries): the clips written
  * silent because their sound could not be confirmed (``sound`` is "unconfirmed"; a missing key, null
  * or any other value says nothing), the first 3 named, with the advice to check them. '' when there are none.
- * The clips whose sound could not be read (``sound`` is "unreadable") come first, in a sentence of their own.
+ * The clips whose sound could not be read (``sound`` is "unreadable") come first, in a sentence of their own,
+ * then the clips with sound that is silent in part because it could not be decoded (``sound`` is "damaged").
  */
 export function soundNote(clips) {
   const named = (value) => {
@@ -250,9 +251,11 @@ export function soundNote(clips) {
     return { count: files.length, names: files.slice(0, 3).join(', ') + (more > 0 ? ` and ${more} more` : '') };
   };
   const unreadable = named('unreadable');
+  const damaged = named('damaged');
   const unconfirmed = named('unconfirmed');
   return [
     unreadable.count ? `Silent: the sound could not be read (${unreadable.names}). Check the recording's sound at that point, then export again.` : '',
+    damaged.count ? `Part of the sound is silent: it could not be decoded in the recording (${damaged.names}). The recording is damaged there; exporting again will not help.` : '',
     unconfirmed.count ? `Silent: sound not confirmed (${unconfirmed.names}). Check ${unconfirmed.count === 1 ? 'it' : 'them'}; if that part of the recording is quiet, nothing needs doing.` : '',
   ].filter(Boolean).join(' ');
 }
