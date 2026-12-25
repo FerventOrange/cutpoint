@@ -391,6 +391,55 @@ def test_a_take_over_interrupted_in_its_cleanup_does_not_block_this_process(monk
     assert list(lock.parent.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("there", "fails", "late_file", "expected"),
+    [
+        (None, cache.REPLACE_ATTEMPTS - 1, False, None),  # pending for a moment: taken
+        ("file", None, False, FolderBusyError),  # still pending after the retries: busy
+        (None, None, False, PermissionError),  # nothing there, folder writable: hard error
+        ("dir", None, False, PermissionError),  # a folder of that name: hard error
+        (None, cache.REPLACE_ATTEMPTS, False, None),  # the one extra try works: taken
+        (None, cache.REPLACE_ATTEMPTS, True, FolderBusyError),  # file there by then: busy
+    ],
+)
+@pytest.mark.usefixtures("no_sleep")
+def test_a_lock_still_delete_pending_after_the_retries_is_busy(
+    monkeypatch, tmp_path, there, fails, late_file, expected
+):
+    """CI flake (test_threads_taking_stale_locks_over...): on Windows creating a lock whose
+    removal is still pending fails with "Permission denied"; that was reported as "Cannot
+    create the lock file" although the lock is still there (another run holds it)."""
+    dst = tmp_path / "out"
+    lock = folders.lock_path(dst)
+    if there == "file":
+        lock.write_bytes(b"")  # unreadable or empty: as a lock being removed reads
+    elif there == "dir":
+        lock.mkdir()
+    real_open, calls = os.open, []
+
+    def open_(path, *a, **kw):
+        if str(path) == str(lock):
+            calls.append(1)
+            if late_file and len(calls) == fails + 1:
+                lock.write_bytes(b"")
+            if fails is None or len(calls) <= fails + late_file:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", open_)
+    if expected is None:
+        with folders.swap_lock(dst):
+            assert lock.exists()
+        assert not lock.exists()
+    else:
+        with pytest.raises(expected) as got, folders.swap_lock(dst):
+            pytest.fail("locked")
+        assert ("Cannot create the lock file" in str(got.value)) == (expected is PermissionError)
+        assert os.path.lexists(lock) == (there is not None or late_file)
+    assert [p.name for p in dst.parent.iterdir()] == ([lock.name] if lock.exists() else [])
+    assert len(calls) <= cache.REPLACE_ATTEMPTS + 1  # no new loop beyond the one extra try
+
+
 @pytest.mark.parametrize("failing", ["read-again", "unreadable", "unlink"])
 def test_a_stale_lock_open_elsewhere_is_left_alone(monkeypatch, tmp_path, failing):
     """Windows: a file open in another program cannot be read or removed (PermissionError).
