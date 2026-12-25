@@ -150,8 +150,8 @@ def test_reanalyze_keeps_recorded_excludes_and_recursion(
     cache.save_json(p / "highlights.json", {"style": style, "settings": settings, "sources": []})
 
     assert client.post("/api/projects/cli-made/jobs", json={"action": "analyze"}).status_code == 200
-    # under the test's 300 s limit (pyproject): a job still running is cancelled and its log
-    # shown, instead of pytest-timeout killing it (wait_job's 600 s could never run out)
+    # under the test's 300 s limit (pyproject): a job still running is cancelled and its status,
+    # step and log tail shown, instead of pytest-timeout killing it (600 s could never run out)
     job = wait_job(client, 240)
     assert job["status"] == "completed", job_failure(job)
     names = {s["name"] for s in client.get("/api/projects/cli-made").json()["sources"]}

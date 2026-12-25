@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -62,19 +63,24 @@ def test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines()
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows creation flags")
 def test_spawn_keeps_its_own_process_group_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ctrl+Break reaches a job only in its own process group: the priority flag is added to it."""
-    seen: dict = {}
+    """Ctrl+Break reaches a job only in its own process group: the priority flag is added to it.
+    A job's process (with or without its folder) starts the same way: the job tests run their
+    real children at normal priority (``normal_priority_jobs``), so this pins it."""
+    seen: list[int] = []
 
-    def popen(args: list[str], **kwargs: object) -> SimpleNamespace:
-        seen.update(kwargs)
+    def popen(args: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.append(kwargs["creationflags"])
         return SimpleNamespace(pid=1)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(procs, "join_tree_job", lambda _proc: None)
     ui.spawn(["x"])
-    flags = seen["creationflags"]
-    assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
-    assert flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    ui.Jobs._popen(ui.Job("p", "analyze"), ["x"])
+    ui.Jobs._popen(ui.Job("p", "analyze", None, Path.cwd()), ["x"])
+    assert len(seen) == 3
+    for flags in seen:
+        assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+        assert flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS
 
 
 @pytest.mark.parametrize("low", [True, False])
