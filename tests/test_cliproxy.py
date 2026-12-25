@@ -19,6 +19,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -243,6 +244,39 @@ def test_keys_write_checks_its_temp_file_again_when_another_process_undid_it(
         assert not cliproxy.keys_path().exists()
     assert len(undone) == failures and len(set(undone)) == 1  # the same temporary file again
     assert not [p for p in cliproxy.keys_path().parent.iterdir() if p.name.startswith(prefix)]
+
+
+@pytest.mark.parametrize(
+    ("windows", "failures", "opens"),
+    [(True, 1, 2), (True, cache.REPLACE_ATTEMPTS, cache.REPLACE_ATTEMPTS), (False, 1, 1)],
+)
+def test_keys_read_runs_again_while_another_process_replaces_the_file(
+    temp_home: Path, monkeypatch: pytest.MonkeyPatch, windows: bool, failures: int, opens: int
+) -> None:
+    """#1941: on Windows reading the keys file fails for a moment while another Cutpoint
+    process replaces it; the read runs again, a failure that lasts is raised as is, and on
+    POSIX nothing is retried."""
+    monkeypatch.setattr(private_files, "_ON_WINDOWS", windows)
+    monkeypatch.setattr(cache.time, "sleep", lambda _s: None)
+    stored = cliproxy._ensure_keys(target_port=8317)
+    key_path = cliproxy.keys_path()
+    real_open = Path.open
+    opened: list[Path] = []
+
+    def open_(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == key_path:
+            opened.append(self)
+            if len(opened) <= failures:
+                raise PermissionError(13, "Permission denied", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_)
+    if windows and failures < cache.REPLACE_ATTEMPTS:
+        assert cliproxy._read_keys_file() == (*stored, 8317)
+    else:
+        with pytest.raises(PermissionError, match=r"^\[Errno 13\] Permission denied: "):
+            cliproxy._read_keys_file()
+    assert len(opened) == opens
 
 
 def test_key_file_permission_failure_is_not_treated_as_missing(
