@@ -643,15 +643,29 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
 
 
-def game_key_clash(key: str, project: Path | None = None) -> str | None:
+_KINDS = ("HUD preset", "discovery folder")  # the order :func:`_twins` decides in
+
+
+def _fs_fold(text: str) -> str:
+    """``text`` as a case-insensitive file system compares it: NFC (macOS keeps names
+    decomposed) and simple lower case. Not :func:`_fold`: ``casefold`` also merges "ß" with
+    "ss" and "ﬁ" with "fi", which NTFS and APFS keep apart."""
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def game_key_clash(
+    key: str, project: Path | None = None, kinds: tuple[str, ...] = _KINDS
+) -> str | None:
     """Why ``key`` must not be used: a HUD preset (project or user) or a ``discovery`` folder
-    of ``project`` has a name that differs from it only in case or Unicode form (macOS keeps
-    names decomposed), so they would be one file or folder on Windows and macOS: a lookup
-    misses it and discovery would write over it. The key's own name, exactly, is no clash.
-    Compares the listed names, not the disk, so it is the same on every OS. None when clear."""
-    for kind, name, _ in _twins(key, project):
-        msg = case_clash_problem([name], key, kind, _fold, "case or Unicode form")
-        return f"HUD preset key {key!r}: {msg}; use that name"
+    of ``project`` has a name that differs from it only in case or Unicode form, so they would
+    be one file or folder on Windows and macOS: a lookup misses it and discovery would write
+    over it. The message names that file or folder. Presets decide (see :func:`_twins`): none
+    when a preset has the key's own name, whatever the folders are called. ``kinds``: which
+    of the two to compare with. Compares the listed names, not the disk, so it is the same
+    on every OS. None when clear."""
+    for kind, name, path in _twins(key, project, kinds):
+        msg = case_clash_problem([name], key, kind, _fs_fold, "case or Unicode form")
+        return f"HUD preset key {key!r}: {msg} ({path}); use that name"
     return None
 
 
@@ -664,21 +678,52 @@ def _taken_names(project: Path | None) -> list[tuple[str, str, Path]]:
         data = _read_json(p)
         out.append(("HUD preset", str((data or {}).get("game") or stem_key(p.stem)), p))
     if project is not None:
-        with contextlib.suppress(OSError):  # no discovery folder yet
-            out += [
-                ("discovery folder", stem_key(d.name), d)
-                for d in (project / "discovery").iterdir()
-                if d.is_dir()
-            ]
+        out += [("discovery folder", stem_key(d.name), d) for d in _discovery_folders(project)]
     return out
 
 
-def _twins(key: str, project: Path | None) -> list[tuple[str, str, Path]]:
-    """The :func:`_taken_names` whose name differs from ``key`` only in case or Unicode form,
-    for each kind that has no name exactly ``key``."""
+def _twins(
+    key: str, project: Path | None, kinds: tuple[str, ...] = _KINDS
+) -> list[tuple[str, str, Path]]:
+    """The :func:`_taken_names` whose name differs from ``key`` only in case or Unicode form
+    (:func:`_fs_fold`). Presets decide, the folders follow: when a preset has the name ``key``
+    there are none; else the presets that differ from it are the twins; only when no preset
+    matches at all, the folders are looked at the same way (one with the name: none; else the
+    ones that differ)."""
     taken = _taken_names(project)
-    exact = {kind for kind, name, _ in taken if name == key}
-    return [t for t in taken if t[0] not in exact and _fold(t[1]) == _fold(key)]
+    for kind in kinds:
+        names = [t for t in taken if t[0] == kind]
+        if any(name == key for _, name, _ in names):
+            return []
+        if twins := [t for t in names if _fs_fold(t[1]) == _fs_fold(key)]:
+            return twins
+    return []
+
+
+def discovery_dir(project: Path, key: str) -> Path:
+    """The ``discovery`` folder of ``key``: :func:`key_path`, except that an existing folder
+    whose name differs from the key's only in case or Unicode form (the key was adopted from a
+    preset spelt otherwise, :func:`adopt_key`) is the one used, so none is made beside it on a
+    case-sensitive disk. Several such folders: the one of the key's own name, else the first
+    in sorted order (DEBUG line); a folder holds only discovery work that can be made again,
+    so no data is at stake in the choice."""
+    root = project / "discovery"
+    names = sorted(d.name for d in _discovery_folders(project))
+    if not names or any(stem_key(n) == key for n in names):
+        return key_path(root, key)
+    twins = [n for n in names if _fs_fold(stem_key(n)) == _fs_fold(key)]
+    if not twins:
+        return key_path(root, key)
+    if len(twins) > 1:
+        logger.debug("Several discovery folders match %r (%s); using %s", key, twins, twins[0])
+    return root / twins[0]
+
+
+def _discovery_folders(project: Path) -> list[Path]:
+    """The folders in ``<project>/discovery`` (none when there is no such folder)."""
+    with contextlib.suppress(OSError):
+        return [d for d in (project / "discovery").iterdir() if d.is_dir()]
+    return []
 
 
 def adopt_key(key: str, project: Path | None = None) -> tuple[str, list[Path]]:
