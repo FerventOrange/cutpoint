@@ -37,6 +37,7 @@ or its cache key, but a discovered preset's ``feed`` region labelled ``chat`` is
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -49,7 +50,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from cutpoint import cache, paths, state
-from cutpoint.library import RESERVED_STEMS
+from cutpoint.library import RESERVED_STEMS, case_clash_problem
 
 logger = logging.getLogger(__name__)
 
@@ -642,6 +643,106 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
 
 
+_KINDS = ("HUD preset", "discovery folder")  # the order :func:`_twins` decides in
+
+
+def _fs_fold(text: str) -> str:
+    """``text`` as a case-insensitive file system compares it: NFC (macOS keeps names
+    decomposed) and simple lower case. Not :func:`_fold`: ``casefold`` also merges "ß" with
+    "ss" and "ﬁ" with "fi", which NTFS and APFS keep apart."""
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def game_key_clash(
+    key: str, project: Path | None = None, kinds: tuple[str, ...] = _KINDS
+) -> str | None:
+    """Why ``key`` must not be used: a HUD preset (project or user) or a ``discovery`` folder
+    of ``project`` has a name that differs from it only in case or Unicode form, so they would
+    be one file or folder on Windows and macOS: a lookup misses it and discovery would write
+    over it. The message names that file or folder. Presets decide (see :func:`_twins`): none
+    when a preset has the key's own name, whatever the folders are called. ``kinds``: which
+    of the two to compare with. Compares the listed names, not the disk, so it is the same
+    on every OS. None when clear."""
+    for kind, name, path in _twins(key, project, kinds):
+        msg = case_clash_problem([name], key, kind, _fs_fold, "case or Unicode form")
+        return f"HUD preset key {key!r}: {msg} ({path}); use that name"
+    return None
+
+
+def _taken_names(project: Path | None) -> list[tuple[str, str, Path]]:
+    """``(kind, name, path)`` of every HUD preset (project or user; its name is the key
+    :func:`load_preset` looks it up by: its ``game``, else its file stem) and, with ``project``,
+    every ``discovery`` folder (named by the key's stem). Listed names, not probes of the disk."""
+    out: list[tuple[str, str, Path]] = []
+    for p in preset_files(project):
+        data = _read_json(p)
+        out.append(("HUD preset", str((data or {}).get("game") or stem_key(p.stem)), p))
+    if project is not None:
+        out += [("discovery folder", stem_key(d.name), d) for d in _discovery_folders(project)]
+    return out
+
+
+def _twins(
+    key: str, project: Path | None, kinds: tuple[str, ...] = _KINDS
+) -> list[tuple[str, str, Path]]:
+    """The :func:`_taken_names` whose name differs from ``key`` only in case or Unicode form
+    (:func:`_fs_fold`). Presets decide, the folders follow: when a preset has the name ``key``
+    there are none; else the presets that differ from it are the twins; only when no preset
+    matches at all, the folders are looked at the same way (one with the name: none; else the
+    ones that differ)."""
+    taken = _taken_names(project)
+    for kind in kinds:
+        names = [t for t in taken if t[0] == kind]
+        if any(name == key for _, name, _ in names):
+            return []
+        if twins := [t for t in names if _fs_fold(t[1]) == _fs_fold(key)]:
+            return twins
+    return []
+
+
+def discovery_dir(project: Path, key: str) -> Path:
+    """The ``discovery`` folder of ``key``: :func:`key_path`, except that an existing folder
+    whose name differs from the key's only in case or Unicode form (the key was adopted from a
+    preset spelt otherwise, :func:`adopt_key`) is the one used, so none is made beside it on a
+    case-sensitive disk. Several such folders: the one of the key's own name, else the first
+    in sorted order (DEBUG line); a folder holds only discovery work that can be made again,
+    so no data is at stake in the choice."""
+    root = project / "discovery"
+    names = sorted(d.name for d in _discovery_folders(project))
+    if not names or any(stem_key(n) == key for n in names):
+        return key_path(root, key)
+    twins = [n for n in names if _fs_fold(stem_key(n)) == _fs_fold(key)]
+    if not twins:
+        return key_path(root, key)
+    if len(twins) > 1:
+        logger.debug("Several discovery folders match %r (%s); using %s", key, twins, twins[0])
+    return root / twins[0]
+
+
+def _discovery_folders(project: Path) -> list[Path]:
+    """The folders in ``<project>/discovery`` (none when there is no such folder)."""
+    with contextlib.suppress(OSError):
+        return [d for d in (project / "discovery").iterdir() if d.is_dir()]
+    return []
+
+
+def adopt_key(key: str, project: Path | None = None) -> tuple[str, list[Path]]:
+    """For a key Cutpoint detected (nothing the user typed): the spelling an existing HUD preset
+    or ``discovery`` folder has when it differs only in case or Unicode form (the same game),
+    so that preset is used and no second file or folder is made beside it. ``(key, [])`` when
+    there is none. When several presets spell it in more than one way (possible on a
+    case-sensitive file system), ``(key, their paths)``: the caller does not guess. Several
+    folders do not make it ambiguous: the key stays as detected and :func:`discovery_dir`
+    picks the folder the same way every time (no data is at stake)."""
+    twins = _twins(key, project)
+    names = {name for _, name, _ in twins}
+    if len(names) > 1:
+        if twins[0][0] == "discovery folder":
+            return key, []
+        return key, [p for _, _, p in twins]
+    return (names.pop() if names else key), []
+
+
 def preset_for_path(
     path: str, override: str | None = None, project: Path | None = None
 ) -> str | None:
@@ -702,15 +803,16 @@ def game_key_for_path(path: str, override: str | None = None, project: Path | No
     Order: ``override`` and the presets' ``match`` hints (:func:`preset_for_path`), then
     the decision the HUD fit check of an earlier run recorded for this file in
     ``<project>/discovery/game_keys.json`` (:func:`decided_entry`; only with ``project``),
-    then the first guess (:func:`first_guess`). Lookup only: the fit check runs in
-    :func:`cutpoint.events.pipeline._discover`.
+    then the first guess (:func:`first_guess`), spelt as an existing preset or discovery folder
+    spells it when they differ only in case (:func:`adopt_key`). Lookup only: the fit check
+    runs in :func:`cutpoint.events.pipeline._discover`.
     """
     known = preset_for_path(path, override, project)
     if known:
         return known
     guess = first_guess(path, project)
     entry = decided_entry(path, project, guess) if project is not None else None
-    return str(entry["key"]) if entry else guess
+    return adopt_key(str(entry["key"]) if entry else guess, project)[0]
 
 
 def first_guess(path: str, project: Path | None = None) -> str:

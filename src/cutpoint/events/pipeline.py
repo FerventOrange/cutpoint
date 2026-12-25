@@ -84,19 +84,62 @@ DISCOVERY_PCT = 50.0
 _FAILURE = "_cutpoint_ocr_failure"  # the attribute :func:`ocr_failure` reads
 
 
+# Names Cutpoint keeps in the discovery folder besides the keys' own: ``_fit`` (the HUD fit
+# check's samples) and ``game_keys.json``. Every key starting with "_" is kept for the first
+# (a new internal folder takes a "_" name too); the file is named in full.
+GAME_KEY_RESERVED = frozenset({"game_keys.json"})
+# Longest key, in UTF-8 bytes: ``<key>.json`` and its ``.json.mapping<N>`` backup must fit the
+# 255 bytes (or UTF-16 units) of a file name on NTFS, APFS and ext4.
+GAME_KEY_MAX_BYTES = 240
+_WINDOWS_FORBIDDEN = '<>"|?*'
+
+
+def game_key_reason(key: str) -> str | None:
+    """Why ``key`` cannot be a HUD preset's file stem and a ``discovery`` folder name that works
+    on every OS and is not another key's (the reason alone, without the key), or None. One
+    reason per key, the first of: a path (empty, ``.``, ``..``, ``/``, ``\\``, ``:``, NUL), a
+    character Windows refuses in a file name (``< > " | ? *``, control characters), a space at
+    the start or a space or dot at the end (Windows drops those from a folder name), a name
+    Cutpoint keeps for its own files, more than :data:`GAME_KEY_MAX_BYTES` bytes. A name
+    Windows reads as a device (``con``, ``nul.x``, ``com1``) is fine:
+    :func:`~cutpoint.events.regions.key_stem` escapes it."""
+    if not key.strip() or key in (".", "..") or any(c in key for c in "/\\:\0"):
+        return "a key is a name without a path (no /, \\, :, '..'; e.g. counter-strike-2)"
+    if any(c in _WINDOWS_FORBIDDEN for c in key):
+        return 'Windows refuses < > " | ? * in file names; leave them out'
+    if any(c < " " or c == "\x7f" for c in key):
+        return "a key has no control characters (tab, newline, ...)"
+    if key != key.strip() or key.endswith("."):
+        return (
+            "a key does not start with a space or end with a space or '.' (Windows drops "
+            "them from a folder name, so 'foo.' and 'foo' would be one)"
+        )
+    if key.startswith("_") or key.casefold() in GAME_KEY_RESERVED:
+        return (
+            "names starting with '_', and game_keys.json, are Cutpoint's own files "
+            "in the preset and discovery folders; choose another name"
+        )
+    if len(key.encode("utf-8")) > GAME_KEY_MAX_BYTES:
+        return f"at most {GAME_KEY_MAX_BYTES} bytes (UTF-8), so that its file name fits on every OS"
+    return None
+
+
+def game_key_problem(key: str) -> str | None:
+    """The message for a key :func:`game_key_reason` refuses (it names the key), or None."""
+    if (reason := game_key_reason(key)) is None:
+        return None
+    return f"HUD preset key {key!r} (--game, or a preset's game): {reason}"
+
+
 def check_game_key(key: str) -> str:
-    """``key`` when it can be a HUD preset's file stem and a ``discovery`` folder name: not
-    empty, not ``.`` or ``..``, no path separator or drive (``/``, ``\\``, ``:``), no NUL.
+    """``key`` when :func:`game_key_problem` finds none.
 
     Raises:
         jsonout.ArgumentError: For any other key (``--game ../x`` would write outside the
             presets and project folders).
     """
-    if not key.strip() or key in (".", "..") or any(c in key for c in "/\\:\0"):
-        raise jsonout.ArgumentError(
-            f"HUD preset key {key!r} (--game, or a preset's game): a key is a name without "
-            "a path (no /, \\, :, '..'; e.g. counter-strike-2)"
-        )
+    if problem := game_key_problem(key):
+        raise jsonout.ArgumentError(problem)
     return key
 
 
