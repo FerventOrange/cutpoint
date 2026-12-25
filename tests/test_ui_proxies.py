@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from conftest import media_info, needs_ffmpeg, patch_ui, remap, set_config, write
 from cutpoint import cache, encode, procs, ui
-from ui_helpers import PORT, FakeProc, ffmpeg, make_project, media_link, wait_until
+from ui_helpers import PORT, UP_S, FakeProc, ffmpeg, make_project, media_link, wait_until
 
 # the encoder probe and the keyring stay stubbed in every test (ui_helpers fixtures)
 pytestmark = pytest.mark.usefixtures("no_nvenc", "no_keyring")
@@ -50,9 +50,10 @@ def test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines()
         code = "import os; print(os.nice(0), os.environ.get('CUTPOINT_PROGRESS'))"
         want = min(os.nice(0) + 10, 19)
     # -S: no site import (the project's .pth files), so the child starts only the interpreter and
-    # ctypes; the timeout is long as a fresh interpreter took ~28 s on a heavily loaded machine
+    # ctypes. It runs below normal priority, the point of the test, so it waits for the CPU
+    # under load: its exit is waited for as long as any job child's start (UP_S).
     proc = ui.spawn([sys.executable, "-S", "-c", code])
-    out = proc.communicate(timeout=120)[0]
+    out = proc.communicate(timeout=UP_S)[0]
     assert proc.returncode == 0, out
     priority, progress = out.split()[-2:]
     assert int(priority) == want

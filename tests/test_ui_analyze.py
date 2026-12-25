@@ -23,6 +23,7 @@ from conftest import needs_ffmpeg, set_config, write
 from cutpoint import cache, cli, config, procs, ui
 from ui_helpers import (
     PROC_WAIT_S,
+    UP_S,
     JobSpy,
     _after,
     _cli_args,
@@ -123,6 +124,7 @@ def test_proxy_is_built_only_for_the_chosen_source_and_keeps_every_audio_track(
 
 @pytest.mark.slow
 @needs_ffmpeg
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_reanalyze_keeps_recorded_excludes_and_recursion(
     client: TestClient, tmp_path: Path
 ) -> None:
@@ -148,7 +150,9 @@ def test_reanalyze_keeps_recorded_excludes_and_recursion(
     cache.save_json(p / "highlights.json", {"style": style, "settings": settings, "sources": []})
 
     assert client.post("/api/projects/cli-made/jobs", json={"action": "analyze"}).status_code == 200
-    job = wait_job(client)
+    # under the test's 300 s limit (pyproject): a job still running is cancelled and its log
+    # shown, instead of pytest-timeout killing it (wait_job's 600 s could never run out)
+    job = wait_job(client, 240)
     assert job["status"] == "completed", job_failure(job)
     names = {s["name"] for s in client.get("/api/projects/cli-made").json()["sources"]}
     assert names == {"keep.mp4", "nested.mp4"}
@@ -754,20 +758,22 @@ def test_settings_round_trip_vision_detect_and_analyze_passes_it(
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_one_job_at_a_time_and_cancel_kills_the_process_group(tmp_path: Path) -> None:
+    # -S: the stand-ins need no site packages, so each start is the bare interpreter
     script = (
         "import subprocess, sys, time\n"
         # longer than PROC_WAIT_S: a child left alive cannot pass the death check by exiting
-        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+        "c = subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(600)'])\n"
         "print('child', c.pid, flush=True)\n"
         "time.sleep(600)\n"
     )
     jobs = ui.Jobs()
-    job = jobs.start("p", "analyze", [sys.executable, "-c", script])
+    job = jobs.start("p", "analyze", [sys.executable, "-S", "-c", script])
     child = 0
     try:
-        # two interpreter starts can be slow under a loaded suite
-        wait_until(lambda: job.logs or job.status != "running", PROC_WAIT_S, "the child's pid line")
+        # two interpreter starts; the waits after it start only once the leader is up
+        wait_until(lambda: job.logs or job.status != "running", UP_S, "the child's pid line")
         assert job.logs, (job.status, job.error)
         child = int(job.logs[0].split()[1])
         with pytest.raises(HTTPException) as busy:
@@ -787,9 +793,11 @@ def test_one_job_at_a_time_and_cancel_kills_the_process_group(tmp_path: Path) ->
         if job.proc is not None and job.proc.poll() is None:
             procs.kill_tree(job.proc, 0.0)
     failing = jobs.start(
-        "p", "analyze", [sys.executable, "-c", "print('12:00:00 ERROR boom')\nraise SystemExit(1)"]
+        "p",
+        "analyze",
+        [sys.executable, "-S", "-c", "print('12:00:00 ERROR boom')\nraise SystemExit(1)"],
     )
-    assert failing.done.wait(20)
+    assert failing.done.wait(UP_S)  # a fresh interpreter's start and exit; 20 s ran out (#1890)
     assert (failing.status, failing.error) == ("failed", "boom")
 
 

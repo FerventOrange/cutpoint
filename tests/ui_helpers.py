@@ -99,6 +99,25 @@ PORT = 8765
 # The longest wait for a real process to start, print, be cancelled or die: generous, as two
 # interpreter starts can be slow under a loaded suite; a passing run never waits it out.
 PROC_WAIT_S = 60.0
+# The one wait for a job's real child to be up (started and printed its first line, or exited):
+# a fresh interpreter at below-normal priority took 45 s under a CPU hog (#1890), one at normal
+# priority a few seconds; a passing run never waits it out. The tests' later timings start after.
+UP_S = 120.0
+
+
+@pytest.fixture
+def normal_priority_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Jobs start through the real ``spawn`` (own process group, process-tree job, progress
+    lines) at normal priority. For tests about cancel, one job at a time or what a job reads: a
+    below-normal child gets almost no CPU while normal-priority work fills every core, and a
+    real ``cutpoint analyze`` had not printed its first line after 275 s (#1890). The priority
+    itself: test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines."""
+    real = ui.spawn
+
+    def spawn(args: list[str], **kw: Any) -> subprocess.Popen[Any]:
+        return real(args, **{**kw, "low_priority": False})
+
+    patch_ui(monkeypatch, "spawn", spawn)
 
 
 @pytest.fixture
