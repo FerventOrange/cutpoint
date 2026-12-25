@@ -335,6 +335,7 @@ def _lock(cdir: Path, src: Path, waiting: Callable[[bool], None] | None = None) 
                 raise
             if not waiting_on:
                 waiting_on = True
+                # the workspace's Jobs line reads the leading words (web/util.js soundReading)
                 logger.info(
                     "Waiting for another run to read the sound of %s for its sound files", src.name
                 )
@@ -520,6 +521,7 @@ def _make_for_export(src: Path, count: str = "") -> None:
     def making() -> None:  # not when another run made them while this one waited
         nonlocal made
         made = True
+        # the workspace's Jobs line reads the leading words (web/util.js soundReading)
         logger.info(
             "Reading the sound of %s for its sound files (once%s)",
             src.name,
@@ -541,8 +543,13 @@ def _make_for_export(src: Path, count: str = "") -> None:
         logger.debug("sound files of %s", src, exc_info=True)
         files = None
     if files is not None:
-        done = "made" if made else "of another run used"
-        logger.debug("%s: sound files %s after %.1fs", src.name, done, time.monotonic() - t0)
+        took = time.monotonic() - t0
+        if made:
+            # any other line ends the workspace's Jobs status (web/util.js soundReading): keep
+            # the capital S, its percent line is "  sound files of ..."
+            logger.info("Sound files of %s made (%d s)", src.name, took)
+        else:  # ends the Jobs status of a run that waited, in the same way
+            logger.info("Sound files of %s made by another run", src.name)
     if run is not None:
         run.note(before)
 
@@ -570,6 +577,7 @@ def _pass(
             if (now := time.monotonic()) - logged >= timing.PROGRESS_S:
                 logged = now
                 pct = int(pos / size * 100)
+                # the workspace's Jobs line reads the leading words (web/util.js soundReading)
                 logger.info("  sound files of %s: %d%% (%.0fs elapsed)", src.name, pct, now - t0)
             if progress is not None and now - called >= PROGRESS_CALL_S:
                 called = now
