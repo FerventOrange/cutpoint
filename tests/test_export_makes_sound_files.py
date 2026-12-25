@@ -315,7 +315,8 @@ def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, 
     assert "Waiting for another run to read the sound of a.mp4 for its sound files" in told
     assert UI_WORDS["waiting"] + "a.mp4 for its sound files" in told
     assert _making(caplog) == []
-    assert _closing(caplog) == []  # it made nothing: its line is the DEBUG one
+    # it made nothing: its closing line names the other run and has no time
+    assert _closing(caplog) == [UI_WORDS["closing"] + "a.mp4 made by another run"]
     assert passes == ["MainThread"]
     assert sound.load(src) is not None
 

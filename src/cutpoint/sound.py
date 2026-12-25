@@ -547,8 +547,8 @@ def _make_for_export(src: Path, count: str = "") -> None:
         if made:
             # the workspace's Jobs line reads the leading words (web/util.js soundReading)
             logger.info("Sound files of %s made (%d s)", src.name, took)
-        else:
-            logger.debug("%s: sound files of another run used after %.1fs", src.name, took)
+        else:  # the same leading words: it ends the waiting line for the Jobs line too
+            logger.info("Sound files of %s made by another run", src.name)
     if run is not None:
         run.note(before)
 
