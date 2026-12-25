@@ -47,7 +47,7 @@ def test_size_line_once_when_a_size_was_given_and_a_360_source_is_handled(caplog
     assert _lines(caplog, "--size ignored") == [SIZE_LINE % (1920, 1080)]
 
 
-def test_size_line_names_the_vertical_size(caplog):
+def test_no_size_line_with_vertical(caplog):
     fmt = _format(caplog, Pano(("b.lrv",), vertical=True), (1280, 720), vertical=True)
     assert (fmt.width, fmt.height) == (1080, 1920)
     assert _lines(caplog, "--size ignored") == []  # --vertical already ignores --size
