@@ -405,20 +405,33 @@ def map_in_steps[T, R](
 
 
 def _spawn(
-    cmd: list[str], scope: ChildScope | None, *, isolate: bool = False, **popen: Any
+    cmd: list[str],
+    scope: ChildScope | None,
+    *,
+    isolate: bool = False,
+    held: list[subprocess.Popen] | None = None,
+    **popen: Any,
 ) -> subprocess.Popen:
     """Start ``cmd`` (``popen``: the ``Popen`` options of the caller's output handling) and
     register it in ``scope``. ``isolate``: in its own process group (Windows; also in a job
     object that ends it with Python) or session (POSIX), without stdin
-    (:func:`cutpoint.procs.isolated_kwargs`).
+    (:func:`cutpoint.procs.isolated_kwargs`). ``held``: the child is appended to it before
+    anything else, so the caller's guard (a ``try`` around this call and the wait) has it even
+    when a Ctrl+C lands as this returns (:func:`_stop_held`).
 
     Raises:
         KeyboardInterrupt: If ``scope`` is cancelled before the child starts.
     """
     if scope is not None:
         scope.check()
+    # What no code can close: a Ctrl+C inside Popen() after the process was created (CPython
+    # closes the pipes then, not the child) or at the end of the call, before ``proc`` is bound,
+    # loses the handle. From the binding on, the child is in a ``try``: CPython raises a pending
+    # KeyboardInterrupt only at a call, a function's entry or a loop's jump, not at a store.
     proc = subprocess.Popen(cmd, **popen, **(procs.isolated_kwargs() if isolate else {}))
     try:
+        if held is not None:
+            held.append(proc)
         if isolate:
             procs.kill_with_parent(proc)
         if scope is not None:
@@ -431,6 +444,35 @@ def _spawn(
     return proc
 
 
+def _stop_held(
+    held: list[subprocess.Popen],
+    scope: ChildScope | None,
+    err: BaseException,
+    *,
+    grace: float | None,
+    watched: bool = False,
+) -> None:
+    """The guard of a caller of :func:`_spawn` (``held``): ``err`` left before the code that
+    waits for the child took it over (that code empties ``held``), so the child is stopped here
+    as that code would (:func:`cutpoint.procs.stop_child` with ``grace``) and leaves ``scope``.
+    ``watched`` (:func:`_watched`, no tree made yet): killed at once with all it started
+    (POSIX: it ran from the start), and left in ``scope`` as long as any of that runs.
+    """
+    for proc in held:
+        if watched and sys.platform != "win32":  # Windows: still suspended, it started nothing
+            tree = procs.ProcessTree(proc)
+            proc.watch_tree = tree  # type: ignore[attr-defined]  # as in _watched
+            _kill_tree(proc, tree)
+            if tree.alive():
+                continue
+            tree.close()
+        else:
+            procs.stop_child(proc, err, grace=grace)
+        if scope is not None:
+            scope.discard(proc)
+    held.clear()
+
+
 def _communicate(
     proc: subprocess.Popen,
     scope: ChildScope | None,
@@ -439,6 +481,7 @@ def _communicate(
     where: str = "",
     *,
     grace: float | None = None,
+    held: list[subprocess.Popen] | None = None,
 ) -> tuple[Any, Any]:
     """``(stdout, stderr)`` of ``proc`` (from :func:`_spawn`) once it exits; it leaves
     ``scope`` then. Killed after ``timeout`` seconds (:class:`FFmpegError` naming ``tool``,
@@ -446,6 +489,7 @@ def _communicate(
     is the caller's. It is read in steps of at most :data:`POLL_S` (up to ``timeout``): on
     Windows a wait for the child does not see Ctrl+C until it ends. After Ctrl+C the child
     gets ``grace`` seconds (None: :data:`~cutpoint.procs.INTERRUPT_GRACE_S`) to exit.
+    ``held``: the caller's guard (:func:`_spawn`), emptied once this has the child.
 
     Raises:
         FFmpegError: If it runs longer than ``timeout`` seconds.
@@ -453,6 +497,8 @@ def _communicate(
             :data:`STOP_GRACE_S` after a failed exit (it got the Ctrl+C first).
     """
     try:
+        if held is not None:
+            held.clear()  # this stops it from here on
         stdout, stderr = _communicate_in_steps(proc, timeout)
     except subprocess.TimeoutExpired as err:
         proc.kill()
@@ -576,11 +622,13 @@ def _watched(
     timeout: float | None,
     tool: str,
     watch: Watch,
+    *,
+    held: list[subprocess.Popen] | None = None,
 ) -> tuple[Any, Any]:
     """:func:`_communicate` of a :func:`run` child under ``watch``: the child and every process
     it starts (:class:`cutpoint.procs.ProcessTree`; a wrapper's or launcher's ffmpeg) are
     watched and killed together. The child stays in ``scope`` until all of them have ended, so
-    the scope's :meth:`~ChildScope.kill` reaches them too.
+    the scope's :meth:`~ChildScope.kill` reaches them too. ``held``: as in :func:`_communicate`.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
@@ -589,6 +637,8 @@ def _watched(
         KeyboardInterrupt: As :func:`_communicate`, also instead of FFmpegStalled.
     """
     try:
+        if held is not None:
+            held.clear()  # this stops it from here on
         tree = procs.ProcessTree(proc)
     except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before it runs
         procs.stop_child(proc, err, grace=0.0)  # Windows: still suspended, it cannot exit
@@ -599,8 +649,8 @@ def _watched(
                 scope.check()  # cancelled as it started: a stop, not an ffmpeg failure
             raise FFmpegError(f"{tool} could not be started: {err}") from err
         raise
-    proc.watch_tree = tree  # type: ignore[attr-defined]  # for ChildScope.kill (_kill_quietly)
     try:
+        proc.watch_tree = tree  # type: ignore[attr-defined]  # for ChildScope.kill (_kill_quietly)
         stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
     except FFmpegStalled:
         if scope is not None:
@@ -630,11 +680,16 @@ def _stop_watched(proc: subprocess.Popen, tree: procs.ProcessTree, err: BaseExce
         if isinstance(err, KeyboardInterrupt):
             procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
     finally:
-        tree.kill()
-        deadline = time.monotonic() + KILL_WAIT_S
-        procs.wait_in_steps(proc, KILL_WAIT_S)  # steps: a second Ctrl+C is seen on Windows
-        while tree.alive() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        _kill_tree(proc, tree)
+
+
+def _kill_tree(proc: subprocess.Popen, tree: procs.ProcessTree) -> None:
+    """Kill all of ``tree`` and wait for it, at most :data:`KILL_WAIT_S`."""
+    tree.kill()
+    deadline = time.monotonic() + KILL_WAIT_S
+    procs.wait_in_steps(proc, KILL_WAIT_S)  # steps: a second Ctrl+C is seen on Windows
+    while tree.alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
 def _watch_loop(
@@ -744,21 +799,29 @@ def run(
     cmd = _command(args[0], args[1:])
     logger.debug("exec: %s", subprocess.list2cmdline(cmd))
     scope: ChildScope | None = getattr(_SCOPE, "current", None)
-    proc = _spawn(
-        cmd,
-        scope,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        cwd=cwd,
-        **(procs.watched_popen() if watch is not None else {}),
-    )
-    if watch is None:
-        stdout, stderr = _communicate(proc, scope, timeout, args[0])
-    else:
-        stdout, stderr = _watched(proc, scope, timeout, args[0], watch)
+    held: list[subprocess.Popen] = []
+    try:
+        proc = _spawn(
+            cmd,
+            scope,
+            held=held,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=cwd,
+            **(procs.watched_popen() if watch is not None else {}),
+        )
+        if watch is None:
+            stdout, stderr = _communicate(proc, scope, timeout, args[0], held=held)
+        else:
+            stdout, stderr = _watched(proc, scope, timeout, args[0], watch, held=held)
+    except BaseException as err:
+        # watched: no tree made yet (Windows: still suspended), killed at once
+        grace = procs.INTERRUPT_GRACE_S if watch is None else 0.0
+        _stop_held(held, scope, err, grace=grace, watched=watch is not None)
+        raise
     out = (stdout or "") + (stderr or "")
     if proc.returncode != 0:
         raise FFmpegError(f"{args[0]} failed (exit {exit_code(proc.returncode)}):\n{_tail(out)}")
@@ -837,23 +900,26 @@ def run_progress(
                 stream.close()
 
     with tempfile.TemporaryFile() as err:
-        proc = _spawn(
-            cmd,
-            None,
-            stdout=subprocess.PIPE,
-            stderr=err,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        assert proc.stdout is not None
-        # The pipe reaches EOF only when every copy of its write end is closed, which a process
-        # other than ffmpeg can delay forever (#338); so the exit of ffmpeg ends the run.
-        reader = threading.Thread(
-            target=read_progress, args=(proc.stdout,), name="ffmpeg-progress", daemon=True
-        )
-        reader.start()
+        held: list[subprocess.Popen] = []
         try:
+            proc = _spawn(
+                cmd,
+                None,
+                held=held,
+                stdout=subprocess.PIPE,
+                stderr=err,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            assert proc.stdout is not None
+            # The pipe reaches EOF only when every copy of its write end is closed, which a
+            # process other than ffmpeg can delay forever (#338); so the exit of ffmpeg ends the
+            # run.
+            reader = threading.Thread(
+                target=read_progress, args=(proc.stdout,), name="ffmpeg-progress", daemon=True
+            )
+            reader.start()
             if cancel is None:
                 while proc.poll() is None:  # timed steps: on Windows an untimed wait misses Ctrl+C
                     with suppress(subprocess.TimeoutExpired):
@@ -864,7 +930,7 @@ def run_progress(
                         raise RunCancelled(label)
             reader.join(PROGRESS_DRAIN_S)
         except BaseException as exc:
-            procs.stop_child(proc, exc)
+            _stop_held(held, None, exc, grace=None)  # from the start on: killing it ends reader
             raise
         if reader.is_alive():
             logger.debug("%s: progress pipe still open after ffmpeg exited; not waiting", label)
@@ -3034,9 +3100,16 @@ def _exec_scoped(
 ) -> subprocess.CompletedProcess:
     """:func:`_exec`: the child is registered in ``scope`` (if any) and read in steps by
     :func:`_communicate`, so Ctrl+C is seen on Windows too."""
-    proc = _spawn(cmd, scope, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    # it writes nothing: no grace after Ctrl+C, it is killed at once
-    stdout, stderr = _communicate(proc, scope, timeout, tool, f" on {path}", grace=0.0)
+    held: list[subprocess.Popen] = []
+    try:
+        proc = _spawn(cmd, scope, held=held, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # it writes nothing: no grace after Ctrl+C, it is killed at once
+        stdout, stderr = _communicate(
+            proc, scope, timeout, tool, f" on {path}", grace=0.0, held=held
+        )
+    except BaseException as err:
+        _stop_held(held, scope, err, grace=0.0)
+        raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
@@ -3411,22 +3484,34 @@ def decode_raw(
         cmd = _command("ffmpeg", args)
         logger.debug("exec: %s", subprocess.list2cmdline(cmd))
         log = _StderrLog(pts, stderr_lines)
-        proc = _spawn(
-            cmd,
-            scope,
-            isolate=isolate,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=frame_bytes * 4,
-        )
-        reader = threading.Thread(target=log.read, args=(proc.stderr,), daemon=True)
-        reader.start()
-        assert proc.stdout is not None  # stdout=PIPE
-        deadline = _Deadline(proc, timeout) if timeout is not None else None
-        watch = _CancelWatch(proc, cancel) if cancel is not None else None
+        held: list[subprocess.Popen] = []
+        deadline: _Deadline | None = None
+        watch: _CancelWatch | None = None
         stopped = False  # killed here because the consumer stopped early
         ended = False  # ffmpeg closed its output
         k = 0
+        try:
+            proc = _spawn(
+                cmd,
+                scope,
+                isolate=isolate,
+                held=held,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=frame_bytes * 4,
+            )
+            reader = threading.Thread(target=log.read, args=(proc.stderr,), daemon=True)
+            reader.start()
+            assert proc.stdout is not None  # stdout=PIPE
+            deadline = _Deadline(proc, timeout) if timeout is not None else None
+            watch = _CancelWatch(proc, cancel) if cancel is not None else None
+        except BaseException as err:  # before the read: killed at once, as an early stop
+            _stop_held(held, scope, err, grace=0.0)
+            if deadline is not None:
+                deadline.finish()
+            if watch is not None:
+                watch.finish()
+            raise
         try:
             while True:
                 buf = proc.stdout.read(frame_bytes)
