@@ -3,13 +3,17 @@ limit) makes them first, as the analysis does, and takes every clip's sound and 
 measurement from them (#1978, step 4c). Without room for them, or with
 ``CUTPOINT_SOUND_FILES=0``, it reads the recording's sound as before.
 
-The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pitch."""
+The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pitch.
+
+The browser workspace's Jobs panel (``web/util.js`` ``soundReading``) matches the leading words
+of the export's lines about the sound files; the tests pin them (:data:`UI_WORDS`)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,13 +22,21 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import cache, cli, encode, ffmpeg_utils, progress, sound, sources
+from cutpoint import cache, cli, encode, ffmpeg_utils, progress, sound, sources, timing
 from cutpoint.ffmpeg_utils import probe
 
 pytestmark = [pytest.mark.slow, pytest.mark.ffmpeg]
 
 CLIPS = ((1.0, 3.0), (6.0, 8.0))
 MAKING = "Reading the sound of"
+UI_WORDS = {  # what the workspace's Jobs line depends on: reword there too
+    "reading": "Reading the sound of ",
+    "once": " for its sound files (once",
+    "percent": "sound files of ",
+    "waiting": "Waiting for another run to read the sound of ",
+    "closing": "Sound files of ",
+    "made": " made (",
+}
 
 
 @pytest.fixture
@@ -90,6 +102,10 @@ def _making(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.getMessage().startswith(MAKING)]
 
 
+def _closing(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Sound files of ")]
+
+
 @needs_ffmpeg
 @pytest.mark.parametrize(
     ("name", "tracks", "off"),
@@ -100,10 +116,13 @@ def _making(caplog) -> list[str]:
     ],
     ids=["mp4", "mkv two tracks, offset", "ts two tracks"],
 )
-def test_an_export_makes_the_missing_sound_files_first(home, runs, caplog, name, tracks, off):
+def test_an_export_makes_the_missing_sound_files_first(
+    home, runs, caplog, monkeypatch, name, tracks, off
+):
     """Never analysed: one line, the files made as the analysis makes them (to the byte), and
-    every clip, its peak measurement included, read from them; a second export makes nothing
-    again and says nothing of it."""
+    every clip, its peak measurement included, read from them, the line that ends the making
+    after them; a second export makes nothing again and says nothing of it."""
+    monkeypatch.setattr(timing, "PROGRESS_S", 0.0)  # the progress line is logged too
     src = make_recording(_dir(home) / name, 10, tracks, off=off, rate=48000, codec="aac")
     project = _project(home, src)
 
@@ -111,6 +130,18 @@ def test_an_export_makes_the_missing_sound_files_first(home, runs, caplog, name,
         assert _clips(project) == 0
 
     assert _making(caplog) == [f"{MAKING} {name} for its sound files (once)"]
+    assert _making(caplog)[0] == f"{UI_WORDS['reading']}{name}{UI_WORDS['once']})"
+    assert len(_closing(caplog)) == 1
+    closing = _closing(caplog)[0]
+    assert closing.startswith(f"{UI_WORDS['closing']}{name}{UI_WORDS['made']}")
+    assert re.fullmatch(rf"Sound files of {re.escape(name)} made \(\d+ s\)", closing)
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages.index(closing) == max(
+        i
+        for i, m in enumerate(messages)
+        if name in m and m.startswith(("Sound files", "  sound files"))
+    )
+    assert any(m.startswith(f"  {UI_WORDS['percent']}{name}: ") for m in messages)
     assert sound.usable(src) is not None
     for r in [*_exports(runs), *_measures(runs)]:
         assert any(i.endswith(".wav") for i in _inputs(r)), r
@@ -127,6 +158,7 @@ def test_an_export_makes_the_missing_sound_files_first(home, runs, caplog, name,
     with caplog.at_level(logging.INFO, logger="cutpoint"):
         assert _clips(project, "--force") == 0
     assert _making(caplog) == []
+    assert _closing(caplog) == []
     assert _hashes(src) == made
     assert all(any(i.endswith(".wav") for i in _inputs(r)) for r in _exports(runs))
 
@@ -281,7 +313,9 @@ def test_an_export_waits_for_another_run_making_them(home, monkeypatch, caplog, 
     assert seen == [None, "waiting for another run to read the sound of a.mp4", None]
     told = [r.getMessage() for r in caplog.records]
     assert "Waiting for another run to read the sound of a.mp4 for its sound files" in told
+    assert UI_WORDS["waiting"] + "a.mp4 for its sound files" in told
     assert _making(caplog) == []
+    assert _closing(caplog) == []  # it made nothing: its line is the DEBUG one
     assert passes == ["MainThread"]
     assert sound.load(src) is not None
 
