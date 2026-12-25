@@ -301,6 +301,12 @@ def test_one_bad_source_is_skipped_and_all_failing_raises(layer, caplog) -> None
     assert layer.made[-1].closed
 
 
+def test_a_memory_stop_keeps_the_count_of_the_sources_done_before_it(layer) -> None:
+    layer.fail["b.mp4"] = LowMemoryError("short of memory", "1 GB free")
+    stats = layer.run()
+    assert stats["low_memory"] is True and stats["computed"] == 1 and stats["frames"] == 4
+
+
 # --------------------------------------------------------------------------- _light_frames
 @pytest.fixture
 def ffmpeg(monkeypatch) -> None:

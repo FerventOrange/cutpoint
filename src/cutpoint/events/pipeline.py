@@ -16,6 +16,7 @@ import contextlib
 import fnmatch
 import functools
 import importlib.util
+import itertools
 import logging
 import time
 from collections import Counter
@@ -41,8 +42,10 @@ from cutpoint.events.audio_events import (
     has_no_audio,
 )
 from cutpoint.events.common import (
+    Source,
     SourceGuard,
     VramMonitor,
+    for_each_source,
     free_torch,
     load_highlights,
     load_source,
@@ -1574,18 +1577,20 @@ def _light_layer(
     try:
         if enc is None:
             enc = ClipEncoder(device="cpu")
-        guard = SourceGuard("Frame index", log=logger)
-        for i, (s, _) in enumerate(todo.values()):
-            progress.update(progress.fraction(i, len(todo)))
-            try:
-                got = V.compute_light(s, enc, spans.get(str(s.path), []), force=force)
-            except Exception as err:  # noqa: BLE001 - one bad source (out of memory: below)
-                guard.skip(err, s.name, s.path)
-                continue
-            if got is not None:
+        ticks = itertools.count()
+
+        def light(s: Source) -> Any:
+            progress.update(progress.fraction(next(ticks), len(todo)))
+            got = V.compute_light(s, enc, spans.get(str(s.path), []), force=force)
+            if got is not None:  # counted as they come: a stop for memory keeps the count so far
                 stats["computed"] += 1
                 stats["frames"] += len(got.t)
-        guard.raise_if_all_failed(len(todo))  # not one bad file: the layer failed
+            return got
+
+        # every source failing raises the last error: not one bad file, the layer failed
+        for_each_source(
+            SourceGuard("Frame index", log=logger), [s for s, _ in todo.values()], light
+        )
         if crash_run and encoder is None:
             kept.append(enc)  # the crash layer's dense confirm: no second load
             handed = True
