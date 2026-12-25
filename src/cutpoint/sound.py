@@ -545,9 +545,10 @@ def _make_for_export(src: Path, count: str = "") -> None:
     if files is not None:
         took = time.monotonic() - t0
         if made:
-            # the workspace's Jobs line reads the leading words (web/util.js soundReading)
+            # any other line ends the workspace's Jobs status (web/util.js soundReading): keep
+            # the capital S, its percent line is "  sound files of ..."
             logger.info("Sound files of %s made (%d s)", src.name, took)
-        else:  # the same leading words: it ends the waiting line for the Jobs line too
+        else:  # ends the Jobs status of a run that waited, in the same way
             logger.info("Sound files of %s made by another run", src.name)
     if run is not None:
         run.note(before)

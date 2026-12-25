@@ -34,8 +34,8 @@ UI_WORDS = {  # what the workspace's Jobs line depends on: reword there too
     "once": " for its sound files (once",
     "percent": "sound files of ",
     "waiting": "Waiting for another run to read the sound of ",
-    "closing": "Sound files of ",
-    "made": " made (",
+    "closing": "Sound files of ",  # these two are not read there: they must only differ from
+    "made": " made (",  # the percent line (the capital S), so that they end the status
 }
 
 
