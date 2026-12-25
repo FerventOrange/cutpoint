@@ -453,6 +453,7 @@ def _stop_held(
     grace: float | None,
     watched: bool = False,
     reading: Sequence[Any] = (),
+    label: str | None = None,
 ) -> None:
     """The guard of a caller of :func:`_spawn` (``held``): ``err`` left before the code that
     waits for the child took it over (that code empties ``held``), so the child is stopped here
@@ -463,6 +464,8 @@ def _stop_held(
     suspended, it started nothing), and left in ``scope`` as long as any of that runs. Its
     output pipes are closed then (no ``communicate`` reads them yet, on Windows neither), but
     not those in ``reading``: a thread of the caller may read them (a close would wait for it).
+    ``label``: as in :func:`~cutpoint.procs.stop_child` (a child still running after its kill
+    is named in a warning); not for a watched one.
     """
     for proc in held:
         tree = None
@@ -475,7 +478,7 @@ def _stop_held(
             if tree is not None:
                 _kill_tree(proc, tree)
             else:
-                procs.stop_child(proc, err, grace=grace)
+                procs.stop_child(proc, err, grace=grace, label=label)
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None and pipe not in reading:
                 with suppress(OSError):
