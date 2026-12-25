@@ -537,7 +537,7 @@ def test_a_stream_copy_leaves_sound_files_another_run_holds(tmp_path, caplog):
 
     thread = threading.Thread(target=other_run)
     thread.start()
-    held.wait(10)
+    assert held.wait(10), "the other run never took the lock"
     try:
         tsrepair._drop_stale_caches(cdir)
         assert not (cdir / "scenes.json").exists()

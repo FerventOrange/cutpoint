@@ -21,6 +21,7 @@ import pytest
 
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, audio_tracks, encode, ffmpeg_utils, jsonout
+from cutpoint import sound as sound_files
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import VideoEncoder, decode_pcm, find_tool, probe
 from cutpoint.pano import project, render
@@ -766,9 +767,18 @@ def test_the_silent_export_has_the_same_picture(copied, second_only, tmp_path, e
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize("files", [False, True], ids=["recording", "sound files"])
 @pytest.mark.parametrize("ext", ["ts", "mpg"])
-def test_the_loudness_is_measured_where_the_clip_is(copied, second_only, ext):
-    blocks = ffmpeg_utils.clip_momentary(copied(ext, 0.5), 2, 5.0, 3.0)
+def test_the_loudness_is_measured_where_the_clip_is(copied, second_only, ext, files):
+    """The ``--compress-peaks`` loudness of a clip, from the recording and from its sound files
+    (#1978), where the clip is."""
+    src = copied(ext, 0.5)
+    if files:
+        assert sound_files.ensure(src) is not None
+        blocks = encode.file_momentary(src, probe(src), 5.0, 8.0, "c.mp4")
+        assert blocks is not None
+    else:
+        blocks = ffmpeg_utils.clip_momentary(src, 2, 5.0, 3.0)
     assert len(blocks) == pytest.approx(30, abs=1)
     assert next(i for i, b in enumerate(blocks) if b > -25) == pytest.approx(10, abs=1)
 
