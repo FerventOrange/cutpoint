@@ -11,7 +11,6 @@ import logging
 import math
 import re
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePath
@@ -39,6 +38,7 @@ from cutpoint.ffmpeg_utils import (
     ffmpeg_filters,
     ffprobe_json,
     has_soxr,
+    map_in_steps,
     mix_head,
     probe,
     run,
@@ -896,18 +896,23 @@ def plan_set(
     :meth:`PeakPlan.measure_chain`, the clips that get a filter measured again through it);
     ``apply`` as in :func:`plan_peaks`. ``baked``: the clips with compression baked in, named
     in the INFO line (None: not named). Returns None (one INFO line) when no clip has audio
-    above silence.
+    above silence. The clips are measured :data:`MEASURE_WORKERS` at a time
+    (:func:`~cutpoint.ffmpeg_utils.map_in_steps`): the first measurement that fails ends the
+    plan with its error, those still queued never start, and a Ctrl+C is seen at once.
     """
     n = len(durations)
-    with ThreadPoolExecutor(max_workers=max(1, min(n, MEASURE_WORKERS))) as pool:
-        series = list(pool.map(lambda i: measure(i, ""), range(n)))
+    series = map_in_steps(lambda i: measure(i, ""), range(n), MEASURE_WORKERS, first_error=True)
     plan = plan_peaks(preset, series, durations, apply)
     if plan is None:
         logger.info("Compress peaks: no clip has audio above silence")
         return None
     chains = [plan.measure_chain(i) for i in range(n)]
-    with ThreadPoolExecutor(max_workers=max(1, min(n, MEASURE_WORKERS))) as pool:
-        compressed = list(pool.map(lambda i: measure(i, chains[i]) if chains[i] else [], range(n)))
+    compressed = map_in_steps(
+        lambda i: measure(i, chains[i]) if chains[i] else [],
+        range(n),
+        MEASURE_WORKERS,
+        first_error=True,
+    )
     plan = plan_makeup(plan, series, compressed)
     logger.info(
         "Compress peaks (%s): compressor from %.1f dB RMS; clip gains %s; makeup %s"
