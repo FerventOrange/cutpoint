@@ -64,10 +64,11 @@ The footage category is already detected for each source. Known limits are liste
 - **Done when:** every open data-loss issue is closed, analysis, export, preview and 360 read one sound and timing source, and every limit moved out of the issue list has a line in [Known limits](known-limits.md).
 - **Measured by:** the per-step comparison of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978) against the current version on real recordings (joined TS, MPG, OBS multitrack, MKV) on Windows and Linux, a regression test per data-loss bug that fails before its fix, and the full Windows suite passing 4 runs in a row ([#1890](https://github.com/FerventOrange/cutpoint/issues/1890)).
 - The UI shows which project is damaged ([#1951](https://github.com/FerventOrange/cutpoint/issues/1951)).
+- An export no longer writes over a damaged record of a project's exports ([#2156](https://github.com/FerventOrange/cutpoint/issues/2156)).
 - A 360 clip is no longer kept as complete when one lens file is cut off ([#1960](https://github.com/FerventOrange/cutpoint/issues/1960)).
 - A timed-out discovery is visible after the run ([#1759](https://github.com/FerventOrange/cutpoint/issues/1759)).
 - Pull a missing Ollama model from the missing-models banner ([#1876](https://github.com/FerventOrange/cutpoint/issues/1876)).
-- Hygiene: flaky chat evals ([#1462](https://github.com/FerventOrange/cutpoint/issues/1462)), shared event-layer helpers ([#1259](https://github.com/FerventOrange/cutpoint/issues/1259)).
+- Hygiene: shared event-layer helpers ([#1259](https://github.com/FerventOrange/cutpoint/issues/1259)).
 
 ## 0.9.0: Labels first, then ranking
 
