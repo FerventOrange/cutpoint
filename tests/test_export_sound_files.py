@@ -13,13 +13,14 @@ import os
 import struct
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import encode, jsonout, sound
+from cutpoint import clips, encode, ffmpeg_utils, jsonout, sound
 from cutpoint.ffmpeg_utils import FFmpegError, find_tool, probe
 
 pytestmark = pytest.mark.slow
@@ -251,12 +252,18 @@ def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, runs, mo
     monkeypatch.setattr(encode, "run", run)
     monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
     out = tmp_path / "clip.mp4"
-    with caplog.at_level(logging.INFO, logger="cutpoint.encode"):
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
         assert _export(src, out, (5.0, 7.0)) is None
 
-    told = [r for r in caplog.records if "sound files" in r.getMessage()]
-    assert len(told) == 1
-    assert told[0].levelno == logging.INFO
+    # the export's own line (_export: its ffmpeg run found them gone), nothing else
+    told = [(r.levelno, r.getMessage()) for r in caplog.records if "sound files" in r.getMessage()]
+    assert told == [
+        (
+            logging.INFO,
+            "clip.mp4: the sound files of a.mp4 were removed meanwhile; its sound is read from "
+            "the recording",
+        )
+    ]
     assert probe(out).audio_duration == pytest.approx(2.0, abs=0.025)
 
 
@@ -419,6 +426,29 @@ def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, mon
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("tracks", "want"),
+    [(None, [0]), (range(2), [0, 1]), ((), []), ((0, 0), "0 given twice"), ((2,), "2 out of")],
+    ids=["the clip's", "given", "none: silence", "twice", "out of range"],
+)
+def test_given_tracks_are_read_as_they_are(tmp_path, monkeypatch, tracks, want):
+    """``tracks`` replaces the clip's own (here only track 0, as of a duplicate track): each
+    given track's span, none for none; an index given twice (it would be mixed twice, +6 dB) or
+    not of the recording is refused."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None), (0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    monkeypatch.setattr(encode, "_clip_tracks", lambda *_a: (0,))
+    info = probe(src)
+    if isinstance(want, str):
+        with pytest.raises(ValueError, match=f"index {want}.* 2 tracks"):
+            encode._file_sound(src, info, 5.0, 7.0, "clip", tracks=tracks)
+        return
+    got = encode._file_sound(src, info, 5.0, 7.0, "clip", tracks=tracks)
+    assert got is not None
+    assert [s.track for s in got.spans] == want
+
+
+@needs_ffmpeg
 def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
     tmp_path, runs, monkeypatch, caplog
 ):
@@ -452,3 +482,116 @@ def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
         assert export() == now
         assert _told(caplog) == []
     assert not any(a.endswith(".wav") for r in now for a in r)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "tracks", "clip"),
+    [
+        ("mkv", [(0.0, None), (0.35, None)], (6.2, 8.2)),
+        ("mp4", [(0.0, 4.0), (0.0, 4.5)], (3.0, 6.0)),
+    ],
+    ids=["mkv, late track", "mp4, the sound ends in the clip"],
+)
+def test_the_peak_loudness_is_that_of_the_exported_sound(
+    tmp_path, runs, monkeypatch, ext, tracks, clip
+):
+    """#1978: the ``--compress-peaks`` loudness of a clip whose sound comes from the sound files
+    is that of the sound its export makes before the compressor, as long as the clip (silence
+    after the sound's end counts), measured without reading the recording."""
+    src = make_recording(tmp_path / f"a.{ext}", 12, tracks, channels=2, rate=RATE, codec="aac")
+    _files(src)
+    _export(src, tmp_path / "clip.mp4", clip)
+    made = _pcm_path(Path(next(r for r in reversed(runs) if "aac" in r)[-1]))
+    want = ffmpeg_utils.graph_momentary(["-i", str(made)], "[0:a:0]")
+    calls: list[list[str]] = []
+    real = ffmpeg_utils.run
+
+    def run(args, **kw):
+        calls.append(list(args))
+        return real(args, **kw)
+
+    monkeypatch.setattr(ffmpeg_utils, "run", run)
+    got = encode.file_momentary(src, probe(src), *clip, "clip.mp4")
+
+    assert got is not None
+    assert len(got) == pytest.approx(10 * (clip[1] - clip[0]), abs=1)
+
+    def heard(series: list[float]) -> list[float]:
+        # ebur128 may print a silent block after sound as nan, which is not read (no level)
+        return [b for b in series if b > encode.SILENT_LUFS]
+
+    assert len(heard(got)) == len(heard(want)) > 5
+    np.testing.assert_allclose(heard(got), heard(want), atol=0.05)
+    assert len(calls) == 1
+    assert str(src) not in calls[0]
+
+
+def _plans(src: Path, spans, pano: bool = False) -> list[SimpleNamespace]:
+    info = probe(src)
+    return [
+        SimpleNamespace(src=src, info=info, start=a, end=b, name=f"{n:03d}.mp4", pano=pano)
+        for n, (a, b) in enumerate(spans)
+    ]
+
+
+@needs_ffmpeg
+def test_the_peak_plan_reads_the_recording_only_where_the_export_does(
+    tmp_path, monkeypatch, caplog
+):
+    """The ``--compress-peaks`` plan measures a clip from the sound files when its export reads
+    them, not at all where they have no sound (it is silent), and from the recording with
+    ``CUTPOINT_SOUND_FILES=0``, for 360 clips, and when the files are removed by the cache limit
+    before ffmpeg reads them (the one INFO line the export's check gives), with the same plan."""
+    src = make_recording(tmp_path / "a.ts", 12, [(0.0, 8.0), (0.02, 8.0)], rate=RATE, codec="aac")
+    files = _files(src)
+    spans = [(1.0, 3.0), (4.0, 6.5), (9.0, 11.0)]  # the last after the sound
+    calls: list[list[str]] = []
+    real = ffmpeg_utils.run
+    gone = False
+
+    def run(args, **kw):
+        calls.append(list(args))
+        if gone:
+            for t in files.tracks:
+                if t.file is not None:
+                    t.file.unlink(missing_ok=True)
+        return real(args, **kw)
+
+    monkeypatch.setattr(ffmpeg_utils, "run", run)
+
+    def plan(pano: bool = False) -> tuple[list[str], list[float | None]]:
+        calls.clear()
+        return clips.peak_filters(_plans(src, spans, pano), "light")
+
+    def read(call: list[str]) -> bool:
+        return str(src) in call
+
+    now = plan()
+    assert calls and not any(read(c) for c in calls)
+    assert len([c for c in calls if c.count("-i") == 2]) == len(calls)  # two tracks; none silent
+    assert len(calls) <= 2 * 2  # two clips with sound, measured at most twice each
+    assert now[1][2] is None  # the silent one gets no filter
+
+    old = plan(pano=True)
+    assert calls and all(read(c) for c in calls)
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    assert plan() == old
+    assert all(read(c) for c in calls)
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
+
+    gone = True
+    monkeypatch.setattr(encode, "MEASURE_WORKERS", 1)  # the clips in order: which line is told
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        assert plan() == old
+    # the first clip's run finds the files gone and is measured from the recording without a
+    # line; the next clip's check finds a file missing: sound.usable's line, as the export's
+    # check would say it without the plan (once per source)
+    told = [(r.levelno, r.getMessage()) for r in caplog.records if "sound files" in r.getMessage()]
+    assert told == [
+        (
+            logging.INFO,
+            "a.ts: its sound files cannot be used (the file of audio track 1 is missing); its "
+            "sound is read from the recording",
+        )
+    ]
