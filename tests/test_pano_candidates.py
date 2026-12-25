@@ -207,10 +207,18 @@ def test_clips_logs_why_it_re_plans(project, home, monkeypatch, caplog) -> None:
 
     assert "planned by 360 analyze" in lines("001_a.mp4", 4.0, 12.5, "people")
     assert "span differs" in lines("001_b.mp4", 4.0, 13.1, "people")  # a smart tail moved it
-    assert "settings changed" in lines("001_c.mp4", 4.0, 12.5, "speed")
-    assert "settings changed" in lines(
+    # another kind also changes the params, yet the reason is the kind, not "settings changed"
+    kind_line = lines("001_c.mp4", 4.0, 12.5, "speed")
+    assert "(the moment's kind differs from 360 analyze)" in kind_line
+    assert "settings changed" not in kind_line
+    # a segments row without a kind (None) against the analysed moment's kind
+    assert "the moment's kind differs" in lines("001_e.mp4", 4.0, 12.5, None)
+    assert "(settings changed)" in lines(
         "001_d.mp4", 4.0, 12.5, "people", overrides={"max_speed": 30}
     )
+    # both differ: the kind comes first and alone
+    both = lines("001_f.mp4", 4.0, 12.5, "speed", overrides={"max_speed": 30})
+    assert "(the moment's kind differs from 360 analyze)" in both
     caplog.clear()
     with caplog.at_level(logging.INFO):
         R.PanoExporter(proj, proj / "clips", vertical=True).path_for(
