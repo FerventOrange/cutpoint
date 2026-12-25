@@ -16,11 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import media_info
-from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
-from cutpoint.errors import FFmpegError
-from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
-from test_watchdog import (  # noqa: F401 - a fixture
+from _watchdog import (  # noqa: F401 - a fixture
     BUSY,
     WIDE_S,
     _counted,
@@ -28,6 +24,10 @@ from test_watchdog import (  # noqa: F401 - a fixture
     spawned,
     started,
 )
+from conftest import media_info
+from cutpoint import assemble, encode, ffmpeg_utils, jsonout, procs, written
+from cutpoint.errors import FFmpegError
+from cutpoint.ffmpeg_utils import FFmpegStalled, VideoEncoder, Watch
 
 # Stalls (asleep, or busy past the cap) in its first {stalls} runs, the output half written;
 # then writes the whole output, its last argument. ``-version`` (the build check) is answered.
