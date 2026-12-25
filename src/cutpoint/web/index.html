@@ -682,7 +682,8 @@
   <section class="jobs" id="jobs" aria-labelledby="jobsTitle">
     <div class="jobs-head">
       <h2 id="jobsTitle">Jobs</h2>
-      <span id="jobStatus" class="job-status" role="status">No job has run yet</span>
+      <!-- the share of a recording's sound read sits after the live status, outside it: a new percent is not announced -->
+      <span class="job-line"><span id="jobStatus" class="job-status" role="status">No job has run yet</span><span id="jobPct" class="job-pct" aria-hidden="true" hidden></span></span>
       <span class="spacer"></span>
       <button type="button" id="cancelBtn" class="btn" hidden>Cancel job</button>
       <button type="button" id="logToggle" class="btn" aria-expanded="false" aria-controls="log">Show log</button>

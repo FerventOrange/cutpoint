@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, soundNote, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, readStore, round2, rowInPlace, scoreText, setPlayerAspect, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -402,6 +402,7 @@ whenExpired((e) => {
   const st = $('#jobStatus'); // an earlier failed poll may have left "Can't reach the server…"
   st.textContent = '';
   st.dataset.status = '';
+  jobPct(null);
 });
 
 function preserveFocus(fn) {
@@ -5031,6 +5032,7 @@ async function pollJobs() {
     if (S.expired) return; // the banner says why; polling stops
     $('#jobStatus').textContent = e.message;
     $('#jobStatus').dataset.status = 'failed';
+    jobPct(null); // not beside an error
   }
   S.jobTimer = setTimeout(pollJobs, S.active ? 1000 : 5000);
 }
@@ -5045,7 +5047,10 @@ function jobLine(j) {
   const name = S.projects.find((p) => p.id === j.project_id)?.name ?? j.project_id;
   const n = JOB_NAMES[j.action] ?? j.action;
   const on = j.project_id ? ` for ${name}` : ''; // a model download belongs to no project
-  if (j.status === 'running') return `${n} running${on}`;
+  if (j.status === 'running') {
+    const reading = soundReading(j.logs); // an export making a recording's sound files says so (minutes for a long one)
+    return `${n} running${on}${reading ? `. ${reading.text}` : ''}`; // its percent: renderJobs, outside the live region
+  }
   if (j.status === 'cancelling') return `${n} stopping${on}`;
   if (j.status === 'completed') return `${n} finished${on}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
   if (j.status === 'cancelled') return `${n} cancelled${on}`;
@@ -5081,6 +5086,13 @@ function renderJobWarnings(j) {
   $('#jobWarningsList').replaceChildren(...(n ? j.warnings.map((w) => h('li', { text: warningLine(w) })) : []), ...more);
 }
 
+// The percent beside the Jobs line (#jobPct, not announced): shown while there is one.
+function jobPct(pct) {
+  const share = $('#jobPct');
+  share.hidden = pct == null;
+  share.textContent = pct == null ? '' : `${pct}%`;
+}
+
 function renderJobs() {
   const j = S.active ?? S.jobs[S.jobs.length - 1];
   const st = $('#jobStatus');
@@ -5088,6 +5100,9 @@ function renderJobs() {
   // the status line is the live region: it says the count, the list under it the messages
   const line = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
   if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
+  // the share of a recording's sound read, beside the live region and hidden from screen readers
+  // (as a running step's detail is left out of the steps' live summary): a new percent is not announced
+  jobPct(j?.status === 'running' ? (soundReading(j.logs)?.pct ?? null) : null);
   renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;
