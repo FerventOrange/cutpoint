@@ -342,6 +342,82 @@ def test_windows_replaces_broad_dacl_and_children_inherit_user_only(tmp_path: Pa
     assert protected_file_aces == [(current_sid, 0, 0x1F01FF)]
 
 
+def _set_dacl(path: Path, sddl: str) -> None:
+    """Give ``path`` the DACL of ``sddl`` (protected when it starts ``D:P``)."""
+    ctypes_, wintypes_, kernel32, advapi32 = private_files._windows_api()
+    handle = kernel32.CreateFileW(
+        str(path), 0x00040000 | 0x00020000, 0x7, None, 3, 0x02000000 | 0x00200000, None
+    )
+    assert handle != wintypes_.HANDLE(-1).value
+    descriptor, dacl = ctypes_.c_void_p(), ctypes_.c_void_p()
+    present, defaulted = wintypes_.BOOL(), wintypes_.BOOL()
+    try:
+        assert advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes_.byref(descriptor), None
+        )
+        assert advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes_.byref(present), ctypes_.byref(dacl), ctypes_.byref(defaulted)
+        )
+        protection = 0x80000000 if sddl.startswith("D:P") else 0x20000000
+        assert advapi32.SetSecurityInfo(handle, 1, 4 | protection, None, None, dacl, None) == 0
+    finally:
+        if descriptor:
+            kernel32.LocalFree(descriptor)
+        kernel32.CloseHandle(handle)
+
+
+def _count_security_changes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the SECURITY_INFORMATION flags of every SetSecurityInfo call (the real one runs)."""
+    ctypes_, wintypes_, kernel32, advapi32 = private_files._windows_api()
+    changes: list[int] = []
+
+    def set_security(handle: int, kind: int, flags: int, *args: object) -> int:
+        changes.append(flags)
+        return advapi32.SetSecurityInfo(handle, kind, flags, *args)
+
+    monkeypatch.setattr(
+        private_files,
+        "_windows_api",
+        lambda: (ctypes_, wintypes_, kernel32, _Delegate(advapi32, SetSecurityInfo=set_security)),
+    )
+    return changes
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows ACLs")
+@pytest.mark.parametrize(
+    ("dacl", "token_owner", "changes"),
+    [
+        (None, False, []),  # owner-only already: left alone
+        ("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;WD)", False, [0x80000004]),  # an extra entry
+        ("D:(A;OICI;FA;;;{sid})", False, [0x80000004]),  # not protected: inherits too
+        (None, True, [0x00000001, 0x80000004]),  # the token's default owner
+    ],
+)
+def test_windows_private_directory_changes_only_a_folder_not_owner_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dacl: str | None,
+    token_owner: bool,
+    changes: list[int],
+) -> None:
+    """#1941: making an owner-only folder private again re-applied its permissions to every file
+    in it (slow, and it could undo for a moment those another process had just set on a new
+    file); now only a folder that fails the check is changed, and it is owner-only after."""
+    root = tmp_path / "private"
+    private_directory(root)
+    sid = _windows_security(root)[0]
+    if dacl:
+        _set_dacl(root, dacl.format(sid=sid))
+    if token_owner:
+        monkeypatch.setattr(private_files, "_win_owner_needs_normalization", lambda *a: True)
+    made = _count_security_changes(monkeypatch)
+    private_directory(root)
+    assert made == changes
+    _, _, owner_sid, aces = _windows_security(root)
+    assert owner_sid == sid
+    assert aces == [(sid, 0x03, 0x1F01FF)]
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows junctions")
 def test_windows_rejects_junction_paths(tmp_path: Path) -> None:

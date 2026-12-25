@@ -33,6 +33,7 @@ from cutpoint.assistant import _proxy_guardian, keys, proxy_tls
 from cutpoint.assistant.keys import KeyringError
 from cutpoint.assistant.private_files import (
     Checked,
+    _undone_for_a_moment,
     private_directory,
     private_file,
     write_private,
@@ -201,8 +202,7 @@ def port() -> int:
         _checked_private(kp.parent, directory=True)
         _checked_private(kp)
         try:
-            with kp.open(encoding="utf-8") as f:
-                data = json.load(f)
+            data = _read_json(kp)
             stored_port = data.get("port")
             if stored_port:
                 return _validate_port(stored_port)
@@ -228,6 +228,17 @@ def _checked_private(path: Path, *, directory: bool = False) -> None:
     _CHECKED.check(path, private_directory if directory else private_file, directory=directory)
 
 
+def _read_json(path: Path) -> Any:
+    """The JSON in ``path``, read again briefly on Windows while another process replaces it
+    (:func:`write_private`; #1941); any other error, or one that lasts, is raised as is."""
+
+    def read() -> Any:
+        with path.open(encoding="utf-8") as f:
+            return json.load(f)
+
+    return cache.retry_locked(read, path, "read", _undone_for_a_moment)
+
+
 def _read_keys_file() -> tuple[str, str, int] | None:
     kp = keys_path()
     if not kp.exists() and not kp.is_symlink():
@@ -235,8 +246,7 @@ def _read_keys_file() -> tuple[str, str, int] | None:
     _checked_private(kp.parent, directory=True)
     _checked_private(kp)
     try:
-        with kp.open(encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json(kp)
         mgmt = data.get("management_key", "")
         client = data.get("client_api_key", "")
         p = int(data.get("port") or DEFAULT_PORT)
@@ -1314,7 +1324,7 @@ def has_saved_login() -> bool:
     try:
         if marker.is_symlink() or not marker.is_file():
             return False
-        data = json.loads(marker.read_text(encoding="utf-8"))
+        data = _read_json(marker)  # the guardian may be replacing it
     except (OSError, ValueError):
         return False
     managed = data.get("managed") if isinstance(data, dict) else None

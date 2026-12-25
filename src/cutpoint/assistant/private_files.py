@@ -28,7 +28,9 @@ def _undone_for_a_moment(err: OSError) -> bool:
     """Whether the check of a new temporary file may pass when run again: on Windows another
     process making its folder private (:func:`private_directory`) re-applies the folder's
     inherited permissions to the files in it, which can overwrite the owner-only ones just set
-    ("private Windows permissions were not applied", #1941)."""
+    ("private Windows permissions were not applied", #1941). Also whether a read of a private
+    file may pass when run again: on Windows it fails for a moment while another process
+    replaces the file (:func:`write_private`)."""
     return _ON_WINDOWS and isinstance(err, PermissionError)
 
 
@@ -470,6 +472,16 @@ def _win_open(path: Path, directory: bool):
                 finally:
                     kernel32.LocalFree(sd)
 
+            if directory and not normalize_owner:
+                # A folder already owner-only (the check below, on this handle) is left alone:
+                # setting it again makes Windows re-apply its permissions to every file in it,
+                # which is slow and can undo for a moment those another process just set (#1941).
+                try:
+                    _win_verify_dacl(handle, directory, sid, ctypes, wintypes, kernel32, advapi32)
+                except PermissionError:
+                    pass
+                else:
+                    return handle, kernel32
             status = advapi32.SetSecurityInfo(
                 handle,
                 1,
@@ -556,7 +568,8 @@ def _win_checked(path: Path, directory: bool) -> os.stat_result:
 
 def private_directory(path: Path) -> os.stat_result:
     """Create ``path`` if needed and restrict its access to the current user; returns the stat
-    of the directory checked (after its permissions were set)."""
+    of the directory checked (after its permissions were set; on Windows they are set only when
+    the folder is not owner-only already)."""
     path = Path(path)
     if os.name == "nt":
         try:
