@@ -4,21 +4,41 @@ ffmpeg decodes the audio to mono 16-bit PCM at ``RATE`` Hz and writes it to a pi
 :func:`read_peaks` folds it into one peak (0-1) per ``BASE_S`` seconds as it arrives, so a long
 source costs a few bytes per bucket, never its decoded audio. :func:`shrink` then merges
 neighbouring buckets (keeping the peak) until at most ``MAX_POINTS`` remain.
+
+A recording whose sound files can be used (:func:`usable_files`) has its PCM made from them
+instead, every track mixed as :func:`cutpoint.sound.write_mix` mixes them, by a child process
+(``python -m cutpoint.envelope <recording> <tracks>``, :func:`files_args`) that writes the same
+PCM to its stdout, so it is run, timed and stopped as ffmpeg is. One that finds the files gone or
+not to be used writes nothing and exits with :data:`FILES_GONE`.
 """
 
 from __future__ import annotations
 
+import logging
+import sys
+from pathlib import Path
 from typing import IO
 
 import numpy as np
 
-from cutpoint.ffmpeg_utils import AUDIO_CLOCK, PCM_MIX_CLOCK, clocked_mix, video_clock_args
+from cutpoint import sound
+from cutpoint.errors import FFmpegError
+from cutpoint.ffmpeg_utils import (
+    AUDIO_CLOCK,
+    PCM_MIX_CLOCK,
+    clocked_mix,
+    probe,
+    video_clock_args,
+)
+
+logger = logging.getLogger(__name__)
 
 RATE = 8000  # Hz: plenty for a level meter
 BASE_S = 0.05  # seconds per bucket as decoded
 MAX_POINTS = 6000  # buckets sent: 5 min at BASE_S, longer sources get coarser buckets
 PER_BUCKET = round(RATE * BASE_S)  # samples
 READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
+FILES_GONE = 3  # exit code of the child of :func:`files_args`: the files cannot be used
 
 
 def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
@@ -39,6 +59,69 @@ def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
         *(video_clock_args() if video else ()),
     ]  # fmt: skip
+
+
+def files_args(src: str, tracks: int) -> list[str]:
+    """The command (first item the interpreter, this one) of the child that writes the PCM of
+    :func:`ffmpeg_args` from the sound files of ``src``, its ``tracks`` audio streams mixed."""
+    return [sys.executable, "-m", "cutpoint.envelope", src, str(tracks)]
+
+
+def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
+    """The sound files of the recording ``src`` for its envelope, read as it is (the UI's
+    ffmpeg reads the recording itself, not its timeline copy); None when its sound is read with
+    ffmpeg: the files are off, not made or not to be used (:func:`cutpoint.sound.usable`), they
+    were made from its timeline copy, whose clock the recording may not have, or the recording
+    now has another number of audio tracks than ``tracks`` (re-muxed since; both DEBUG)."""
+    try:
+        info = probe(src)
+    except (FFmpegError, OSError):
+        return None
+    clocked = sound.usable(src, info)
+    if clocked is None:
+        return None
+    if clocked.files.read.get("timeline"):
+        logger.debug(
+            "%s: waveform read from the recording: its sound files are of its timeline copy",
+            src.name,
+        )
+        return None
+    if info.audio_streams != tracks:
+        logger.debug(
+            "%s: waveform read from the recording: it has %d audio tracks, not %d",
+            src.name,
+            info.audio_streams,
+            tracks,
+        )
+        return None
+    return clocked
+
+
+def write_files_pcm(src: Path, tracks: int, out: IO[bytes]) -> bool:
+    """Write to ``out`` what :func:`ffmpeg_args` writes for ``src``, from its sound files:
+    every track mixed as :func:`cutpoint.sound.write_mix` mixes them, at ``RATE``. False when
+    the files cannot be used (:func:`usable_files`: nothing written) or a file was removed
+    while it was read (the cache limit: what was written is not to be used)."""
+    clocked = usable_files(src, tracks)
+    if clocked is None:
+        return False
+    blocks = sound.mix_blocks(clocked, range(tracks), RATE)
+    try:
+        for block in blocks:
+            out.write(block.tobytes())
+    except (FileNotFoundError, PermissionError):  # removed, or being removed (Windows)
+        return False
+    finally:
+        blocks.close()
+    out.flush()
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m cutpoint.envelope <recording> <tracks>``: :func:`write_files_pcm` to
+    stdout; exit code 0, or :data:`FILES_GONE`."""
+    src, tracks = sys.argv[1:] if argv is None else argv
+    return 0 if write_files_pcm(Path(src), int(tracks), sys.stdout.buffer) else FILES_GONE
 
 
 def read_peaks(stream: IO[bytes]) -> np.ndarray:
@@ -76,3 +159,7 @@ def shrink(peaks: np.ndarray) -> tuple[float, list[float]]:
     if factor > 1:
         peaks = np.concatenate([peaks, np.zeros(pad, dtype=np.float32)]).reshape(-1, factor).max(1)
     return round(BASE_S * factor, 4), [round(float(x), 3) for x in peaks]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
