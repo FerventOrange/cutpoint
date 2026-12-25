@@ -156,9 +156,10 @@ def _shrunk(pcm: bytes) -> tuple[float, list[float]]:
 # differ by a little more than 0.001 as floats (0.092 - 0.091), hence half a step more.
 ONE_STEP = 0.0015
 # The files are decoded by PyAV's ffmpeg libraries (the pinned av), the reference by the ffmpeg
-# found, which may be older (6.1 is supported): their AAC decodes differ by the codec's own noise
-# (up to 0.004 seen between ffmpeg 6.1.1 and 9.0.2). A wrong mix of the three tracks is further
-# off: one track 20 ms late 0.04, one missing 0.07, one 3 dB off 0.07.
+# found, which may be older (6.1 is supported), and their AAC decodes can differ a little (on
+# ffmpeg 6.1.1 the MP4 matched and an MKV, which that ffmpeg starts 20 ms early, was 0.004 off).
+# 0.01 leaves room for other versions and stays under a wrong mix of the three tracks: one track
+# 20 ms late 0.04, one missing 0.07, one 3 dB off 0.07.
 AAC_TOL = 0.01
 
 
