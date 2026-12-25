@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 import numpy as np
 
-from cutpoint import cache, folders, paths, stage, state, timing
+from cutpoint import cache, folders, paths, progress, stage, state, timing
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError, FolderBusyError
 from cutpoint.ffmpeg_utils import AUDIO_CLOCK, probe, sweep_tmp, ts_clock, unique_tmp
@@ -84,6 +84,9 @@ LOCK_WAIT_S = 3600.0  # how long to wait for another run making the same files
 LISTED = 1000  # gaps and errors listed per track at most (all are counted)
 TOO_LONG = "too_long"  # the flag of a track that would write more than the space asked for
 PROGRESS_CALL_S = 0.5  # how often :func:`ensure` calls its ``progress`` at most
+# what a clip export that could not make a source's files (:func:`for_export`) adds to the line
+# that says why: it reads that source's sound as before the files
+READ_INSTEAD = "; its sound is read from the recording"
 _RECENT = 32  # packets remembered to give a decoded frame its packet's clock jump
 MIX_RATE = 16000  # Hz of the analysis WAV (``audio16k.wav``) and the audio events' track WAVs
 # analyze.CLOCK_FILE, the analysis WAV's record: ``"sound": VERSION``, ``"mix": MIX_VERSION`` and
@@ -275,12 +278,20 @@ def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
     return found, None
 
 
-def ensure(src: Path, progress: Callable[[float], None] | None = None) -> SoundFiles | None:
+def ensure(
+    src: Path,
+    progress: Callable[[float], None] | None = None,
+    *,
+    then: str = "",
+    waiting: Callable[[bool], None] | None = None,
+) -> SoundFiles | None:
     """The sound files of ``src`` (offset 0 only), made when missing or out of date; None when
-    they cannot be made (a WARNING says why: the file cannot be read, too little free space).
+    they cannot be made (a WARNING says why: the file cannot be read, too little free space;
+    ``then`` ends it, :data:`READ_INSTEAD` for an export).
     ``progress`` gets the share of the file read so far (0-1) while they are made.
 
-    One run at a time makes them (a lock beside the folder); another waits and uses its files.
+    One run at a time makes them (a lock beside the folder); another waits and uses its files:
+    ``waiting`` gets True when this one starts to wait, False once it holds the lock after that.
     """
     found = load(src)
     if found is not None:
@@ -290,21 +301,22 @@ def ensure(src: Path, progress: Callable[[float], None] | None = None) -> SoundF
 
     cdir = cache.source_dir(src)
     try:
-        with _lock(cdir, src):
+        with _lock(cdir, src, waiting):
             found = load(src)  # made by the run this one waited for
             if found is not None:
                 return found
-            return _make(src, cdir, av.library_versions, progress)
+            return _make(src, cdir, av.library_versions, progress, then)
     except (AVError, OSError, FolderBusyError) as err:
-        logger.warning("%s: no sound files made (%s)", src.name, err)
+        logger.warning("%s: no sound files made (%s)%s", src.name, err, then)
         return None
 
 
 @contextlib.contextmanager
-def _lock(cdir: Path, src: Path) -> Iterator[None]:
-    """Hold the lock of ``cdir``'s sound folder, waiting for another run that holds it."""
+def _lock(cdir: Path, src: Path, waiting: Callable[[bool], None] | None = None) -> Iterator[None]:
+    """Hold the lock of ``cdir``'s sound folder, waiting for another run that holds it
+    (``waiting``: told True when the wait starts, False when the lock is taken after it)."""
     held = ExitStack()
-    waiting = False
+    waiting_on = False
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         try:
@@ -313,10 +325,14 @@ def _lock(cdir: Path, src: Path) -> Iterator[None]:
         except FolderBusyError:
             if time.monotonic() >= deadline:
                 raise
-            if not waiting:
-                waiting = True
+            if not waiting_on:
+                waiting_on = True
                 logger.info("%s: waiting for another run to finish its sound files", src.name)
+                if waiting is not None:
+                    waiting(True)
             time.sleep(0.2)
+    if waiting is not None and waiting_on:
+        waiting(False)
     with held:
         yield
 
@@ -326,6 +342,7 @@ def _make(
     cdir: Path,
     versions: dict[str, tuple[int, ...]],
     progress: Callable[[float], None] | None = None,
+    then: str = "",
 ) -> SoundFiles | None:
     """:func:`ensure` holding the lock: read every packet once and write the files."""
     import av  # noqa: PLC0415
@@ -346,7 +363,7 @@ def _make(
                 with av.open(str(path)) as media:
                     seconds = known.plays_s if known is not None else (media.duration or 0) / 1e6
                     needs = _needs(media.streams.audio, seconds)
-                    if not _room(src, folder, sum(needs) + _reserve(seconds)):
+                    if not _room(src, folder, sum(needs) + _reserve(seconds), then):
                         drop_folder = True
                         return None
                     for n, stream in enumerate(media.streams.audio):
@@ -365,7 +382,11 @@ def _make(
                     except ValueError as err:  # a decoder's frame PyAV cannot read: no files
                         drop_folder = True  # (no empty folder left behind, as for no room)
                         logger.warning(
-                            "%s: no sound files made (%s: %s)", src.name, type(err).__name__, err
+                            "%s: no sound files made (%s: %s)%s",
+                            src.name,
+                            type(err).__name__,
+                            err,
+                            then,
                         )
                         logger.debug("sound files of %s", src, exc_info=True)
                         return None
@@ -432,19 +453,81 @@ def _reserve(seconds: float) -> int:
     return round(RESERVE_PER_S * max(seconds, 0.0) + RESERVE_BYTES)
 
 
-def _room(src: Path, folder: Path, need: int) -> bool:
-    """Whether ``folder`` has ``need`` bytes free; a WARNING when not."""
+def _room(src: Path, folder: Path, need: int, then: str = "") -> bool:
+    """Whether ``folder`` has ``need`` bytes free; a WARNING when not (``then`` ends it)."""
     free = shutil.disk_usage(folder).free
     if free >= need:
         return True
     logger.warning(
-        "%s: no sound files made: too little free space in %s (%.2f GB free, %.2f GB needed)",
+        "%s: no sound files made: too little free space in %s (%.2f GB free, %.2f GB needed)%s",
         src.name,
         folder.parent,
         free / 1e9,
         need / 1e9,
+        then,
     )
     return False
+
+
+def for_export(sources: Iterable[tuple[Path, MediaInfo]]) -> None:
+    """Make the sound files of each of ``sources`` (the files read and their probes) that has
+    sound but no files that count (:func:`load`: not analysed yet, removed by the cache limit,
+    out of date), as the analysis makes them (:func:`ensure`), before a clip export plans,
+    measures or encodes anything from it (#1978, step 4c), so all of its clips take their sound
+    from the files; a source whose files are there is left alone, without a line. Each one made
+    gets an INFO line, the analysis's progress lines while it is read and, in a running
+    ``PROGRESS`` step (``edit``'s ``clips``), its share read in the step's ``detail``. One that
+    cannot be made gets one WARNING saying why and that its sound is read from the recording
+    (:data:`READ_INSTEAD`); the export goes on as without the files. Nothing with the files off
+    (:func:`enabled`): the export is as before them. A Ctrl+C stops it (the files of a pass
+    stopped midway never count: :func:`_make`)."""
+    if not enabled():
+        return
+    seen: set[Path] = set()
+    missing: list[Path] = []  # decided first: the lines count them
+    for src, info in sources:
+        if src in seen or not info.audio_streams:
+            continue
+        seen.add(src)
+        try:
+            if load(src) is not None:
+                continue
+        except OSError:  # an unreadable recording: the export says so as before
+            continue
+        missing.append(src)
+    for k, src in enumerate(missing, 1):
+        _make_for_export(src, f"{k} of {len(missing)}" if len(missing) > 1 else "")
+
+
+def _make_for_export(src: Path, count: str = "") -> None:
+    """:func:`for_export` of one source without files; ``count``: which of those made in this
+    run it is (``2 of 5``; empty for the only one)."""
+    logger.info(
+        "Reading the sound of %s for its sound files (once%s)",
+        src.name,
+        f"; {count}" if count else "",
+    )
+    run = progress.current()
+    before = run.detail if run is not None else None
+    what = f"reading the sound of {src.name}" + (f" ({count})" if count else "")
+    wait = f"waiting for another run to read the sound of {src.name}"
+    if run is not None:
+        run.note(what)
+    told = (lambda frac: run.update(detail=f"{what}: {frac:.0%}")) if run is not None else None
+    waiting = (lambda on: run.note(wait if on else what)) if run is not None else None
+    t0 = time.monotonic()
+    try:
+        files = ensure(src, told, then=READ_INSTEAD, waiting=waiting)
+    except Exception as err:  # never stops the export (a read-only cache, say)
+        logger.warning(
+            "%s: no sound files made (%s: %s)%s", src.name, type(err).__name__, err, READ_INSTEAD
+        )
+        logger.debug("sound files of %s", src, exc_info=True)
+        files = None
+    if files is not None:
+        logger.debug("%s: sound files made in %.1fs", src.name, time.monotonic() - t0)
+    if run is not None:
+        run.note(before)
 
 
 def _pass(

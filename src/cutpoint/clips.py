@@ -34,6 +34,7 @@ from cutpoint import (
     srt,
     tsrepair,
 )
+from cutpoint import sound as sound_files
 from cutpoint.audio_tracks import export_tracks
 from cutpoint.clipresume import ClipResume, clip_key
 from cutpoint.color import SKIP_360, SKIP_LOG, VETO_BOTH, AutoGrade, auto_grade
@@ -1948,6 +1949,11 @@ def _plan_export(project: Path, setup: _Setup, options: ExportOptions, out_dir: 
         ordered = [{**m, "source": pano.recorded(m["source"])} for m in ordered]
 
     io_paths, infos = _read_sources(ordered, setup.hl)
+    # the sound files of a flat clip's source before anything reads its sound (#1978): its
+    # tails, the peak plan and the encodes all read them; 360 clips read the recording
+    sound_files.for_export(
+        (io_paths[s], infos[s]) for s in infos if pano is None or not pano.handles(s)
+    )
     fmt = _export_format(infos, pano, vertical, options.size, ordered)
     tail = setup.edges.tail
     logger.info(
