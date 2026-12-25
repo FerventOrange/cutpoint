@@ -103,8 +103,7 @@ def test_a_clip_over_damaged_sound_has_the_rest_on_its_place_and_a_warning(tmp_p
     near = 2 + (round(0.0005 * RATE) if ext == "mkv" else 0)
     assert int(np.argmax(np.abs(got))) == pytest.approx(int(np.argmax(np.abs(want))), abs=near)
     assert np.abs(got[round(2.8 * RATE) : round(3.2 * RATE)]).max() < 1e-4  # silence inside it
-    # the peak plan measures it from the files too (None: from the recording); ebur128 may
-    # print the blocks of the silent stretch as nan, which are not read: not counted here
+    # the peak plan measures it from the files too (None: from the recording)
     blocks = encode.file_momentary(src, probe(src), *CLIP, "clip.mp4")
     assert blocks is not None and len(blocks) > 40
 
