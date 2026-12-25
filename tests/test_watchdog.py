@@ -4,7 +4,6 @@ The watched children are small Python programs (``sys.executable``, on Windows a
 launcher that runs the interpreter as its own child) standing in for ffmpeg; the watchdog's
 constants are shrunk so a window is a second or a few."""
 
-# ruff: noqa: F811 - the fixture ``spawned`` (imported from _watchdog) is the tests' argument
 from __future__ import annotations
 
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from _watchdog import BUSY, WIDE_S, _counted, alive_from, spawned, started  # noqa: F401 - a fixture
+from _watchdog import BUSY, WIDE_S, _counted, alive_from, started
 from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
