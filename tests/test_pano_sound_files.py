@@ -422,17 +422,25 @@ def test_a_short_render_from_the_files_that_writes_no_sound_fails(tmp_path, runs
         ("none", "written shorter", (5.0, 11.0)),
         ("recording", "cut off", (5.0, 11.0)),
         ("files", "cut off", (5.0, 11.0)),
-        ("files", None, (6.0, LENGTH)),
+        ("recording", "stitched cut off", (5.0, 11.0)),
+        ("none", None, (6.0, LENGTH + 0.04)),
     ],
-    ids=["silent, written shorter", "recording's sound", "sound files", "healthy, to the end"],
+    ids=[
+        "silent, written shorter",
+        "recording's sound",
+        "sound files",
+        "stitched, recording's sound",
+        "healthy, to the end",
+    ],
 )
 def test_a_clip_ends_where_either_lens_file_ends(tmp_path, runs, sound_from, damage, clip):
     """#1960: with the second lens file cut off at :data:`CUT` s (or written only that long), the
     clip kept its length, half of its picture standing still from there, and was not reported.
     It ends there now and is reported as a short picture (rendered again: its sound as long,
-    faded out at the new end).
-    Healthy lens files a frame apart (the first the longer): one render, no read error, a frame
-    or two of the shorter lens file at most lost at the recording's end."""
+    faded out at the new end). So does a stitched picture cut off beside the recording's sound.
+    Healthy lens files a frame apart (the first the longer), the clip to the first one's end:
+    one render, no read error, every frame of the shorter one (the last held, not lost), and the
+    sound a frame longer."""
     tone = ((0.0, LENGTH),) if sound_from == "recording" else ()
     first = _make(tmp_path / "lens0.mp4", tone, "-movflags", "+faststart", video=LENGTH + 0.04)
     second = _make(tmp_path / "lens1.mp4", tone, "-movflags", "+faststart",
@@ -445,6 +453,8 @@ def test_a_clip_ends_where_either_lens_file_ends(tmp_path, runs, sound_from, dam
     path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
     inputs = (str(first), str(second))
     lenses = project.RenderSource("dfisheye", inputs, "dfisheye", True, True, "t")
+    if damage == "stitched cut off":  # the sound from the intact first file
+        lenses = _source(_cut_picture(tmp_path))
     out = tmp_path / "clip.mp4"
 
     with jsonout.run("clips") as res:
@@ -457,7 +467,10 @@ def test_a_clip_ends_where_either_lens_file_ends(tmp_path, runs, sound_from, dam
     assert res.warnings == []
     if damage is None:
         assert rec["read_error"] is None and len(renders) == 1
-        assert clip[1] - clip[0] - 2 / 25 - 0.01 <= got.vduration <= clip[1] - clip[0]
+        assert round(got.vduration * 25) == 150  # the second file's 6 s from 6 s on: none lost
+        assert got.audio_duration == pytest.approx(got.vduration + 0.04, abs=0.005)
+        graph = renders[0][renders[0].index("-filter_complex") + 1]
+        assert "hstack=inputs=2:shortest=1,tpad=stop=1:stop_mode=clone,v360" in graph
         return
     err = rec["read_error"]
     assert err is not None and err["failure_time"] == err["end"]

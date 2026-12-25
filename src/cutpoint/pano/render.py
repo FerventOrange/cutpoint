@@ -712,6 +712,12 @@ def _ffmpeg_runs(
     sound = ClipSound(info.audio_streams == 0)
     if files is not None:
         _decide_sound(sound, files, info)
+    # Where hstack cuts the last frame, a held copy of it takes the cut (#1899), as where the
+    # two lens files end apart: there 9.0.2 cuts the last frame of the one that ends first
+    # (#1960). Elsewhere the copy would show when the span runs past the end of the picture;
+    # inside the picture it changes no frame (the output's -t ends it first).
+    lenses = src.projection == "dfisheye" and len(src.inputs) == 2
+    hold = lenses and (hstack_cuts_last_frame() or _ends_differ(src.inputs))
     return _Runs(
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
@@ -726,7 +732,17 @@ def _ffmpeg_runs(
         hw=decs.pop() if len(decs) == 1 else None,
         name=name,
         files=files,
+        hold=hold,
     )
+
+
+def _ends_differ(inputs: tuple[str, ...]) -> bool:
+    """Whether the pictures of two lens files end half a frame or more apart, as the files tell
+    it (:func:`~cutpoint.ffmpeg_utils.video_end`: a file cut off keeps the length it was to have)."""
+    from cutpoint.config import remap_source  # noqa: PLC0415
+
+    a, b = (probe(remap_source(f)) for f in inputs)  # memoised: the check of the render reuses it
+    return abs(video_end(a) - video_end(b)) >= 0.5 / float(max(a.fps, b.fps) or 30)
 
 
 def _decide_sound(sound: ClipSound, files: _FileSound | None, info: MediaInfo) -> None:
@@ -748,7 +764,8 @@ class _Runs:
     silence, ``sound`` says which is used; ``name`` names the output in the fallback's WARNING;
     ``prog`` gets each run's progress. ``files``: the sound from the sound files
     (:func:`~cutpoint.encode._file_sound`) instead of ``span``'s read; None after they were
-    removed meanwhile."""
+    removed meanwhile. ``hold``: the joined lens files' last frame is held (:func:`_ffmpeg_runs`),
+    the same for every run."""
 
     src: RenderSource
     seek: list[str]
@@ -764,20 +781,19 @@ class _Runs:
     name: str = ""
     prog: _Progress | None = None
     files: _FileSound | None = None
+    hold: bool = False
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
         are not). The join ends where either lens file's picture ends: by default hstack would
         repeat the last frame of a lens file cut off before the other, so that the clip kept its
         length with half of it standing still (#1960); short, it is made again and reported as
-        a cut-off picture (:func:`_render_checked`). Where hstack cuts the last frame, a held
-        copy of it takes the cut (#1899); elsewhere the copy would show when the span runs past
-        the end of the picture. (9.0.2 cuts the last frame of the lens file that ends first
-        where the other goes on: such a clip ends a frame before it.)"""
+        a cut-off picture (:func:`_render_checked`). With ``hold`` a held copy of the last frame
+        takes the cut of hstack (:func:`_ffmpeg_runs`)."""
         dl = gpu_chain(dec, None)
         if not (self.src.projection == "dfisheye" and len(self.src.inputs) == 2):
             return f"[0:V]{dl}," if dl else "[0:V]"
-        hold = "tpad=stop=1:stop_mode=clone," if hstack_cuts_last_frame() else ""
+        hold = "tpad=stop=1:stop_mode=clone," if self.hold else ""
         stack = f"hstack=inputs=2:shortest=1,{hold}"
         if not dl:
             return f"[0:V][1:V]{stack}"
