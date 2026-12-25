@@ -592,7 +592,7 @@ def peak_spy(monkeypatch) -> list[tuple[list[str], str]]:
     gets ``,acompressor=x`` and a 1.5 dB makeup."""
     calls: list[tuple[list[str], str]] = []
 
-    def spy(plans, preset):
+    def spy(plans, preset, pano):
         calls.append(([p.name for p in plans], preset))
         return [",acompressor=x"] * len(plans), [1.5] * len(plans)
 

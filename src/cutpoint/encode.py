@@ -1377,6 +1377,8 @@ def file_momentary(
     chain: str = "",
     *,
     watch: Watch | None = None,
+    digits: int = 3,
+    clips: bool = True,
 ) -> list[float] | None:
     """The momentary loudness of the clip ``name``, ``start``-``end`` of ``src``, for the peak
     plan, when its export takes its sound from the sound files (:func:`_file_sound`, the same
@@ -1384,7 +1386,9 @@ def file_momentary(
     cut to the clip's length as the export's ``-t``, then ``chain``
     (:func:`~cutpoint.ffmpeg_utils.clip_momentary`'s), without reading the recording; ``[]``
     without running ffmpeg where the files have no sound in its range (the export is silent: a
-    silent clip's blocks count for nothing in :func:`plan_peaks`).
+    silent clip's blocks count for nothing in :func:`plan_peaks`). ``digits`` and ``clips`` as
+    the export gives :func:`_file_sound` (a flat clip's: 3 and True; a 360 render's:
+    :data:`cutpoint.pano.render.SOUND_DIGITS` and False).
 
     None when its sound is measured from the recording
     (:func:`~cutpoint.ffmpeg_utils.clip_momentary`): the export reads it from there, or a file
@@ -1392,7 +1396,7 @@ def file_momentary(
     says (:func:`cutpoint.sound.usable`'s INFO line, once per source): nothing is said here, so
     the removal is told once, as without the peak plan. ``watch`` as in
     :func:`~cutpoint.ffmpeg_utils.clip_momentary`."""
-    files = _file_sound(src, info, start, end, name, clips=True)
+    files = _file_sound(src, info, start, end, name, digits=digits, clips=clips)
     if files is None:
         return None
     if not files.spans:

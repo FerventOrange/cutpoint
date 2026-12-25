@@ -305,13 +305,15 @@ class ParallelExport:
     """The parallel export of :mod:`cutpoint.clips`, handed in by the caller (this module does
     not import ``clips``): ``workers(count, has_pano)`` clips at once, ``warm(plans)`` the
     once-per-source checks, ``pool(jobs, workers)`` the pool whose ``result(i)`` is job ``i``,
-    ``peak_filters(plans, preset)`` :func:`cutpoint.clips.peak_filters` (a manifest with
-    ``compress_peaks`` needs it)."""
+    ``peak_filters(plans, preset, pano)`` :func:`cutpoint.clips.peak_filters` (a manifest with
+    ``compress_peaks`` needs it; ``pano``: the 360 exporter or None)."""
 
     workers: Callable[[int, bool], int]
     warm: Callable[[list[Any]], None]
     pool: Callable[[list[Callable[[], Any]], int], Any]
-    peak_filters: Callable[[list[Any], str], tuple[list[str], list[float | None]]] | None = None
+    peak_filters: Callable[[list[Any], str, Any], tuple[list[str], list[float | None]]] | None = (
+        None
+    )
 
 
 def extend_clips(
@@ -388,9 +390,9 @@ def extend_clips(
             folders.staged_dir(out_dir, direct_if_empty=True, resume=True) as work,
         ):
             job = _plan_extend(clips_dir, manifest, padding, in_place, clip_overrides)
-            # as clips: the sound files first, before the speech pass and the peak plan read
-            # any sound (#1978); 360 clips read the recording
-            sound_files.for_export((p.src, p.info) for p in job.plans if not p.pano)
+            # as clips: the sound files first, before the speech pass, the peak plan and the
+            # encodes (360 renders too) read any sound (#1978)
+            sound_files.for_export((p.src, p.info) for p in job.plans)
             grades = _recorded_grades(job.plans)
             reuse = _reuse_entries(reuse_dir, out_dir, work, job.fmt_d)
             language = project_language(job.project)
@@ -404,7 +406,7 @@ def extend_clips(
             )
             split_padding(job.plans)  # as clips: padded neighbours of one source share the gap
             pano = _pano_exporter(job, clips_dir, out_dir, pano_source, pano_cmd_every)
-            peaks = _peak_plan(manifest, job.plans, parallel)
+            peaks = _peak_plan(manifest, job.plans, parallel, pano)
             words = srt.words_lookup(language)  # one, shared by the plan and the subtitles
             replaced = _replace_set(job, out_dir, pano, pano_source, words)
             entries, reused = _render(
@@ -769,12 +771,15 @@ def _pano_exporter(
 
 
 def _peak_plan(
-    manifest: dict[str, Any], plans: list[ExtendPlan], parallel: ParallelExport | None
+    manifest: dict[str, Any],
+    plans: list[ExtendPlan],
+    parallel: ParallelExport | None,
+    pano: PanoExporter | None,
 ) -> dict[str, tuple[str, float | None, str]]:
     """``{clip name: (peak filter, makeup gain dB, preset)}`` for the clips re-exported with the
     ``--compress-peaks`` preset the manifest records (its own, else the first clip's), measured
-    on their new spans as :func:`cutpoint.clips.peak_filters` does (360 clips included). Empty
-    for a manifest without one: its clips are not compressed.
+    on their new spans as :func:`cutpoint.clips.peak_filters` does (360 clips included, as
+    ``pano`` renders them). Empty for a manifest without one: its clips are not compressed.
 
     Raises:
         ValueError: If the manifest has a preset and ``parallel`` gives no ``peak_filters``.
@@ -788,7 +793,7 @@ def _peak_plan(
         return {}
     if parallel is None or parallel.peak_filters is None:
         raise ValueError(f"manifest has compress_peaks {preset!r}: extend needs peak_filters")
-    filters, makeup = parallel.peak_filters(plans, preset)
+    filters, makeup = parallel.peak_filters(plans, preset, pano)
     return {p.name: (f, m, preset) for p, f, m in zip(plans, filters, makeup, strict=True)}
 
 
