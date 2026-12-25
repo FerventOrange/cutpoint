@@ -24,6 +24,7 @@ from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEX
 from cutpoint.ui.jobs import MAX_WARNING_CHARS, MAX_WARNING_FILES, MAX_WARNINGS, busy_text
 from ui_helpers import (
     PROC_WAIT_S,
+    UP_S,
     JobSpy,
     _pid_alive,
     cli_project,
@@ -290,7 +291,9 @@ def test_jobs_shutdown_does_not_term_a_cancelling_job_twice(
 
 @pytest.mark.slow
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects and CTRL_BREAK")
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
+    # -S: the stand-ins need no site packages, so each start is the bare interpreter
     grandchild = (
         "import signal, time\n"
         "signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
@@ -300,18 +303,18 @@ def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
     )
     leader = (
         "import subprocess, sys, time\n"
-        f"c = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        f"c = subprocess.Popen([sys.executable, '-S', '-c', {grandchild!r}])\n"
         "print('child', c.pid, flush=True)\n"
         "time.sleep(600)\n"
     )
     jobs = ui.Jobs()
-    job = jobs.start("p", "analyze", [sys.executable, "-c", leader])
+    job = jobs.start("p", "analyze", [sys.executable, "-S", "-c", leader])
     child = 0
     try:
-        # two interpreter starts can be slow under a loaded suite
+        # two interpreter starts; the cancel's own bound starts only once both are up
         wait_until(
             lambda: job.status != "running" or "ready" in list(job.logs),
-            PROC_WAIT_S,
+            UP_S,
             "the grandchild's ready line",
         )
         logs = list(job.logs)
@@ -671,6 +674,7 @@ def test_a_folder_busy_job_names_the_run_that_holds_the_lock(
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 @pytest.mark.parametrize(
     ("action", "holder", "expected"),
     [("analyze", "analysis", ui.BUSY_TEXT), ("assemble", "clips", CLIPS_BUSY_TEXT)],
@@ -693,8 +697,9 @@ def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice(
         f"print({json.dumps(envelope)!r}, flush=True)\n"
         "raise SystemExit(1)\n"
     )
-    job = ui.Jobs().start("p", action, [sys.executable, "-c", script], cwd=tmp_path)
-    assert job.done.wait(30)
+    # -S: the stand-in needs no site packages, so the start is the bare interpreter
+    job = ui.Jobs().start("p", action, [sys.executable, "-S", "-c", script], cwd=tmp_path)
+    assert job.done.wait(UP_S)
     view = job.view()
     assert (view["status"], view["error"], view["error_code"]) == (
         "failed",
@@ -706,19 +711,21 @@ def test_a_folder_busy_job_shows_the_plain_state_without_the_delete_advice(
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 @pytest.mark.parametrize("code", ["not_found", "export_stalled", "measure_stalled"])
 def test_another_failure_keeps_its_error_line_and_reports_its_code(code: str) -> None:
     envelope = {"ok": False, "command": "clips", "schema": 1, "project": None, "outputs": {}}
     envelope |= {"warnings": [], "error": {"code": code, "message": "boom"}}
     script = f"print('12:00:00 ERROR boom')\nprint({json.dumps(envelope)!r})\nraise SystemExit(1)"
-    job = ui.Jobs().start("p", "clips", [sys.executable, "-c", script])
-    assert job.done.wait(30)
+    job = ui.Jobs().start("p", "clips", [sys.executable, "-S", "-c", script])  # -S: stdlib only
+    assert job.done.wait(UP_S)
     assert (job.status, job.error, job.error_code) == ("failed", "boom", code)
     assert job.view()["error_code"] == code
     assert job.result is not None and job.result["error"]["code"] == code
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_a_failed_job_takes_its_error_from_the_envelope_before_any_error_line() -> None:
     """A270: a later log line that holds "ERROR " (transcript text, a path) does not replace
     the reason the command's --json envelope gives."""
@@ -729,8 +736,8 @@ def test_a_failed_job_takes_its_error_from_the_envelope_before_any_error_line() 
         "print('12:00:01 INFO said: ERROR 404 in the transcript')\n"
         f"print({json.dumps(envelope)!r})\nraise SystemExit(1)"
     )
-    job = ui.Jobs().start("p", "clips", [sys.executable, "-c", script])
-    assert job.done.wait(30)
+    job = ui.Jobs().start("p", "clips", [sys.executable, "-S", "-c", script])  # -S: stdlib only
+    assert job.done.wait(UP_S)
     assert (job.status, job.error) == ("failed", "the real reason")
 
 
@@ -763,11 +770,12 @@ def test_a_job_error_text_prefers_the_envelope_message(envelope_error: Any, expe
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_jobs_run_in_the_folder_they_are_given(tmp_path: Path) -> None:
     job = ui.Jobs().start(
-        "p", "analyze", [sys.executable, "-c", "import os; print(os.getcwd())"], cwd=tmp_path
+        "p", "analyze", [sys.executable, "-S", "-c", "import os; print(os.getcwd())"], cwd=tmp_path
     )
-    assert job.done.wait(30) and job.status == "completed", job.error
+    assert job.done.wait(UP_S) and job.status == "completed", job.error
     assert Path(job.logs[-1]).resolve() == tmp_path.resolve()
 
 
@@ -904,14 +912,15 @@ def test_a_project_another_process_holds_reads_busy(client: TestClient, tmp_path
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_a_clips_job_reports_the_clips_it_took_over() -> None:
     def job(outputs: dict[str, object]) -> dict[str, object]:
         envelope = {"ok": True, "command": "clips", "schema": 1, "project": None}
         envelope |= {"outputs": outputs, "warnings": [], "error": None}
         j = ui.Jobs().start(
-            "p", "clips", [sys.executable, "-c", f"print({json.dumps(envelope)!r})"]
+            "p", "clips", [sys.executable, "-S", "-c", f"print({json.dumps(envelope)!r})"]
         )
-        assert j.done.wait(30) and j.status == "completed", j.error
+        assert j.done.wait(UP_S) and j.status == "completed", j.error
         return j.view()
 
     assert job({"taken_over": 2})["taken_over"] == 2
@@ -922,6 +931,7 @@ def test_a_clips_job_reports_the_clips_it_took_over() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_jobs_never_import_a_module_from_the_projects_folder(tmp_path: Path) -> None:
     """``python -m cutpoint`` runs there: PYTHONSAFEPATH keeps a stray json.py out of reach."""
     (tmp_path / "json.py").write_text("raise SystemExit(7)\n", encoding="utf-8")
@@ -929,7 +939,7 @@ def test_jobs_never_import_a_module_from_the_projects_folder(tmp_path: Path) -> 
     job = ui.Jobs().start(
         "p", "analyze", [sys.executable, "-c", "import json; print('real json')"], cwd=tmp_path
     )
-    assert job.done.wait(30) and job.status == "completed", (job.error, list(job.logs))
+    assert job.done.wait(UP_S) and job.status == "completed", (job.error, list(job.logs))
     assert list(job.logs) == ["real json"]
 
 
@@ -1099,6 +1109,7 @@ def test_folders_cutpoint_did_not_write_are_never_removed(tmp_path: Path) -> Non
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_the_ui_prunes_when_an_export_job_ends(tmp_path: Path) -> None:
     p = tmp_path / "proj"
     old = stopped_export(p, "clips_ui_20260101-101010")
@@ -1106,10 +1117,10 @@ def test_the_ui_prunes_when_an_export_job_ends(tmp_path: Path) -> None:
     job = jobs.start(
         "proj",
         "clips",
-        [sys.executable, "-c", "pass"],
+        [sys.executable, "-S", "-c", "pass"],
         on_end=lambda: ui.prune_resume_folders(p),
     )
-    assert job.done.wait(30)
+    assert job.done.wait(UP_S)
     assert not old.exists()
 
 
@@ -1139,20 +1150,17 @@ def test_an_unreadable_progress_record_keeps_every_resume_folder(tmp_path: Path)
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("normal_priority_jobs")
 def test_a_failed_job_still_ends_with_on_end_and_a_failing_on_end_changes_nothing() -> None:
     calls: list[int] = []
     jobs = ui.Jobs()
-    job = jobs.start(
-        "proj",
-        "clips",
-        [sys.executable, "-c", "raise SystemExit(3)"],
-        on_end=lambda: calls.append(1),
-    )
-    assert job.done.wait(30) and calls == [1]
+    exits = [sys.executable, "-S", "-c", "raise SystemExit(3)"]  # -S: stdlib only
+    job = jobs.start("proj", "clips", exits, on_end=lambda: calls.append(1))
+    assert job.done.wait(UP_S) and calls == [1]
 
     def boom() -> None:
         raise RuntimeError("cleanup")
 
-    job = jobs.start("proj", "clips", [sys.executable, "-c", "raise SystemExit(3)"], on_end=boom)
-    assert job.done.wait(30)
+    job = jobs.start("proj", "clips", exits, on_end=boom)
+    assert job.done.wait(UP_S)
     assert job.status == "failed" and job.error == "exit code 3"

@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient
 
 from conftest import media_info, needs_ffmpeg, patch_ui, remap, set_config, write
 from cutpoint import cache, encode, procs, ui
-from ui_helpers import PORT, FakeProc, ffmpeg, make_project, media_link, wait_until
+from ui_helpers import PORT, UP_S, FakeProc, ffmpeg, make_project, media_link, wait_until
 
 # the encoder probe and the keyring stay stubbed in every test (ui_helpers fixtures)
 pytestmark = pytest.mark.usefixtures("no_nvenc", "no_keyring")
@@ -50,9 +51,10 @@ def test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines()
         code = "import os; print(os.nice(0), os.environ.get('CUTPOINT_PROGRESS'))"
         want = min(os.nice(0) + 10, 19)
     # -S: no site import (the project's .pth files), so the child starts only the interpreter and
-    # ctypes; the timeout is long as a fresh interpreter took ~28 s on a heavily loaded machine
+    # ctypes. It runs below normal priority, the point of the test, so it waits for the CPU
+    # under load: its exit is waited for as long as any job child's start (UP_S).
     proc = ui.spawn([sys.executable, "-S", "-c", code])
-    out = proc.communicate(timeout=120)[0]
+    out = proc.communicate(timeout=UP_S)[0]
     assert proc.returncode == 0, out
     priority, progress = out.split()[-2:]
     assert int(priority) == want
@@ -61,19 +63,24 @@ def test_spawn_runs_children_below_normal_priority_and_asks_for_progress_lines()
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows creation flags")
 def test_spawn_keeps_its_own_process_group_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ctrl+Break reaches a job only in its own process group: the priority flag is added to it."""
-    seen: dict = {}
+    """Ctrl+Break reaches a job only in its own process group: the priority flag is added to it.
+    A job's process (with or without its folder) starts the same way: the job tests run their
+    real children at normal priority (``normal_priority_jobs``), so this pins it."""
+    seen: list[int] = []
 
-    def popen(args: list[str], **kwargs: object) -> SimpleNamespace:
-        seen.update(kwargs)
+    def popen(args: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.append(kwargs["creationflags"])
         return SimpleNamespace(pid=1)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(procs, "join_tree_job", lambda _proc: None)
     ui.spawn(["x"])
-    flags = seen["creationflags"]
-    assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
-    assert flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    ui.Jobs._popen(ui.Job("p", "analyze"), ["x"])
+    ui.Jobs._popen(ui.Job("p", "analyze", None, Path.cwd()), ["x"])
+    assert len(seen) == 3
+    for flags in seen:
+        assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+        assert flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS
 
 
 @pytest.mark.parametrize("low", [True, False])

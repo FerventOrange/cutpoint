@@ -426,7 +426,9 @@ that computer is this one (an unrelated file may stay, none goes). A final or a 
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
-delete this one; otherwise these videos stay until a later delete of this project removes them. Previews in `ui/` go, unless a project recorded them as a
+delete this one; otherwise these videos stay until a later delete of this project removes them.
+A project whose `ui/meta.json` cannot be read refuses a change of its style or description
+(also by applying or undoing a ranking), so that file is never written over. Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
@@ -1980,7 +1982,7 @@ Default layers: `audio ocr vlm`; action-cam projects: `audio voice visual crash 
 | `--force LAYER ...` | Recompute those layers |
 | `--only GLOB` | Only sources whose file name matches |
 | `--avoid "GLOB@START-END"` | Never decode this range (repeatable). Recorded read errors are always avoided |
-| `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name without `/`, `\`, `:` or NUL, not empty, `.` or `..`; otherwise `bad_args`) and your in-game name(s), repeatable. `--player` replaces `player_tags` in `config.json`; without either, the tags of the project's last events run (an `analyze --player` too) are used. Same option as on [`analyze`](#analyze); `--player=` forgets the recorded name |
+| `--game KEY`, `--player TAG` | HUD preset (`auto` or a preset key: a name that works on every OS: no path, no `<>"|?*` or control characters, no `.` or space at the end, not starting with `_`, at most 240 bytes, and not differing only in case from an installed preset, or from a `discovery` folder when no preset has that name (a game detected from the file name uses that preset or folder instead); otherwise `bad_args`; see [Configuration](configuration.md#hud-presets)) and your in-game name(s), repeatable. `--player` replaces `player_tags` in `config.json`; without either, the tags of the project's last events run (an `analyze --player` too) are used. Same option as on [`analyze`](#analyze); `--player=` forgets the recorded name |
 | `--discover-regions` / `--no-discover` | Force or disable HUD region discovery (by default only for gameplay, or a named game, without a preset; footage that is not gameplay gets none unless forced or `--game` is given; a preset it has is still used) |
 | `--preset-scope {user,project}` | Where a discovered preset is saved |
 | `--max-windows N`, `--window S`, `--pre S`, `--post S`, `--window-at "GLOB@START-END"` | Model window count and geometry: `--max-windows` 1 or more (default 60; for action-cam one per seed plus riding coverage, 60-150), `--window` more than 0, `--pre` and `--post` 0 or more, a `--window-at` (and `--avoid`) end after its start; a bad value is `bad_args` |
@@ -2151,6 +2153,7 @@ Optional per-segment keys:
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
 | `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` on each edge they move on a plain clip |
+| `kind` | The moment's dominant feature, as a name (`cutpoint mix` writes it into its segments). The manifest records it, `extend` passes it on again, and for a 360 clip it picks the director's settings; the camera path `360 analyze` saved for that exact range is reused only when the row names the kind the analysis gave the moment; without it, or with another, the path is planned again (the log says the moment's kind differs) |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
 | `speech_max_extend`, `speech_max_lead` | Speech-aware caps for this segment |

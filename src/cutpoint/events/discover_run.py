@@ -29,6 +29,7 @@ from cutpoint.events.pipeline import (
     USER_PRESET_KEYS,
     _mark_ocr_failure,
     check_game_key,
+    game_key_reason,
     logger,
     ocr_failure,
 )
@@ -199,9 +200,7 @@ class DiscoverRun:
     def _made_only_from(self, key: str, s: Any) -> bool:
         """Whether this project's discovery of ``key`` read frames of source ``s`` only
         (:meth:`_made_from`); False when that is not known."""
-        ids = discover.proposal_frames(
-            hud.key_path(self.project / "discovery", key) / "proposal.json"
-        )
+        ids = discover.proposal_frames(hud.discovery_dir(self.project, key) / "proposal.json")
         prefix = f"{discover.src_key(s)}@"
         return bool(ids) and all(str(i).startswith(prefix) for i in ids)
 
@@ -239,8 +238,45 @@ class DiscoverRun:
                 if used is not None:
                     self._record_old_decision(path, key, used)
             if named:  # --game decides the footage too
+                if problem := hud.game_key_clash(key, self.project):  # before any discovery
+                    raise jsonout.ArgumentError(problem)
                 self._record_footage(path, key, "game")
+            else:  # a detected key: the existing spelling of it, never an error
+                got = self._adopt(key, path)
+                if got is None:
+                    continue
+                key = got
             self.by_game.setdefault(key, []).append(s)
+
+    def _adopt(self, key: str, path: str) -> str | None:
+        """The detected ``key``, already spelt as an existing HUD preset or discovery folder
+        spells it when they differ only in case or Unicode form (:func:`hud.adopt_key`, which
+        :func:`hud.game_key_for_path` applies): one INFO line says so, and that preset is used,
+        no second file or folder made. Applied again here for the key of a decision or a
+        record, which may be spelt otherwise. None when the existing ones
+        spell it in more than one way: a WARNING naming them, the source gets no discovery and
+        no preset here (it is read as one whose preset does not load)."""
+        got, twins = hud.adopt_key(key, self.project)
+        if twins:
+            logger.warning(
+                "%s: its detected game %r matches several HUD presets or folders that differ "
+                "only in case (%s); using none of them",
+                path,
+                key,
+                ", ".join(str(p) for p in twins),
+            )
+            return None
+        detected = hud.first_guess(path, self.project)
+        if got != detected and hud._fold(got) == hud._fold(detected):
+            logger.info(
+                "using the HUD preset %r for the detected game %r (the names differ only in "
+                "case or Unicode form)",
+                got,
+                detected,
+            )
+        if path in self.guesses:
+            self.guesses[path] = got
+        return got
 
     def _record_footage(self, path: str, key: str, how: str, moved_from: str | None = None) -> None:
         """Write the footage's record (:func:`hud.save_footage_key`) when it is not what this
@@ -322,9 +358,10 @@ class DiscoverRun:
         loads = self.load_preset(key, self.project) is not None
         guess = hud.first_guess(path, self.project)
         logger.warning(
-            "HUD preset %s names its game %r, which is no plain name (no /, \\, :, '..'); %s",
+            "HUD preset %s names its game %r, which is no usable name (%s); %s",
             preset or "(unknown file)",
             key,
+            game_key_reason(key) or "",
             f"{path} is read with it but it is not refitted or discovered again"
             if loads
             else f"using {guess!r} for {path}",
@@ -607,7 +644,7 @@ class DiscoverRun:
         try:
             proposal = discover.discover_regions(
                 srcs,
-                hud.key_path(self.project / "discovery", game),
+                hud.discovery_dir(self.project, game),
                 game,
                 self.params,
                 on_frame=functools.partial(self._on_frame, gi, first) if keep is None else None,
@@ -665,7 +702,7 @@ class DiscoverRun:
     ) -> dict[str, Any]:
         """The record of a discovery of ``game`` in ``out`` (``again``: a re-cluster, whose
         time adds to the first's)."""
-        folder = hud.key_path(self.project / "discovery", game)
+        folder = hud.discovery_dir(self.project, game)
         rec: dict[str, Any] = {
             "proposal": str(folder / "proposal.json"),
             "overlay": str(folder / "overlay.jpg"),
@@ -1056,7 +1093,7 @@ class DiscoverRun:
         if mapped is not None and not vision_map.stale_empty_map(mapped):
             return None  # another run topped it up meanwhile
         ids = set(disc.get("frames") or [])
-        folder = hud.key_path(self.project / "discovery", game)
+        folder = hud.discovery_dir(self.project, game)
         recs = discover.read_ocr_samples(folder / "ocr.jsonl")
         # the records carry no picture: give a letterboxed source's its own, as the main pass does
         picked = discover._add_pictures(
@@ -1128,7 +1165,21 @@ class DiscoverRun:
         else:
             folder = cutpoint_paths.presets_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        target = hud.key_path(folder, check_game_key(game), ".json")
+        # only a preset in another spelling counts (one that appeared meanwhile, or a misfit
+        # key's): the run has used its discovery folder already, a twin of it is no obstacle
+        if twins := hud._twins(check_game_key(game), self.project, ("HUD preset",)):
+            _, other, path = twins[0]
+            logger.warning(
+                "Not installing the discovered HUD preset for %r: a HUD preset named %r exists "
+                "(%s), which differs only in case or Unicode form; the discovery is kept in %s; "
+                "remove or rename that preset and run the discovery again",
+                game,
+                other,
+                path,
+                hud.discovery_dir(self.project, game),
+            )
+            return
+        target = hud.key_path(folder, game, ".json")
         old = cache.load_json(target) if target.is_file() else None
         if isinstance(old, dict) and hud.stale_mapping(old):
             # a preset made with an older frame mapping: keep it aside and carry over what
@@ -1188,7 +1239,7 @@ class DiscoverRun:
         got: dict[str, list[dict[str, Any]]] = {}
         ids = set(((proposal or {}).get("discovery") or {}).get("frames") or [])
         if ids:
-            folder = hud.key_path(self.project / "discovery", game)
+            folder = hud.discovery_dir(self.project, game)
             recs = [f for f in discover.read_ocr_samples(folder / "ocr.jsonl") if f["id"] in ids]
             got = self._per_source(discover._add_pictures(recs, srcs, folder / "frames"), srcs)
         need = [s for s in tested if len(got.get(str(s.path), [])) < game_fit.TOP_UP_FRAMES]
@@ -1236,7 +1287,7 @@ class DiscoverRun:
         ``proposal.json`` has that ref, every record and saved frame is still there, of this
         frame mapping, and of a source of this run. None otherwise, or with too little
         evidence."""
-        folder = hud.key_path(self.project / "discovery", game)
+        folder = hud.discovery_dir(self.project, game)
         prop = cache.load_json(folder / "proposal.json")
         disc = prop.get("discovery") if isinstance(prop, dict) else None
         if not isinstance(disc, dict) or disc.get("fit_ref") != ref:
@@ -1291,9 +1342,7 @@ class DiscoverRun:
         """Whether the preset ``key`` was discovered from source ``s``: the OCR records of
         this project's ``discovery/<key>/proposal.json`` (an installed preset keeps none,
         A647); False when that file is missing or unreadable."""
-        ids = discover.proposal_frames(
-            hud.key_path(self.project / "discovery", key) / "proposal.json"
-        )
+        ids = discover.proposal_frames(hud.discovery_dir(self.project, key) / "proposal.json")
         prefix = f"{discover.src_key(s)}@"
         return isinstance(ids, list) and any(str(i).startswith(prefix) for i in ids)
 
