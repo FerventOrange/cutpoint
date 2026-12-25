@@ -419,6 +419,29 @@ def test_ffmpeg_failing_on_files_still_there_fails_as_before(tmp_path, runs, mon
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    ("tracks", "want"),
+    [(None, [0]), (range(2), [0, 1]), ((), []), ((0, 0), "0 given twice"), ((2,), "2 out of")],
+    ids=["the clip's", "given", "none: silence", "twice", "out of range"],
+)
+def test_given_tracks_are_read_as_they_are(tmp_path, monkeypatch, tracks, want):
+    """``tracks`` replaces the clip's own (here only track 0, as of a duplicate track): each
+    given track's span, none for none; an index given twice (it would be mixed twice, +6 dB) or
+    not of the recording is refused."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None), (0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    monkeypatch.setattr(encode, "_clip_tracks", lambda *_a: (0,))
+    info = probe(src)
+    if isinstance(want, str):
+        with pytest.raises(ValueError, match=f"index {want}.* 2 tracks"):
+            encode._file_sound(src, info, 5.0, 7.0, "clip", tracks=tracks)
+        return
+    got = encode._file_sound(src, info, 5.0, 7.0, "clip", tracks=tracks)
+    assert got is not None
+    assert [s.track for s in got.spans] == want
+
+
+@needs_ffmpeg
 def test_a_track_whose_file_names_no_speakers_is_read_from_the_recording(
     tmp_path, runs, monkeypatch, caplog
 ):

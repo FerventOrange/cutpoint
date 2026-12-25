@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, overload
@@ -20,8 +21,17 @@ from fastapi import HTTPException
 
 from cutpoint import cache, procs, stage
 from cutpoint import envelope as audio_envelope
+from cutpoint import sound as sound_files
 from cutpoint.config import remap_source
-from cutpoint.encode import BT709_TAGS, TV_RANGE, preview_filter, still_filter
+from cutpoint.encode import (
+    BT709_TAGS,
+    TV_RANGE,
+    _file_audio,
+    _file_sound,
+    _FileSound,
+    preview_filter,
+    still_filter,
+)
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     VideoEncoder,
@@ -127,6 +137,51 @@ def _ts_window(
         return None
 
 
+def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileSound | None:
+    """The sound of a proxy of ``real`` from ``lo`` to ``hi`` (s) from the recording's sound
+    files, every one of its ``audio_streams`` tracks mixed as from the recording; None when it
+    is read from the recording: the files are off, not made (a preview makes none) or not to be
+    used (:func:`~cutpoint.encode._file_sound`), or they were made from its timeline copy, whose
+    clock the recording read here may not have, or the recording now has another number of
+    tracks (re-muxed since; both DEBUG). Decided once per build, so that its
+    libx264 retry has the same sound."""
+    if not audio_streams or hi <= lo:
+        return None
+    try:
+        info = probe(real)
+    except (FFmpegError, OSError):
+        return None
+    clocked = sound_files.usable(real, info)
+    if clocked is None:
+        return None
+    if clocked.files.read.get("timeline"):
+        logger.debug(
+            "%s: preview sound read from the recording: its sound files are of its timeline copy",
+            real.name,
+        )
+        return None
+    if info.audio_streams != audio_streams:  # re-muxed since the lookup: read as before
+        logger.debug(
+            "%s: preview sound read from the recording: it has %d audio tracks, not %d",
+            real.name,
+            info.audio_streams,
+            audio_streams,
+        )
+        return None
+    name = f"proxy of {real.name}"
+    return _file_sound(real, info, lo, hi, name, tracks=range(info.audio_streams))
+
+
+def _files_gone(name: str, real: Path) -> None:
+    """Say that the sound files a proxy ``name`` read were removed meanwhile (the cache limit):
+    it is built again with the recording's sound."""
+    logger.info(
+        "%s: the sound files of %s were removed meanwhile; its sound is read from the recording",
+        name,
+        real.name,
+    )
+
+
 def proxy_args(
     real: Path,
     out: Path,
@@ -136,9 +191,14 @@ def proxy_args(
     color: str = "",
     lo: float | None = None,
     hi: float | None = None,
+    sound: Sequence[sound_files.Span] | None = None,
+    duration: float = 0.0,
 ) -> list[str]:
     """ffmpeg command for a 720p H.264/AAC preview; several audio tracks are mixed as in exports,
     each on the container's clock first, so a track that starts later keeps its delay (#1724).
+    ``sound``: the spans of the recording's sound files in the range (:func:`_proxy_sound`), read
+    instead of its own sound (:func:`~cutpoint.encode._file_audio`, padded to ``duration`` s, the
+    range's length); empty: they have no sound there, the preview has none.
 
     ``encoder``: a GPU encoder (NVENC, VAAPI or AMF), else libx264. Decoding stays on the CPU:
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
@@ -154,7 +214,13 @@ def proxy_args(
         window = _ts_window(real, lo, hi - lo, audio_streams)
         if window is not None:
             (start, head), place = window
-    if place is not None and audio_streams > 0:
+    wavs: list[str] = []
+    if sound:  # the picture keeps its placement; the files have the sound
+        wavs, graph = _file_audio(sound, duration, 0.0, "", input_idx=1)
+        audio = ["-filter_complex", graph, "-map", "[a]"]
+    elif sound is not None:  # no sound in the range: no audio, as of a source without any
+        audio = []
+    elif place is not None and audio_streams > 0:
         mix = mix_head(range(audio_streams), 0, place).rstrip(",")
         audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
     elif audio_streams > 1:
@@ -172,7 +238,7 @@ def proxy_args(
         vf = encoder.chain(vf)
     length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
     return [
-        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), "-map", "0:V:0",
+        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), *wavs, "-map", "0:V:0",
         *audio, "-vf", vf, *video,
         *(BT709_TAGS if color and color != TV_RANGE else []), *length,
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
@@ -610,12 +676,24 @@ class Media:
             _ui_folder(p, "proxy")  # ui or ui/proxy a file: a clear refusal, not a traceback
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
+            lo, hi = win.lo / 100, win.hi / 100
+            files = _proxy_sound(win.real, win.audio_streams, lo, hi)
 
             def encode(enc: VideoEncoder | None) -> tuple[int, str]:
+                nonlocal files
+                if files is not None:
+                    args = proxy_args(
+                        win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
+                        lo=lo, hi=hi, sound=files.spans, duration=hi - lo,
+                    )  # fmt: skip
+                    code, tail = self._encode(args, win)
+                    if code == 0 or files.present():
+                        return code, tail
+                    _files_gone(f"window proxy of {what}", win.real)
+                    files = None
                 args = proxy_args(
-                    win.real, tmp, win.audio_streams, encoder=enc, color=win.color,
-                    lo=win.lo / 100, hi=win.hi / 100,
-                )  # fmt: skip
+                    win.real, tmp, win.audio_streams, encoder=enc, color=win.color, lo=lo, hi=hi
+                )
                 return self._encode(args, win)
 
             code, tail = encode(gpu)
@@ -872,17 +950,31 @@ class Media:
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             gpu = self._gpu_encoder()
             track = ((project, key), duration)  # the page shows how far the whole proxy got
-            code, tail = self._encode(
-                proxy_args(real, tmp, audio_streams, encoder=gpu, color=color), progress=track
-            )
+            files = _proxy_sound(real, audio_streams, 0.0, duration)
+
+            def encode(enc: VideoEncoder | None) -> tuple[int, str]:
+                nonlocal files
+                if files is not None:
+                    args = proxy_args(
+                        real, tmp, audio_streams, encoder=enc, color=color,
+                        sound=files.spans, duration=duration,
+                    )  # fmt: skip
+                    code, tail = self._encode(args, progress=track)
+                    if code == 0 or files.present():
+                        return code, tail
+                    _files_gone(f"proxy of {real.name}", real)
+                    files = None
+                return self._encode(
+                    proxy_args(real, tmp, audio_streams, encoder=enc, color=color), progress=track
+                )
+
+            code, tail = encode(gpu)
             if code != 0 and gpu and not self.closing:
                 # The probe encodes 0.2 s of black: a driver can still fail on real footage.
                 logger.warning(
                     "proxy of %s: %s failed (%s); retrying with libx264", real.name, gpu.codec, tail
                 )
-                code, tail = self._encode(
-                    proxy_args(real, tmp, audio_streams, color=color), progress=track
-                )
+                code, tail = encode(None)
                 self.gpu_failed = code == 0
             if code == 0 and not self.closing:
                 _own(project, f"{UI_DIR}/proxy/{key}.mp4")  # a link made during the encode
