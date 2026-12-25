@@ -1342,7 +1342,8 @@ class Media:
         if files and proc.returncode == audio_envelope.FILES_GONE:
             return False
         if proc.returncode != 0:
-            raise FFmpegError(f"ffmpeg could not decode the audio (exit {proc.returncode})")
+            what = "the sound files reader" if files else "ffmpeg"
+            raise FFmpegError(f"{what} could not decode the audio (exit {proc.returncode})")
         step, values = audio_envelope.shrink(peaks)
         cache.save_bytes(
             out, json.dumps({"step": step, "peaks": values}, separators=(",", ":")).encode()

@@ -52,16 +52,18 @@ class Spawns:
     for real (at normal priority, so a busy machine does not starve them), the others start a
     child that writes nothing and exits 0. ``before`` runs before each spawn."""
 
-    def __init__(self, run=lambda args: False, before=lambda args: None) -> None:
+    def __init__(
+        self, run=lambda args: False, before=lambda args: None, stand_in=lambda args: None
+    ) -> None:
         self.calls: list[list[str]] = []
-        self.run, self.before = run, before
+        self.run, self.before, self.stand_in = run, before, stand_in
         self.real = ui.spawn
 
     def __call__(self, args: list[str], **kw: object) -> subprocess.Popen:
         self.calls.append(list(args))
         self.before(args)
-        if self.run(args):
-            return self.real(args, **{**kw, "low_priority": False})
+        if self.run(args):  # ``stand_in`` may give the command to run in place of ``args``
+            return self.real(self.stand_in(args) or args, **{**kw, "low_priority": False})
         return self.real([sys.executable, "-c", "pass"], binary=True, low_priority=False)
 
 
@@ -183,19 +185,34 @@ def test_the_files_envelope_of_a_ts_shows_a_late_track_at_its_time(tmp_path):
     assert onset == pytest.approx(late_s, abs=ONSET_TOL_S)
 
 
+MID_READ = (
+    "import sys; sys.stdout.buffer.write(b'\\x00\\x40' * 8000); sys.stdout.buffer.flush(); "
+    f"sys.exit({envelope.FILES_GONE})"
+)  # one second of loud PCM, then FILES_GONE: a file vanished while it was read
+
+
 @needs_ffmpeg
-def test_files_removed_meanwhile_fall_back_to_ffmpeg_once(tmp_path, project, monkeypatch, caplog):
-    """The files removed after the check (the cache limit): the child writes nothing and exits
-    with FILES_GONE; the parent then runs ffmpeg's command once, under the name before."""
+@pytest.mark.parametrize("when", ["before the read", "mid-read"])
+def test_files_removed_meanwhile_fall_back_to_ffmpeg_once(
+    tmp_path, project, monkeypatch, caplog, when
+):
+    """The files removed after the check (the cache limit): the child writes nothing, or (mid-read)
+    some PCM, and exits with FILES_GONE; the parent then runs ffmpeg's command once, under the
+    name before, and never keeps what the child wrote (a short waveform served for good)."""
     src = make_recording(tmp_path / "a.mkv", 6, [(0.0, None), (0.0, None)], rate=RATE, codec="aac")
     _files(src)
     folder = cache.source_folder(src) / sound.FOLDER
 
     def remove(args: list[str]) -> None:
-        if "cutpoint.envelope" in args:
+        if "cutpoint.envelope" in args:  # mid-read: the stand-in child ignores them, as gone
             shutil.rmtree(folder)
 
-    spawns = Spawns(run=lambda args: True, before=remove)
+    def partial(args: list[str]) -> list[str] | None:
+        if "cutpoint.envelope" in args and when == "mid-read":
+            return [sys.executable, "-c", MID_READ]
+        return None
+
+    spawns = Spawns(run=lambda args: True, before=remove, stand_in=partial)
     patch_ui(monkeypatch, "spawn", spawns)
     media = ui.Media()
     try:
@@ -207,10 +224,61 @@ def test_files_removed_meanwhile_fall_back_to_ffmpeg_once(tmp_path, project, mon
 
     assert spawns.calls == [envelope.files_args(str(src), 2), _ffmpeg_args(src, 2)]
     assert len(got["peaks"]) > 100 and max(got["peaks"]) > 0.1
+    done = subprocess.run(
+        [find_tool("ffmpeg"), *_ffmpeg_args(src, 2)[1:]], capture_output=True, check=True
+    )
+    assert (got["step"], got["peaks"]) == _shrunk(done.stdout)  # ffmpeg's, not the 1 s partial
     assert _names(project) == [f"{media.key(src)}-{ui.ENVELOPE_VERSION}.json"]
     assert sum("were removed meanwhile" in r.getMessage() for r in caplog.records) == 1
-    child = subprocess.run(envelope.files_args(str(src), 2), capture_output=True, timeout=120)
-    assert (child.returncode, child.stdout) == (envelope.FILES_GONE, b"")
+    if when == "before the read":
+        child = subprocess.run(envelope.files_args(str(src), 2), capture_output=True, timeout=120)
+        assert (child.returncode, child.stdout) == (envelope.FILES_GONE, b"")
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
+def test_a_file_removed_mid_read_reports_the_files_gone(monkeypatch, error):
+    """A sound file that vanishes (or is being removed, on Windows) after some blocks were
+    written: :func:`envelope.write_files_pcm` is False (the caller discards the stream) and the
+    block generator is closed, which closes the files it reads."""
+    closed: list[bool] = []
+
+    def blocks(*_a, **_k):
+        try:
+            yield np.ones(100, dtype="<i2")
+            raise error("gone")
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(envelope, "usable_files", lambda *_a, **_k: object())
+    monkeypatch.setattr(sound, "mix_blocks", blocks)
+    out = io.BytesIO()
+
+    assert envelope.write_files_pcm(Path("a.mkv"), 1, out) is False
+    assert out.getvalue() == np.ones(100, dtype="<i2").tobytes()  # written, so to be discarded
+    assert closed == [True]
+
+
+@needs_ffmpeg
+def test_a_failing_files_child_is_named_in_the_error(tmp_path, project, monkeypatch):
+    """The files' child exiting 1 (not FILES_GONE) is an error that names the sound files
+    reader, not ffmpeg, which did not run; no fallback run, nothing cached."""
+    src = make_recording(tmp_path / "a.mkv", 6, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    spawns = Spawns(
+        run=lambda args: True,
+        stand_in=lambda args: [sys.executable, "-c", "import sys; sys.exit(1)"],
+    )
+    patch_ui(monkeypatch, "spawn", spawns)
+    media = ui.Media()
+    try:
+        assert media.envelope(project, str(src)) == {"pending": True}
+        wait_until(lambda: not media.envelopes_running, PROC_WAIT_S, "the decode to end")
+        with pytest.raises(FFmpegError, match=r"the sound files reader could not decode.*exit 1"):
+            media.envelope(project, str(src))
+    finally:
+        media.shutdown()
+    assert spawns.calls == [envelope.files_args(str(src), 1)]
+    assert not _names(project)
 
 
 @needs_ffmpeg
