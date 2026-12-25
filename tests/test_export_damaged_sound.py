@@ -298,7 +298,7 @@ FFMPEG = "; its sound is read with ffmpeg"
         (
             {"errors": FAILED, "error_count": 1},
             0.0,
-            f"1 packet(s) of audio track 1 did not decode{FFMPEG}, but a flat clip export takes it "
+            f"1 packet(s) of audio track 1 did not decode{FFMPEG}, but a flat clip export can take it "
             "from the sound files",
             None,
         ),

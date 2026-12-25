@@ -965,7 +965,7 @@ def _unusable(
                 return f"{why} during the recording{ffmpeg}", False
             why = f"{t.error_count} packet(s) of audio track {n} did not decode{ffmpeg}"
             if decode_errors_only(t) and _unusable(files, info, clips=True)[0] is None:
-                why += ", but a flat clip export takes it from the sound files"
+                why += ", but a flat clip export can take it from the sound files"
             return why, False
     shift = files.origin - info.fstart
     if abs(shift) > MAX_SHIFT_S:
