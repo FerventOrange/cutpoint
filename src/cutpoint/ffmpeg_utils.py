@@ -437,7 +437,8 @@ def _spawn(
         if scope is not None:
             scope.add(proc)
     except BaseException as err:  # a Ctrl+C right after the start: no child left behind
-        procs.stop_child(proc, err)
+        if held is None or proc not in held:  # held: the caller stops it, by its kind's rules
+            procs.stop_child(proc, err)
         if scope is not None:
             scope.discard(proc)  # a set's discard: safe when it was never added
         raise

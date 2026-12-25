@@ -142,6 +142,32 @@ def test_a_probe(trap, monkeypatch, tmp_path):
     assert_stopped(trap, MARGIN_S, scope)
 
 
+def test_a_probe_interrupted_inside_spawn(trap, monkeypatch, tmp_path):
+    """Review F1: a Ctrl+C in _spawn's registration (the caller already holds the child) is
+    stopped once, by the caller, by a probe's rule: killed at once, not after SOFT_STOP_S."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", OLD_S)
+    pid = tmp_path / "child.pid"
+    stand_in(monkeypatch, pid_line(pid) + IGNORES)
+    scope = ChildScope()
+    real_add = scope.add
+
+    def add(proc):
+        real_add(proc)
+        trap.started.append(proc)  # _spawn does not return it: kept for the teardown
+        if trap.armed:
+            trap.armed = False
+            written(pid)
+            trap.raised_at = time.monotonic()
+            raise KeyboardInterrupt  # as a Ctrl+C inside _spawn, after the holder has it
+        return None
+
+    monkeypatch.setattr(scope, "add", add)
+    trap.armed = True  # fires in scope.add, not in the test's _spawn (it never returns)
+    with ffmpeg_utils.child_scope(scope), pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils._exec("ffprobe", [], None, "x.mp4")
+    assert_stopped(trap, MARGIN_S, scope)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows: a watched child is still suspended")
 def test_a_watched_run_and_its_grandchild(trap, monkeypatch, tmp_path):
     """No tree was made yet: the child and the ffmpeg it started are killed at once."""
