@@ -314,27 +314,35 @@ def test_first_error_raises_a_later_items_error_at_once(children, monkeypatch): 
 
 def test_first_error_of_two_failures_raises_the_earlier_items(monkeypatch):
     """Review F1: ``first_error``, item 2 and then item 1 fail before one scan (the wait here
-    returns them in that completion order): item 1's error leaves, the first in item order."""
+    returns them in that completion order): item 1's error leaves, the first in item order.
+    Item 1 is in the call before item 2 fails: a call that starts after a failure is refused,
+    and then item 2's error is the right one (CI saw that when item 1's worker started late)."""
     subs: list[Future] = []
+    entered: list[int] = []
     real_wait = ffmpeg_utils.wait
-    failed_2 = threading.Event()
+    entered_1 = threading.Event()  # item 1 is in the call: no failure can refuse it now
+    failed_2 = threading.Event()  # item 2's future is done with its error
 
     class Recorded(ThreadPoolExecutor):
         def submit(self, fn, /, *args, **kwargs):
             subs.append(super().submit(fn, *args, **kwargs))
+            if args[0] == 2:  # only sets an event: runs here at once if item 2 already ended
+                subs[-1].add_done_callback(lambda _: failed_2.set())
             return subs[-1]
 
     def both_failed(fs, timeout=None, **kw):
-        real_wait(subs[1:], WAIT_S)  # all three calls ended: both failures before this scan
+        _, late = real_wait(subs[1:], WAIT_S)  # both failures before this scan
+        assert not late, f"items 1 and 2 had not both ended after {WAIT_S:g} s"
         return [f for f in reversed(subs) if f.done()], {f for f in fs if not f.done()}
 
     def fn(x: int) -> int:
+        entered.append(x)  # item 0 may be refused (its worker late): it fails nothing
         if x == 2:
-            failed_2.set()
+            assert entered_1.wait(WAIT_S), "item 1 never entered the call"
             raise ValueError(2)
         if x == 1:
-            assert failed_2.wait(WAIT_S), "item 2 never failed"
-            time.sleep(0.05)  # item 2's future done first
+            entered_1.set()
+            assert failed_2.wait(WAIT_S), "item 2's future never ended"
             raise ValueError(1)
         return 0
 
@@ -342,6 +350,7 @@ def test_first_error_of_two_failures_raises_the_earlier_items(monkeypatch):
     monkeypatch.setattr(ffmpeg_utils, "wait", both_failed)
     caller = Caller(lambda: ffmpeg_utils.map_in_steps(fn, range(3), 3, first_error=True))
     err = caller.join("items 1 and 2 failed")
+    assert {1, 2} <= set(entered), (entered, err)
     assert isinstance(err, ValueError) and err.args == (1,), err
 
 
