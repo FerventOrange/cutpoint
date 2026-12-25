@@ -493,6 +493,21 @@ def test_clip_momentary_reads_audio_only(monkeypatch):
     assert {"-vn", "-sn", "-dn"} <= set(calls[0])
 
 
+def test_a_momentary_block_printed_as_nan_is_read_as_silence(monkeypatch):
+    """Bug: ffmpeg prints ``M: nan`` for blocks of digital silence after sound; the parser
+    dropped them, so the analysis's loudness was interpolated across the silence. Every block
+    is read, in its place, the ``nan`` (and ``-nan``) ones as -120 as ``-inf`` is."""
+    out = "\n".join(
+        f"[Parsed_ebur128_0 @ 0x1] t: {t}    TARGET:-23 LUFS    M: {m} S: -3.0     I: -1.8 LUFS"
+        for t, m in [(0.4, " -3.7"), (0.5, "-40.9"), (0.6, "  nan"), (0.7, " -nan"), (0.8, " -inf")]
+    )
+    monkeypatch.setattr(ffmpeg_utils, "run", lambda args, **_: out)
+
+    want = [-3.7, -40.9, -120.0, -120.0, -120.0]
+    assert ffmpeg_utils.momentary_loudness(Path("a.wav")) == ([0.4, 0.5, 0.6, 0.7, 0.8], want)
+    assert ffmpeg_utils.graph_momentary(["-i", "a.wav"], "") == want
+
+
 @pytest.mark.parametrize("level", [-66.0, 5.0])
 def test_threshold_stays_in_the_range_acompressor_takes(level):
     plan = encode.plan_peaks("strong", [[level] * 50], [5.0])
