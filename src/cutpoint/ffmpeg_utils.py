@@ -2156,9 +2156,8 @@ def measure_loudness(path: Path, *, watch: Watch | None = None) -> tuple[float, 
     return num(i_m[-1]), num(tp_m[-1])
 
 
-# ``M: nan`` (some C libraries print ``-nan``): a block of digital silence after sound (seen on
-# ffmpeg 6.1), read as silence as ``-inf`` is: dropped, the analysis's interpolation filled it
-# with the loudness of the blocks around it
+# a block of digital silence may be printed ``nan`` or ``-nan`` (seen on ffmpeg 6.1.1 at 48 kHz,
+# after sound); it is read as silence, as ``-inf`` is, and keeps its place in time
 _EBUR_RE = re.compile(r"t:\s*([\d.]+)\s+TARGET:.*?M:\s*(-?[\d.]+|-inf|-?nan)")
 
 
