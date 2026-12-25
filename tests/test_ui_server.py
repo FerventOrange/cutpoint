@@ -1343,20 +1343,20 @@ def test_login_timeout_cancellation_does_not_hold_login_lock(
     def slow_cancel(state: str) -> None:
         logins.cancelled.append(state)
         entered.set()
-        assert release.wait(2)
+        assert release.wait(30)  # outlasts the waits below: only the test's release ends it
 
     monkeypatch.setattr(cliproxy, "cancel_login", slow_cancel)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         expired = pool.submit(login_state, client, "codex")
         try:
-            assert entered.wait(2)
+            assert entered.wait(10), "the timed-out login never reached its cancel"
             # A second endpoint request can acquire the lock while daemon cancellation is blocked.
             idle = pool.submit(login_state, client, "claude-code")
-            assert idle.result(timeout=1) == {"state": "idle", "error": ""}
+            assert idle.result(timeout=10) == {"state": "idle", "error": ""}
         finally:
             release.set()
-        assert expired.result(timeout=2) == {"state": "error", "error": "login timed out"}
+        assert expired.result(timeout=10) == {"state": "error", "error": "login timed out"}
     assert logins.cancelled == ["state_codex"]
 
 

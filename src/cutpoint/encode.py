@@ -11,7 +11,6 @@ import logging
 import math
 import re
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePath
@@ -39,6 +38,7 @@ from cutpoint.ffmpeg_utils import (
     ffmpeg_filters,
     ffprobe_json,
     has_soxr,
+    map_in_steps,
     mix_head,
     probe,
     run,
@@ -896,18 +896,23 @@ def plan_set(
     :meth:`PeakPlan.measure_chain`, the clips that get a filter measured again through it);
     ``apply`` as in :func:`plan_peaks`. ``baked``: the clips with compression baked in, named
     in the INFO line (None: not named). Returns None (one INFO line) when no clip has audio
-    above silence.
+    above silence. The clips are measured :data:`MEASURE_WORKERS` at a time
+    (:func:`~cutpoint.ffmpeg_utils.map_in_steps`): the first measurement that fails ends the
+    plan with its error, those still queued never start, and a Ctrl+C is seen at once.
     """
     n = len(durations)
-    with ThreadPoolExecutor(max_workers=max(1, min(n, MEASURE_WORKERS))) as pool:
-        series = list(pool.map(lambda i: measure(i, ""), range(n)))
+    series = map_in_steps(lambda i: measure(i, ""), range(n), MEASURE_WORKERS, first_error=True)
     plan = plan_peaks(preset, series, durations, apply)
     if plan is None:
         logger.info("Compress peaks: no clip has audio above silence")
         return None
     chains = [plan.measure_chain(i) for i in range(n)]
-    with ThreadPoolExecutor(max_workers=max(1, min(n, MEASURE_WORKERS))) as pool:
-        compressed = list(pool.map(lambda i: measure(i, chains[i]) if chains[i] else [], range(n)))
+    compressed = map_in_steps(
+        lambda i: measure(i, chains[i]) if chains[i] else [],
+        range(n),
+        MEASURE_WORKERS,
+        first_error=True,
+    )
     plan = plan_makeup(plan, series, compressed)
     logger.info(
         "Compress peaks (%s): compressor from %.1f dB RMS; clip gains %s; makeup %s"
@@ -1136,21 +1141,41 @@ FILE_READ_MARGIN_S = 0.1
 
 
 def _file_sound(
-    src: Path, info: MediaInfo, start: float, end: float, name: str
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    name: str,
+    *,
+    tracks: Sequence[int] | None = None,
+    digits: int = 3,
 ) -> _FileSound | None:
     """The sound of a clip ``start``-``end`` of ``src`` from its sound files, with the tracks it
     mixes (:func:`_clip_tracks`); None when its sound is read from the source: the files are off,
     not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
     channels has none the WAV format names (ffmpeg would guess their layout, and the downmix):
-    that once per source at INFO (:func:`cutpoint.sound.unused`)."""
+    that once per source at INFO (:func:`cutpoint.sound.unused`). ``tracks``: those instead, as
+    they are; ``digits``: the decimals the range's ends are rounded to.
+
+    A given ``tracks`` names each track at most once, each one of the recording's (else
+    ValueError); empty, it gives no spans: silence. A track without a sound file gives no span;
+    the sound counts as undecodable only when the files flag one of ``tracks`` ``undecodable``.
+    """
     if not info.audio_streams:
         return None
     clocked = sound_files.usable(src, info)
     if clocked is None:
         return None
-    tracks = _clip_tracks(src, info, start, end)
-    t0 = round(start, 3)
-    t1 = t0 + round(end - start, 3)
+    if tracks is None:
+        tracks = _clip_tracks(src, info, start, end)
+    else:
+        n = len(clocked.files.tracks)
+        for k, i in enumerate(tracks):
+            if not 0 <= i < n or i in tracks[:k]:
+                why = "out of range" if not 0 <= i < n else "given twice"
+                raise ValueError(f"{src.name}: audio track index {i} {why} (of {n} tracks)")
+    t0 = round(start, digits)
+    t1 = t0 + round(end - start, digits)
     spans = []
     for i in tracks:
         track = clocked.files.tracks[i]

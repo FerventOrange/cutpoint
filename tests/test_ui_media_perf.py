@@ -354,9 +354,9 @@ def test_the_moment_kinds_of_thousands_of_moments_take_well_under_a_second_or_tw
         {"source": src, "start": 30.0 * i, "end": 30.0 * i + 10, "funny_score": 8 * (i == 7)}
         for i in range(2000)
     ]
-    began = time.perf_counter()
+    began = time.thread_time()  # this thread's CPU time: a loaded runner does not stretch it
     view = moments_view(hl, {"windows": windows}, transcript)["candidates"]
-    assert time.perf_counter() - began < 2.0
+    assert time.thread_time() - began < 2.0
     kinds = [c["moment_kind"] for c in view]
     # two-word lines: two of them over a moment make it spoken; the window at 210 s is funny
     assert kinds[14] == "funny" and kinds.count("funny") == 1

@@ -224,8 +224,9 @@ So do these combinations:
 
 Ctrl+C (and Ctrl+Break on Windows) exits `130` and removes partial files. An ffmpeg or ffprobe
 that the run is waiting for and that does not stop by itself (a hung one) is killed within a
-few seconds; a second Ctrl+C kills it at once. Work in background threads (the frame grabs of
-analysis, the loudness measurements that plan an export) still waits for its own ffmpeg first
+few seconds; a second Ctrl+C kills it at once. The frame grabs of analysis and the loudness
+measurements that plan an export (of more than one clip) kill their ffmpeg at once; the
+frame grabs of AI Chat's watching still wait for their own ffmpeg first
 (see [Known limits](known-limits.md#clips-and-project-folders)). From a program on
 Windows, start Cutpoint with `CREATE_NEW_PROCESS_GROUP` and send `CTRL_BREAK_EVENT`
 (`CTRL_C_EVENT` to a process id is not delivered). To get `130`, run `.venv\Scripts\cutpoint.exe`
@@ -754,6 +755,11 @@ no LUT option. Previews do not apply the grade.
 For codecs the browser cannot preview directly, selecting a source starts a local H.264/AAC proxy
 under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview, all of them (clip export leaves out tracks that
 copy another one).
+The proxy of an analysed recording takes its sound from the recording's sound files, as clips do:
+48 kHz stereo, its tracks mixed, as long as the preview. It is stereo also for a mono or a 5.1
+recording: a mono recording's preview plays at its exported clip's level, about 3 dB lower than
+previews made before, and a 5.1 recording is mixed down by Cutpoint. A proxy made before keeps its sound; a
+preview never makes the sound files.
 While that whole-source proxy builds, a short proxy of the selected moment (10 s before it to
 20 s after it) is encoded first, so the moment can be previewed and trimmed within seconds.
 Scrubbing or playing past it shows "Preparing this part of the source…" and prepares that part
