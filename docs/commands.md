@@ -2275,9 +2275,9 @@ Notes:
 - A clip of a recording without audio, or without any sound in the clip's range, gets a silent
   audio track as long as the clip; the check for silent truncation then looks at its video.
   When the recording has sound files (`analyze` makes them, see `CUTPOINT_SOUND_FILES` in
-  [configuration](configuration.md#environment-variables)), a flat clip's sound is read from them
-  in its one ffmpeg run, and they tell whether it has sound in its range: no check of the
-  recording, no `sound_unconfirmed` warning.
+  [configuration](configuration.md#environment-variables)), a clip's sound, a 360 clip's too, is
+  read from them in its one ffmpeg run, and they tell whether it has sound in its range: no check
+  of the recording, no `sound_unconfirmed` warning.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
   the clip (from the sound files: a track of its mix none of whose sound decodes). Reading the
   recording's own sound (no usable sound files), in a `.ts` or `.mpg` recording with

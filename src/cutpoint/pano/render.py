@@ -77,8 +77,12 @@ from cutpoint.encode import (
     _audio_chain,
     _clip_tracks,
     _empty_sound_fails,
+    _file_audio,
+    _file_sound,
+    _FileSound,
     _heard,
     _source_audio,
+    _warn_unread,
     bt709_filter,
     edge_keyframes,
     video_complete,
@@ -444,7 +448,10 @@ def render_segment(
     after the BT.709 conversion, and ``peaks`` (:meth:`~cutpoint.encode.PeakPlan.filter`)
     compresses and levels the audio before the fade, as in a flat export. The audio is the mix
     a flat export of the span has (#1931). A source without audio, or without any in the span
-    (#1955), gets silence.
+    (#1955), gets silence. As in a flat export, the sound comes from the recording's sound files
+    when they can be used (:func:`~cutpoint.encode._file_sound`): one run, silent where they have
+    no sound in the span; files removed before ffmpeg read them (by the cache limit) make it read
+    the recording's sound instead, with one INFO line.
 
     Unlevelled sources are levelled with :func:`clip_orientation`, or with
     :func:`upright_orientation` when the path's ``level`` is :data:`UPRIGHT` (a
@@ -483,9 +490,8 @@ def render_segment(
     rot = f"rorder=ryp:yaw={init['yaw']:.3f}:pitch={init['pitch']:.3f}:roll={init['roll']:.3f}"
     cmd_file = _write_commands(work / (out.stem + ".cmd"), lines, src, rot, start, fps)
     runs = _ffmpeg_runs(
-        clip, src, start, end, fmt, init, rot, cmd_file, audio_fade, grade, work, peaks
+        clip, src, start, end, fmt, init, rot, cmd_file, audio_fade, grade, work, peaks, out.name
     )
-    runs.name = out.name  # for the decoder fallback's WARNING
     runs.prog = _Progress(progress, dur, out.name) if progress is not None else None
     t0 = time.perf_counter()
     # A failed auto GPU encode is redone with libx264; out only appears once complete.
@@ -493,7 +499,10 @@ def render_segment(
         text, got = _render_checked(runs, part, out.name, start, end)
     el = time.perf_counter() - t0
     read_err = _read_error(text, got, start, end, out.name, [clip.source, *src.inputs])
-    if runs.sound.silent:
+    if runs.sound.silent and runs.sound.from_files:
+        if runs.sound.unread:  # the sound files have none in its range, and a track did not decode
+            _warn_unread(out.name, Path(clip.source))
+    elif runs.sound.silent:
         read, info, *_ = runs.span
         last = read_err["end"] if read_err else end
         tracks = _clip_tracks(read, info, start, last)
@@ -521,8 +530,9 @@ def _render_checked(
     runs: _Runs, part: Path, name: str, start: float, end: float
 ) -> tuple[str, float]:
     """Render into ``part``: ffmpeg's messages and the length (s) :func:`_read_error` judges.
-    With silence as audio that is the video's (#1952), and a short render is made again with
-    the silence as long as its video."""
+    With silence as audio, or the sound files' (which go on where the recording's read stopped),
+    that is the video's (#1952), and a short render is made again with the audio as long as its
+    video. A render from the sound files without audio fails: they always deliver."""
     from cutpoint.config import remap_source  # noqa: PLC0415
 
     def render() -> str:
@@ -530,7 +540,11 @@ def _render_checked(
 
     text = render()
     made = probe(part)
-    if not runs.sound.silent:
+    if runs.files is not None:
+        if not runs.sound.silent and not made.audio_streams:
+            # the sound files always deliver: not a clip without sound (#2057 is of the source)
+            raise FFmpegError(f"ffmpeg wrote {name} without sound: {_NO_SOUND_WRITTEN}")
+    elif not runs.sound.silent:
         if made.audio_streams:
             return text, made.duration
         # 6.1 leaves an empty audio stream out; 7+ fails then, but may write none instead with
@@ -544,7 +558,7 @@ def _render_checked(
     sources = (probe(remap_source(f)) for f in runs.src.inputs)
     if video_complete(sources, start, end, got):
         return text, end - start
-    runs.dur = got
+    runs.shorten(got)
     render()
     return text, got
 
@@ -607,8 +621,11 @@ def _ffmpeg_runs(
     grade: Grade | None,
     work: Path,
     peaks: str = "",
+    name: str = "",
 ) -> _Runs:
-    """The filter graph pieces and the decoder of :func:`render_segment`'s ffmpeg runs."""
+    """The filter graph pieces and the decoder of :func:`render_segment`'s ffmpeg runs, of the
+    clip ``name`` (for logs); its sound from the sound files when they can be used, as in a flat
+    export (:func:`~cutpoint.encode._export`)."""
     from cutpoint.config import remap_source  # noqa: PLC0415
 
     dur = end - start
@@ -641,19 +658,36 @@ def _ffmpeg_runs(
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and
     # only 8-bit H.264 without a display rotation (see gpu_pass_for) is decoded on a VAAPI GPU.
     decs = {gpu_pass_for(remap_source(inp)) for inp in src.inputs}
+    # the sound is always the recording's (clip.source), whatever input supplies the picture
+    files = _file_sound(read, info, start, end, name, digits=6)
+    sound = ClipSound(info.audio_streams == 0)
+    if files is not None:
+        _decide_sound(sound, files, info)
     return _Runs(
         src=src,
         seek=["-ss", f"{start:.6f}", "-t", f"{dur:.3f}"],
         body=body,
         span=(read, info, start, end, audio_fade, peaks),
         silent_fmt=_audio_chain(dur, audio_fade, None, peaks),
-        sound=ClipSound(info.audio_streams == 0),
+        sound=sound,
         peaked=bool(peaks),
         bt709=bool(color),
         dur=dur,
         work=work,
         hw=decs.pop() if len(decs) == 1 else None,
+        name=name,
+        files=files,
     )
+
+
+def _decide_sound(sound: ClipSound, files: _FileSound | None, info: MediaInfo) -> None:
+    """Set ``sound`` for the clip's sound from ``files`` (:func:`~cutpoint.encode._file_sound`),
+    as :func:`~cutpoint.encode._export` does; None: read from the recording (``info``)."""
+    sound.silent, sound.unread = info.audio_streams == 0, False
+    sound.from_files = files is not None
+    if files is not None:
+        sound.silent = not files.spans
+        sound.unread = sound.silent and files.undecodable
 
 
 @dataclass
@@ -663,7 +697,9 @@ class _Runs:
     failed once: every later run decodes on the CPU); ``span`` is the clip's sound (the first
     arguments of :func:`~cutpoint.encode._source_audio`), ``silent_fmt`` the audio filters of
     silence, ``sound`` says which is used; ``name`` names the output in the fallback's WARNING;
-    ``prog`` gets each run's progress."""
+    ``prog`` gets each run's progress. ``files``: the sound from the sound files
+    (:func:`~cutpoint.encode._file_sound`) instead of ``span``'s read; None after they were
+    removed meanwhile."""
 
     src: RenderSource
     seek: list[str]
@@ -678,6 +714,7 @@ class _Runs:
     hw: HwDecoder | None
     name: str = ""
     prog: _Progress | None = None
+    files: _FileSound | None = None
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
@@ -702,7 +739,13 @@ class _Runs:
             args += ["-progress", str(prog), "-nostats"]
         n = len(self.src.inputs)
         sound, af = [], ""
-        if self.span[1].audio_streams:
+        if self.files is not None:
+            # WAV inputs after the pictures, without the decoder's options; no -copyts: each
+            # file's read starts on its first sample, whatever the pictures' seek
+            if self.files.spans:
+                fade, peaks = self.span[4], self.span[5]
+                sound, af = _file_audio(self.files.spans, self.dur, fade, peaks, input_idx=n)
+        elif self.span[1].audio_streams:
             sound, af = _source_audio(*self.span, input_idx=n, digits=6, video=False)
         placed = "-copyts" in sound
         if self.sound.silent:
@@ -761,11 +804,38 @@ class _Runs:
             str(dst),
         ]
 
+    def shorten(self, dur: float) -> None:
+        """Render ``dur`` s from now on (a short picture). The sound files are decided again for
+        that range, as a flat export is made again with its safe end: the fade-out at the new
+        end, the WAV reads no longer than it needs; gone by now, the recording's sound is read."""
+        self.dur = dur
+        if self.files is None:  # the recording's sound or silence: as before
+            return
+        read, info, start, _end, fade, peaks = self.span
+        self.span = (read, info, start, start + dur, fade, peaks)
+        self.files = _file_sound(read, info, start, start + dur, self.name, digits=6)
+        _decide_sound(self.sound, self.files, info)
+
     def heard(self) -> bool:
         """Whether the clip has any sound in the span."""
         return _heard(*self.span, digits=6, video=False)  # the audio has an input of its own
 
     def run_one(self, enc: VideoEncoder, dec: HwDecoder | None, dst: Path) -> str:
+        if self.files is not None:  # the files say whether there is sound: one run
+            try:
+                return self._run(enc, dec, dst)
+            except FFmpegError:
+                if self.files.present():
+                    raise
+                read, info, *_ = self.span
+                logger.info(
+                    "%s: the sound files of %s were removed meanwhile; its sound is read from "
+                    "the recording",
+                    self.name,
+                    read.name,
+                )
+                self.files = None
+                _decide_sound(self.sound, None, info)
         # inside the decoder and encoder fallbacks: empty audio is not their failure
         return self.sound.run(lambda _silent: self._run(enc, dec, dst), self.heard)
 
