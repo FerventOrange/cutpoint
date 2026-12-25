@@ -2133,16 +2133,21 @@ def clip_momentary(
         if window.audio:
             span, place = window.seek, window.audio
     head = mix_head(tracks, place=place)
+    return graph_momentary([*span, "-i", str(src)], f"{head}{chain}", watch=watch)
+
+
+def graph_momentary(inputs: list[str], graph: str, *, watch: Watch | None = None) -> list[float]:
+    """Momentary loudness (as :func:`clip_momentary`) of the audio ``graph`` (filters ending in
+    a comma, or ""; their one output is measured) of the ffmpeg input arguments ``inputs``.
+    ``watch`` as in :func:`clip_momentary`."""
     out = run(
         [
             "ffmpeg",
             "-nostats",
             "-hide_banner",
-            *span,
-            "-i",
-            str(src),
+            *inputs,
             "-filter_complex",
-            f"{head}{chain}ebur128=peak=none",
+            f"{graph}ebur128=peak=none",
             "-vn",
             "-sn",
             "-dn",
