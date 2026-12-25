@@ -251,7 +251,7 @@ PROGRESS {"step":"reactions","index":2,"total":7,"label":"Reactions","state":"ru
 | `pct` | 0 to 100, or `null` when there is no cheap measure |
 | `detail` | Short text (a skip reason, an error) or `null` |
 
-The `dialogue` step is new: `analyze` now has 7 steps and `edit` 9 (it was 6 and 8), and `ranking`, `vision`, `clips` and `assemble` moved down one. `dialogue` reports `skipped` with a reason for every style but `gaming`. Running updates come at most 2 per second. Steps run in table order. The `pct` of `transcribe` covers each source's audio extract (its first 10%) and then Whisper.
+The `dialogue` step is new: `analyze` now has 7 steps and `edit` 9 (it was 6 and 8), and `ranking`, `vision`, `clips` and `assemble` moved down one. `dialogue` reports `skipped` with a reason for every style but `gaming`. Running updates come at most 2 per second. Steps run in table order. The `pct` of `transcribe` covers each source's audio extract (its first 10%) and then Whisper. While the export of `edit` makes the sound files of a recording that has none (see `CUTPOINT_SOUND_FILES` in [configuration](configuration.md#environment-variables)), the `detail` of its `clips` step is `reading the sound of <name>: N%`, then what it was before.
 
 | `step` | `analyze` | `edit` |
 |---|---|---|
@@ -2276,10 +2276,14 @@ Notes:
   `measure_stalled` warning, and the run stops with an error if that stalls too.
 - A clip of a recording without audio, or without any sound in the clip's range, gets a silent
   audio track as long as the clip; the check for silent truncation then looks at its video.
-  When the recording has sound files (`analyze` makes them, see `CUTPOINT_SOUND_FILES` in
+  When the recording has sound files (`analyze` makes them, and so does the export, first, of a
+  recording without them, with a `Reading the sound of <name> for its sound files (once)` line;
+  see `CUTPOINT_SOUND_FILES` in
   [configuration](configuration.md#environment-variables)), a clip's sound, a 360 clip's too, is
   read from them in its one ffmpeg run, and they tell whether it has sound in its range: no check
-  of the recording, no `sound_unconfirmed` warning.
+  of the recording, no `sound_unconfirmed` warning. A 360 export does not make the files: it
+  reads them when they are there and usable (made by `analyze` or by an export of that
+  recording's flat clips), else the recording.
   When the recording has sound there that could not be read, a `sound_unreadable` warning names
   the clip (from the sound files: a track of its mix none of whose sound decodes). Reading the
   recording's own sound (no usable sound files), in a `.ts` or `.mpg` recording with

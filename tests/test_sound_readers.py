@@ -590,7 +590,9 @@ def test_the_files_leave_room_for_the_rest_of_the_analysis(
     (cache.source_dir(src) / sound.FOLDER / sound.SIDECAR).unlink()
     asked = []
     real = sound._room
-    monkeypatch.setattr(sound, "_room", lambda s, f, need: asked.append(need) or real(s, f, need))
+    monkeypatch.setattr(
+        sound, "_room", lambda s, f, need, *a: asked.append(need) or real(s, f, need)
+    )
     free = [10**12]
     monkeypatch.setattr(sound.shutil, "disk_usage", lambda _p: type("U", (), {"free": free[0]})())
     sound.ensure(src)

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from cutpoint import boundaries, cache, folders, jsonout, projectfiles, runstate, srt, tsrepair
+from cutpoint import sound as sound_files
 from cutpoint.clipresume import VERSION as _RESUME_VERSION
 from cutpoint.clipresume import ClipResume, clip_key
 from cutpoint.color import COLOR_VERSION, AutoGrade
@@ -387,6 +388,9 @@ def extend_clips(
             folders.staged_dir(out_dir, direct_if_empty=True, resume=True) as work,
         ):
             job = _plan_extend(clips_dir, manifest, padding, in_place, clip_overrides)
+            # as clips: the sound files first, before the speech pass and the peak plan read
+            # any sound (#1978); 360 clips read the recording
+            sound_files.for_export((p.src, p.info) for p in job.plans if not p.pano)
             grades = _recorded_grades(job.plans)
             reuse = _reuse_entries(reuse_dir, out_dir, work, job.fmt_d)
             language = project_language(job.project)

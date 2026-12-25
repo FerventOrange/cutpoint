@@ -1482,11 +1482,14 @@ def _open_lock(lock: Path) -> int | None:
     read-only (nothing can be staged there either, so there is nothing to protect).
 
     A PermissionError is retried briefly: on Windows a lock another run is removing is
-    "delete pending" for a moment.
+    "delete pending" until the last handle to it is closed. A file of the lock's name still
+    there after the retries is taken for another run's lock: something still holds it. With
+    nothing there, the create is tried once more (the pending state may just have cleared).
 
     Raises:
-        FileExistsError: If another run's lock is there.
-        PermissionError: If the folder is writable but the lock still cannot be created.
+        FileExistsError: If another run's lock is there, or one is still being removed.
+        PermissionError: If the folder is writable but the lock still cannot be created
+            and no file of its name is there.
         OSError: Any other error.
     """
     for attempt in range(REPLACE_ATTEMPTS):
@@ -1504,6 +1507,18 @@ def _open_lock(lock: Path) -> int | None:
                 continue
             if not _dir_writable(lock.parent):
                 return None
+            if os.path.lexists(lock) and not lock.is_dir():  # delete pending (Windows)
+                raise FileExistsError(errno.EEXIST, "Being removed", str(lock)) from err
+            try:  # nothing there: the pending state may have cleared since the last try
+                return os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                raise
+            except OSError as again:
+                if again.errno not in (errno.EACCES, errno.EPERM):
+                    raise
+                err = again
+            if os.path.lexists(lock) and not lock.is_dir():
+                raise FileExistsError(errno.EEXIST, "Being removed", str(lock)) from err
             raise PermissionError(
                 f"Cannot create the lock file {lock}: {err.strerror or err}. If no other "
                 "cutpoint run is active, delete it and run again."
