@@ -457,19 +457,25 @@ def _stop_held(
     """The guard of a caller of :func:`_spawn` (``held``): ``err`` left before the code that
     waits for the child took it over (that code empties ``held``), so the child is stopped here
     as that code would (:func:`cutpoint.procs.stop_child` with ``grace``) and leaves ``scope``.
-    ``watched`` (:func:`_watched`, no tree made yet): killed at once with all it started
-    (POSIX: it ran from the start), and left in ``scope`` as long as any of that runs. Its
+    ``watched`` (:func:`_watched`, also when its tree's start was cut short): killed at once
+    with all it started, by the tree it carries (``watch_tree``: a tree sets it before it
+    starts) or, without one, POSIX, a new one (it ran from the start; Windows: still
+    suspended, it started nothing), and left in ``scope`` as long as any of that runs. Its
     output pipes are closed then (no ``communicate`` reads them yet, on Windows neither), but
     not those in ``reading``: a thread of the caller may read them (a close would wait for it).
     """
     for proc in held:
         tree = None
-        if watched and sys.platform != "win32":  # Windows: still suspended, it started nothing
-            tree = procs.ProcessTree(proc)
-            proc.watch_tree = tree  # type: ignore[attr-defined]  # as in _watched
-            _kill_tree(proc, tree)
-        else:
-            procs.stop_child(proc, err, grace=grace)
+        try:
+            if watched and sys.platform != "win32" and getattr(proc, "watch_tree", None) is None:
+                proc.watch_tree = procs.ProcessTree(proc)  # type: ignore[attr-defined]
+        finally:  # a second Ctrl+C as the tree is made still stops the child
+            if watched:
+                tree = getattr(proc, "watch_tree", None)
+            if tree is not None:
+                _kill_tree(proc, tree)
+            else:
+                procs.stop_child(proc, err, grace=grace)
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None and pipe not in reading:
                 with suppress(OSError):
@@ -650,17 +656,17 @@ def _watched(
         if held is not None:
             held.clear()  # this stops it from here on
         tree = procs.ProcessTree(proc)
-    except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before it runs
-        procs.stop_child(proc, err, grace=0.0)  # Windows: still suspended, it cannot exit
-        if scope is not None:
-            scope.discard(proc)
+    except BaseException as err:  # OSError: not resumed (killed); Ctrl+C before or as it runs
+        # killed at once with what it started: the tree is on proc from its start on, also
+        # when that start (or its return) was cut short; Windows without one: still suspended
+        _stop_held([proc], scope, err, grace=0.0, watched=True)
         if isinstance(err, OSError):
             if scope is not None:
                 scope.check()  # cancelled as it started: a stop, not an ffmpeg failure
             raise FFmpegError(f"{tool} could not be started: {err}") from err
         raise
     try:
-        proc.watch_tree = tree  # type: ignore[attr-defined]  # for ChildScope.kill (_kill_quietly)
+        proc.watch_tree = tree  # type: ignore[attr-defined]  # the tree set it; a stand-in may not
         stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
     except FFmpegStalled:
         if scope is not None:
@@ -668,6 +674,7 @@ def _watched(
         raise
     except BaseException as err:
         _stop_watched(proc, tree, err)
+        _close_pipes(proc)  # not read to the end (Windows: communicate's threads close them)
         raise
     finally:
         if not tree.alive():
@@ -3296,7 +3303,8 @@ class _StderrLog:
         self.cond = threading.Condition()
 
     def read(self, stream: Any) -> None:
-        """Consume ``stream`` (lines of bytes) until EOF, then post an end marker."""
+        """Consume ``stream`` (lines of bytes) until EOF, close it (nothing else reads it), then
+        post an end marker."""
         for raw in stream:
             m = _PTS_RE.search(raw) if self.pts else None
             with self.cond:
@@ -3308,6 +3316,7 @@ class _StderrLog:
                     if self.lines is not None:
                         self.lines.append(line)
                 self.cond.notify_all()
+        stream.close()
         with self.cond:
             self.times.append(float("nan"))  # end marker
             self.cond.notify_all()

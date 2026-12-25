@@ -8,6 +8,7 @@ with the ``Popen`` methods as they were before the test."""
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import os
 import signal
@@ -17,6 +18,7 @@ import time
 import warnings
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -242,3 +244,291 @@ def test_decode_raw(trap, monkeypatch, tmp_path):
     with ffmpeg_utils.child_scope(ChildScope()) as scope, pytest.raises(KeyboardInterrupt):
         next(frames)
     assert_stopped(trap, MARGIN_S, scope)
+
+
+# -- a Ctrl+C inside the watched tree's start or as it returns (follow-up to #2129)
+
+
+def _wrapper(pid: Path, grand: Path) -> str:
+    """A child that ignores SIGINT and starts a grandchild that ignores it too."""
+    return (
+        pid_line(pid)
+        + "import signal, subprocess, sys\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        + f"subprocess.call([sys.executable, '-c', {pid_line(grand) + IGNORES!r}])\n"
+    )
+
+
+class Once:
+    """An interrupt the test injects: it fires once, and never after the test (a finalizer)."""
+
+    def __init__(self, request) -> None:
+        self.armed = True
+        request.addfinalizer(self.disarm)
+
+    def disarm(self) -> None:
+        self.armed = False
+
+    def fire(self, trap: Trap, *pid_files: Path) -> None:
+        """Wait for ``pid_files`` (the stand-ins run), disarm, raise KeyboardInterrupt."""
+        for pid_file in pid_files:
+            written(pid_file)
+        self.armed = False
+        trap.raised_at = time.monotonic()
+        raise KeyboardInterrupt
+
+
+def _assert_tree_stopped(trap: Trap, scope: ChildScope, grand: Path) -> None:
+    assert_stopped(trap, MARGIN_S, scope)
+    assert gone(int(grand.read_text())), "the grandchild still runs"
+    (child,) = trap.started
+    pipes = [p for p in (child.stdout, child.stderr) if p is not None]
+    assert pipes and all(p.closed for p in pipes), "a pipe of the stopped child is open"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX: the child runs (and starts) at once")
+def test_a_ctrl_c_as_the_tree_is_made_kills_the_grandchild(trap, monkeypatch, tmp_path, request):
+    """The interrupt lands as ProcessTree(proc) returns, before _watched has the tree: the
+    tree is on the child already, so the grandchild the child started is killed too."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", OLD_S)
+    pid, grand = tmp_path / "child.pid", tmp_path / "grandchild.pid"
+    stand_in(monkeypatch, _wrapper(pid, grand))
+    once = Once(request)
+
+    class Interrupted(procs.ProcessTree):
+        def __init__(self, proc) -> None:
+            super().__init__(proc)
+            if once.armed:
+                once.fire(trap, pid, grand)  # as a Ctrl+C at the return of the call
+
+    monkeypatch.setattr(procs, "ProcessTree", Interrupted)
+    with ffmpeg_utils.child_scope(ChildScope()) as scope, pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(["ffmpeg"], watch=Watch("t.mp4", None, None))
+    assert not once.armed, "the interrupt was not injected"
+    _assert_tree_stopped(trap, scope, grand)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux: the start reads /proc")
+def test_a_ctrl_c_inside_the_trees_start_kills_the_grandchild(trap, monkeypatch, tmp_path, request):
+    """The interrupt lands in the tree's start, after its /proc read of the child and before
+    the child is listed: the half-made tree still finds and kills the grandchild."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", OLD_S)
+    pid, grand = tmp_path / "child.pid", tmp_path / "grandchild.pid"
+    stand_in(monkeypatch, _wrapper(pid, grand))
+    once = Once(request)
+    real = procs._proc_stat
+
+    def proc_stat(p: int):
+        if once.armed and trap.started and p == trap.started[0].pid:
+            written(pid)
+            written(grand)  # the grandchild runs before the read below
+            real(p)  # the real work, then the interrupt as it returns
+            once.fire(trap)
+        return real(p)
+
+    monkeypatch.setattr(procs, "_proc_stat", proc_stat)
+    with ffmpeg_utils.child_scope(ChildScope()) as scope, pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(["ffmpeg"], watch=Watch("t.mp4", None, None))
+    assert not once.armed, "the interrupt was not injected"
+    _assert_tree_stopped(trap, scope, grand)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows: communicate's reader threads close them")
+def test_an_interrupted_watched_childs_pipes_are_closed(trap, monkeypatch, tmp_path, request):
+    """Leftover B: a Ctrl+C while the watched child runs kills its tree and closes its pipes,
+    so none is left to the garbage collector (an "unclosed file" ResourceWarning)."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
+    pid = tmp_path / "child.pid"
+    stand_in(monkeypatch, pid_line(pid) + IGNORES)
+    once = Once(request)
+    real = procs.ProcessTree.sample
+
+    def sample(self):
+        if once.armed and pid.exists():
+            once.fire(trap, pid)  # in the watch loop: communicate has read
+        return real(self)
+
+    monkeypatch.setattr(procs.ProcessTree, "sample", sample)
+    with warnings.catch_warnings():  # what earlier tests of this worker left: not counted
+        warnings.simplefilter("ignore", ResourceWarning)
+        gc.collect()
+    with ffmpeg_utils.child_scope(ChildScope()) as scope, pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils.run(["ffmpeg"], watch=Watch("t.mp4", None, None))
+    assert not once.armed, "the interrupt was not injected"
+    assert_stopped(trap, GRACE_S + MARGIN_S, scope)
+    _assert_nothing_left(trap)
+
+
+def _assert_nothing_left(trap: Trap) -> None:
+    (child,) = trap.started
+    pipes = [p for p in (child.stdout, child.stderr) if p is not None]
+    assert pipes and all(p.closed for p in pipes), "a pipe of the child is open"
+    trap.started.clear()  # the last reference: its pid file still has it for the teardown
+    del child, pipes
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", ResourceWarning)
+        gc.collect()
+    left = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
+    assert not left, f"left to the garbage collector: {left}"
+
+
+def test_a_healthy_decode_closes_its_stderr(trap, monkeypatch):
+    """Leftover B: decode_raw's stderr reader closes the pipe at its end (on main it was left
+    to the garbage collector on every run)."""
+    stand_in(
+        monkeypatch,
+        "import sys\nsys.stderr.write('a line\\n')\nsys.stdout.buffer.write(bytes(24))\n",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        gc.collect()
+    frames = list(ffmpeg_utils.decode_raw("x.mp4", size=(2, 2), hwaccel=None))
+    assert len(frames) == 2
+    (child,) = trap.started
+    deadline = time.monotonic() + START_S
+    while not child.stderr.closed:  # its reader thread closes it as its last read ends
+        assert time.monotonic() < deadline, f"stderr still open after {START_S:g} s"
+        time.sleep(0.02)
+    del child, frames
+    _assert_nothing_left(trap)
+
+
+# -- the tree's Windows job handle, on a fake kernel32 and ntdll (handle-state logic only)
+
+
+class _FakeChild:
+    """A suspended child for ProcessTree's Windows start: ``kill`` ends it."""
+
+    stdout = stderr = None
+
+    def __init__(self) -> None:
+        self._handle, self.pid, self.returncode = 5, 1005, None
+        self.kills = 0
+
+    def kill(self) -> None:
+        self.kills += 1
+        self.returncode = 1
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return self.returncode
+
+
+class _Win:
+    """kernel32 and ntdll as ProcessTree uses them; ``calls`` records what ran, and each close
+    records whether the tree still had the handle set then. ``resume``: NtResumeProcess's
+    status; ``after_resume``: raised once it has resumed (a Ctrl+C as the call returns)."""
+
+    def __init__(self, resume: int = 0, after_resume: BaseException | None = None) -> None:
+        self.calls: list[tuple] = []
+        self.child = _FakeChild()
+        self.resume, self.after_resume = resume, after_resume
+
+        def fn(f):  # a plain function: the code under test sets argtypes and restype on it
+            return lambda *a: f(*a)
+
+        self.CreateJobObjectW = fn(lambda _a, _n: self.calls.append(("create",)) or 77)
+        self.AssignProcessToJobObject = fn(lambda job, _h: self.calls.append(("assign", job)) or 1)
+        self.TerminateJobObject = fn(self._terminate)
+        self.QueryInformationJobObject = fn(lambda *a: self.calls.append(("query",)) or 0)
+        self.NtResumeProcess = fn(self._resume)
+        self.CloseHandle = fn(self._close)
+
+    def _terminate(self, job, _code):
+        self.calls.append(("terminate", job))
+        self.child.kill()
+        return 1
+
+    def _resume(self, _handle):
+        self.calls.append(("resume",))
+        if self.after_resume is not None:
+            err, self.after_resume = self.after_resume, None
+            raise err
+        return self.resume
+
+    def _close(self, handle):
+        tree = getattr(self.child, "watch_tree", None)
+        self.calls.append(("close", handle.value, tree is not None and tree._job is not None))
+        return 1
+
+
+@pytest.fixture
+def win(monkeypatch):
+    def install(**kw) -> _Win:
+        fake = _Win(**kw)
+        monkeypatch.setattr(ctypes, "WinDLL", lambda _name, **_: fake, raising=False)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+        monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(procs, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(
+            procs.subprocess, "run", lambda args, **_: fake.calls.append(("taskkill", *args[1:3]))
+        )
+        return fake
+
+    return install
+
+
+def test_a_failed_resume_leaves_no_closed_handle_set(win):
+    """The failed resume kills the job and closes its handle, unset first; a later kill (the
+    caller's stop finds the tree on the child) never ends the closed handle's job, it kills
+    the child; alive() and a second close() do not touch the handle either."""
+    fake = win(resume=0xC000010A)
+    with pytest.raises(OSError, match="could not be resumed"):
+        procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    tree = fake.child.watch_tree
+    assert tree._job is None
+    assert fake.calls == [
+        ("create",), ("assign", 77), ("resume",), ("terminate", 77), ("close", 77, False)
+    ]  # fmt: skip
+    fake.calls.clear()
+    kills = fake.child.kills
+    tree.kill()
+    assert fake.calls == [("taskkill", "/PID", "1005")]  # no TerminateJobObject
+    assert fake.child.kills == kills + 1, "the child was not killed by its Popen"
+    assert tree.alive() is False
+    tree.close()
+    tree.close()
+    assert fake.calls == [("taskkill", "/PID", "1005")]
+
+
+def test_close_unsets_the_handle_before_it_closes_it(win):
+    fake = win()
+    tree = procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    assert tree._job == 77
+    tree.close()
+    tree.close()
+    assert [c for c in fake.calls if c[0] == "close"] == [("close", 77, False)]
+    tree.kill()
+    assert ("terminate", 77) not in fake.calls
+
+
+def test_a_watched_failed_resume_is_an_ffmpeg_error_and_ends_no_closed_job(win):
+    """Through _watched: the tree that raised is on the child, its kill there runs after the
+    handle was closed, so TerminateJobObject ran once (before the close), never after it."""
+    fake = win(resume=0xC000010A)
+    scope = ChildScope()
+    scope.add(fake.child)  # type: ignore[arg-type]
+    with pytest.raises(ffmpeg_utils.FFmpegError, match="could not be started"):
+        ffmpeg_utils._watched(fake.child, scope, None, "ffmpeg", Watch("t", None, None), held=[])  # type: ignore[arg-type]
+    names = [c[0] for c in fake.calls]
+    assert names.count("terminate") == 1
+    assert names.index("terminate") < names.index("close")
+    assert fake.child not in scope._procs
+
+
+def test_a_ctrl_c_right_after_the_resume_ends_the_job(win):
+    """Leftover A on Windows: the interrupt lands as NtResumeProcess returns (the child may
+    have started a grandchild in the job): _watched's stop ends the whole job, then closes."""
+    fake = win(after_resume=KeyboardInterrupt())
+    scope = ChildScope()
+    scope.add(fake.child)  # type: ignore[arg-type]
+    with pytest.raises(KeyboardInterrupt):
+        ffmpeg_utils._watched(fake.child, scope, None, "ffmpeg", Watch("t", None, None), held=[])  # type: ignore[arg-type]
+    names = [c[0] for c in fake.calls]
+    assert "terminate" in names, "the job (the grandchild with it) was not ended"
+    assert names.index("terminate") < names.index("close")
+    assert [c for c in fake.calls if c[0] == "close"] == [("close", 77, False)]
+    assert fake.child.returncode is not None and fake.child not in scope._procs
