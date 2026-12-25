@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import gc
+import logging
 import os
 import signal
 import subprocess
@@ -418,12 +419,23 @@ class _FakeChild:
 
 
 class _Win:
-    """kernel32 and ntdll as ProcessTree uses them; ``calls`` records what ran, and each close
-    records whether the tree still had the handle set then. ``resume``: NtResumeProcess's
-    status; ``after_resume``: raised once it has resumed (a Ctrl+C as the call returns)."""
+    """kernel32 and ntdll as ProcessTree uses them; ``calls`` records what ran (a limit as its
+    job, class and LimitFlags), and each close records whether the tree still had the handle
+    set then. ``resume``: NtResumeProcess's status; ``after_resume``: raised once it has
+    resumed (a Ctrl+C as the call returns); ``limit_ok``, ``assign_ok``: those calls' results
+    (0: failed); ``active``: the job's process count its accounting reads (None: the query
+    fails), 0 once the job is terminated."""
 
-    def __init__(self, resume: int = 0, after_resume: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        resume: int = 0,
+        after_resume: BaseException | None = None,
+        limit_ok: int = 1,
+        assign_ok: int = 1,
+        active: int | None = None,
+    ) -> None:
         self.calls: list[tuple] = []
+        self.active = active
         self.child = _FakeChild()
         self.resume, self.after_resume = resume, after_resume
 
@@ -431,15 +443,32 @@ class _Win:
             return lambda *a: f(*a)
 
         self.CreateJobObjectW = fn(lambda _a, _n: self.calls.append(("create",)) or 77)
-        self.AssignProcessToJobObject = fn(lambda job, _h: self.calls.append(("assign", job)) or 1)
+        self.SetInformationJobObject = fn(
+            lambda job, klass, info, _size: (
+                self.calls.append(("limit", job, klass, _flags(info))) or limit_ok
+            )
+        )
+        self.AssignProcessToJobObject = fn(
+            lambda job, _h: self.calls.append(("assign", job)) or assign_ok
+        )
         self.TerminateJobObject = fn(self._terminate)
-        self.QueryInformationJobObject = fn(lambda *a: self.calls.append(("query",)) or 0)
+        self.QueryInformationJobObject = fn(self._query)
         self.NtResumeProcess = fn(self._resume)
         self.CloseHandle = fn(self._close)
 
     def _terminate(self, job, _code):
         self.calls.append(("terminate", job))
         self.child.kill()
+        if self.active is not None:
+            self.active = 0
+        return 1
+
+    def _query(self, _job, _klass, buf, size, _ret):
+        self.calls.append(("query",))
+        if self.active is None:
+            return 0
+        acct = procs.JOB_ACCOUNTING.pack(0, 0, 0, 0, 0, 2, self.active, 0, 0, 0, 0, 0, 0, 0)
+        ctypes.memmove(buf, acct, size)
         return 1
 
     def _resume(self, _handle):
@@ -451,8 +480,15 @@ class _Win:
 
     def _close(self, handle):
         tree = getattr(self.child, "watch_tree", None)
-        self.calls.append(("close", handle.value, tree is not None and tree._job is not None))
+        value = getattr(handle, "value", handle)  # the finalizer's HANDLE, or the job as made
+        self.calls.append(("close", value, tree is not None and tree._job is not None))
         return 1
+
+
+def _flags(info) -> int:
+    """LimitFlags of a JOBOBJECT_EXTENDED_LIMIT_INFORMATION passed by reference (after two
+    LARGE_INTEGERs), as tests/test_procs.py reads them."""
+    return ctypes.cast(info, ctypes.POINTER(ctypes.c_int64 * 3)).contents[2] & 0xFFFFFFFF
 
 
 @pytest.fixture
@@ -481,17 +517,18 @@ def test_a_failed_resume_leaves_no_closed_handle_set(win):
     tree = fake.child.watch_tree
     assert tree._job is None
     assert fake.calls == [
-        ("create",), ("assign", 77), ("resume",), ("terminate", 77), ("close", 77, False)
+        ("create",), _LIMIT, ("assign", 77), ("resume",), ("terminate", 77), ("close", 77, False)
     ]  # fmt: skip
     fake.calls.clear()
     kills = fake.child.kills
     tree.kill()
-    assert fake.calls == [("taskkill", "/PID", "1005")]  # no TerminateJobObject
+    # no TerminateJobObject; no taskkill either: the job's end ended the child
+    assert fake.calls == []
     assert fake.child.kills == kills + 1, "the child was not killed by its Popen"
     assert tree.alive() is False
     tree.close()
     tree.close()
-    assert fake.calls == [("taskkill", "/PID", "1005")]
+    assert fake.calls == []
 
 
 def test_close_unsets_the_handle_before_it_closes_it(win):
@@ -532,3 +569,102 @@ def test_a_ctrl_c_right_after_the_resume_ends_the_job(win):
     assert names.index("terminate") < names.index("close")
     assert [c for c in fake.calls if c[0] == "close"] == [("close", 77, False)]
     assert fake.child.returncode is not None and fake.child not in scope._procs
+
+
+# -- the tree's job ends with Cutpoint (KILL_ON_JOB_CLOSE), on the same fakes
+
+_LIMIT = ("limit", 77, procs.JOB_LIMITS, procs.KILL_ON_JOB_CLOSE)
+
+
+def test_the_trees_job_is_limited_before_the_child_joins_it(win):
+    """The limit that ends the tree when Cutpoint ends (its handle closed by the system) is on
+    the job before the suspended child is in it and runs: create, limit, assign, resume."""
+    fake = win()
+    tree = procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    assert procs.JOB_LIMITS == 9 and procs.KILL_ON_JOB_CLOSE == 0x2000
+    assert fake.calls == [("create",), _LIMIT, ("assign", 77), ("resume",)]
+    assert tree._job == 77 and not tree._blind
+
+
+def test_a_job_whose_limit_fails_is_closed_unused_and_the_run_starts(win, caplog):
+    """A job without the limit is never used: it is closed before the child could join it, as
+    one Python's job refuses (no readings, only the cap); the child is resumed all the same."""
+    fake = win(limit_ok=0)
+    with caplog.at_level(logging.DEBUG, logger="cutpoint.procs"):
+        tree = procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    assert fake.calls == [("create",), _LIMIT, ("close", 77, False), ("resume",)]
+    assert tree._job is None and tree._blind and tree.sample() is None
+    assert "not limited (error 5): only the cap applies" in caplog.text
+    fake.calls.clear()
+    tree.kill()
+    assert fake.calls == [("taskkill", "/PID", "1005")]
+
+
+def test_a_refused_nested_job_is_as_on_main(win, caplog):
+    """Python's job forbids a nested one: the job is closed, no limit after the refusal, the
+    child runs without a job, and its kill is taskkill (as on main; the limit came first)."""
+    fake = win(assign_ok=0)
+    with caplog.at_level(logging.DEBUG, logger="cutpoint.procs"):
+        tree = procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    assert fake.calls == [("create",), _LIMIT, ("assign", 77), ("close", 77, False), ("resume",)]
+    assert tree._job is None and tree._blind
+    assert "not put in a job of its own (error 5): only the cap applies" in caplog.text
+    fake.calls.clear()
+    tree.kill()
+    assert fake.calls == [("taskkill", "/PID", "1005")]
+    assert fake.child.kills == 1
+
+
+def test_no_taskkill_for_an_exited_child_without_a_job(win):
+    """Without a job, taskkill runs while the child runs, not once it has a returncode: its
+    pid leads to nothing then, and each call costs about 0.6 s; the Popen kill still runs."""
+    fake = win(assign_ok=0)
+    tree = procs.ProcessTree(fake.child)  # type: ignore[arg-type]
+    fake.calls.clear()
+    tree.kill()  # running: taskkill, then the Popen kill ends it
+    tree.kill()  # exited: nothing by pid
+    assert fake.calls == [("taskkill", "/PID", "1005")]
+    assert fake.child.kills == 2
+
+
+class _Unkillable(_FakeChild):
+    """A child whose kill does not end it: every wait times out."""
+
+    def kill(self) -> None:
+        self.kills += 1
+
+
+@pytest.mark.parametrize("label", ["MediaSDKTest", None])
+def test_stop_held_names_a_child_that_outlives_its_kill(monkeypatch, caplog, label):
+    """_stop_held's ``label`` reaches stop_child: a child still running after its kill is named
+    in a warning; without one (the default), no warning, as before."""
+    monkeypatch.setattr(procs, "SOFT_STOP_S", 0.01)
+    child = _Unkillable()
+    with caplog.at_level(logging.WARNING, logger="cutpoint.procs"):
+        ffmpeg_utils._stop_held([child], None, RuntimeError("x"), grace=None, label=label)  # type: ignore[list-item]
+    assert child.kills == 1
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warned == (["MediaSDKTest (pid 1005) did not exit after kill"] if label else [])
+
+
+class _Exits(_FakeChild):
+    """A child that has exited by the watch loop's first read (its output read to the end)."""
+
+    def communicate(self, timeout=None):
+        self.returncode = 0
+        return "", ""
+
+
+@pytest.mark.parametrize("left", [1, 0])
+def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, left):
+    """F3: at a watched run's normal end, a process the child left running in the job is ended
+    there (one TerminateJobObject, no taskkill: the child has exited) and the job is closed,
+    unset first; with nothing left, the job is only closed, as before."""
+    fake = win(active=left)
+    fake.child = _Exits()
+    out = ffmpeg_utils._watched(fake.child, None, None, "ffmpeg", Watch("t", None, None))  # type: ignore[arg-type]
+    assert out == ("", "")
+    after = [c for c in fake.calls[4:] if c[0] != "query"]  # after create, limit, assign, resume
+    ended = [("terminate", 77)] if left else []
+    assert after == [*ended, ("close", 77, False)]
+    assert fake.child.watch_tree._job is None

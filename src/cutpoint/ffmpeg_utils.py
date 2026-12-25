@@ -453,6 +453,7 @@ def _stop_held(
     grace: float | None,
     watched: bool = False,
     reading: Sequence[Any] = (),
+    label: str | None = None,
 ) -> None:
     """The guard of a caller of :func:`_spawn` (``held``): ``err`` left before the code that
     waits for the child took it over (that code empties ``held``), so the child is stopped here
@@ -463,6 +464,8 @@ def _stop_held(
     suspended, it started nothing), and left in ``scope`` as long as any of that runs. Its
     output pipes are closed then (no ``communicate`` reads them yet, on Windows neither), but
     not those in ``reading``: a thread of the caller may read them (a close would wait for it).
+    ``label``: as in :func:`~cutpoint.procs.stop_child` (a child still running after its kill
+    is named in a warning); not for a watched one.
     """
     for proc in held:
         tree = None
@@ -475,7 +478,7 @@ def _stop_held(
             if tree is not None:
                 _kill_tree(proc, tree)
             else:
-                procs.stop_child(proc, err, grace=grace)
+                procs.stop_child(proc, err, grace=grace, label=label)
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None and pipe not in reading:
                 with suppress(OSError):
@@ -644,7 +647,9 @@ def _watched(
     """:func:`_communicate` of a :func:`run` child under ``watch``: the child and every process
     it starts (:class:`cutpoint.procs.ProcessTree`; a wrapper's or launcher's ffmpeg) are
     watched and killed together. The child stays in ``scope`` until all of them have ended, so
-    the scope's :meth:`~ChildScope.kill` reaches them too. ``held``: as in :func:`_communicate`.
+    the scope's :meth:`~ChildScope.kill` reaches them too. At its normal end, a process the
+    child left running is ended on Windows (:meth:`~cutpoint.procs.ProcessTree.end`) and left
+    alone elsewhere, as before. ``held``: as in :func:`_communicate`.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
@@ -668,6 +673,7 @@ def _watched(
     try:
         proc.watch_tree = tree  # type: ignore[attr-defined]  # the tree set it; a stand-in may not
         stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
+        tree.end()  # Windows: what the child left running ends now; POSIX: nothing (as before)
     except FFmpegStalled:
         if scope is not None:
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
