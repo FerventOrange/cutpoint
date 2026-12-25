@@ -1330,28 +1330,40 @@ def _log_render(plan: ClipPlan, end: float, read_err: dict[str, Any] | None) -> 
     )
 
 
-def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[float | None]]:
+def peak_filters(
+    plans: list[ClipPlan], preset: str, pano: PanoExporter | None = None
+) -> tuple[list[str], list[float | None]]:
     """Per-plan :meth:`~cutpoint.encode.PeakPlan.filter` for ``preset`` (all "" for ``off``)
     and each one's makeup gain (dB, None for a clip left alone).
 
     Each clip's span of its source is measured with the tracks the export mixes, then again
     through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`): a
-    flat clip whose export takes its sound from the recording's sound files is measured from
-    them (:func:`~cutpoint.encode.file_momentary`), any other from the recording. 360 clips
-    have the same mix, so they are measured like flat ones read from the recording.
+    clip whose export takes its sound from the recording's sound files is measured from them
+    (:func:`~cutpoint.encode.file_momentary`), any other from the recording. A 360 clip
+    (``pano``: the exporter that renders it) is measured over the window its render reads
+    (:func:`cutpoint.pano.render.sound_window`), with the render's decision on the files; one
+    read from the recording, or without ``pano``, as a flat clip read from the recording.
     """
     none: list[float | None] = [None] * len(plans)
     if preset == "off":
         return [""] * len(plans), none
+    windows = [_sound_window(p, pano) for p in plans]  # probed here, not by the threads
 
     def measure(i: int, chain: str) -> list[float]:
-        p = plans[i]
+        p, win = plans[i], windows[i]
         dur = p.end - p.start
 
         def once(watch: Watch | None) -> list[float]:
-            got = None if p.pano else file_momentary(
-                p.src, p.info, p.start, p.end, p.name, chain, watch=watch
-            )  # fmt: skip
+            if not p.pano:
+                got = file_momentary(p.src, p.info, p.start, p.end, p.name, chain, watch=watch)
+            elif win is not None:
+                from cutpoint.pano.render import SOUND_DIGITS  # noqa: PLC0415
+
+                got = file_momentary(
+                    *win, p.name, chain, watch=watch, digits=SOUND_DIGITS, clips=False
+                )
+            else:
+                got = None
             if got is not None:
                 return got
             return clip_momentary(p.src, p.info.audio_streams, p.start, dur, chain, watch=watch)
@@ -1364,6 +1376,21 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
     if plan is None:
         return [""] * len(plans), none
     return [plan.filter(i) for i in range(len(plans))], list(plan.makeup)
+
+
+def _sound_window(
+    plan: ClipPlan, pano: PanoExporter | None
+) -> tuple[Path, MediaInfo, float, float] | None:
+    """:func:`cutpoint.pano.render.sound_window` of a 360 ``plan`` as ``pano`` renders it (its
+    clip looked up as :meth:`~cutpoint.pano.render.PanoExporter.export` does); None for a flat
+    plan, without ``pano``, or a source it does not know."""
+    if not plan.pano or pano is None:
+        return None
+    from cutpoint.pano.project import clip_for  # noqa: PLC0415
+    from cutpoint.pano.render import sound_window  # noqa: PLC0415
+
+    clip = clip_for(pano.clips, plan.entry["source"])
+    return None if clip is None else sound_window(clip, plan.start, plan.end)
 
 
 def _entry(
@@ -1949,11 +1976,10 @@ def _plan_export(project: Path, setup: _Setup, options: ExportOptions, out_dir: 
         ordered = [{**m, "source": pano.recorded(m["source"])} for m in ordered]
 
     io_paths, infos = _read_sources(ordered, setup.hl)
-    # the sound files of a flat clip's source before anything reads its sound (#1978): its
-    # tails, the peak plan and the encodes all read them; 360 clips read the recording
-    sound_files.for_export(
-        (io_paths[s], infos[s]) for s in infos if pano is None or not pano.handles(s)
-    )
+    # the sound files of each source before anything reads its sound (#1978): its tails, the
+    # peak plan and the encodes all read them; a 360 clip's render reads those of the file read
+    # for its proxy row, io_paths[clip.source] (pano.render.sound_window)
+    sound_files.for_export((io_paths[s], infos[s]) for s in infos)
     fmt = _export_format(infos, pano, vertical, options.size, ordered)
     tail = setup.edges.tail
     logger.info(
@@ -1996,7 +2022,7 @@ def _level_and_grade(
     """Give each plan its peak filter, makeup and grade (``--lut``, or measured for
     ``--color``); a WARNING when ``force`` replaces graded clips with ungraded ones."""
     plans = planned.plans
-    peaks, makeup = peak_filters(plans, options.compress_peaks)
+    peaks, makeup = peak_filters(plans, options.compress_peaks, planned.pano)
     grades: list[Grade | None] = [options.lut] * len(plans)
     if setup.color_mode != "off":
         grades = _color_grades(
