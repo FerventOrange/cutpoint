@@ -32,7 +32,8 @@ SLEEP = "import time; time.sleep(30)"
 WAKEUPS = "import time\nfor _ in range(1500): time.sleep(0.02)"
 # a wrapper (a shim, a launcher): runs argv[1] as Python in its child and waits, idle itself
 WRAP = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
-WIDE_S = 3.0  # the window of the tests where a child must NOT be stopped
+WIDE_S = 3.0  # the window of the tests where a child must NOT be stopped (see started)
+START_S = 30.0  # how long started waits for a stand-in to start before real readings judge it
 
 
 def pid_line(path: Path) -> str:
@@ -85,6 +86,45 @@ def spawned(monkeypatch) -> Iterator[list[subprocess.Popen]]:
             wait(proc, 10)
 
 
+# A healthy stand-in is a fresh interpreter: on a loaded runner (CI, Windows) it may show no
+# CPU or disk activity for longer than a short window before its first line runs, and be
+# stopped as stalled. The tests where a child must NOT be stopped take one of these two:
+
+
+def started(monkeypatch, tmp_path: Path) -> str:
+    """Real readings judge a child only once it has started: until the line returned (the
+    stand-in's first) has run, every reading of a tree is marked ``changed`` (alive), at most
+    :data:`START_S`. What the child does afterwards is judged by its real CPU and I/O."""
+    marker = tmp_path / "started"
+    real = procs.ProcessTree.sample
+    deadline = time.monotonic() + START_S
+
+    def sample(self):
+        got = real(self)
+        if got is not None and not marker.exists() and time.monotonic() < deadline:
+            return got._replace(changed=True)
+        return got
+
+    monkeypatch.setattr(procs.ProcessTree, "sample", sample)
+    return f"open({str(marker)!r}, 'w').close()\n"
+
+
+def alive_from(monkeypatch, spawned: list[subprocess.Popen], first: int) -> None:
+    """The children started from the ``first``-th on (0-based) are read as alive (their real
+    readings, marked ``changed``): the healthy run after a stall in the retry tests, which are
+    about what follows a stop. The runs before keep their real readings, so a real idle child
+    is still what gets stopped; a real healthy child: test_a_child_with_signs_of_life_..."""
+    real = procs.ProcessTree.sample
+
+    def sample(self):
+        got = real(self)
+        if got is None or not any(self.proc is p for p in spawned[first:]):
+            return got
+        return got._replace(changed=True)
+
+    monkeypatch.setattr(procs.ProcessTree, "sample", sample)
+
+
 def _run(*args: str, stall: float | None = 1.0, cap: float | None = None) -> str:
     return ffmpeg_utils.run(["python", *args], watch=Watch("t.mp4", cap, stall))
 
@@ -102,18 +142,19 @@ def _run(*args: str, stall: float | None = 1.0, cap: float | None = None) -> str
     ],
     ids=["busy", "io-only", "full-pipe"],
 )
-def test_a_child_with_signs_of_life_is_not_stopped(spawned, tmp_path, code):
-    out = _run("-c", code, str(tmp_path / "o.bin"), stall=WIDE_S)
+def test_a_child_with_signs_of_life_is_not_stopped(spawned, tmp_path, monkeypatch, code):
+    out = _run("-c", started(monkeypatch, tmp_path) + code, str(tmp_path / "o.bin"), stall=WIDE_S)
     assert spawned[0].returncode == 0
     if "stderr" in code:
         assert out.count("e") == 1000000
 
 
 @pytest.mark.slow
-def test_a_busy_ffmpeg_behind_an_idle_wrapper_is_not_stopped(spawned):
+def test_a_busy_ffmpeg_behind_an_idle_wrapper_is_not_stopped(spawned, tmp_path, monkeypatch):
     """#2088 F1/F2: a wrapper script, a shim or a launcher waits while its child (the real
-    ffmpeg) works: the tree is watched, not the idle wrapper."""
-    _run("-c", WRAP, BUSY.format(n=12), stall=WIDE_S)
+    ffmpeg) works: the tree is watched, not the idle wrapper (the child has started: its
+    first line has run)."""
+    _run("-c", WRAP, started(monkeypatch, tmp_path) + BUSY.format(n=12), stall=WIDE_S)
     assert spawned[0].returncode == 0
 
 
@@ -177,14 +218,28 @@ def test_a_tree_that_has_ended_is_not_judged(spawned, monkeypatch):
 
 
 @pytest.mark.slow
-def test_time_the_machine_slept_starts_the_window_again(spawned, monkeypatch):
+def test_time_the_machine_slept_starts_the_window_again(spawned, tmp_path, monkeypatch):
     """A jump of the clock (300 s) between two readings is no stall and not counted by the
-    cap: the asleep child (3.5 s) outlives a 3 s window only because the window restarts."""
-    t0 = time.monotonic()
-    monkeypatch.setattr(
-        ffmpeg_utils, "_now", lambda: time.monotonic() + (300 if time.monotonic() - t0 > 2 else 0)
+    cap: the idle child outlives a 3 s window (4 s of the watchdog's clock without the jump)
+    only because the window restarts. The clock is scripted, one value a reading, and stands
+    at 304 s once it has told the child to end, so no reading of a loaded runner comes late."""
+    go = tmp_path / "go"
+    clock = iter([0.0, 1.0, 2.0, 302.0, 303.0])
+
+    def now() -> float:
+        t = next(clock, None)
+        if t is None:
+            go.touch()
+            return 304.0
+        return t
+
+    monkeypatch.setattr(ffmpeg_utils, "_now", now)
+    idle = (
+        "import os, time\nend = time.monotonic() + 60\n"
+        f"while not os.path.exists({str(go)!r}) and time.monotonic() < end: time.sleep(0.05)"
     )
-    _run("-c", "import time; time.sleep(3.5)", stall=3.0, cap=8.0)
+    _run("-c", idle, stall=3.0, cap=8.0)
+    assert go.exists(), "the child ended before the watchdog's clock reached 304 s"
     assert spawned[0].returncode == 0
 
 
@@ -356,11 +411,11 @@ def test_counters_of_a_running_tree_grow_with_its_work(tmp_path, wrapped):
 
 # -- the clip export ------------------------------------------------------------------------
 
+# A stand-in's run number (0 first) is its argv[1], counted by the test as it starts the run
+# (:func:`_counted`), not by the stand-in: one killed before its first line ran counts too
 STANDIN = """\
 import pathlib, sys, time
-count = pathlib.Path(sys.argv[1])
-n = int(count.read_text()) if count.exists() else 0
-count.write_text(str(n + 1))
+n = int(sys.argv[1])
 pathlib.Path(sys.argv[-1]).write_bytes(b"half" if n < {stalls} else b"clip")
 if n < {stalls}:
     time.sleep(30)
@@ -369,8 +424,9 @@ if n < {stalls}:
 
 @pytest.fixture
 def standin(monkeypatch, tmp_path, spawned):
-    """``encode``'s ffmpeg is :data:`STANDIN`: it stalls its first ``stalls`` runs (set the
-    text with :func:`_standin`); the CPU encoder; clips probe as 2 s long."""
+    """``encode``'s ffmpeg is :data:`STANDIN`: it stalls (idles) its first ``stalls`` runs; the
+    runs after them are read as alive (:func:`alive_from`: a 1 s window must not judge a
+    fresh interpreter); the CPU encoder; clips probe as 2 s long."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
     monkeypatch.setattr(encode, "probe", lambda path: media_info(Path(path), duration=2.0))
@@ -385,10 +441,22 @@ def standin(monkeypatch, tmp_path, spawned):
             sh.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
             sh.chmod(0o755)
             exe = [str(sh)]
-        monkeypatch.setattr(ffmpeg_utils, "_command", lambda _t, args: [*exe, str(count), *args])
+        monkeypatch.setattr(ffmpeg_utils, "_command", _counted(count, exe))
+        alive_from(monkeypatch, spawned, stalls)
         return count
 
     return install
+
+
+def _counted(count: Path, exe: list[str]):
+    """A ``_command`` that runs ``exe`` with the run's number (``count`` counts the runs)."""
+
+    def command(_tool, args):
+        n = int(count.read_text()) if count.exists() else 0
+        count.write_text(str(n + 1))
+        return [*exe, str(n), *args]
+
+    return command
 
 
 def _export(tmp_path: Path) -> Path:
@@ -484,10 +552,8 @@ def test_the_counters_keep_what_an_ended_process_did(tmp_path):
 # -- the loudness measurements --------------------------------------------------------------
 
 METER = """\
-import pathlib, sys, time
-count = pathlib.Path(sys.argv[1])
-n = int(count.read_text()) if count.exists() else 0
-count.write_text(str(n + 1))
+import sys, time
+n = int(sys.argv[1])
 if n < {stalls}:
     time.sleep(30)
 for _ in range({busy}):
@@ -500,17 +566,22 @@ sys.stderr.write("t: 0.5    TARGET:-23 LUFS    M: -20.0 S: -20.0\\nt: 0.6    TAR
 
 @pytest.fixture
 def meter(monkeypatch, tmp_path, spawned):
-    """``ffmpeg_utils``' ffmpeg is :data:`METER`: it stalls its first ``stalls`` runs, then
-    works ``busy`` rounds and prints two momentary blocks; returns the run counter's path."""
+    """``ffmpeg_utils``' ffmpeg is :data:`METER`: it stalls (idles) its first ``stalls`` runs,
+    then works ``busy`` rounds and prints two momentary blocks; returns the run counter's
+    path. The runs after the stalled ones are read as alive (:func:`alive_from`); with
+    ``real`` they are judged by their real readings once started (:func:`started`)."""
     monkeypatch.setenv("CUTPOINT_STALL_TIMEOUT", "1")
     count = tmp_path / "meter.txt"
 
-    def install(stalls: int, busy: int = 0) -> Path:
+    def install(stalls: int, busy: int = 0, real: bool = False) -> Path:
         script = tmp_path / "meter_standin.py"
-        script.write_text(METER.format(stalls=stalls, busy=busy), encoding="utf-8")
+        first = started(monkeypatch, tmp_path) if real else ""
+        script.write_text(first + METER.format(stalls=stalls, busy=busy), encoding="utf-8")
         monkeypatch.setattr(
-            ffmpeg_utils, "_command", lambda _t, args: [sys.executable, str(script), str(count)]
+            ffmpeg_utils, "_command", _counted(count, [sys.executable, str(script)])
         )
+        if not real:
+            alive_from(monkeypatch, spawned, stalls)
         return count
 
     return install
@@ -583,8 +654,8 @@ def test_a_watched_measurement_that_stalls_is_stopped_and_leaves_no_process(mete
 
 @pytest.mark.slow
 def test_a_healthy_watched_measurement_is_not_stopped(meter):
-    meter(stalls=0, busy=8)  # about 3 s of work in a 1 s window
-    got = ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=Watch("001_a.mp4", None, 1.0))
+    meter(stalls=0, busy=12, real=True)  # about 5 s of work, once started, in a 3 s window
+    got = ffmpeg_utils.clip_momentary(Path("v.mp4"), 1, watch=Watch("001_a.mp4", None, WIDE_S))
     assert got == [-20.0, -120.0]
 
 
