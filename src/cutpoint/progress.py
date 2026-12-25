@@ -227,9 +227,14 @@ class Run:
                 self._timer.daemon = True
                 self._timer.start()
 
-    def note(self, detail: str) -> None:
+    @property
+    def detail(self) -> str | None:
+        """The running step's ``detail`` (None: none, or no step running)."""
+        return self._detail if self.current is not None else None
+
+    def note(self, detail: str | None) -> None:
         """Set the running step's ``detail`` and write it at once (not throttled), so the
-        updates that follow cannot replace it before it is sent."""
+        updates that follow cannot replace it before it is sent; None takes it away."""
         step = self.current
         if step is None or self.state.get(step) != "running":
             return
