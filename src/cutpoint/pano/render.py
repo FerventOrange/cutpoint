@@ -587,11 +587,12 @@ def _render_checked(
     got = made.vstart + made.vduration
     if video_complete(sources(), start, end, got):
         return text, end - start
-    from_files = runs.files is not None
     runs.shorten(got)
     render()
-    # from the recording, the render made again is silent (it is made only for silence)
-    if from_files and _sound_missing(runs, probe(part), name):
+    # the shorter range may have no sound (the recording's starts after it): made again silent
+    # as the first render is, also where ffmpeg leaves the empty stream out (6.1, and 9.0.2 with
+    # the sound in a graph of its own) instead of failing
+    if _sound_missing(runs, probe(part), name):
         render()
     return text, got
 

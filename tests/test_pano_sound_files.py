@@ -34,6 +34,7 @@ FPS = 10.0  # of make_recording's picture
 FMT = render.Format360(64, 48, 25)
 INIT = {"h_fov": 90.0, "v_fov": 60.0}
 ROT = "rorder=ryp:yaw=0.000:pitch=0.000:roll=0.000"
+_HAS_SOUND, _FFPROBE_JSON = encode.has_sound, encode.ffprobe_json  # before `runs` forbids them
 
 
 def _clip(src: Path):
@@ -483,6 +484,37 @@ def test_a_clip_ends_where_either_lens_file_ends(tmp_path, runs, sound_from, dam
     if sound_from != "none":
         fade = re.search(r"afade=t=out:st=([\d.]+):d=0\.250", _sound_graph(renders[1]))
         assert fade is not None and float(fade[1]) == pytest.approx(dur - 0.25, abs=0.001)
+
+
+@needs_ffmpeg
+def test_a_short_lens_picture_before_the_recordings_sound_is_rendered_again_silent(
+    tmp_path, runs, monkeypatch
+):
+    """#1960 (L1 of #2157): the recording's own sound starts at 9 s and the second lens file ends
+    at 7.2 s. The render made again for 5-7.2 s has no sound in its range; ffmpeg left the empty
+    stream out (6.1, and 9.0.2 with the sound in a graph of its own), so the clip had no audio
+    stream at all. It is made again silent, as a clip wholly before the sound is: one audio
+    stream as long as the picture, no mark, no warning."""
+    monkeypatch.setattr(encode, "has_sound", _HAS_SOUND)  # the recording's sound is checked
+    monkeypatch.setattr(encode, "ffprobe_json", _FFPROBE_JSON)
+    fs = ("-movflags", "+faststart")
+    first = _make(tmp_path / "lens0.mp4", ((9.0, LENGTH),), *fs, video=LENGTH + 0.04)
+    second = _make(tmp_path / "lens1.mp4", (), *fs, video=7.2)
+    path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
+    inputs = (str(first), str(second))
+    lenses = project.RenderSource("dfisheye", inputs, "dfisheye", True, True, "t")
+    out = tmp_path / "clip.mp4"
+
+    with jsonout.run("clips") as res:
+        rec = render.render_segment(_clip(first), path, 5.0, 11.0, out, fmt=FMT, src=lenses)
+
+    err = rec["read_error"]
+    assert err is not None and err["end"] == pytest.approx(7.2, abs=0.01)
+    assert res.warnings == [] and rec["sound"] is None
+    assert encode.SILENCE in " ".join([r for r in runs if "[v]" in r][-1])  # last: the silent one
+    got = probe(out)
+    assert got.audio_streams == 1
+    assert got.audio_duration == pytest.approx(got.vduration, abs=0.04)
 
 
 def _mute(args: list[str]) -> list[str]:
