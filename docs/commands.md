@@ -604,7 +604,9 @@ Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirm
 manifest) is named there ("Silent: sound not confirmed", the first 3 files and "and N more") with the advice to
 check it; if that part of the recording is quiet, nothing needs doing. A clip exported silent because
 its sound could not be read (`"sound": "unreadable"`) is named first ("Silent: the sound could not be
-read", the same list) with the advice to check the recording's sound there and export again. When a change in the Cuts
+read", the same list) with the advice to check the recording's sound there and export again. A clip
+that has sound but is silent in part because that part could not be decoded (`"sound": "damaged"`) is named
+next ("Part of the sound is silent", the same list) with the advice to check the recording's sound there. When a change in the Cuts
 strip or the Video transition, which is the Default of the other cuts, would make a cut come out
 differently from the final video, "Assemble again to apply the joins." shows until Assemble
 finishes, the change is undone, or a new export replaces the clips. It stays away for a final whose
