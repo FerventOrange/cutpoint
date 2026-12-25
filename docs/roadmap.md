@@ -63,15 +63,11 @@ The footage category is already detected for each source. Known limits are liste
 
 - **Done when:** every open data-loss issue is closed, analysis, export, preview and 360 read one sound and timing source, and every limit moved out of the issue list has a line in [Known limits](known-limits.md).
 - **Measured by:** the per-step comparison of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978) against the current version on real recordings (joined TS, MPG, OBS multitrack, MKV) on Windows and Linux, a regression test per data-loss bug that fails before its fix, and the full Windows suite passing 4 runs in a row ([#1890](https://github.com/FerventOrange/cutpoint/issues/1890)).
-- Read each recording's timing and sound once, steps 3 to 6 ([#1978](https://github.com/FerventOrange/cutpoint/issues/1978)), and scene and OCR times of a TS whose audio starts first ([#1725](https://github.com/FerventOrange/cutpoint/issues/1725)).
-- Project delete keeps files another project uses through 127.0.0.1 or the machine's name ([#2003](https://github.com/FerventOrange/cutpoint/issues/2003)).
-- Game keys never share or break preset names ([#1859](https://github.com/FerventOrange/cutpoint/issues/1859)).
 - The UI shows which project is damaged ([#1951](https://github.com/FerventOrange/cutpoint/issues/1951)).
 - A 360 clip is no longer kept as complete when one lens file is cut off ([#1960](https://github.com/FerventOrange/cutpoint/issues/1960)).
 - A timed-out discovery is visible after the run ([#1759](https://github.com/FerventOrange/cutpoint/issues/1759)).
-- One-Click Edit repeats a vision choice made for one analysis ([#1903](https://github.com/FerventOrange/cutpoint/issues/1903)).
 - Pull a missing Ollama model from the missing-models banner ([#1876](https://github.com/FerventOrange/cutpoint/issues/1876)).
-- Hygiene: flaky chat evals ([#1462](https://github.com/FerventOrange/cutpoint/issues/1462)), the pyright and Biome backlog ([#1501](https://github.com/FerventOrange/cutpoint/issues/1501)), shared event-layer helpers ([#1259](https://github.com/FerventOrange/cutpoint/issues/1259)), Windows test time-outs ([#1890](https://github.com/FerventOrange/cutpoint/issues/1890)).
+- Hygiene: flaky chat evals ([#1462](https://github.com/FerventOrange/cutpoint/issues/1462)), shared event-layer helpers ([#1259](https://github.com/FerventOrange/cutpoint/issues/1259)).
 
 ## 0.9.0: Labels first, then ranking
 
@@ -81,6 +77,8 @@ The footage category is already detected for each source. Known limits are liste
 - Models earn their cost: the local dialogue reader on and off ([#1486](https://github.com/FerventOrange/cutpoint/issues/1486)), per-region OCR rate ([#1083](https://github.com/FerventOrange/cutpoint/issues/1083)) and then the HUD-map top-up ([#1485](https://github.com/FerventOrange/cutpoint/issues/1485)), chat kill credit for others ([#1072](https://github.com/FerventOrange/cutpoint/issues/1072)).
 - Scoring: score per second for long dialogue ([#1087](https://github.com/FerventOrange/cutpoint/issues/1087)), corroboration and variety ([#1076](https://github.com/FerventOrange/cutpoint/issues/1076)), loudness against game audio ([#512](https://github.com/FerventOrange/cutpoint/issues/512)), idle gameplay taken for a menu ([#1875](https://github.com/FerventOrange/cutpoint/issues/1875)), black bars in text and menu rules ([#1949](https://github.com/FerventOrange/cutpoint/issues/1949)), no announcement points for a logo or other text that stays on screen or keeps coming back ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)), ad and sponsor segments ([#1862](https://github.com/FerventOrange/cutpoint/issues/1862)).
 - Vision rating on by default, after the labelled set shows a gain ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
+- Detect the player's name from the footage ([#2062](https://github.com/FerventOrange/cutpoint/issues/2062)).
+- Remove the old sound path, step 6 of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978), only after one release with no sound problem ([#2158](https://github.com/FerventOrange/cutpoint/issues/2158)).
 
 ## 0.10.0: Auto everywhere and parity
 
