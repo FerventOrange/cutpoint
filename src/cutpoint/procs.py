@@ -1,7 +1,8 @@
 """Child processes: isolate, lower the priority of, stop and kill them, and tie them to Python.
 
-On Windows a child goes in a job object (:func:`kill_with_parent`, :func:`join_tree_job`); on
-Linux it gets SIGTERM when Python exits (:func:`pdeathsig_hook`). The Windows-only modules
+On Windows a child goes in a job object (:func:`kill_with_parent`, :func:`join_tree_job`, and
+the job of a :class:`ProcessTree`, which ends its tree when its handle is closed); on Linux it
+gets SIGTERM when Python exits (:func:`pdeathsig_hook`). The Windows-only modules
 (``ctypes``) are imported inside the functions that need them, never at import time.
 """
 
@@ -165,6 +166,45 @@ def kill_tree(proc: subprocess.Popen[str], wait: float = JOB_STOP_S, *, term: bo
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+JOB_LIMITS = 9  # JobObjectExtendedLimitInformation, SetInformationJobObject's class
+KILL_ON_JOB_CLOSE = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+
+def _kill_on_close_info() -> Any:
+    """A JOBOBJECT_EXTENDED_LIMIT_INFORMATION (:data:`JOB_LIMITS`) whose only limit is
+    :data:`KILL_ON_JOB_CLOSE`: once the job's last handle is closed (also by the system, when
+    Python ends however it ends), every process still in the job is ended."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _Ext(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _Basic),
+            ("IoInfo", ctypes.c_uint64 * 6),  # IO_COUNTERS
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    info = _Ext()
+    info.BasicLimitInformation.LimitFlags = KILL_ON_JOB_CLOSE
+    return info
+
+
 _JOB_HANDLE: Any = None
 _LOCK = threading.Lock()  # ffmpeg is started from worker threads too: create one job only
 
@@ -184,39 +224,14 @@ def kill_with_parent(proc: subprocess.Popen[Any]) -> None:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         with _LOCK:
             if _JOB_HANDLE is None:
-
-                class _Basic(ctypes.Structure):
-                    _fields_ = [
-                        ("PerProcessUserTimeLimit", ctypes.c_int64),
-                        ("PerJobUserTimeLimit", ctypes.c_int64),
-                        ("LimitFlags", wintypes.DWORD),
-                        ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t),
-                        ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t),
-                        ("PriorityClass", wintypes.DWORD),
-                        ("SchedulingClass", wintypes.DWORD),
-                    ]
-
-                class _Ext(ctypes.Structure):
-                    _fields_ = [
-                        ("BasicLimitInformation", _Basic),
-                        ("IoInfo", ctypes.c_uint64 * 6),  # IO_COUNTERS
-                        ("ProcessMemoryLimit", ctypes.c_size_t),
-                        ("JobMemoryLimit", ctypes.c_size_t),
-                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                        ("PeakJobMemoryUsed", ctypes.c_size_t),
-                    ]
-
                 k32.CreateJobObjectW.restype = wintypes.HANDLE
                 job = k32.CreateJobObjectW(None, None)
                 if not job:
                     logger.debug("job object not created: error %d", ctypes.get_last_error())
                     return
-                info = _Ext()
-                info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+                info = _kill_on_close_info()
                 if not k32.SetInformationJobObject(
-                    wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)
+                    wintypes.HANDLE(job), JOB_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
                 ):
                     logger.debug("job object limits not set: error %d", ctypes.get_last_error())
                     k32.CloseHandle(wintypes.HANDLE(job))
@@ -353,9 +368,14 @@ class ProcessTree:
     Windows: ``proc`` (started with :func:`watched_popen`) gets a job object of its own, nested
     in any job Python is in, and is resumed only then; its descendants join the job. The job's
     accounting includes processes that have exited, so a launcher that has ended never reads
-    as a stall while its ffmpeg works. A session whose job forbids a nested one: no readings
-    (only the cap), and the kill is ``taskkill /T /F``. Linux: ``/proc``; the processes found
-    are remembered (by pid and start time), so a descendant whose parent exited is still one.
+    as a stall while its ffmpeg works. The job ends what is still in it once its handle is
+    closed (KILL_ON_JOB_CLOSE): by the system when Python ends without stopping the run (a
+    crash, a kill, a closed console), so the tree ends with Cutpoint; at the run's end by
+    :meth:`end`, so a process that outlived ``proc`` ends then (or by the finalizer of a tree
+    dropped unclosed). A session whose job forbids a nested one, or a job whose limit cannot be
+    set: no job, no readings (only the cap), and the kill is ``taskkill /T /F`` while ``proc``
+    runs. Linux: ``/proc``; the processes found are remembered (by pid and start time), so a
+    descendant whose parent exited is still one.
     Other systems: no readings; the kill takes the descendants the live ``proc`` has (``ps``).
 
     The tree sets itself as ``proc.watch_tree`` before it starts anything, so a Ctrl+C inside
@@ -469,17 +489,21 @@ class ProcessTree:
 
     def kill(self) -> None:
         """Kill every process of the tree (``proc`` too); the caller waits (:meth:`alive`). Its
-        job part does nothing once the job handle is closed (:meth:`close`)."""
+        job part does nothing once the job handle is closed (:meth:`close`); without a job,
+        Windows runs ``taskkill /T /F`` only while ``proc`` runs."""
         try:
             job = self._job  # read once: close() may set it to None meanwhile
             if job is not None:
                 self._win_terminate(job)
             elif os.name == "nt":  # no job of its own (or closed): the best that can be done
-                subprocess.run(
-                    ["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
-                    capture_output=True,
-                    check=False,
-                )
+                # only while proc runs: taskkill finds no process by an exited one's pid (the
+                # tree is gone as far as alive() can tell), and each call takes about 0.6 s
+                if self.proc.poll() is None:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                        capture_output=True,
+                        check=False,
+                    )
             else:
                 self._posix_kill()
         except Exception as err:  # noqa: BLE001
@@ -513,18 +537,38 @@ class ProcessTree:
         return tree_pids(self.proc.pid, parse_ps(out.stdout))
 
     def close(self) -> None:
-        """Release the job handle (Windows) once the tree has ended; again: nothing.
+        """Release the job handle (Windows) once the tree has ended; again: nothing. The close
+        ends whatever is still in the job (KILL_ON_JOB_CLOSE): the callers close a tree once
+        :meth:`alive` is False, or at the run's end once its job was ended (:meth:`end`).
 
         The handle is unset before it is closed: a Ctrl+C between the two leaves it open (the
-        finalizer closes it with the tree), never closed but set, where a later :meth:`kill`
-        would end whatever job got its value."""
+        finalizer closes it with the tree, else the system at Python's exit, ending what is still
+        in the job then), never closed but set, where a later :meth:`kill` would end whatever
+        job got its value."""
         self._job = None
         self._close()
+
+    def end(self) -> None:
+        """At the run's end (``proc`` has exited): Windows, whatever is still in the job (a
+        process that outlived ``proc``) is ended there and the job closed, not when the tree is
+        collected or Python exits; no ``taskkill`` (``proc`` has exited). Without a job (POSIX,
+        or a session that refused one) nothing: a leftover is left alone, as before."""
+        job = self._job  # read once: close() may set it to None meanwhile
+        if job is None:
+            return
+        try:
+            if self.alive():
+                self._win_terminate(job)
+        except Exception as err:  # noqa: BLE001
+            logger.debug("process tree of %s not ended: %s", self.proc.pid, err)
+        self.close()
 
     # -- Windows ---------------------------------------------------------------------------
 
     def _win_start(self) -> None:
-        """Make the job, put the suspended ``proc`` in it and resume it."""
+        """Make the job, limit it (KILL_ON_JOB_CLOSE), put the suspended ``proc`` in it and
+        resume it. A job whose limit cannot be set is closed unused, as one Python's job refuses:
+        no job without the limit, which would leave the tree running when Python is killed."""
         import ctypes  # noqa: PLC0415 - Windows only
         from ctypes import wintypes  # noqa: PLC0415
 
@@ -533,11 +577,26 @@ class ProcessTree:
         k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
         k32.AssignProcessToJobObject.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k32.SetInformationJobObject.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+        )  # fmt: skip
+        k32.SetInformationJobObject.restype = wintypes.BOOL
         handle = wintypes.HANDLE(int(self.proc._handle))  # type: ignore[attr-defined]
-        # No limits: in particular not JOB_OBJECT_LIMIT_BREAKAWAY_OK, so no descendant can leave
+        # KILL_ON_JOB_CLOSE only: in particular not JOB_OBJECT_LIMIT_BREAKAWAY_OK, so no
+        # descendant can leave. Not inheritable (no attributes): no other child holds it open.
+        info = _kill_on_close_info()  # first: nothing between the job's creation and its limit
         job = k32.CreateJobObjectW(None, None)
         if not job:
             logger.debug("job object not created: error %d", ctypes.get_last_error())  # type: ignore[attr-defined]
+        elif not k32.SetInformationJobObject(
+            job, JOB_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            logger.debug(
+                "job of process %d not limited (error %d): only the cap applies",
+                self.proc.pid,
+                ctypes.get_last_error(),  # type: ignore[attr-defined]
+            )
+            k32.CloseHandle(job)
         elif not k32.AssignProcessToJobObject(job, handle):
             # e.g. 5 (access denied): Python's own job forbids a nested one
             logger.debug(
@@ -549,7 +608,9 @@ class ProcessTree:
         else:
             self._job = job
             close = weakref.finalize(self, k32.CloseHandle, wintypes.HANDLE(job))
-            close.atexit = False  # at exit the system closes it: no closed handle while set
+            # at exit the system closes it (ending what is still in the job): no closed handle
+            # while set
+            close.atexit = False
             self._close = close
         if self._job is None:
             self._blind = True
