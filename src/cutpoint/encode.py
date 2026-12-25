@@ -1252,17 +1252,16 @@ def file_momentary(
 
     None when its sound is measured from the recording
     (:func:`~cutpoint.ffmpeg_utils.clip_momentary`): the export reads it from there, or a file
-    was removed (by the cache limit) before ffmpeg read it, which the export then finds too
-    (that once per source at INFO, :func:`cutpoint.sound.unused`). ``watch`` as in
+    was removed (by the cache limit) before ffmpeg read it, which the export then finds too and
+    says (:func:`cutpoint.sound.usable`'s INFO line, once per source): nothing is said here, so
+    the removal is told once, as without the peak plan. ``watch`` as in
     :func:`~cutpoint.ffmpeg_utils.clip_momentary`."""
     files = _file_sound(src, info, start, end, name)
     if files is None:
         return None
     if not files.spans:
         return []
-    gone = "its sound files were removed meanwhile"
     if not files.present():
-        sound_files.unused(src, gone)
         return None
     dur = end - start
     inputs, head = _file_mix(files.spans, dur, 0)
@@ -1275,7 +1274,6 @@ def file_momentary(
     except FFmpegError:
         if files.present():
             raise
-    sound_files.unused(src, gone)
     return None
 
 

@@ -252,13 +252,18 @@ def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, runs, mo
     monkeypatch.setattr(encode, "run", run)
     monkeypatch.setattr(encode, "ffprobe_json", encode.ffmpeg_utils.ffprobe_json)
     out = tmp_path / "clip.mp4"
-    with caplog.at_level(logging.INFO, logger="cutpoint.encode"):
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
         assert _export(src, out, (5.0, 7.0)) is None
 
-    told = [r for r in caplog.records if "sound files" in r.getMessage()]
-    assert told
-    assert {r.levelno for r in told} == {logging.INFO}
-    assert len({r.getMessage() for r in told}) == len(told)
+    # the export's own line (_export: its ffmpeg run found them gone), nothing else
+    told = [(r.levelno, r.getMessage()) for r in caplog.records if "sound files" in r.getMessage()]
+    assert told == [
+        (
+            logging.INFO,
+            "clip.mp4: the sound files of a.mp4 were removed meanwhile; its sound is read from "
+            "the recording",
+        )
+    ]
     assert probe(out).audio_duration == pytest.approx(2.0, abs=0.025)
 
 
@@ -514,7 +519,7 @@ def test_the_peak_plan_reads_the_recording_only_where_the_export_does(
     """The ``--compress-peaks`` plan measures a clip from the sound files when its export reads
     them, not at all where they have no sound (it is silent), and from the recording with
     ``CUTPOINT_SOUND_FILES=0``, for 360 clips, and when the files are removed by the cache limit
-    before ffmpeg reads them (INFO lines, each once), with the same plan."""
+    before ffmpeg reads them (the one INFO line the export's check gives), with the same plan."""
     src = make_recording(tmp_path / "a.ts", 12, [(0.0, 8.0), (0.02, 8.0)], rate=RATE, codec="aac")
     files = _files(src)
     spans = [(1.0, 3.0), (4.0, 6.5), (9.0, 11.0)]  # the last after the sound
@@ -553,9 +558,17 @@ def test_the_peak_plan_reads_the_recording_only_where_the_export_does(
     monkeypatch.delenv("CUTPOINT_SOUND_FILES")
 
     gone = True
+    monkeypatch.setattr(encode, "MEASURE_WORKERS", 1)  # the clips in order: which line is told
     with caplog.at_level(logging.INFO, logger="cutpoint"):
         assert plan() == old
-    told = [r for r in caplog.records if "sound files" in r.getMessage()]
-    assert told
-    assert {r.levelno for r in told} == {logging.INFO}
-    assert len({r.getMessage() for r in told}) == len(told)
+    # the first clip's run finds the files gone and is measured from the recording without a
+    # line; the next clip's check finds a file missing: sound.usable's line, as the export's
+    # check would say it without the plan (once per source)
+    told = [(r.levelno, r.getMessage()) for r in caplog.records if "sound files" in r.getMessage()]
+    assert told == [
+        (
+            logging.INFO,
+            "a.ts: its sound files cannot be used (the file of audio track 1 is missing); its "
+            "sound is read from the recording",
+        )
+    ]
