@@ -83,6 +83,10 @@ RESERVE_BYTES = 1e9
 LOCK_WAIT_S = 3600.0  # how long to wait for another run making the same files
 LISTED = 1000  # gaps and errors listed per track at most (all are counted)
 TOO_LONG = "too_long"  # the flag of a track that would write more than the space asked for
+# How the error of a frame left out as its sound changed rate or channels begins (``_place``): it
+# decoded, so the file lacks sound the recording has; every other error is a packet that did not
+# decode (:func:`decode_errors_only`). The sidecar keeps only the message: read by this prefix
+CHANGED = "the sound changed to "
 PROGRESS_CALL_S = 0.5  # how often :func:`ensure` calls its ``progress`` at most
 # what a clip export that could not make a source's files (:func:`for_export`) adds to the line
 # that says why: it reads that source's sound as before the files
@@ -679,7 +683,7 @@ class _Writer:
         if self.first is None:
             self._open(frame, at)
         elif frame.sample_rate != self.rate or frame.layout.nb_channels != self.channels:
-            self._error(at, f"the sound changed to {frame.sample_rate} Hz {frame.layout.name}")
+            self._error(at, f"{CHANGED}{frame.sample_rate} Hz {frame.layout.name}")
             return
         data = _samples(frame)
         if at is not None:
@@ -865,6 +869,20 @@ def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
     as it is whose timestamps jump in a container ffmpeg does not take jumps out of (MKV, MP4:
     the files have them out, ffmpeg's clock not). A track without any frame that decodes but
     no error either is left out of every read, with a WARNING."""
+    return _usable(src, info, clips=False)
+
+
+def for_clips(src: Path, info: MediaInfo | None = None) -> Clocked | None:
+    """:func:`usable`, for the flat clip exports (#1978, step 4d): also when packets of a track
+    did not decode, as the files have silence of their length there and every frame after them
+    on its place (:func:`trouble` says where); not when more of them failed than the sidecar
+    lists (:data:`LISTED`: where the rest are is not known), nor when its sound changed rate or
+    channels (:func:`decode_errors_only`: the file lacks sound there). A track of which none
+    decodes is left out, as there. The analysis and the previews read such a recording with ffmpeg."""
+    return _usable(src, info, clips=True)
+
+
+def _usable(src: Path, info: MediaInfo | None, *, clips: bool) -> Clocked | None:
     if not enabled():
         return None
     try:
@@ -876,13 +894,15 @@ def usable(src: Path, info: MediaInfo | None = None) -> Clocked | None:
         info = info if info is not None else probe(src)
     except (OSError, FFmpegError):
         return None
-    why, loud = _unusable(files, info)
+    why, loud = _unusable(files, info, clips=clips)
     if why is not None:
         _tell(src, why, loud)
         return None
     for t in files.tracks:
         if t.flag == "undecodable":
-            _tell(src, f"audio track {t.number + 1} has no sound that decodes; left out", True)
+            # an export reads the other tracks' files: no "read with ffmpeg" then
+            why = f"audio track {t.number + 1} has no sound that decodes; left out"
+            _tell(src, why, not clips)
     return Clocked(files, files.origin - info.fstart)
 
 
@@ -916,15 +936,17 @@ def _tell(src: Path, why: str, loud: bool) -> None:
         logger.info("%s: %s; its sound is read with ffmpeg", src.name, why)
 
 
-def _unusable(files: SoundFiles, info: MediaInfo) -> tuple[str | None, bool]:
+def _unusable(
+    files: SoundFiles, info: MediaInfo, *, clips: bool = False
+) -> tuple[str | None, bool]:
     """Why the readers must not use ``files`` (None: they may) and whether that looks like a
-    fault (a WARNING, not an INFO line)."""
+    fault (a WARNING, not an INFO line); ``clips``: for the clip exports (:func:`for_clips`)."""
     if len(files.tracks) != info.audio_streams:
         return f"PyAV reads {len(files.tracks)} audio tracks, ffprobe {info.audio_streams}", False
     for t in files.tracks:
         if t.flag == TOO_LONG:
             return f"audio track {t.number + 1} came out longer than the recording", True
-        if t.error_count:
+        if t.error_count and not (clips and decode_errors_only(t)):
             if t.flag == "undecodable":
                 return f"audio track {t.number + 1} could not be decoded", True
             return f"{t.error_count} packet(s) of audio track {t.number + 1} did not decode", False
@@ -938,6 +960,17 @@ def _unusable(files: SoundFiles, info: MediaInfo) -> tuple[str | None, bool]:
         if any(s.jumps for s in found.streams):
             return "its timestamps jump, which ffmpeg keeps in this container", False
     return None, False
+
+
+def decode_errors_only(track: SoundTrack) -> bool:
+    """Whether every error of ``track`` is a packet that did not decode, as its sidecar lists
+    them (all of them, else it cannot be told; none for a track without a file is needed): its
+    file has silence where it failed and the rest on its place. A frame left out as the sound
+    changed rate or channels (:data:`CHANGED`) is sound the file does not hold."""
+    if track.file is None:
+        return True
+    listed = len(track.errors) == track.error_count
+    return listed and not any(m.startswith(CHANGED) for _, m in track.errors)
 
 
 def made_from(record: Any, files: SoundFiles) -> bool:
@@ -1105,6 +1138,70 @@ def span(clocked: Clocked, track: int, t0: float, t1: float) -> Span | None:
     if end <= first:
         return None
     return Span(track, t.file, t.rate, first, end, lead)
+
+
+# Errors of a track this close (s) to each other are one damaged stretch (:func:`trouble`, for
+# the warning's wording); the silence written for them (a gap) starts within DAMAGE_NEAR_S of them
+DAMAGE_JOIN_S = 1.0
+DAMAGE_NEAR_S = 0.1
+# Two gaps of a track this close (in its samples) are one stretch of silence: they abut (the
+# sidecar rounds times to the microsecond); any sound between them keeps them apart
+ABUT_SAMPLES = 2
+
+
+@dataclass(frozen=True)
+class Trouble:
+    """Where a track's sound is not the recording's, on the recording's clock (s, ``(start,
+    end)``): ``damaged`` where its packets did not decode (from its first error to its last one
+    or the end of the silence written for them; from -inf to inf for a track of which none
+    decodes), ``gaps`` where it has no packets but more sound after (silence added:
+    :attr:`SoundTrack.gaps`; not the silence of a damaged stretch), ``silence`` where its file
+    has silence written in place of sound: the gaps and the silence of the damaged stretches,
+    not the sound decoded between errors. Abutting ones (:data:`ABUT_SAMPLES`) are joined."""
+
+    damaged: tuple[tuple[float, float], ...]
+    gaps: tuple[tuple[float, float], ...]
+    silence: tuple[tuple[float, float], ...] = ()
+
+
+def trouble(track: SoundTrack) -> Trouble:
+    """The damaged stretches and the gaps of ``track``, from its listed errors and gaps (all of
+    them where :func:`for_clips` uses its file). A stretch runs from its first error to its last
+    one, or to the end of the silence written for them when longer."""
+    if track.file is None:
+        return Trouble(((-math.inf, math.inf),) if track.error_count else (), (), ())
+    spans: list[list[float]] = []
+    for t in sorted(t for t, _ in track.errors):
+        if spans and t - spans[-1][1] <= DAMAGE_JOIN_S:
+            spans[-1][1] = max(spans[-1][1], t)
+        else:
+            spans.append([t, t])
+    gaps: list[tuple[float, float]] = []
+    silence: list[tuple[float, float]] = []
+    for g, s in track.gaps:
+        if s <= 0:  # samples dropped: no sound is missing (and nothing joins two gaps)
+            continue
+        silence.append((g, g + s))
+        near = next((d for d in spans if d[0] - DAMAGE_NEAR_S <= g <= d[1] + DAMAGE_NEAR_S), None)
+        if near is not None:
+            near[1] = max(near[1], g + s)
+        else:
+            gaps.append((g, g + s))
+    tol = ABUT_SAMPLES / track.rate if track.rate else 0.0
+    return Trouble(
+        tuple((a, b) for a, b in spans), tuple(_joined(gaps, tol)), tuple(_joined(silence, tol))
+    )
+
+
+def _joined(spans: Iterable[tuple[float, float]], tol: float) -> list[tuple[float, float]]:
+    """``spans`` in order, those that overlap or are at most ``tol`` apart joined."""
+    out: list[list[float]] = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1] + tol:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [(lo, hi) for lo, hi in out]
 
 
 def channel_mask(track: SoundTrack) -> int:

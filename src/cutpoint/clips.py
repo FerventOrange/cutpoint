@@ -688,7 +688,7 @@ class RenderResult:
         srt: Name of the subtitles written next to the clip (manifest ``srt``), or None.
         sound: Manifest ``sound`` (``"unconfirmed"``: exported silent with a
             ``sound_unconfirmed`` warning, #2079; ``"unreadable"``: with a ``sound_unreadable``
-            one, #2079), or None.
+            one, #2079; ``"damaged"``: with a ``sound_damaged`` one, #1978), or None.
     """
 
     out: Path
