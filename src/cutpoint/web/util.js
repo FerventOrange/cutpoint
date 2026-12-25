@@ -272,20 +272,24 @@ const WAIT_LINE = /^Waiting for another run to read the sound of (.+) for its so
 
 /**
  * What a running export is doing while it reads a recording's sound for its sound files, from its
- * log ``lines``: "Reading the sound of NAME (2 of 5, 42%)" while its last line is the reading line
- * or one of its percent lines, "Waiting for another run to read the sound of NAME" while it is the
- * waiting line; null once any other line follows (the export moved on, or a warning that no sound
- * files were made) and for a log without these lines. A percent line counts only after a reading
- * line (the analysis prints the same percent lines). A line that does not parse gives the text
- * without a name.
+ * log ``lines``: ``{ text, pct }`` with text "Reading the sound of NAME (2 of 5)" and pct its share
+ * read (a number, null before the first percent line) while its last line is the reading line or
+ * one of its percent lines; text "Waiting for another run to read the sound of NAME" (pct null)
+ * while it is the waiting line; null once any other line follows (the CLI's line that the sound
+ * files were made, the export's next line, a warning that none were made) and for a log without
+ * these lines. The text leaves the percent out, so a live region showing it is not re-announced
+ * on every percent. A percent line counts only after a reading line (the analysis prints the same
+ * percent lines). A line that does not parse gives the text without a name.
  */
 export function soundReading(lines) {
   const msgs = (lines ?? []).map((ln) => String(ln).replace(LOG_HEAD, '').trimStart()).filter(Boolean);
   const last = msgs.at(-1) ?? '';
   if (last.startsWith(WAITING)) {
     const m = WAIT_LINE.exec(last);
-    return m ? `Waiting for another run to read the sound of ${m[1]}` : 'Waiting for another run to read the sound…';
+    return { text: m ? `Waiting for another run to read the sound of ${m[1]}` : 'Waiting for another run to read the sound…', pct: null };
   }
+  // case-sensitive on purpose: the closing line "Sound files of NAME made (N s)" (or "… made by
+  // another run") starts with a capital S and so ends the status like any other line
   const pctLine = last.startsWith('sound files of ');
   if (!pctLine && !last.startsWith(READING)) return null;
   const at = msgs.findLastIndex((m) => m.startsWith(READING));
@@ -293,10 +297,10 @@ export function soundReading(lines) {
   const read = READ_LINE.exec(msgs[at]);
   const pct = pctLine ? READ_PCT.exec(last) : null;
   const name = pct?.[1] ?? read?.[1];
-  if (!name) return 'Reading the sound…';
-  const count = read?.[2] && (!pct || read[1] === name) ? `${read[2]} of ${read[3]}` : '';
-  const parts = [count, pct ? `${pct[2]}%` : ''].filter(Boolean);
-  return `Reading the sound of ${name}${parts.length ? ` (${parts.join(', ')})` : ''}`;
+  const share = pct ? Number(pct[2]) : null;
+  if (!name) return { text: 'Reading the sound…', pct: share };
+  const count = read?.[2] && (!pct || read[1] === name) ? ` (${read[2]} of ${read[3]})` : '';
+  return { text: `Reading the sound of ${name}${count}`, pct: share };
 }
 
 /** The value of the Model select's last option, "Other model…": no model id has it. */

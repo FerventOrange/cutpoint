@@ -5047,7 +5047,7 @@ function jobLine(j) {
   const on = j.project_id ? ` for ${name}` : ''; // a model download belongs to no project
   if (j.status === 'running') {
     const reading = soundReading(j.logs); // an export making a recording's sound files says so (minutes for a long one)
-    return `${n} running${on}${reading ? `. ${reading}` : ''}`;
+    return `${n} running${on}${reading ? `. ${reading.text}` : ''}`; // its percent: renderJobs, outside the live region
   }
   if (j.status === 'cancelling') return `${n} stopping${on}`;
   if (j.status === 'completed') return `${n} finished${on}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
@@ -5091,6 +5091,12 @@ function renderJobs() {
   // the status line is the live region: it says the count, the list under it the messages
   const line = j ? `${jobLine(j)}${warned ? ` (${warningsText(warned)})` : ''}` : 'No job has run yet';
   if (st.textContent !== line) st.textContent = line; // a live region: set only when it changes, not on every poll
+  // the share of a recording's sound read, beside the live region and hidden from screen readers
+  // (as a running step's detail is left out of the steps' live summary): a new percent is not announced
+  const pct = j?.status === 'running' ? (soundReading(j.logs)?.pct ?? null) : null;
+  const share = $('#jobPct');
+  share.hidden = pct == null;
+  share.textContent = pct == null ? '' : `${pct}%`;
   renderJobWarnings(j);
   st.dataset.status = j?.status ?? '';
   $('#running').hidden = !S.active;

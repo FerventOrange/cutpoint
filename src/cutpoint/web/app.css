@@ -1381,8 +1381,10 @@ details.more > p { margin-top: var(--space-1); overflow-wrap: anywhere; }
 .jobs { background: var(--deep); border-top: 1px solid var(--divider); padding: var(--space-2) var(--space-4); }
 .jobs-head { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
 .jobs h2 { font-size: var(--fs-body); }
-.job-status { overflow-wrap: anywhere; flex: 1 1 20ch; min-width: 0; }
+.job-line { overflow-wrap: anywhere; flex: 1 1 20ch; min-width: 0; } /* the status, then its percent on the same line */
 .job-status[data-status=running], .job-status[data-status=cancelling] { color: var(--amber-text); }
+.job-pct { margin-inline-start: 0.25em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.job-status[data-status=running] + .job-pct { color: var(--amber-text); }
 .job-status[data-status=completed] { color: var(--ok); }
 .job-status[data-status=failed] { color: var(--bad); }
 .job-status[data-status=cancelled] { color: var(--muted); }
