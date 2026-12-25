@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from conftest import patch_ui, set_config, write
 from cutpoint import cache, cli, extras, ui
+from cutpoint.ui.projects import DAMAGED_META_TEXT, analyzed, protected_sources
 from ui_helpers import (
     CHAT,
     X3_CLIPS,
@@ -342,6 +343,40 @@ def test_a_bad_description_or_vision_choice_is_refused(
     res, seen = refine_job(client, monkeypatch, {"action": "analyze", **body})
     assert res.status_code == 400 and message in res.json()["detail"]
     assert seen == []
+
+
+# a ui/meta.json that cannot be read as a JSON object (#2154): cut short, not JSON, not an object
+DAMAGED_META = {
+    "cut short": b'{"name": "Trip", "source": "D:/videos/tr',
+    "not JSON": b"name: Trip\nsource: D:/videos/trip\n",
+    "not an object": b'["Trip", "D:/videos/trip"]',
+}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "analyze", "style": "funny"},
+        {"action": "analyze", "context": "enduro race"},
+        {"action": "crashes", "context": "enduro race"},
+    ],
+    ids=["style", "description", "describe the footage"],
+)
+@pytest.mark.parametrize("damaged", DAMAGED_META.values(), ids=DAMAGED_META.keys())
+def test_a_style_or_description_change_never_writes_over_a_damaged_meta_json(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: dict, damaged: bytes
+) -> None:
+    """#2154: the change was saved as a new ui/meta.json holding only it, so the project's name
+    and sources were gone and the delete check no longer saw the project as damaged."""
+    p = refine_project(tmp_path, settings={"context": "mud"})
+    write(p / "ui" / "meta.json", damaged.decode())
+    before = (p / "ui" / "meta.json").read_bytes()
+    res, _ = refine_job(client, monkeypatch, body)
+    assert res.status_code == 409 and res.json()["detail"] == DAMAGED_META_TEXT
+    analyzed(p, ([], False))  # a job's end, with a description the analysis recorded
+    assert (p / "ui" / "meta.json").read_bytes() == before
+    unknown = protected_sources(ui.projects_dir() / "other").unknown
+    assert unknown == ["project cli: its ui/meta.json cannot be read"]
 
 
 def test_a_cleared_description_stays_cleared_until_another_is_recorded(

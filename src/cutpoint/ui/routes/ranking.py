@@ -15,8 +15,8 @@ from cutpoint.projectfiles import HIGHLIGHTS, RERANK_BACKUP
 from cutpoint.styles import AUTO
 from cutpoint.ui.analysis import ProjectStyle, set_style
 from cutpoint.ui.common import BUSY_TEXT, META_FILE, bad
-from cutpoint.ui.files import _own, _ui_folder, read_meta
-from cutpoint.ui.projects import RERANKING, project_dir
+from cutpoint.ui.files import _own, _ui_folder
+from cutpoint.ui.projects import RERANKING, meta_to_change, project_dir
 from cutpoint.ui.ranking import (
     NO_UNDO_TEXT,
     RERANK_BUSY_TEXT,
@@ -110,10 +110,10 @@ def apply_ranking(request: Request, pid: str, body: dict[str, Any]):
         raise bad("base must be the ranking key of the preview")
     try:
         with _reranking(request, pid, p, (RERANK_BACKUP, META_FILE), load=True) as (p, made):
-            meta = read_meta(p)
             # a command-line project has no ui folder (nor meta.json) yet; 409 for a ui that
             # is no folder, before the ranking is saved
             _ui_folder(p, made=made)
+            meta = meta_to_change(p)  # 409 for one that cannot be read, before the ranking changes
             try:
                 result = rerank.rerank(p, style, expect=base, cuda=cuda_probe)
             except StaleRankingError:
@@ -160,6 +160,7 @@ def undo_ranking(request: Request, pid: str, body: dict[str, Any]):
         names = (HIGHLIGHTS, RERANK_BACKUP, META_FILE)
         with _reranking(request, pid, p, names) as (p, made):
             _ui_folder(p, made=made)  # a command-line project has no ui folder (meta.json) yet
+            meta_to_change(p)  # 409 for one that cannot be read, before the ranking changes
             try:
                 swapped = ranking_swap(p, base)
             except StaleRankingError:
