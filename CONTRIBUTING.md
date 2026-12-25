@@ -68,7 +68,8 @@ CI runs the same lint and format checks. Optionally install the hooks with
 are in `pyproject.toml`.
 
 CI runs the tests on Windows and Linux. A change must pass on both: a test of platform-specific
-behaviour needs a skip marker with its reason.
+behaviour needs a skip marker with its reason. A job on Ubuntu's ffmpeg 6.1 (the minimum) runs the
+`ffmpeg` tests; it is informational for now and does not block a merge.
 
 When you change `src/cutpoint/web/*.js`, also run `npm ci && npm test` (Node 22 or newer; the
 harness is in `tests/js`). Older Node, such as 20, is not supported, even where the suite passes.
