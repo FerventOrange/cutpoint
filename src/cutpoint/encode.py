@@ -1199,6 +1199,15 @@ def _file_audio(
     :func:`~cutpoint.ffmpeg_utils.clocked_mix`): the audio is as long as the picture, its fade
     out at the clip's end, also where the sound ends before it (it stops there as abruptly as in
     the recording). Then :func:`_audio_chain`, as from the source."""
+    inputs, head = _file_mix(spans, dur, input_idx)
+    return inputs, f"{head},{_audio_chain(dur, audio_fade, dur, peaks)}[a]"
+
+
+def _file_mix(
+    spans: Sequence[sound_files.Span], dur: float, input_idx: int
+) -> tuple[list[str], str]:
+    """The input arguments and the filters of :func:`_file_audio` before :func:`_audio_chain`:
+    the tracks read, placed, padded to the clip's end and summed (no trailing comma)."""
     inputs: list[str] = []
     heads: list[str] = []
     for n, s in enumerate(spans):
@@ -1215,13 +1224,59 @@ def _file_audio(
         if s.length < round(dur * s.rate):
             head += f",apad=whole_len={round(dur * s.rate)}"
         heads.append(head)
-    chain = _audio_chain(dur, audio_fade, dur, peaks)
     if len(spans) == 1:
-        return inputs, f"{heads[0]},{chain}[a]"
+        return inputs, heads[0]
     pads = "".join(f"{h}[fs{n}];" for n, h in enumerate(heads))
     ins = "".join(f"[fs{n}]" for n in range(len(spans)))
     amix = f"amix=inputs={len(spans)}:normalize=0:duration=longest,asetpts=N/SR/TB"
-    return inputs, f"{pads}{ins}{amix},{chain}[a]"
+    return inputs, f"{pads}{ins}{amix}"
+
+
+def file_momentary(
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    name: str,
+    chain: str = "",
+    *,
+    watch: Watch | None = None,
+) -> list[float] | None:
+    """The momentary loudness of the clip ``name``, ``start``-``end`` of ``src``, for the peak
+    plan, when its export takes its sound from the sound files (:func:`_file_sound`, the same
+    decision): of the same samples, placed, padded and summed as :func:`_file_audio` has them,
+    cut to the clip's length as the export's ``-t``, then ``chain``
+    (:func:`~cutpoint.ffmpeg_utils.clip_momentary`'s), without reading the recording; ``[]``
+    without running ffmpeg where the files have no sound in its range (the export is silent: a
+    silent clip's blocks count for nothing in :func:`plan_peaks`).
+
+    None when its sound is measured from the recording
+    (:func:`~cutpoint.ffmpeg_utils.clip_momentary`): the export reads it from there, or a file
+    was removed (by the cache limit) before ffmpeg read it, which the export then finds too
+    (that once per source at INFO, :func:`cutpoint.sound.unused`). ``watch`` as in
+    :func:`~cutpoint.ffmpeg_utils.clip_momentary`."""
+    files = _file_sound(src, info, start, end, name)
+    if files is None:
+        return None
+    if not files.spans:
+        return []
+    gone = "its sound files were removed meanwhile"
+    if not files.present():
+        sound_files.unused(src, gone)
+        return None
+    dur = end - start
+    inputs, head = _file_mix(files.spans, dur, 0)
+    # as long as the export's sound (its -t): a resampler between tracks of two rates adds some
+    cut = f"atrim=duration={dur:.3f},"
+    try:
+        return ffmpeg_utils.graph_momentary(inputs, f"{head},{cut}{chain}", watch=watch)
+    except FFmpegStalled:
+        raise
+    except FFmpegError:
+        if files.present():
+            raise
+    sound_files.unused(src, gone)
+    return None
 
 
 def _clip_tracks(src: Path, info: MediaInfo, start: float, end: float) -> tuple[int, ...]:

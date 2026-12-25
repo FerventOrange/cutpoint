@@ -57,6 +57,7 @@ from cutpoint.encode import (
     bt709_filter,
     choose_format,
     export_clip_checked,
+    file_momentary,
     measure_watched,
     plan_set,
     warn_if_log,
@@ -68,6 +69,7 @@ from cutpoint.ffmpeg_utils import (
     STOP_GRACE_S,
     ChildScope,
     MediaInfo,
+    Watch,
     child_scope,
     clip_momentary,
     probe,
@@ -1332,8 +1334,10 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
     and each one's makeup gain (dB, None for a clip left alone).
 
     Each clip's span of its source is measured with the tracks the export mixes, then again
-    through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`).
-    360 clips have the same mix, so they are measured like flat ones.
+    through its gain and compressor for the makeup (:func:`~cutpoint.encode.plan_makeup`): a
+    flat clip whose export takes its sound from the recording's sound files is measured from
+    them (:func:`~cutpoint.encode.file_momentary`), any other from the recording. 360 clips
+    have the same mix, so they are measured like flat ones read from the recording.
     """
     none: list[float | None] = [None] * len(plans)
     if preset == "off":
@@ -1342,14 +1346,16 @@ def peak_filters(plans: list[ClipPlan], preset: str) -> tuple[list[str], list[fl
     def measure(i: int, chain: str) -> list[float]:
         p = plans[i]
         dur = p.end - p.start
-        return measure_watched(
-            lambda watch: clip_momentary(
-                p.src, p.info.audio_streams, p.start, dur, chain, watch=watch
-            ),
-            p.src,
-            dur,
-            p.name,
-        )
+
+        def once(watch: Watch | None) -> list[float]:
+            got = None if p.pano else file_momentary(
+                p.src, p.info, p.start, p.end, p.name, chain, watch=watch
+            )  # fmt: skip
+            if got is not None:
+                return got
+            return clip_momentary(p.src, p.info.audio_streams, p.start, dur, chain, watch=watch)
+
+        return measure_watched(once, p.src, dur, p.name)
 
     for p in {(q.src, q.info.audio_streams) for q in plans}:
         export_tracks(*p)  # compared once here, not by the measuring threads
