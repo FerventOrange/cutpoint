@@ -471,3 +471,29 @@ def test_a_start_off_the_millisecond_grid_reads_the_files_from_it(tmp_path, monk
     lo = s.first // 6 * 6  # 48 kHz: a whole µs every 6 samples
     assert args[at - 4 : at] == ["-ss", f"{lo / RATE:.6f}", "-t", args[at - 1]]
     assert f"atrim=start_sample={s.first - lo}:end_sample={s.end - lo}" in _sound_graph(args)
+
+
+@needs_ffmpeg
+def test_sound_window_is_what_the_render_gives_file_sound(tmp_path, runs, monkeypatch):
+    """``sound_window`` (for the peak plan) is the ``(read, info, start, end)`` of the render's
+    ``_file_sound``, for a start off the millisecond grid."""
+    src = make_recording(tmp_path / "a.mp4", LENGTH, [(0.0, None)], rate=RATE, codec="aac")
+    _files(src)
+    clip = x3clip(lrv=str(src), fps=30000 / 1001, frames=int(LENGTH * FPS), duration=LENGTH)
+    start, end = 151 * 1001 / 30000, 6.0
+    given: list[tuple] = []
+    real = encode._file_sound
+
+    def spy(read, info, a, b, *args, **kw):
+        given.append((read, info.path, a, b))
+        return real(read, info, a, b, *args, **kw)
+
+    monkeypatch.setattr(render, "_file_sound", spy)
+    path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
+    render.render_segment(
+        clip, path, start, end, tmp_path / "c.mp4", fmt=FMT, src=_source(src), audio_fade=0.0
+    )
+
+    read, info, at, to = render.sound_window(clip, start, end)
+    assert round(at, 3) != at  # off the millisecond grid
+    assert given[0] == (read, info.path, at, to)
