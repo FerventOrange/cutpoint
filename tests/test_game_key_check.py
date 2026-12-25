@@ -229,6 +229,25 @@ def test_a_detected_key_matching_two_presets_uses_neither(home: Path, caplog) ->
     assert str(presets / "v1.json") in warning and str(presets / "v2.json") in warning
 
 
+def test_a_detected_key_with_two_folder_twins_and_no_preset_is_not_ambiguous(
+    home: Path, monkeypatch, caplog
+) -> None:
+    """Folders ``Valorant`` and ``VALORANT`` (a case-sensitive disk; listed here, as the
+    comparison is of names): the key stays ``valorant``, the source is kept, no WARNING, and
+    ``discovery_dir`` picks the same folder every time (the first in sorted order)."""
+    from cutpoint.events import regions  # noqa: PLC0415
+
+    project = home / "projects" / "p"
+    listing = [project / "discovery" / "Valorant", project / "discovery" / "VALORANT"]
+    monkeypatch.setattr(regions, "_discovery_folders", lambda p: listing)
+    with caplog.at_level("INFO"):
+        run = _group(project, "Valorant 2026-01-01 10.00.00.mp4")
+    assert list(run.by_game) == ["valorant"] and len(run.by_game["valorant"]) == 1
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert regions.discovery_dir(project, "valorant") == project / "discovery" / "VALORANT"
+    assert not (project / "discovery").exists()
+
+
 def test_game_given_by_the_user_is_still_refused_when_a_preset_differs_in_case(home: Path) -> None:
     presets = home / "projects" / "p" / "hud_presets"
     _preset(presets, "valorant")
@@ -330,7 +349,10 @@ def test_an_install_beside_a_preset_in_another_spelling_is_not_saved_and_says_so
     assert "installed" not in out and file.read_bytes() == before
     assert [p.name for p in file.parent.iterdir()] == ["valorant.json"]
     (warning,) = warnings
-    assert "NOT saved" in warning and str(file) in warning and "Remove or rename" in warning
+    assert "Not installing the discovered HUD preset for 'Valorant'" in warning
+    assert "named 'valorant' exists" in warning and str(file) in warning
+    assert str(project / "discovery" / "Valorant") in warning and "use that name" not in warning
+    assert "remove or rename that preset" in warning
 
 
 def _discover(project: Path, monkeypatch, game: str) -> list[object]:

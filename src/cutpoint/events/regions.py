@@ -730,11 +730,15 @@ def adopt_key(key: str, project: Path | None = None) -> tuple[str, list[Path]]:
     """For a key Cutpoint detected (nothing the user typed): the spelling an existing HUD preset
     or ``discovery`` folder has when it differs only in case or Unicode form (the same game),
     so that preset is used and no second file or folder is made beside it. ``(key, [])`` when
-    there is none. When the existing ones spell it in more than one way (possible on a
-    case-sensitive file system), ``(key, their paths)``: the caller does not guess."""
+    there is none. When several presets spell it in more than one way (possible on a
+    case-sensitive file system), ``(key, their paths)``: the caller does not guess. Several
+    folders do not make it ambiguous: the key stays as detected and :func:`discovery_dir`
+    picks the folder the same way every time (no data is at stake)."""
     twins = _twins(key, project)
     names = {name for _, name, _ in twins}
     if len(names) > 1:
+        if twins[0][0] == "discovery folder":
+            return key, []
         return key, [p for _, _, p in twins]
     return (names.pop() if names else key), []
 

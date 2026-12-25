@@ -1167,12 +1167,16 @@ class DiscoverRun:
         folder.mkdir(parents=True, exist_ok=True)
         # only a preset in another spelling counts (one that appeared meanwhile, or a misfit
         # key's): the run has used its discovery folder already, a twin of it is no obstacle
-        if problem := hud.game_key_clash(check_game_key(game), self.project, ("HUD preset",)):
+        if twins := hud._twins(check_game_key(game), self.project, ("HUD preset",)):
+            _, other, path = twins[0]
             logger.warning(
-                "The discovered HUD preset for %r was NOT saved: %s. Remove or rename one of "
-                "the two files, then run discovery again",
+                "Not installing the discovered HUD preset for %r: a HUD preset named %r exists "
+                "(%s), which differs only in case or Unicode form; the discovery is kept in %s; "
+                "remove or rename that preset and run the discovery again",
                 game,
-                problem,
+                other,
+                path,
+                hud.discovery_dir(self.project, game),
             )
             return
         target = hud.key_path(folder, game, ".json")
