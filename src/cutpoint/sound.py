@@ -288,6 +288,7 @@ def ensure(
     *,
     then: str = "",
     waiting: Callable[[bool], None] | None = None,
+    making: Callable[[], None] | None = None,
 ) -> SoundFiles | None:
     """The sound files of ``src`` (offset 0 only), made when missing or out of date; None when
     they cannot be made (a WARNING says why: the file cannot be read, too little free space;
@@ -295,7 +296,8 @@ def ensure(
     ``progress`` gets the share of the file read so far (0-1) while they are made.
 
     One run at a time makes them (a lock beside the folder); another waits and uses its files:
-    ``waiting`` gets True when this one starts to wait, False once it holds the lock after that.
+    ``waiting`` gets True when this one starts to wait, False once it holds the lock after that;
+    ``making`` is called when this one starts to make them (no other run made them meanwhile).
     """
     found = load(src)
     if found is not None:
@@ -309,6 +311,8 @@ def ensure(
             found = load(src)  # made by the run this one waited for
             if found is not None:
                 return found
+            if making is not None:
+                making()
             return _make(src, cdir, av.library_versions, progress, then)
     except (AVError, OSError, FolderBusyError) as err:
         logger.warning("%s: no sound files made (%s)%s", src.name, err, then)
@@ -331,7 +335,9 @@ def _lock(cdir: Path, src: Path, waiting: Callable[[bool], None] | None = None) 
                 raise
             if not waiting_on:
                 waiting_on = True
-                logger.info("%s: waiting for another run to finish its sound files", src.name)
+                logger.info(
+                    "Waiting for another run to read the sound of %s for its sound files", src.name
+                )
                 if waiting is not None:
                     waiting(True)
             time.sleep(0.2)
@@ -506,22 +512,28 @@ def for_export(sources: Iterable[tuple[Path, MediaInfo]]) -> None:
 def _make_for_export(src: Path, count: str = "") -> None:
     """:func:`for_export` of one source without files; ``count``: which of those made in this
     run it is (``2 of 5``; empty for the only one)."""
-    logger.info(
-        "Reading the sound of %s for its sound files (once%s)",
-        src.name,
-        f"; {count}" if count else "",
-    )
     run = progress.current()
     before = run.detail if run is not None else None
     what = f"reading the sound of {src.name}" + (f" ({count})" if count else "")
-    wait = f"waiting for another run to read the sound of {src.name}"
-    if run is not None:
-        run.note(what)
+    made = False
+
+    def making() -> None:  # not when another run made them while this one waited
+        nonlocal made
+        made = True
+        logger.info(
+            "Reading the sound of %s for its sound files (once%s)",
+            src.name,
+            f"; {count}" if count else "",
+        )
+        if run is not None:
+            run.note(what)
+
     told = (lambda frac: run.update(detail=f"{what}: {frac:.0%}")) if run is not None else None
-    waiting = (lambda on: run.note(wait if on else what)) if run is not None else None
+    wait = f"waiting for another run to read the sound of {src.name}"  # as _lock's INFO line
+    waiting = (lambda on: run.note(wait if on else before)) if run is not None else None
     t0 = time.monotonic()
     try:
-        files = ensure(src, told, then=READ_INSTEAD, waiting=waiting)
+        files = ensure(src, told, then=READ_INSTEAD, waiting=waiting, making=making)
     except Exception as err:  # never stops the export (a read-only cache, say)
         logger.warning(
             "%s: no sound files made (%s: %s)%s", src.name, type(err).__name__, err, READ_INSTEAD
@@ -529,7 +541,8 @@ def _make_for_export(src: Path, count: str = "") -> None:
         logger.debug("sound files of %s", src, exc_info=True)
         files = None
     if files is not None:
-        logger.debug("%s: sound files made in %.1fs", src.name, time.monotonic() - t0)
+        done = "made" if made else "of another run used"
+        logger.debug("%s: sound files %s after %.1fs", src.name, done, time.monotonic() - t0)
     if run is not None:
         run.note(before)
 
@@ -899,10 +912,8 @@ def _usable(src: Path, info: MediaInfo | None, *, clips: bool) -> Clocked | None
         _tell(src, why, loud)
         return None
     for t in files.tracks:
-        if t.flag == "undecodable":
-            # an export reads the other tracks' files: no "read with ffmpeg" then
-            why = f"audio track {t.number + 1} has no sound that decodes; left out"
-            _tell(src, why, not clips)
+        if t.flag == "undecodable":  # the other tracks are read from the files
+            _tell(src, f"audio track {t.number + 1} has no sound that decodes; left out", True)
     return Clocked(files, files.origin - info.fstart)
 
 
@@ -926,39 +937,45 @@ def unused(src: Path, why: str) -> None:
 
 
 def _tell(src: Path, why: str, loud: bool) -> None:
-    if not _first_time(src, why):
-        return
-    if loud:
-        logger.warning("%s: %s; its sound is read with ffmpeg", src.name, why)
-    elif why.endswith("left out"):
-        logger.warning("%s: %s", src.name, why)
-    else:
-        logger.info("%s: %s; its sound is read with ffmpeg", src.name, why)
+    """Say ``why`` of ``src`` once per process, a WARNING when ``loud``, else at INFO."""
+    if _first_time(src, why):
+        logger.log(logging.WARNING if loud else logging.INFO, "%s: %s", src.name, why)
 
 
 def _unusable(
     files: SoundFiles, info: MediaInfo, *, clips: bool = False
 ) -> tuple[str | None, bool]:
-    """Why the readers must not use ``files`` (None: they may) and whether that looks like a
-    fault (a WARNING, not an INFO line); ``clips``: for the clip exports (:func:`for_clips`)."""
+    """Why the readers must not use ``files`` and what they do instead (None: they may use
+    them), and whether that looks like a fault (a WARNING, not an INFO line); ``clips``: for the
+    flat clip exports (:func:`for_clips`), which do use a track whose packets did not all decode
+    (only the other readers are told they read it with ffmpeg then)."""
+    ffmpeg = "; its sound is read with ffmpeg"
     if len(files.tracks) != info.audio_streams:
-        return f"PyAV reads {len(files.tracks)} audio tracks, ffprobe {info.audio_streams}", False
+        why = f"PyAV reads {len(files.tracks)} audio tracks, ffprobe {info.audio_streams}"
+        return why + ffmpeg, False
     for t in files.tracks:
+        n = t.number + 1
         if t.flag == TOO_LONG:
-            return f"audio track {t.number + 1} came out longer than the recording", True
+            return f"audio track {n} came out longer than the recording{ffmpeg}", True
         if t.error_count and not (clips and decode_errors_only(t)):
             if t.flag == "undecodable":
-                return f"audio track {t.number + 1} could not be decoded", True
-            return f"{t.error_count} packet(s) of audio track {t.number + 1} did not decode", False
+                return f"audio track {n} could not be decoded{ffmpeg}", True
+            if any(m.startswith(CHANGED) for _, m in t.errors):  # nothing failed to decode
+                why = f"the sound of audio track {n} changes its sample rate or channel layout"
+                return f"{why} during the recording{ffmpeg}", False
+            why = f"{t.error_count} packet(s) of audio track {n} did not decode{ffmpeg}"
+            if decode_errors_only(t) and _unusable(files, info, clips=True)[0] is None:
+                why += ", but a flat clip export takes it from the sound files"
+            return why, False
     shift = files.origin - info.fstart
     if abs(shift) > MAX_SHIFT_S:
-        return f"its sound starts {shift:+.3f} s off the container's start time", False
+        return f"its sound starts {shift:+.3f} s off the container's start time{ffmpeg}", False
     if not files.read.get("timeline") and not ts_clock(info):
         found = timing.TimingMap.from_json(cache.load_json(files.folder.parent / timing.MAP_FILE))
         if found is None:
-            return "its timing map is missing", False
+            return f"its timing map is missing{ffmpeg}", False
         if any(s.jumps for s in found.streams):
-            return "its timestamps jump, which ffmpeg keeps in this container", False
+            return f"its timestamps jump, which ffmpeg keeps in this container{ffmpeg}", False
     return None, False
 
 
