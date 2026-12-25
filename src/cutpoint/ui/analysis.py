@@ -112,8 +112,11 @@ def set_style(p: Path, style: str, detection: dict[str, Any] | None = None) -> C
     project made on the command line), with ``detection`` (when given) as the copy of the last
     detection the header shows after the user left Auto, and :data:`STYLE_FOR`, the re-rank the
     choice was made after (:func:`_rerank_mark` of the current highlights.json; left out when it
-    is not re-ranked). Returns what puts the file back."""
-    meta = {**read_meta(p), "style": style}
+    is not re-ranked). Returns what puts the file back; 409 for a file that cannot be read
+    (:func:`~cutpoint.ui.projects.meta_to_change`), left as it is."""
+    from cutpoint.ui.projects import meta_to_change  # noqa: PLC0415 - projects imports this module
+
+    meta = {**meta_to_change(p), "style": style}
     meta.pop(STYLE_FOR, None)  # chosen after no re-rank: any later one wins
     if (mark := _rerank_mark(_highlights(p))) is not None:
         meta[STYLE_FOR] = mark
@@ -858,11 +861,16 @@ def keep_context(
     p: Path, text: str, hl: dict[str, Any] | None, undo: list[Callable[[], None]]
 ) -> None:
     """In a job's ``prepare``: keep ``text`` as the project's description in ``ui/meta.json``,
-    with the one recorded now (:data:`CONTEXT_FOR`), and have ``undo`` put the file back."""
+    with the one recorded now (:data:`CONTEXT_FOR`), and have ``undo`` put the file back; 409
+    for a file that cannot be read (:func:`~cutpoint.ui.projects.meta_to_change`), left as it is."""
+    from cutpoint.ui.projects import meta_to_change  # noqa: PLC0415 - projects imports this module
+
     _keep(
         p,
         undo,
-        lambda: _save_meta(p, {**read_meta(p), "context": text, CONTEXT_FOR: recorded_context(hl)}),
+        lambda: _save_meta(
+            p, {**meta_to_change(p), "context": text, CONTEXT_FOR: recorded_context(hl)}
+        ),
     )
 
 

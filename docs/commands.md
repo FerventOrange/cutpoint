@@ -426,7 +426,9 @@ that computer is this one (an unrelated file may stay, none goes). A final or a 
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
-delete this one; otherwise these videos stay until a later delete of this project removes them. Previews in `ui/` go, unless a project recorded them as a
+delete this one; otherwise these videos stay until a later delete of this project removes them.
+A project whose `ui/meta.json` cannot be read refuses a change of its style or description
+(also by applying or undoing a ranking), so that file is never written over. Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
