@@ -1136,21 +1136,30 @@ FILE_READ_MARGIN_S = 0.1
 
 
 def _file_sound(
-    src: Path, info: MediaInfo, start: float, end: float, name: str
+    src: Path,
+    info: MediaInfo,
+    start: float,
+    end: float,
+    name: str,
+    *,
+    tracks: Sequence[int] | None = None,
+    digits: int = 3,
 ) -> _FileSound | None:
     """The sound of a clip ``start``-``end`` of ``src`` from its sound files, with the tracks it
     mixes (:func:`_clip_tracks`); None when its sound is read from the source: the files are off,
     not there or not to be used (:func:`cutpoint.sound.usable`), or a track of more than two
     channels has none the WAV format names (ffmpeg would guess their layout, and the downmix):
-    that once per source at INFO (:func:`cutpoint.sound.unused`)."""
+    that once per source at INFO (:func:`cutpoint.sound.unused`). ``tracks``: those instead, as
+    they are; ``digits``: the decimals the range's ends are rounded to."""
     if not info.audio_streams:
         return None
     clocked = sound_files.usable(src, info)
     if clocked is None:
         return None
-    tracks = _clip_tracks(src, info, start, end)
-    t0 = round(start, 3)
-    t1 = t0 + round(end - start, 3)
+    if tracks is None:
+        tracks = _clip_tracks(src, info, start, end)
+    t0 = round(start, digits)
+    t1 = t0 + round(end - start, digits)
     spans = []
     for i in tracks:
         track = clocked.files.tracks[i]

@@ -1,0 +1,317 @@
+"""A browser preview of an analysed recording takes its sound from the recording's sound files
+when they can be used (sound step 5, PR A): every track mixed, padded to the preview's range, a
+late track delayed by whole samples. Without usable files (not analysed,
+``CUTPOINT_SOUND_FILES=0``, made from its timeline copy) the preview's command is the one before,
+to the argument.
+
+The recordings are made here (:mod:`_tsmedia`): each track a sine of its own pitch. The proxies
+are encoded on the CPU; the sound compared is the one of the same command with PCM instead of
+AAC (:func:`_pcm_args`), so it is compared to the sample."""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from _tsmedia import make_recording
+from conftest import needs_ffmpeg
+from cutpoint import cache, sound, ui
+from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
+from cutpoint.ui import media as ui_media
+
+pytestmark = pytest.mark.slow
+
+RATE = 48000
+AAC_FRAME_S = 1024 / RATE
+FRAME_S = 0.1  # one picture frame of a recording of _tsmedia (10 fps)
+NVENC = VideoEncoder("nvenc")  # never run: the encodes are faked or on the CPU
+
+
+def _pcm_args(args: list[str], out: Path) -> list[str]:
+    """``args`` with float PCM sound written to ``out`` (an MKV) instead of AAC to an MP4."""
+    pcm = list(args)
+    at = pcm.index("aac")
+    pcm[at : at + 3] = ["pcm_f32le"]  # no -b:a
+    at = pcm.index("-movflags")
+    del pcm[at : at + 2]
+    pcm[-1] = str(out)
+    return pcm
+
+
+class Encodes:
+    """``Media._encode`` faked at the process boundary: records each command; ``fail`` says
+    which fail (exit 1, nothing written); with ``real`` each other one runs on ffmpeg, once as
+    it is and once with PCM sound beside its output (:func:`_pcm_args`)."""
+
+    def __init__(self, real: bool = False, fail=lambda args, n: False) -> None:
+        self.calls: list[list[str]] = []
+        self.real, self.fail = real, fail
+
+    def __call__(self, args, window=None, progress=None) -> tuple[int, str]:
+        self.calls.append(list(args))
+        if self.fail(args, len(self.calls)):
+            return 1, "failed"
+        out = Path(args[-1])
+        if not self.real:
+            out.write_bytes(b"proxy")
+            return 0, ""
+        cmd = [find_tool("ffmpeg"), *args[1:]]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+        pcm = _pcm_args(cmd, out.with_name(f"{out.name}.pcm.mkv"))
+        subprocess.run(pcm, check=True, capture_output=True, timeout=120)
+        return 0, ""
+
+
+def _media(monkeypatch, encodes: Encodes, gpu: VideoEncoder | None = None) -> ui.Media:
+    media = ui.Media()
+    monkeypatch.setattr(media, "_encode", encodes)
+    monkeypatch.setattr(media, "_gpu_encoder", lambda: gpu)
+    return media
+
+
+def _whole(media: ui.Media, project: Path, src: Path) -> None:
+    info = probe(src)
+    proxy = project / "ui" / "proxy" / "k.mp4"
+    media._build(project, src, proxy, "k", info.audio_streams, "", info.duration)
+
+
+def _window(media: ui.Media, project: Path, src: Path, lo: float, hi: float) -> None:
+    n = probe(src).audio_streams
+    win = ui_media.ProxyWindow(project, src, "k", round(lo * 100), round(hi * 100), n, "")
+    media._build_window(win)
+
+
+def _wavs(args: list[str]) -> list[str]:
+    return [a for a in args if a.endswith(".wav")]
+
+
+def _files(src: Path) -> sound.Clocked:
+    assert sound.ensure(src) is not None
+    clocked = sound.usable(src)
+    assert clocked is not None
+    return clocked
+
+
+def _decoded(out: Path) -> np.ndarray:
+    """The sound of the PCM twin of the proxy ``out``: float ``(samples, 2)`` at 48 kHz."""
+    made = out.with_name(f"{out.name}.pcm.mkv")
+    args = [find_tool("ffmpeg"), "-v", "error", "-i", str(made), "-map", "0:a:0", "-f", "f32le"]
+    raw = subprocess.run([*args, "-"], check=True, capture_output=True, timeout=120).stdout
+    return np.frombuffer(raw, "<f4").reshape(-1, 2)
+
+
+def _want(clocked: sound.Clocked, tracks: int, lo: float, hi: float) -> np.ndarray:
+    """The files' samples of every track from ``lo`` to ``hi``, each placed and summed."""
+    want = np.zeros((round((hi - lo) * RATE), 2), np.float32)
+    for i in range(tracks):
+        s = sound.span(clocked, i, lo, hi)
+        if s is None:
+            continue
+        with s.file.open("rb") as f:
+            f.seek(sound._HEADER + 8 * s.first)
+            got = np.fromfile(f, "<f4", 2 * (s.end - s.first)).reshape(-1, 2)
+        want[s.lead : s.length] += got
+    return want
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("window", [None, (5.0, 7.0)], ids=["whole", "window"])
+def test_without_usable_files_the_proxy_command_is_the_one_before(tmp_path, monkeypatch, window):
+    """Not analysed (and no sound files made by the preview), ``CUTPOINT_SOUND_FILES=0``: the
+    command before, to the argument; with the files, their WAVs are read."""
+    src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+    project = tmp_path / "p"
+    project.mkdir()
+
+    def build() -> list[str]:
+        encodes = Encodes()
+        media = _media(monkeypatch, encodes)
+        if window is None:
+            _whole(media, project, src)
+        else:
+            _window(media, project, src, *window)
+        [args] = encodes.calls
+        return args
+
+    before = build()
+    assert sound.usable(src) is None
+    assert not (cache.source_folder(src) / sound.FOLDER).exists()  # a preview makes none
+    _files(src)
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    assert build() == before
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
+    after = build()
+    assert len(_wavs(after)) == 2
+    assert not _wavs(before)
+
+
+@needs_ffmpeg
+def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, caplog):
+    """The UI's ffmpeg reads the recording itself, not its timeline copy: files on the copy's
+    clock are not used (one DEBUG line), the command is the one before."""
+    src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+    project = tmp_path / "p"
+    project.mkdir()
+    clocked = _files(src)
+    copy = dataclasses.replace(clocked.files, read={**clocked.files.read, "timeline": True})
+    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(copy, clocked.shift))
+    encodes = Encodes()
+    with caplog.at_level(logging.DEBUG, logger="cutpoint"):
+        _whole(_media(monkeypatch, encodes), project, src)
+    info = probe(src)
+    assert encodes.calls == [
+        ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", info.audio_streams)
+    ]
+    assert "timeline copy" in caplog.text
+
+
+def _span(track: int, lead: int = 0, end: int = 2 * RATE) -> sound.Span:
+    return sound.Span(track, Path(f"t{track}.wav"), RATE, 1000, 1000 + end, lead)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mkv", "ts"])
+def test_proxy_args_with_spans_read_the_wavs_after_the_picture(tmp_path, ext):
+    """The WAVs are inputs 1 and on; each track padded to the range, a late one delayed, several
+    summed; the picture of a TS window keeps its ``-copyts`` placement; an empty span list: no
+    audio, as of a source without any."""
+    src = make_recording(
+        tmp_path / f"a.{ext}", 12, [(0.0, None), (0.0, None)], rate=RATE, codec="aac"
+    )
+    out = tmp_path / "w.mp4"
+    spans = [_span(0, end=RATE), _span(1, lead=RATE // 2, end=RATE)]
+
+    args = ui_media.proxy_args(src, out, 2, lo=5.0, hi=7.0, sound=spans, duration=2.0)
+
+    inputs = [args[i + 1] for i, a in enumerate(args) if a == "-i"]
+    assert inputs == [str(src), "t0.wav", "t1.wav"]
+    graph = args[args.index("-filter_complex") + 1]
+    assert graph.count(f"apad=whole_len={2 * RATE}") == 2
+    assert f"adelay={RATE // 2}S" in graph
+    assert "amix=inputs=2:" in graph
+    assert args[args.index("-map", args.index("-map") + 1) + 1] == "[a]"
+    assert "0:a:0?" not in args
+    assert "[0:a" not in graph  # none of the recording's own tracks (clocked_mix, mix_head)
+    assert ("-copyts" in args) == (ext == "ts")
+    output = args[args.index("-vf") :]  # the output's options, after the WAVs' own -t
+    assert output[output.index("-t") + 1] == "2.000"
+
+    silent = ui_media.proxy_args(src, out, 2, lo=5.0, hi=7.0, sound=[], duration=2.0)
+    assert [a for a in silent if a == "-map"] == ["-map"]  # the picture only
+    assert "-filter_complex" not in silent
+    assert not _wavs(silent)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("ext", "tracks", "window"),
+    [
+        ("mp4", [(0.0, None)], None),
+        ("ts", [(0.0, None), (6.5, None)], (5.0, 7.0)),
+        ("mkv", [(0.0, None), (0.3, 4.0)], None),
+    ],
+    ids=["mp4 whole", "ts window, late track", "mkv whole, a track ends"],
+)
+def test_the_proxy_sound_is_the_samples_of_the_files(tmp_path, monkeypatch, ext, tracks, window):
+    """Every track's samples, a late one delayed by whole samples, one that ends padded, summed:
+    to the sample, also beside a TS picture read with ``-copyts``; the AAC proxy's sound is as
+    long as its picture."""
+    src = make_recording(tmp_path / f"a.{ext}", 12, tracks, channels=2, rate=RATE, codec="aac")
+    clocked = _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes(real=True)
+    media = _media(monkeypatch, encodes)
+
+    if window is None:
+        _whole(media, project, src)
+        lo, hi = 0.0, probe(src).duration
+    else:
+        _window(media, project, src, *window)
+        lo, hi = window
+
+    [args] = encodes.calls
+    assert len(_wavs(args)) == len(tracks)
+    [out] = [f for f in (project / "ui" / "proxy").glob("*.mp4") if ".part" not in f.name]
+    pcm = _decoded(Path(args[-1]))
+    want = _want(clocked, len(tracks), lo, hi)
+    assert len(pcm) == len(want)
+    np.testing.assert_array_equal(pcm, want)
+    made = probe(out)
+    assert made.audio_streams == 1
+    # the range: the container's length, which the source's AAC may take 21 ms past its picture
+    assert made.audio_duration == pytest.approx(hi - lo, abs=AAC_FRAME_S)
+    assert made.vduration == pytest.approx(made.audio_duration, abs=FRAME_S)
+
+
+@needs_ffmpeg
+def test_the_libx264_retry_reads_the_same_sound(tmp_path, monkeypatch):
+    """The sound is decided once per build: a failed GPU encode is redone on the CPU with the
+    same WAVs and graph."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+    _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes(fail=lambda _a, n: n == 1)
+
+    _whole(_media(monkeypatch, encodes, NVENC), project, src)
+
+    first, retry = encodes.calls
+    assert [a[a.index("-c:v") + 1] for a in encodes.calls] == ["h264_nvenc", "libx264"]
+    assert _wavs(first) == _wavs(retry) != []
+    graph = first[first.index("-filter_complex") + 1]
+    assert retry[retry.index("-filter_complex") + 1] == graph
+
+
+@needs_ffmpeg
+def test_sound_files_removed_before_the_run_are_not_a_failure(tmp_path, monkeypatch, caplog):
+    """The cache limit removes sound files first: removed between the decision and ffmpeg's
+    read, the proxy is built again with the recording's sound (one INFO line), with the same
+    encoder: the libx264 retry is not used up."""
+    src = make_recording(tmp_path / "a.mp4", 12, [(0.0, None)], rate=RATE, codec="aac")
+    clocked = _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+
+    def removed(args, _n) -> bool:
+        if not _wavs(args):
+            return False
+        for t in clocked.files.tracks:
+            if t.file is not None:
+                t.file.unlink(missing_ok=True)
+        return True
+
+    encodes = Encodes(fail=removed)
+    media = _media(monkeypatch, encodes, NVENC)
+    with caplog.at_level(logging.INFO, logger="cutpoint"):
+        _whole(media, project, src)
+
+    told = [r for r in caplog.records if "sound files" in r.getMessage()]
+    assert [r.levelno for r in told] == [logging.INFO]
+    tmp = project / "ui" / "proxy" / "k.part.mp4"
+    info = probe(src)
+    fallback = ui_media.proxy_args(src, tmp, info.audio_streams, encoder=NVENC)
+    assert len(encodes.calls) == 2
+    assert _wavs(encodes.calls[0])
+    assert encodes.calls[1] == fallback
+    assert (project / "ui" / "proxy" / "k.mp4").is_file()
+    assert not media.gpu_failed
+
+
+@needs_ffmpeg
+def test_the_proxy_key_is_the_same_with_and_without_files(tmp_path):
+    """Previews made before the files keep their name: nothing is remade because they appear."""
+    src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+
+    def key() -> str | None:
+        media = ui.Media()
+        return media._proxy_key(media._lookup(src)[0])
+
+    before = key()
+    _files(src)
+    assert key() == before is not None
