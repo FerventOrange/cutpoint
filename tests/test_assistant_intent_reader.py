@@ -1134,31 +1134,35 @@ class _Cancellable(FakeProvider):
 
 def test_the_deadline_during_the_question_keeps_the_reading() -> None:
     """F19 of #1967: the two requests share the deadline; the first reading was lost when the
-    question passed it."""
-    gate = threading.Event()
+    question passed it. The question is answered only when it is given up (or after
+    ``hold_s``, a named failure), so the deadline is what ends the read; the first request takes
+    half the deadline, so a deadline of its own for the question ends the read 1.5 s later."""
+    hold_s = 10.0
+    given_up = threading.Event()
 
     def first(_messages: Any) -> Reply:
-        gate.wait(0.3)
+        time.sleep(1.5)  # a slow model: the clock the two requests share, not a wait for a thread
         return reply(**ADD)
 
     def second(_messages: Any) -> Reply:
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 1.0:
+        end = time.monotonic() + hold_s
+        while time.monotonic() < end:
             if fake.cancelled is not None and fake.cancelled():
+                given_up.set()
                 raise providers.CancelledError("given up")
             time.sleep(0.02)
         return Reply('{"wants":"single"}')
 
     fake = _Cancellable([first, second, reply(**ADD), Reply('{"wants":"single"}')])
-    reader = IntentReader(fake, deadline=0.6)
+    reader = IntentReader(fake, deadline=3.0)
     t0 = time.monotonic()
     got = reader.read("add the dead twin theory")
-    assert time.monotonic() - t0 < 0.9
+    assert time.monotonic() - t0 < 4.2, "the question had a deadline of its own"  # shared: 3 s
+    assert given_up.wait(hold_s), f"the question was not given up within {hold_s:g} s"
     assert got is not None and got.by_talk == "add" and got.edit
-    deadline = time.monotonic() + 2
-    while len(fake.requests) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    time.sleep(0.1)  # the given-up question ends without caching
+    for worker in [t for t in threading.enumerate() if t.name == "assistant-intent"]:
+        worker.join(hold_s)  # the given-up question ends without caching
+        assert not worker.is_alive(), f"the given-up question still ran after {hold_s:g} s"
     assert reader.read("add the dead twin theory").by_talk is None  # asked again
 
 

@@ -21,6 +21,16 @@ logger = logging.getLogger(__name__)
 # invalid parameter, call not implemented, invalid level.
 _WIN_NO_FILE_ID_ERRORS = frozenset({1, 50, 87, 120, 124})
 
+_ON_WINDOWS = os.name == "nt"
+
+
+def _undone_for_a_moment(err: OSError) -> bool:
+    """Whether the check of a new temporary file may pass when run again: on Windows another
+    process making its folder private (:func:`private_directory`) re-applies the folder's
+    inherited permissions to the files in it, which can overwrite the owner-only ones just set
+    ("private Windows permissions were not applied", #1941)."""
+    return _ON_WINDOWS and isinstance(err, PermissionError)
+
 
 def _posix_path(path: Path) -> Path:
     path = Path(path).absolute()
@@ -618,7 +628,9 @@ def write_private(
     """Write ``data`` (text as UTF-8, newlines as given) to the private file ``path``
     atomically: its folder is made private (``directory``) and an existing ``path`` is checked
     (``file``) first, then a temporary file in the same folder is made owner-only (``file``: mode
-    0o600 on POSIX, the owner-only DACL on Windows) before any byte is written, flushed and
+    0o600 on POSIX, the owner-only DACL on Windows, retried briefly there when another process
+    making the folder private undid it: :func:`_undone_for_a_moment`) before any byte is written,
+    flushed and
     fsync-ed, and replaces ``path`` (``Path.replace``, retried briefly while another program holds
     it open: :func:`cutpoint.cache.retry_locked`, #1941), which is checked again; on POSIX the folder
     is fsync-ed too. The unique temporary file is removed when it can be, also when a step fails
@@ -645,7 +657,7 @@ def write_private(
         keep = True
     try:
         with os.fdopen(fd, "wb") as stream:
-            file(temp)
+            cache.retry_locked(partial(file, temp), temp, "protect", _undone_for_a_moment)
             stream.write(data.encode("utf-8") if isinstance(data, str) else data)
             stream.flush()
             os.fsync(stream.fileno())

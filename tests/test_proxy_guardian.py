@@ -307,9 +307,9 @@ def test_daemon_output_masks_named_tokens_codes_and_logins(line: str, secret: st
 
 def test_daemon_output_masking_stays_linear_on_jwt_like_runs() -> None:
     text = "eyJ-" * (80 * 1024 // 4)
-    started = time.perf_counter()
+    started = time.thread_time()  # this thread's CPU time: a loaded runner does not stretch it
     guardian.redact_output(text)
-    assert time.perf_counter() - started < 0.5
+    assert time.thread_time() - started < 0.5
 
 
 @pytest.mark.slow
