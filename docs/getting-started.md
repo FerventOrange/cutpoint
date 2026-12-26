@@ -207,8 +207,11 @@ CLI does. When files the install expects are missing (models, the tested ffmpeg)
 listing each with its size and command (the `missing_models` of `cutpoint capabilities`; checked
 once when the page loads, and Dismiss hides that list). Its Download button runs
 `cutpoint setup --only ...` for the ffmpeg, Whisper, PANNs, CLIP and Silero parts as a job, only after
-you confirm; the Ollama model is listed with its `ollama pull` command to run yourself. Nothing
-downloads without that confirmation. Selecting a browser-incompatible source prepares
+you confirm. The Ollama vision model is listed only when Vision uses Ollama and is switched on
+(the rating or the detection's vision), and that Ollama answers without the model; its own
+Download asks Ollama to pull it, as a job showing the percent, after a confirmation that names
+the Ollama's host and the size: the model is stored on the machine that Ollama runs on.
+Nothing downloads without that confirmation. Selecting a browser-incompatible source prepares
 a cached preview conversion, which may take time and extra disk space.
 
 Use `--port 8766` if the default port is occupied. Stop the server with Ctrl+C; this also stops

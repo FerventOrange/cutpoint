@@ -34,6 +34,7 @@ FPS = 10.0  # of make_recording's picture
 FMT = render.Format360(64, 48, 25)
 INIT = {"h_fov": 90.0, "v_fov": 60.0}
 ROT = "rorder=ryp:yaw=0.000:pitch=0.000:roll=0.000"
+_HAS_SOUND, _FFPROBE_JSON = encode.has_sound, encode.ffprobe_json  # before `runs` forbids them
 
 
 def _clip(src: Path):
@@ -413,6 +414,107 @@ def test_a_short_render_from_the_files_that_writes_no_sound_fails(tmp_path, runs
     with pytest.raises(FFmpegError, match="without sound"):
         _render(src, tmp_path / "clip.mp4", 5.0, 11.0, picture=_cut_picture(tmp_path))
     assert len(runs) == 2
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("sound_from", "damage", "clip"),
+    [
+        ("none", "written shorter", (5.0, 11.0)),
+        ("recording", "cut off", (5.0, 11.0)),
+        ("files", "cut off", (5.0, 11.0)),
+        ("recording", "stitched cut off", (5.0, 11.0)),
+        ("none", None, (6.0, LENGTH + 0.04)),
+    ],
+    ids=[
+        "silent, written shorter",
+        "recording's sound",
+        "sound files",
+        "stitched, recording's sound",
+        "healthy, to the end",
+    ],
+)
+def test_a_clip_ends_where_either_lens_file_ends(tmp_path, runs, sound_from, damage, clip):
+    """#1960: with the second lens file cut off at :data:`CUT` s (or written only that long), the
+    clip kept its length, half of its picture standing still from there, and was not reported.
+    It ends there now and is reported as a short picture (rendered again: its sound as long,
+    faded out at the new end). So does a stitched picture cut off beside the recording's sound.
+    Healthy lens files a frame apart (the first the longer), the clip to the first one's end:
+    one render, no read error, every frame of the shorter one (the last held, not lost), and the
+    sound a frame longer."""
+    tone = ((0.0, LENGTH),) if sound_from == "recording" else ()
+    first = _make(tmp_path / "lens0.mp4", tone, "-movflags", "+faststart", video=LENGTH + 0.04)
+    second = _make(tmp_path / "lens1.mp4", tone, "-movflags", "+faststart",
+                   video=CUT if damage == "written shorter" else LENGTH)  # fmt: skip
+    second = _cut_off(second, CUT) if damage == "cut off" else second
+    src = first
+    if sound_from == "files":
+        src = make_recording(tmp_path / "a.mp4", LENGTH, [(0.0, None)], rate=RATE, codec="aac")
+        _files(src)
+    path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
+    inputs = (str(first), str(second))
+    lenses = project.RenderSource("dfisheye", inputs, "dfisheye", True, True, "t")
+    if damage == "stitched cut off":  # the sound from the intact first file
+        lenses = _source(_cut_picture(tmp_path))
+    out = tmp_path / "clip.mp4"
+
+    with jsonout.run("clips") as res:
+        rec = render.render_segment(
+            _clip(src), path, *clip, out, fmt=FMT, src=lenses, audio_fade=0.25
+        )
+
+    renders = [r for r in runs if "[v]" in r]
+    got = probe(out)
+    assert res.warnings == []
+    if damage is None:
+        assert rec["read_error"] is None and len(renders) == 1
+        assert round(got.vduration * 25) == 150  # the second file's 6 s from 6 s on: none lost
+        assert got.audio_duration == pytest.approx(got.vduration + 0.04, abs=0.005)
+        graph = renders[0][renders[0].index("-filter_complex") + 1]
+        assert "hstack=inputs=2:shortest=1,tpad=stop=1:stop_mode=clone,v360" in graph
+        return
+    err = rec["read_error"]
+    assert err is not None and err["failure_time"] == err["end"]
+    assert CUT - 2 / 25 - 0.01 <= err["end"] <= CUT + 0.01  # within a frame or two of the cut
+    assert len(renders) == 2
+    dur = float(renders[1][len(renders[1]) - 1 - renders[1][::-1].index("-t") + 1])
+    assert dur == pytest.approx(err["end"] - clip[0], abs=0.001)
+    assert got.vduration == pytest.approx(dur, abs=0.05)
+    assert got.audio_duration == pytest.approx(dur, abs=0.05)
+    if sound_from != "none":
+        fade = re.search(r"afade=t=out:st=([\d.]+):d=0\.250", _sound_graph(renders[1]))
+        assert fade is not None and float(fade[1]) == pytest.approx(dur - 0.25, abs=0.001)
+
+
+@needs_ffmpeg
+def test_a_short_lens_picture_before_the_recordings_sound_is_rendered_again_silent(
+    tmp_path, runs, monkeypatch
+):
+    """#1960 (L1 of #2157): the recording's own sound starts at 9 s and the second lens file ends
+    at 7.2 s. The render made again for 5-7.2 s has no sound in its range; ffmpeg left the empty
+    stream out (6.1, and 9.0.2 with the sound in a graph of its own), so the clip had no audio
+    stream at all. It is made again silent, as a clip wholly before the sound is: one audio
+    stream as long as the picture, no mark, no warning."""
+    monkeypatch.setattr(encode, "has_sound", _HAS_SOUND)  # the recording's sound is checked
+    monkeypatch.setattr(encode, "ffprobe_json", _FFPROBE_JSON)
+    fs = ("-movflags", "+faststart")
+    first = _make(tmp_path / "lens0.mp4", ((9.0, LENGTH),), *fs, video=LENGTH + 0.04)
+    second = _make(tmp_path / "lens1.mp4", (), *fs, video=7.2)
+    path = {"keys": [{"t": t, "yaw": 10.0, "pitch": 0.0, "fov": 90.0} for t in (0.0, LENGTH)]}
+    inputs = (str(first), str(second))
+    lenses = project.RenderSource("dfisheye", inputs, "dfisheye", True, True, "t")
+    out = tmp_path / "clip.mp4"
+
+    with jsonout.run("clips") as res:
+        rec = render.render_segment(_clip(first), path, 5.0, 11.0, out, fmt=FMT, src=lenses)
+
+    err = rec["read_error"]
+    assert err is not None and err["end"] == pytest.approx(7.2, abs=0.01)
+    assert res.warnings == [] and rec["sound"] is None
+    assert encode.SILENCE in " ".join([r for r in runs if "[v]" in r][-1])  # last: the silent one
+    got = probe(out)
+    assert got.audio_streams == 1
+    assert got.audio_duration == pytest.approx(got.vduration, abs=0.04)
 
 
 def _mute(args: list[str]) -> list[str]:
