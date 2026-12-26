@@ -328,7 +328,9 @@ def meta_to_change(p: Path) -> dict[str, Any]:
 
 # per highlights.json: its file_stamp (mtime, size, file id) when it was last read in full and
 # whether it was damaged then, so the project list parses a large one again only once it changed
-_HIGHLIGHTS_CHECKED: dict[Path, tuple[tuple[int, int, int], bool]] = {}
+_HIGHLIGHTS_CHECKED: dict[Path, tuple[tuple[int, int, int], bool]] = state.register_container(
+    __name__, "_HIGHLIGHTS_CHECKED", {}
+)
 
 
 def _content(d: Path, name: str, locks: _LockWait) -> tuple[dict[str, Any] | None, bool | None]:
