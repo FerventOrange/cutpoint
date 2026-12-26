@@ -847,7 +847,8 @@ def test_the_readings_of_a_run_have_its_gaps_and_samples(spawned, readings):
     _watched_nap()
     rows = readings.rows(0)
     samples = [row for row in rows if row[2] == "sample"]
-    assert len(samples) >= 3 and all(row[3] is not None for row in samples)
+    # the last one may be taken as the child exits: its counters cannot be read then (None)
+    assert len(samples) >= 3 and all(row[3] is not None for row in samples[:-1])
     assert all(row[1] >= 0 for row in rows) and max(row[1] for row in rows) < ffmpeg_utils.JUMP_S
     assert rows[-1][2] == "alive"  # the end of the run asks whether the tree still runs
     report = readings.report()
