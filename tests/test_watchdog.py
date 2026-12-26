@@ -13,11 +13,13 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import weakref
 from pathlib import Path
 
 import pytest
 
+import _watchdog
 from _watchdog import BUSY, LEAVES, WIDE_S, _counted, alive_from, holder, seen, started
 from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
@@ -754,3 +756,109 @@ def test_a_watched_runs_tree_and_child_are_freed_without_the_cycle_collector(mon
             gc.enable()
     assert out == "ok\n"
     assert left == [False, False], "the child or its tree outlived the run"
+
+
+# -- the readings a failed stall test shows (_watchdog.Readings) ---------------------------------
+
+NAP = "import time; time.sleep(0.5)"  # about ten steps of the shrunk POLL_S, then it exits
+
+
+def _watched_nap() -> None:
+    ffmpeg_utils.run(["python", "-c", NAP], watch=Watch("t.mp4", None, WIDE_S))
+
+
+def test_the_readings_of_a_run_have_its_gaps_and_samples(spawned, readings):
+    _watched_nap()
+    rows = readings.rows(0)
+    samples = [row for row in rows if row[2] == "sample"]
+    assert len(samples) >= 3 and all(row[3] is not None for row in samples)
+    assert all(row[1] >= 0 for row in rows) and max(row[1] for row in rows) < ffmpeg_utils.JUMP_S
+    assert rows[-1][2] == "alive"  # the end of the run asks whether the tree still runs
+    report = readings.report()
+    assert "run 0 (pid " in report and "sample  cpu=" in report and "gap" in report
+    assert "comm    timed out" in report and "took" in report and "alive   False" in report
+    assert "spawn to the loop:" in report and "loop returned after" in report
+    steps = readings.summary(0)
+    assert steps.steps >= 3 and steps.jumps == 0 and 0 < steps.elapsed < 5.0
+    assert "no readings of the watched tree" not in report
+
+
+def test_a_run_that_cannot_be_read_shows_none_rows_and_its_debug_line(
+    spawned, readings, monkeypatch
+):
+    monkeypatch.setattr(procs.ProcessTree, "sample", lambda _self: None)
+    _watched_nap()
+    assert [row[3] for row in readings.rows(0) if row[2] == "sample"].count(None) >= 3
+    report = readings.report()
+    assert "sample  None" in report
+    assert report.count("no readings of the watched tree; only the time limit applies") == 1
+
+
+def test_a_tree_that_reads_as_ended_is_logged_once_per_run(spawned, readings, monkeypatch):
+    _unlisted(monkeypatch)
+    _watched_nap()
+    report = readings.report()
+    assert "running=0" in report
+    assert report.count("the watched tree reads as ended; only the time limit applies") == 1
+
+
+def test_a_gap_over_jump_s_shows_its_debug_line(spawned, readings, monkeypatch):
+    """The loop's clock jumps once, by more than :data:`ffmpeg_utils.JUMP_S` (patched down)."""
+    monkeypatch.setattr(ffmpeg_utils, "JUMP_S", 1.0)
+    real, calls = ffmpeg_utils._now, []
+
+    def now() -> float:
+        calls.append(1)
+        return real() + (5.0 if len(calls) >= 4 else 0.0)
+
+    monkeypatch.setattr(ffmpeg_utils, "_now", now)
+    _watched_nap()
+    report = readings.report()
+    assert report.count("s since the last reading; the stall window starts again") == 1
+    assert "t.mp4: 5." in report
+
+
+def test_the_readings_keep_the_first_rows_and_the_last_of_each_run(readings):
+    first, other = object(), object()
+    for n in range(300):
+        readings.add(first, "alive", n % 2 == 0, None)
+    readings.add(other, "sample", None, None)
+    kept = readings.rows(0)
+    assert len(kept) == _watchdog.HEAD_ROWS + _watchdog.TAIL_ROWS
+    assert "80 in the middle omitted" in readings.report()
+    assert len(readings.rows(1)) == 1
+
+
+def test_a_failed_test_carries_the_readings(readings):
+    """The hook of ``_watchdog``: a section on the report of a failed call, none on a pass."""
+    sections: list[tuple] = []
+    item = types.SimpleNamespace(
+        stash={_watchdog.READINGS: readings},
+        add_report_section=lambda *args: sections.append(args),
+    )
+    _watchdog.pytest_runtest_makereport(item, types.SimpleNamespace(when="call", excinfo=None))
+    assert sections == []
+    _watchdog.pytest_runtest_makereport(item, types.SimpleNamespace(when="call", excinfo=1))
+    assert sections == [("call", "watch readings", readings.report())]
+
+
+def test_a_run_that_returns_before_its_first_step_reports_no_step(spawned, readings, monkeypatch):
+    """The cap test's other way to see no stop: communicate() returns before it ever times out."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 30.0)
+    ffmpeg_utils.run(["python", "-c", "pass"], watch=Watch("t.mp4", None, WIDE_S))
+    assert readings.summary(0) == _watchdog.Summary(0, 0, 0.0)
+    report = readings.report()
+    assert "to its first step: none ran; steps 0, over JUMP_S 0" in report
+    assert "comm    returned" in report and "loop returned" in report
+
+
+def test_the_steps_over_jump_s_are_counted_and_not_on_the_caps_clock(
+    spawned, readings, monkeypatch
+):
+    """Every step later than JUMP_S (shrunk below the poll step) is a jump: derived as the
+    loop does, from the times of the steps."""
+    monkeypatch.setattr(ffmpeg_utils, "JUMP_S", 0.001)
+    _watched_nap()
+    got = readings.summary(0)
+    assert got.steps >= 3 and got.jumps == got.steps and got.elapsed == 0.0
+    assert f"over JUMP_S {got.jumps}, cap clock 0.00s (all three" in readings.report()
