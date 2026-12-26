@@ -2145,29 +2145,30 @@ def stopped(name: str, *argv: str, cwd: Path, **more) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("file", "text"),
+    ("file", "text", "why"),
     [
-        ("ui/meta.json", '{"name": "Oth'),
-        ("ui/meta.json", "[]"),
-        ("ui/meta.json", '{"inputs": "a.mp4"}'),
-        ("highlights.json", '{"sources": [{"pa'),
-        ("highlights.json", ""),
-        ("highlights.json", "null"),
-        ("highlights.json", "{}"),
-        ("highlights.json", '{"sources": [{"path": 5}]}'),
-        ("highlights.json", '{"sources": [], "settings": {"inputs": "a.mp4"}}'),
-        ("highlights.json", '{"sources": [], "candidates": [1]}'),
+        ("ui/meta.json", '{"name": "Oth', "cannot be read"),
+        ("ui/meta.json", "[]", "cannot be read"),
+        ("ui/meta.json", '{"inputs": "a.mp4"}', "cannot be read"),
+        ("highlights.json", '{"sources": [{"pa', "cannot be read"),
+        ("highlights.json", "", "cannot be read"),
+        ("highlights.json", "null", "cannot be read"),
+        # valid JSON that does not tell its sources (#1951)
+        ("highlights.json", "{}", "is incomplete"),
+        ("highlights.json", '{"sources": [{"path": 5}]}', "is incomplete"),
+        ("highlights.json", '{"sources": [], "settings": {"inputs": "a.mp4"}}', "is incomplete"),
+        ("highlights.json", '{"sources": [], "candidates": [1]}', "cannot be read"),
     ],
 )
 def test_finals_and_clips_stay_while_another_project_is_damaged(
-    ui_client: TestClient, file: str, text: str
+    ui_client: TestClient, file: str, text: str, why: str
 ) -> None:
     p = make()
     write(reads("other", sources=(p / "holiday.mp4",)) / file, text)
     name = "other" if file == "ui/meta.json" else "Other (folder other)"
     plan = ui_client.get("/api/projects/trip/delete-plan").json()
     assert plan["kept"] == [f"{n} {MAY_USE}" for n in ("clips/", *FINALS)] + [HELD]
-    assert plan["damaged"] == [f"project {name}: its {file} cannot be read"]
+    assert plan["damaged"] == [f"project {name}: its {file} {why}"]
     assert plan["damaged_count"] == 1
     assert plan["deleted"] == []
     res = ui_client.request("DELETE", "/api/projects/trip")

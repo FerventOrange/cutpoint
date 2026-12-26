@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
@@ -18,7 +19,18 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from conftest import patch_ui, set_config, write
-from cutpoint import cache, capabilities, cli, config, errors, ffmpeg_utils, folders, procs, ui
+from cutpoint import (
+    cache,
+    capabilities,
+    cli,
+    config,
+    errors,
+    ffmpeg_utils,
+    folders,
+    procs,
+    runstate,
+    ui,
+)
 from cutpoint.assistant import cliproxy
 from cutpoint.pano import candidates as pano_candidates
 from cutpoint.pano import director as pano_director
@@ -40,6 +52,7 @@ from ui_helpers import (
     JobSpy,
     cli_project,
     make_project,
+    progress_record,
 )
 
 # the encoder probe and the keyring stay stubbed in every test (ui_helpers fixtures)
@@ -451,6 +464,81 @@ def test_list_projects_shows_ui_360_projects_but_hides_command_line_ones(
     cli_only.mkdir()
     cache.save_json(cli_only / "pano.json", {"clips": {}})
     assert [p["id"] for p in client.get("/api/projects").json()["projects"]] == [pid]
+
+
+UI_META = json.dumps({"name": "Trip", "source": "C:/videos/trip.mp4"})
+ANALYZE_AGAIN = "Analyze the videos again, or delete the project."
+NEW_PROJECT = "Make a new project from the videos, or delete this one."
+DELETE_OR_NEW = "Delete the project, or analyze the videos again in a new project."
+
+
+@pytest.mark.parametrize(
+    ("meta", "highlights", "damaged"),
+    [
+        (UI_META, "{", {"files": ["highlights.json"], "text": f"Its highlights.json cannot be read. {ANALYZE_AGAIN}"}),
+        (None, '{"candidates": [1]}', {"files": ["highlights.json"], "text": f"Its highlights.json cannot be read. {NEW_PROJECT}"}),
+        ('{"name": "Tr', None, {"files": ["ui/meta.json"], "text": f"Its ui/meta.json cannot be read. {DELETE_OR_NEW}"}),
+        ("[]", "", {"files": ["ui/meta.json", "highlights.json"], "text": f"Its ui/meta.json and highlights.json cannot be read. {DELETE_OR_NEW}"}),
+        (UI_META, None, None),  # never analysed: a missing file is not damaged
+        (UI_META, "{}", None),  # valid JSON without sources is readable (the delete plan: incomplete)
+    ],
+)  # fmt: skip
+def test_the_list_marks_a_project_whose_files_are_there_but_cannot_be_read(
+    client: TestClient, meta: str | None, highlights: str | None, damaged: dict | None
+) -> None:
+    """#1951: such a project looked as if it was never analysed; the list names the file and what to do."""
+    p = ui.projects_dir() / "trip"
+    if meta is not None:
+        write(p / "ui" / "meta.json", meta)
+    if highlights is not None:
+        write(p / "highlights.json", highlights)
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry.get("damaged") == damaged
+
+
+@pytest.mark.parametrize("held", ["lock", "record"])
+def test_a_project_a_run_holds_is_never_marked_damaged(client: TestClient, held: str) -> None:
+    """The run may be writing its files: a half-written one is not damaged."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", UI_META)
+    write(p / "highlights.json", "{")
+    if held == "record":  # a run on another host (no lock here) records it is running
+        progress_record(p, status="running")
+        ctx = contextlib.nullcontext()
+    else:
+        ctx = folders.swap_lock(p / runstate.LOCK_NAME)
+    with ctx:
+        (entry,) = client.get("/api/projects").json()["projects"]
+        assert "damaged" not in entry
+    progress_record(p, status="interrupted")  # the run is over
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry["damaged"]["files"] == ["highlights.json"]
+
+
+def test_the_list_reads_an_unchanged_analysis_file_once_and_a_changed_one_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large highlights.json is parsed once, not on every list (380 ms for 50 2 MB files)."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", UI_META)
+    hl = write(p / "highlights.json", json.dumps({"sources": [], "candidates": []}))
+    real, reads = ui_projects._read_locked, []
+
+    def spy(file: Path) -> object:
+        if file == hl:
+            reads.append(file)
+        return real(file)
+
+    monkeypatch.setattr(ui_projects, "_read_locked", spy)
+
+    def listed() -> dict | None:
+        return client.get("/api/projects").json()["projects"][0].get("damaged")
+
+    assert (listed(), listed(), len(reads)) == (None, None, 1)
+    write(hl, '{"candidates": [1]}')  # damaged since
+    assert (listed() is not None, listed() is not None, len(reads)) == (True, True, 2)
+    write(hl, json.dumps({"sources": [], "candidates": []}))  # rewritten by an analysis
+    assert (listed(), len(reads)) == (None, 3)
 
 
 @pytest.mark.parametrize("only", [None, "20260101_100000_001"], ids=["folder", "file"])

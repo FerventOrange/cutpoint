@@ -326,6 +326,56 @@ def meta_to_change(p: Path) -> dict[str, Any]:
         raise bad(DAMAGED_META_TEXT, 409) from None
 
 
+# per highlights.json: its file_stamp (mtime, size, file id) when it was last read in full and
+# whether it was damaged then, so the project list parses a large one again only once it changed
+_HIGHLIGHTS_CHECKED: dict[Path, tuple[tuple[int, int, int], bool]] = {}
+
+
+def _highlights_damaged(d: Path, locks: _LockWait) -> bool:
+    """``d``'s ``highlights.json`` is there but cannot be read as the page reads it
+    (:func:`~cutpoint.ui.files._highlights`); False when it is missing. A file that is still
+    locked after the wait counts as damaged this time only: it is read again next time."""
+    file = d / HIGHLIGHTS
+    stamp = file_stamp(file)
+    if stamp is not None and (seen := _HIGHLIGHTS_CHECKED.get(file)) and seen[0] == stamp:
+        return seen[1]
+    try:
+        if (read := _read_there(d, HIGHLIGHTS, locks)) is not None:
+            check_candidates(read, file)
+        damaged = False
+    except ValueError as err:
+        if isinstance(err.__cause__, PermissionError):  # locked, or not ours to read
+            return True
+        damaged = True
+    if stamp is not None:
+        _HIGHLIGHTS_CHECKED[file] = (stamp, damaged)
+    return damaged
+
+
+def damaged_view(d: Path, run: dict[str, Any] | None, locks: _LockWait) -> dict[str, Any] | None:
+    """How the project list marks project ``d`` when its ``ui/meta.json`` or ``highlights.json``
+    is there but cannot be read (#1951): ``{"files": [names], "text": str}``, the text naming
+    the files and what the user can do. None when both read or are missing, and while a run
+    holds the project (:func:`project_busy`): it may be writing them."""
+    files: list[str] = []
+    meta: dict[str, Any] = {}
+    try:
+        meta = _read_there(d, META_FILE, locks) or {}
+    except ValueError:
+        files.append(META_FILE)
+    if _highlights_damaged(d, locks):
+        files.append(HIGHLIGHTS)
+    if not files or project_busy(d, run):
+        return None
+    if META_FILE in files:
+        choices = "Delete the project, or analyze the videos again in a new project."
+    elif picked_inputs(meta):
+        choices = "Analyze the videos again, or delete the project."
+    else:  # no videos recorded (a command-line project): nothing to analyze again here
+        choices = "Make a new project from the videos, or delete this one."
+    return {"files": files, "text": f"Its {' and '.join(files)} cannot be read. {choices}"}
+
+
 def _all_paths(values: Any) -> bool:
     return isinstance(values, list) and all(isinstance(x, str) and x for x in values)
 
@@ -486,13 +536,16 @@ def protected_sources(deleting: Path) -> projectdelete.Sources:
             _check_meta(meta)
         except ValueError:
             broken = f"{META_FILE} cannot be read"
+        parsed = False  # highlights.json reads: when it fails then, it is only incomplete
         try:
             if (read := _read_there(d, HIGHLIGHTS, locks, wait=not broken)) is not None:
                 check_candidates(read, d / HIGHLIGHTS)  # as _highlights
-                hl = read
+                hl, parsed = read, True
                 _check_sources(hl, d / HIGHLIGHTS)
         except ValueError:
-            read, broken = {}, broken or f"{HIGHLIGHTS} cannot be read"
+            # valid JSON that does not tell its sources is incomplete, not unreadable (#1951)
+            why = "is incomplete" if parsed else "cannot be read"
+            read, broken = {}, broken or f"{HIGHLIGHTS} {why}"
         if read is None:
             why = "cannot be read"
             try:

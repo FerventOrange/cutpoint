@@ -289,3 +289,14 @@ test('oneAtATime drops a call made while one is going, and takes the next one af
   finish('again');
   assert.equal(await third, 'again');
 });
+
+test('projectEntryName marks a damaged project (#1951) and a run Resume continues, both when both hold', () => {
+  const damaged = { files: ['highlights.json'], text: 'Its highlights.json cannot be read.' };
+  const cases = [
+    [{ name: 'Trip' }, 'Trip'],
+    [{ name: 'Trip', damaged }, 'Trip (damaged)'],
+    [{ name: 'Trip', interrupted: true }, 'Trip (interrupted)'],
+    [{ name: 'Trip', interrupted: true, damaged }, 'Trip (damaged, interrupted)'],
+  ];
+  for (const [p, expected] of cases) assert.equal(u.projectEntryName(p, 'interrupted'), expected, JSON.stringify(p));
+});
