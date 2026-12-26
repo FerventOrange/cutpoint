@@ -67,6 +67,7 @@ import numpy as np
 
 from cutpoint import activity, cache, jsonout, memguard, progress
 from cutpoint.dsp import bin_of
+from cutpoint.events.common import SourceGuard
 from cutpoint.projectfiles import CRASHES
 
 logger = logging.getLogger(__name__)
@@ -654,7 +655,6 @@ def _telemetry_or_none(read: Callable[[], Any], src: Path, warn: bool = True) ->
     Raises:
         LowMemoryError: Too little memory (also an out-of-memory error).
     """
-    from cutpoint.events.pipeline import SourceGuard  # noqa: PLC0415
 
     try:
         return read(), False
@@ -1385,7 +1385,7 @@ def load_crashes(project: Path) -> dict[str, Any] | None:
 
 
 def _source_failed(guard: Any, src: Path | str, err: Exception, *, warn: bool = True) -> None:
-    """One source failed in the step of ``guard`` (:class:`~cutpoint.events.pipeline.SourceGuard`,
+    """One source failed in the step of ``guard`` (:class:`~cutpoint.events.common.SourceGuard`,
     which holds the step's wording): skip it, naming its file; ``warn=False``: logged at DEBUG
     only (the caller warned for it already).
 
@@ -1409,7 +1409,6 @@ def _load_all_inputs(
     ``prompts``: the profile's (None: the project's). A source whose inputs fail to load is
     skipped (:func:`_source_failed`); when every source fails, the last error is raised.
     """
-    from cutpoint.events.pipeline import SourceGuard  # noqa: PLC0415
 
     inputs: dict[str, SourceInputs] = {}
     progress.start("inputs")
@@ -1476,7 +1475,6 @@ def _dense_confirm(
     closed and loaded again after that many windows. When every source with dense windows
     fails, the last error is raised.
     """
-    from cutpoint.events.pipeline import SourceGuard  # noqa: PLC0415
 
     todo = [c for c in cands if c["pre_score"] >= p.prefilter][: p.dense_top] if dense else []
     if dense:
@@ -1561,7 +1559,6 @@ def _write_sheets(
     earlier run are removed first), each candidate's ``caption`` and ``sheet`` set; the
     paths written. A source whose sheets fail gets none (warned once, unless its dense check
     failed and was warned for); an out-of-memory error stops the run."""
-    from cutpoint.events.pipeline import SourceGuard  # noqa: PLC0415
 
     written: list[Path] = []
     if sheets:

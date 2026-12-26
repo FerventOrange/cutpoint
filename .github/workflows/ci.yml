@@ -150,6 +150,38 @@ jobs:
           uv run --no-sync python -c "from cutpoint import ffmpeg_build as b; i = b.status(); print(b.describe(i)); raise SystemExit(i['status'] != 'tested')"
       - run: uv run --no-sync pytest -q -rs -m ffmpeg
 
+  # Informational until made required (about two weeks of clean runs; then drop continue-on-error and
+  # add the job to the required checks): two faults in one week showed only on ffmpeg 6.1.1, the oldest
+  # version Cutpoint supports. It runs the ffmpeg tests on Ubuntu 24.04's packaged ffmpeg 6.1 through
+  # PATH; PyAV's wheel bundles its own ffmpeg libraries, so only the system ffmpeg paths are tested.
+  # ubuntu-24.04, not -latest: a newer image ships another ffmpeg, and the version check fails the job.
+  test-ffmpeg-min:
+    name: test (ffmpeg 6.1, minimum supported)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --locked --no-group full
+      - name: Install ffmpeg (apt)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      # Cutpoint looks in CUTPOINT_FFMPEG, then the folder `cutpoint setup` fills, then PATH. Nothing is
+      # set up and the tools folder is empty, so apt's ffmpeg is what it finds: no fallback to a pinned build.
+      - name: Check the tests use ffmpeg 6.1
+        env:
+          CUTPOINT_TOOLS_DIR: ${{ runner.temp }}/cutpoint-tools-none
+        run: |
+          echo "CUTPOINT_TOOLS_DIR=$CUTPOINT_TOOLS_DIR" >> "$GITHUB_ENV"
+          ffmpeg -version | head -n 1
+          uv run --no-sync python -c "from cutpoint import ffmpeg_build as b; i = b.status(); print(b.describe(i)); ok = i['source'] == 'path' and all(str(v).startswith('6.1') for v in (i['version'], i['ffprobe_version'])); raise SystemExit(0 if ok else 'the runner does not give ffmpeg 6.1 on PATH')"
+      - run: uv run --no-sync pytest -q -rs --durations=20 -m ffmpeg
+
   # install.sh (Linux one-step installer) and install.ps1 (Windows one-step installer).
   installer:
     runs-on: ${{ matrix.os }}

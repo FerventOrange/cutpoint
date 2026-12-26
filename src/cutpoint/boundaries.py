@@ -59,6 +59,7 @@ import numpy as np
 
 from cutpoint import cache
 from cutpoint.dsp import clean_mask, mask_runs
+from cutpoint.events import audio_events
 from cutpoint.styles import Style
 from cutpoint.transcribe import is_laugh
 from cutpoint.utils import file_stamp, seconds_keys
@@ -324,7 +325,7 @@ def build_speech_map(
     for e in events or []:
         if (
             e.get("kind") == "audio"
-            and e.get("label") == "Laughter"
+            and e.get("label") == audio_events.LAUGHTER
             and (e.get("confidence") or 0) >= 0.05
         ):
             spans.append(
