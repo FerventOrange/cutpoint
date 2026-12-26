@@ -55,7 +55,7 @@ timeline
                : Kill feeds and HUD read on more footage
                : Self-checks warn when the kill feed reads little
     2026-12-26 : 0.8.0 Safe files and one clock
-               : Exports, deletes and the clips folder never replace or remove a file of yours
+               : Exports, deletes and the clips folder no longer replace or remove a file of yours
                : Analysis, clips, previews and 360 read one saved sound and timing source
                : Stalled or hung ffmpeg runs are stopped and retried
                : One tested ffmpeg build, installed by setup and the installers

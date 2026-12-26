@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One sound and timing source: the analysis, clip exports, previews, the waveform and 360 clips read each recording's sound from per-track sound files, so late, empty or copied tracks stay in place and a silent clip of a `.ts` or `.mpg` no longer stops an export (#1978, #2131, #2132, #2148).
 - Damaged sound no longer stops an export: the clip gets the sound that decodes, silence where it is damaged and a warning; a clip that goes silent is reported (#2137).
 - A stuck ffmpeg is stopped and retried once instead of waiting forever, also on a computer too busy to check it on time (#2088, #2174).
-- Ctrl+C and Stop end ffmpeg within seconds, on Windows too, and on Windows ffmpeg no longer outlives a Cutpoint that crashes or is ended from Task Manager (#2088, #2129, #2139).
-- Safer project files: a clips folder or project file Cutpoint cannot prove its own is kept, a damaged project is marked in the workspace, and a damaged record is never written over (#1993, #2163, #2155, #2168).
+- Ctrl+C and Stop end ffmpeg within seconds, on Windows too, and on Windows a clip export's or `assemble`'s ffmpeg no longer outlives a Cutpoint that crashes or is ended from Task Manager (#2088, #2129, #2139).
+- Safer project files: a clips folder or project file Cutpoint cannot prove its own is kept, a damaged project is marked in the workspace, and a damaged project file or record of exports is not written over (#1993, #2163, #2155, #2168).
 - AI Chat moves cuts to sentence ends with the new `snap` op instead of trimming at guessed times (#2164, #2173).
 
 ### Added
