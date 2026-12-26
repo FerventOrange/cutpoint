@@ -818,10 +818,12 @@ def test_at_8192_earlier_turns_give_way_to_the_minimum_moments_and_the_page_is_t
 
 def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192() -> None:
     """#1478: propose_edit's ops are an anyOf of the ops with their required fields only (no
-    descriptions); a suggestion's ops stay plain objects, so the tools cost 2514 tokens of an
-    8192 context (1356 with plain objects). set_output lists its six settings as optional, and
-    tighten its mode (#1711: 2226 before); rename takes its id and label (#1712: 2303 before);
-    tighten its ids (#1462: 2492 before)."""
+    descriptions but snap's one sentence of when and how to use it); a suggestion's ops stay
+    plain objects, so the tools cost 2652 tokens of an 8192 context (1356 with plain objects).
+    set_output lists its six settings as optional, and tighten its mode (#1711: 2226 before);
+    rename takes its id and label (#1712: 2303 before); tighten its ids (#1462: 2492 before);
+    snap its name in the ops text, its sentence and its ids alone (#2173: 2514 before; 2746
+    with its five fields, which the model set unasked)."""
     propose = next(t for t in toolcalls.TOOLS if t["function"]["name"] == "propose_edit")
     props = propose["function"]["parameters"]["properties"]
     schemas = {s["properties"]["op"]["enum"][0]: s for s in props["ops"]["items"]["anyOf"]}
@@ -831,7 +833,8 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert schemas["trim"]["required"] == ["op", "id"]  # its edges are optional
     assert set(schemas["trim"]["properties"]) == {"op", "id"}
     assert schemas["add_range"]["required"] == ["op", "source", "start", "end"]
-    assert "description" not in json.dumps(props["ops"]["items"])
+    described = [s for s in schemas.values() if "description" in json.dumps(s)]
+    assert described == [schemas["snap"]] and "description" in schemas["snap"]
     assert props["suggestions"]["items"]["properties"]["ops"]["items"] == {"type": "object"}
     out = schemas["set_output"]
     assert out["required"] == ["op"]  # every setting is optional
@@ -847,4 +850,9 @@ def test_the_propose_tool_lists_each_ops_required_fields_and_stays_small_at_8192
     assert {"seconds", "to", "ids"} <= set(shorten["properties"])
     assert schemas["fit_to"]["required"] == ["op", "seconds"]  # #1370
     assert schemas["rename"]["required"] == ["op", "id", "label"]
-    assert context.budget(8192, toolcalls.TOOLS).tools == 2514
+    snap = schemas["snap"]  # code finds the sentence ends: the model names only clips (#2173)
+    assert snap["required"] == ["op"]
+    assert set(snap["properties"]) == {"op", "ids"}
+    assert '{"op": "snap"}' in snap["description"] and "trim" in snap["description"]
+    assert "snap (cuts to sentence ends)" in props["ops"]["description"]
+    assert context.budget(8192, toolcalls.TOOLS).tools == 2652

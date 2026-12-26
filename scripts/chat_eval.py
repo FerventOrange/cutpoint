@@ -343,6 +343,40 @@ def check_no_mid_word(want: bool, out: dict[str, Any]) -> str | None:
     return f"cuts inside words: {bad[:5]}" if bad else None
 
 
+def off_sentence_cuts(out: dict[str, Any]) -> list[str]:
+    """``id@time`` of the exported edges (the ones :func:`mid_word_cuts` reads: of rows not
+    marked exact, whose source has words) that do not lie in a sentence-end gap as the snap op
+    finds them (:func:`cutpoint.assistant.ops.sentence_gaps`: after a word ending a sentence,
+    before the first word and after the last; the 0.7 s pause only in a source with no
+    sentence marks), or that lie inside a word."""
+    from cutpoint.assistant.ops import sentence_gaps  # noqa: PLC0415
+    from cutpoint.boundaries import EPS  # noqa: PLC0415
+
+    rows = out["after"] if out.get("after") is not None else out["before"]
+    edges = out.get("after_edges") if out.get("after") is not None else out["before_edges"]
+    words = out.get("words") or {}
+    gaps = {src: sentence_gaps(said) for src, said in words.items()}
+    bad = []
+    for r in rows:
+        said = words.get(r.get("source")) or []
+        if r.get("exact") or not said:
+            continue
+        for t in (edges or {}).get(r["id"], (r["start"], r["end"])):
+            inside = any(w["start"] + WORD_EPS < t < w["end"] - WORD_EPS for w in said)
+            if inside or not any(a - EPS <= t <= b + EPS for a, b in gaps[r.get("source")]):
+                bad.append(f"{r['id']}@{t:.2f}")
+    return bad
+
+
+def check_ends_at_sentence(want: bool, out: dict[str, Any]) -> str | None:
+    if not want:
+        return None
+    if not any((out.get("words") or {}).values()):  # run_case gives {source: []} without words
+        return "no transcript words to check against"
+    bad = off_sentence_cuts(out)
+    return f"cuts not at a sentence end: {bad[:5]}" if bad else None
+
+
 def check_reply_match(want: str, out: dict[str, Any]) -> str | None:
     return None if re.search(want, text_of(out), re.I | re.S) else f"reply does not match /{want}/"
 
@@ -420,6 +454,7 @@ CHECKS: dict[str, Check] = {
     "exact_ops": check_exact_ops,
     "changes_within": check_changes_within,
     "no_mid_word": check_no_mid_word,
+    "ends_at_sentence": check_ends_at_sentence,
     "reply_match": check_reply_match,
     "reply_forbid": check_reply_forbid,
     "tools_required": check_tools_required,

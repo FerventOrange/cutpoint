@@ -292,9 +292,18 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
     for c in scalpel:  # a planned op's case is xfail (and every xfail cites an issue)
         planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
         assert planned <= bool(c.get("xfail")), c["id"]
-    # snapping to speech is the default speech-aware edges, not a planned tool (#1478)
+    # every planned cut of that fixture already lands at a sentence end: the snap has nothing to
+    # move, so the turn ends with no proposal and code's line of why: only a model that ran the
+    # snap gets it. Guessed trims, removals, a failed turn or a reply of the model's own never
+    # pass (test_chat_eval_replay pins the behaviours)
     snap = next(c for c in cases if c["id"] == "sc-snap-to-speech")
-    assert "xfail" not in snap and snap["expect"] == {"outcome": "proposal", "no_mid_word": True}
+    assert "xfail" not in snap and snap["expect"] == {
+        "outcome": "no_proposal",
+        "no_mid_word": True,
+        "ops_forbidden": ["trim"],
+        "reply_match": "^No cut was moved: every cut of the clips( named)? already lands",
+        "reply_forbid": "couldn't make an edit",
+    }
     used = {k for c in cases for k in c["expect"]}
     assert used <= set(ce.CHECKS)
     messages = {c["message"] for c in cases}
@@ -379,8 +388,8 @@ def test_fixtures_are_whole_small_and_anonymous() -> None:
         assert "project" not in meta  # the source project's name stays out (--project-map)
         hl = json.loads((d / "highlights.json").read_text("utf-8"))
         ids = {c["id"] for c in hl["candidates"]}
-        for seq in meta["sequences"].values():
-            assert set(seq) <= ids
+        for seq in meta["sequences"].values():  # a row is an id or {id, start?, end?, exact?}
+            assert {r["id"] if isinstance(r, dict) else r for r in seq} <= ids
         files = set(meta["sources"])
         assert {s["path"] for s in hl["sources"]} == files
         assert {c["source"] for c in hl["candidates"]} <= files
@@ -392,6 +401,41 @@ def test_fixtures_are_whole_small_and_anonymous() -> None:
                 hit = FORBIDDEN.search(text)
                 assert hit is None, f"{f.name}: {hit.group(0)!r}"
     assert total < 1_000_000
+
+
+def _said(*words: tuple[float, float, str]) -> dict[str, list[dict[str, Any]]]:
+    return {"/w/a.mp4": [{"start": a, "end": b, "word": w} for a, b, w in words]}
+
+
+@pytest.mark.parametrize(
+    ("words", "exact", "bad"),
+    [
+        # h001 plays 0-10 s: its start is before the first word, its end after "One."
+        (_said((1, 2, "One."), (10.5, 11, "Two"), (12, 13, "three.")), False, None),
+        # ... its end after "One" mid-sentence, or inside a word
+        (_said((1, 2, "One"), (10.5, 11, "two."), (12, 13, "Three.")), False, "h001@10.00"),
+        (_said((1, 2, "One."), (9, 11, "Two.")), False, "h001@10.00"),
+        # an exact row cuts where it was asked: not checked
+        (_said((1, 2, "One"), (10.5, 11, "two.")), True, None),
+        # no sentence marks at all: a pause of 0.7 s or more ends a sentence, a shorter one not
+        (_said((1, 2, "one"), (10.5, 11, "two")), False, None),
+        (_said((1, 9.8, "one"), (10.2, 11, "two")), False, "h001@10.00"),
+    ],
+)
+def test_ends_at_sentence_wants_each_exported_edge_in_a_sentence_end_gap(
+    words: dict[str, Any], exact: bool, bad: str | None
+) -> None:
+    out = outcome(["h001"], words=words)
+    out["after"][0] = {**out["after"][0], "exact": exact}
+    got = ce.check_ends_at_sentence(True, out)
+    assert got is None if bad is None else bad in str(got)
+    assert ce.check_ends_at_sentence(False, out) is None
+
+
+@pytest.mark.parametrize("words", [None, {"/w/a.mp4": []}])  # the bench gives {source: []}
+def test_ends_at_sentence_needs_words(words: dict[str, Any] | None) -> None:
+    out = outcome(["h001"]) if words is None else outcome(["h001"], words=words)
+    assert ce.check_ends_at_sentence(True, out) == "no transcript words to check against"
 
 
 def test_fixture_moment_edges_fall_between_words() -> None:

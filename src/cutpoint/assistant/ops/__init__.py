@@ -133,7 +133,7 @@ Ops (positions count from 1; an ``at`` or ``to`` of 0 is the first):
   sticky; one the export would still move once planned goes back. Exact clips (tightened pieces
   too), clips the export drops, clips without a transcript and sticky edges stay. Nothing to
   move is an error naming why (every cut already at a sentence end, none in reach, no
-  transcript). Not in the chat model's tool or rules yet (:data:`UNLISTED_OPS`).
+  transcript).
 * ``{"op": "order", "ids"}``: every sequence id once, in the new order.
 * ``{"op": "sort", "by": "time" | "score" | "length", "desc"?}``.
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
@@ -305,10 +305,8 @@ MAX_OPS = 100  # ops in one proposal
 # the ops the chat model is told of (its propose tool lists each, cutpoint.assistant.toolcalls)
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "rename", "cut_range", "keep_range"),
-    *("shorten", "fit_to", "tighten", "order", "sort", "color", "set_output"),
+    *("shorten", "fit_to", "tighten", "snap", "order", "sort", "color", "set_output"),
 )
-# ops applied as the others (sequence apply, a proposal), not yet in the model's tool or rules
-UNLISTED_OPS = ("snap",)
 # set_output's fields (#1385), as the clips and assemble flags name them, and their values
 OUTPUT_FIELDS: dict[str, tuple[Any, ...]] = {
     "vertical": (True, False),
@@ -555,7 +553,7 @@ def _apply(
         raise OpsError(f"{where}: {name(sid)} is not in the sequence; {_ABSENT[kind]}")
 
     for n, op in enumerate(ops, 1):
-        if not isinstance(op, dict) or op.get("op") not in (*OPS, *UNLISTED_OPS):
+        if not isinstance(op, dict) or op.get("op") not in OPS:
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
         held = _sticky_edges(rows)

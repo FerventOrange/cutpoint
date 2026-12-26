@@ -26,7 +26,7 @@ from cutpoint.assistant import (
 )
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
-from cutpoint.assistant.proposing import MAX_SUMMARY, _num, _real_ops
+from cutpoint.assistant.proposing import MAX_SUMMARY, _model_snaps, _num, _real_ops
 from cutpoint.assistant.providers import ToolCall
 from cutpoint.intervals import merge, overlap
 from cutpoint.utils import footage_context
@@ -50,8 +50,9 @@ def _tool(name: str, description: str, props: dict[str, Any], required: list[str
 
 _ID = {"type": "string", "description": "short moment id such as m3"}
 _STR, _NUM = {"type": "string"}, {"type": "number"}
-# each op (cutpoint.assistant.ops) with its required fields only and no descriptions: the
-# optional ones are in the rules (#1478, kept small for an 8k context)
+# each op (cutpoint.assistant.ops) with its required fields only and no descriptions (snap's
+# one sentence aside, _DESCRIBED): the optional ones are in the rules (#1478, kept small for an
+# 8k context)
 _REQUIRED: dict[str, dict[str, Any]] = {
     "add": {"id": _STR},
     "add_range": {"source": _STR, "start": _NUM, "end": _NUM},
@@ -64,6 +65,7 @@ _REQUIRED: dict[str, dict[str, Any]] = {
     "shorten": {},
     "fit_to": {"seconds": _NUM},
     "tighten": {},
+    "snap": {},
     "order": {"ids": {"type": "array", "items": _STR}},
     "sort": {"by": _STR},
     "color": {"mode": _STR},
@@ -84,14 +86,25 @@ _TIGHTEN_PROPS = {
 }
 # shorten takes seconds (to take off) or to (each clip's length, #1369), for ids or every clip
 _SHORTEN_PROPS = {"seconds": _NUM, "to": _NUM, "ids": {"type": "array", "items": _STR}}
+# snap's clips, optional: code finds the sentence ends, both edges within the default reach; the
+# model names only the clips (it read "the end of a sentence" as edges "end", #2173). The other
+# fields are sequence apply's only: a model's are dropped (proposing._model_snaps)
+_SNAP_PROPS = {"ids": {"type": "array", "items": _STR}}
 _OPTIONAL: dict[str, dict[str, Any]] = {
     "set_output": _OUTPUT_PROPS,
     "tighten": _TIGHTEN_PROPS,
     "shorten": _SHORTEN_PROPS,
+    "snap": _SNAP_PROPS,
+}
+# the one op with a description of its own (its branch of propose_edit's ops, sent once): when
+# and how to use it; a guessed trim cuts inside words
+_DESCRIBED = {
+    "snap": 'Cuts at sentence ends: one {"op": "snap"}; ids only for clips the user names; never '
+    "trims at guessed times."
 }
 _OPS_TEXT = (
     "edits in order: add, add_range, remove, move, trim, rename, cut_range, keep_range, shorten, "
-    "fit_to (the whole video's length), tighten, order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
+    "fit_to (the whole video's length), tighten, snap (cuts to sentence ends), order, sort, color (mode auto fixes dull, washed-out or tinted colors) or "
     "set_output ops"
 )
 _OPS = {
@@ -106,6 +119,7 @@ _OPS = {
                     **_OPTIONAL.get(name, {}),
                 },
                 "required": ["op", *fields],
+                **({"description": _DESCRIBED[name]} if name in _DESCRIBED else {}),
             }
             for name, fields in _REQUIRED.items()
         ]
@@ -749,6 +763,7 @@ class ToolCalls(TurnHost):
         assert picked is not None
         picked.tries += 1
         mapped, problem = _real_ops(args.get("ops"), self.table)
+        mapped = _model_snaps(mapped)  # the model's ops
         mapped, _left = self._asked_output(mapped)
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}
