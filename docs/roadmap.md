@@ -73,7 +73,6 @@ The footage category is already detected for each source. Known limits are liste
 - Scoring: score per second for long dialogue ([#1087](https://github.com/FerventOrange/cutpoint/issues/1087)), corroboration and variety ([#1076](https://github.com/FerventOrange/cutpoint/issues/1076)), loudness against game audio ([#512](https://github.com/FerventOrange/cutpoint/issues/512)), idle gameplay taken for a menu ([#1875](https://github.com/FerventOrange/cutpoint/issues/1875)), black bars in text and menu rules ([#1949](https://github.com/FerventOrange/cutpoint/issues/1949)), no announcement points for a logo or other text that stays on screen or keeps coming back ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)), ad and sponsor segments ([#1862](https://github.com/FerventOrange/cutpoint/issues/1862)).
 - Vision rating on by default, after the labelled set shows a gain ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
 - Detect the player's name from the footage ([#2062](https://github.com/FerventOrange/cutpoint/issues/2062)).
-- A shorten inside one long word can export far more than was asked: about 30 s for a 3 s clip ([#1863](https://github.com/FerventOrange/cutpoint/issues/1863)).
 - Remove the old sound path, step 6 of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978), only after one release with no sound problem ([#2158](https://github.com/FerventOrange/cutpoint/issues/2158)).
 
 ## 0.10.0: Auto everywhere and parity
