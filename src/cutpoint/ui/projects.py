@@ -334,15 +334,18 @@ _HIGHLIGHTS_CHECKED: dict[Path, tuple[tuple[int, int, int], bool]] = {}
 def _content(d: Path, name: str, locks: _LockWait) -> tuple[dict[str, Any] | None, bool | None]:
     """``(object, damaged)`` of the project file ``d / name`` (:func:`_read_there`): damaged True
     when it was read and is not valid, False when valid or missing, None (not known, so not
-    damaged) when it could not be opened or read: another program holds it, or it is not ours
-    to read (a PermissionError, which :class:`_LockWait` retries), or it is a folder (checked
-    first: Windows refuses to open one with a PermissionError, which would cost a wait)."""
+    damaged) when it could not be opened or read: any OSError, such as another program holding
+    it or it not being ours to read (a PermissionError, which :class:`_LockWait` retries), an I/O
+    error, a dropped network share or a path too long, or when it is a folder (checked first:
+    Windows refuses to open one with a PermissionError, which would cost a wait). A link that
+    cannot be used (dangling, or out of the project) comes as a FileNotFoundError: damaged."""
     if (d / name).is_dir():
         return None, None
     try:
         return _read_there(d, name, locks), False
     except ValueError as err:
-        if isinstance(err.__cause__, PermissionError):
+        cause = err.__cause__
+        if isinstance(cause, OSError) and not isinstance(cause, FileNotFoundError):
             return None, None
         return None, True
 
@@ -377,8 +380,8 @@ def damaged_view(d: Path, run: dict[str, Any] | None, locks: _LockWait) -> dict[
     if project_busy(d, run):
         return None
     files: list[str] = []
-    meta, damaged = _content(d, META_FILE, locks)
-    if damaged:
+    meta, meta_damaged = _content(d, META_FILE, locks)
+    if meta_damaged:
         files.append(META_FILE)
     if _highlights_damaged(d, locks):
         files.append(HIGHLIGHTS)
@@ -386,7 +389,8 @@ def damaged_view(d: Path, run: dict[str, Any] | None, locks: _LockWait) -> dict[
         return None
     if META_FILE in files:
         choices = "Delete the project, or analyze the videos again in a new project."
-    elif picked_inputs(meta or {}):
+    elif meta_damaged is None or picked_inputs(meta or {}):
+        # ui/meta.json not read now (meta_damaged None): its videos are unknown, not missing
         choices = "Analyze the videos again, or delete the project."
     else:  # no videos recorded (a command-line project): nothing to analyze again here
         choices = "Make a new project from the videos, or delete this one."

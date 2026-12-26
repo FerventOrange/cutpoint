@@ -548,12 +548,23 @@ def test_the_list_reads_an_unchanged_analysis_file_once_and_a_changed_one_again(
     assert (listed(), len(reads)) == (None, 3)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(13, "The process cannot access the file"),  # held, or not ours to read
+        OSError(5, "Input/output error"),
+        TimeoutError(110, "Connection timed out"),  # a network share that stopped answering
+        ConnectionResetError(104, "Connection reset by peer"),
+    ],
+    ids=["held", "io-error", "timeout", "share-dropped"],
+)
 @pytest.mark.parametrize("file", ["highlights.json", "ui/meta.json"])
 def test_a_file_that_cannot_be_opened_is_not_damaged_and_is_read_again(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, file: str
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, file: str, error: OSError
 ) -> None:
-    """#2163 F1: a file another program holds (antivirus, backup, sync) past the lock wait was
-    marked damaged, with the advice to delete the project; the page reads it as missing."""
+    """#2163 F1, F3: a file another program holds (antivirus, backup, sync) past the lock wait,
+    or one a read fault stops (a failing disk, a dropped network share), was marked damaged,
+    with the advice to delete the project, and a fault was cached until the file changed."""
     p = ui.projects_dir() / "trip"
     write(p / "ui" / "meta.json", UI_META)
     write(p / "highlights.json", json.dumps({"sources": []}))
@@ -562,16 +573,50 @@ def test_a_file_that_cannot_be_opened_is_not_damaged_and_is_read_again(
 
     def refuse(f: Path) -> object:
         if f == held:
-            raise PermissionError(13, "The process cannot access the file")
+            raise error
         return real(f)
 
     monkeypatch.setattr(ui_projects.time, "sleep", lambda s: None)
     monkeypatch.setattr(ui_projects, "_read_locked", refuse)
     (entry,) = client.get("/api/projects").json()["projects"]
     assert "damaged" not in entry
+    assert held not in ui_projects._HIGHLIGHTS_CHECKED  # a fault is never cached
     monkeypatch.setattr(ui_projects, "_read_locked", real)  # let go: read now, nothing cached
     (entry,) = client.get("/api/projects").json()["projects"]
     assert entry["damaged"]["files"] == [file]
+
+
+@pytest.mark.parametrize(
+    ("meta", "held", "choices"),
+    [
+        (UI_META, True, ANALYZE_AGAIN),  # videos unknown for this load: not "none recorded"
+        (UI_META, False, ANALYZE_AGAIN),
+        (json.dumps({"name": "Trip"}), False, NEW_PROJECT),
+    ],
+    ids=["meta-unreadable", "meta-read", "no-videos"],
+)
+def test_a_damaged_analysis_file_offers_a_new_project_only_when_no_videos_are_recorded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, meta: str, held: bool, choices: str
+) -> None:
+    """#2163 F4: with ui/meta.json not readable for one load, a project with recorded videos
+    was told to make a new project instead of analyzing them again."""
+    p = ui.projects_dir() / "trip"
+    meta_file = write(p / "ui" / "meta.json", meta)
+    write(p / "highlights.json", "{")
+    real = ui_projects._read_locked
+
+    def refuse(f: Path) -> object:
+        if held and f == meta_file:
+            raise PermissionError(13, "The process cannot access the file")
+        return real(f)
+
+    monkeypatch.setattr(ui_projects.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ui_projects, "_read_locked", refuse)
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry["damaged"] == {
+        "files": ["highlights.json"],
+        "text": f"Its highlights.json cannot be read. {choices}",
+    }
 
 
 @pytest.mark.parametrize("file", ["highlights.json", "ui/meta.json"])
