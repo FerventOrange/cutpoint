@@ -667,4 +667,4 @@ def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, left):
     after = [c for c in fake.calls[4:] if c[0] != "query"]  # after create, limit, assign, resume
     ended = [("terminate", 77)] if left else []
     assert after == [*ended, ("close", 77, False)]
-    assert fake.child.watch_tree._job is None
+    assert fake.child.watch_tree is None, "the child still holds its closed tree"

@@ -487,6 +487,7 @@ def _stop_held(
             if tree.alive():
                 continue
             tree.close()
+            proc.watch_tree = None  # type: ignore[attr-defined]  # no cycle: freed at once
         if scope is not None:
             scope.discard(proc)
     held.clear()
@@ -649,7 +650,10 @@ def _watched(
     watched and killed together. The child stays in ``scope`` until all of them have ended, so
     the scope's :meth:`~ChildScope.kill` reaches them too. At its normal end, a process the
     child left running is ended on Windows (:meth:`~cutpoint.procs.ProcessTree.end`) and left
-    alone elsewhere, as before. ``held``: as in :func:`_communicate`.
+    alone elsewhere, as before. Once the tree is closed, the child no longer holds it
+    (``watch_tree`` is None), so both are freed at once, not by the cyclic garbage collector
+    (Windows: the job handle with them); a tree that still runs stays on the child, in
+    ``scope``. ``held``: as in :func:`_communicate`.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
@@ -685,6 +689,7 @@ def _watched(
     finally:
         if not tree.alive():
             tree.close()
+            proc.watch_tree = None  # type: ignore[attr-defined]  # no cycle: freed at once
             if scope is not None:
                 scope.discard(proc)
     if scope is not None:
@@ -747,8 +752,8 @@ def _watch_loop(
         elapsed += gap
         sample = tree.sample()
         if sample is not None and not sample.running:
-            continue  # all of it ended: its counters stand still, communicate returns soon
-        if sample is None:
+            pass  # all of it ended (or what holds the pipes was never listed): only the cap
+        elif sample is None:
             if not blind:
                 logger.debug("%s: process activity cannot be read; only the cap", watch.label)
             blind = True

@@ -6,17 +6,21 @@ constants are shrunk so a window is a second or a few."""
 
 from __future__ import annotations
 
+import gc
 import os
+import signal
 import struct
 import subprocess
 import sys
 import threading
 import time
+import weakref
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 
-from _watchdog import BUSY, WIDE_S, _counted, alive_from, started
+from _watchdog import BUSY, LEAVES, WIDE_S, _counted, alive_from, seen, started
 from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
@@ -657,3 +661,103 @@ def test_a_measurement_that_stalls_twice_has_the_error_code_measure_stalled(mete
             "001_a.mp4",
         )
     assert jsonout.error_code(caught.value) == "measure_stalled"
+
+
+# -- the end of a watched run: a child whose leftover holds its output open; the tree's cycle
+# (a listed idle leftover: test_a_child_without_signs_of_life_..., orphaned)
+
+LONG = "import time; time.sleep(60)"
+linux = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux: readings of the tree, POSIX pipes"
+)
+
+
+def _kill_pid(pid_file: Path) -> None:
+    if pid_file.exists():
+        with suppress(OSError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def _unlisted(monkeypatch) -> None:
+    """Every reading of a tree reads it ended (on Linux: what holds the pipes was never
+    listed, and the child has exited or is about to)."""
+    monkeypatch.setattr(
+        procs.ProcessTree, "sample", lambda _self: procs.Activity(0.0, 0, False, False)
+    )
+
+
+@linux
+def test_a_leftover_the_tree_never_listed_is_waited_for_as_on_main(spawned, tmp_path, monkeypatch):
+    """No reading shows what holds the pipes (it may be the real ffmpeg, still writing): the
+    run waits for it, as on main, and ends with all of the output and the child's status once
+    it ends."""
+    _unlisted(monkeypatch)
+    grand, done = tmp_path / "grand.pid", tmp_path / "done"
+    code = (
+        pid_line(grand) + "import os, time\n"
+        f"while not os.path.exists({f'{grand}.exit'!r}): time.sleep(0.02)\n"
+        "time.sleep(1.0)\n"
+        f"print('done', flush=True); open({str(done)!r}, 'w').close()\n"
+    )
+    out = _run("-c", LEAVES, code, "0", str(grand), stall=WIDE_S)
+    assert out == "child out\ndone\nchild err\n" and done.exists()
+
+
+@linux
+def test_a_leftover_the_tree_never_listed_is_stopped_by_the_cap(spawned, tmp_path, monkeypatch):
+    """Main skipped the cap while the tree read ended, so a leftover that never ends held the
+    run forever: the cap stops it now (no stall check there: no readings to judge)."""
+    _unlisted(monkeypatch)
+    grand = tmp_path / "grand.pid"
+    try:
+        with pytest.raises(FFmpegStalled) as caught:
+            _run("-c", LEAVES, pid_line(grand) + LONG, "0", str(grand), stall=WIDE_S, cap=1.0)
+        assert (caught.value.kind, caught.value.seconds) == ("cap", 1.0)
+    finally:
+        _kill_pid(grand)
+
+
+@linux
+def test_a_working_leftover_is_waited_for_and_the_run_ends_with_the_child(
+    spawned, tmp_path, monkeypatch
+):
+    """The launcher case: the child exits 0 while the process it started, which the tree lists,
+    works on with its pipes (the real ffmpeg): the run is watched on and ends, as on main, once
+    that process has finished and closed the pipes, with all of the output and the child's
+    status."""
+    grand, done = tmp_path / "grand.pid", tmp_path / "done"
+    code = (
+        started(monkeypatch, tmp_path)
+        + pid_line(grand)
+        + BUSY.format(n=12)
+        + f"\nprint('done', flush=True); open({str(done)!r}, 'w').close()\n"
+    )
+    out = _run("-c", LEAVES, code, "0", str(grand), str(seen(monkeypatch, tmp_path)), stall=WIDE_S)
+    assert done.exists(), "the working leftover was cut off"
+    assert out == "child out\ndone\nchild err\n"
+    assert spawned[0].returncode == 0
+
+
+def test_a_watched_runs_tree_and_child_are_freed_without_the_cycle_collector(monkeypatch):
+    """After the run, the child no longer holds its tree: both are freed by reference counting
+    at once (on Windows the job handle with them), with the cyclic collector off."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.05)
+    monkeypatch.setattr(ffmpeg_utils, "_command", lambda _tool, args: [sys.executable, *args])
+    refs: list[weakref.ref] = []
+
+    class Tree(procs.ProcessTree):
+        def __init__(self, proc) -> None:
+            refs.extend((weakref.ref(proc), weakref.ref(self)))
+            super().__init__(proc)
+
+    monkeypatch.setattr(procs, "ProcessTree", Tree)
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        out = _run("-c", "print('ok')", stall=None)
+        left = [r() is not None for r in refs]
+    finally:
+        if enabled:
+            gc.enable()
+    assert out == "ok\n"
+    assert left == [False, False], "the child or its tree outlived the run"
