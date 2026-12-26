@@ -912,15 +912,26 @@ def test_discoveries_a_timeout_cuts_short_stop_after_a_few_tries(
 ) -> None:
     from cutpoint import paths  # noqa: PLC0415
 
-    _installed(paths.presets_dir(), vision_incomplete=["feed labels"])
-    for _ in range(hud_map.TIMEOUT_TRIES):
-        _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
+    path = _installed(paths.presets_dir(), vision_incomplete=["feed labels"])
+    for n in range(1, hud_map.TIMEOUT_TRIES + 1):
+        with jsonout.run("analyze") as res:
+            _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
         assert len(ran) == 1
+        (code,) = [w for w in res.warnings if w["code"] == "discovery_timed_out"]
+        # the try that reaches the cap says how to retry (#1759)
+        if n < hud_map.TIMEOUT_TRIES:
+            assert code["message"].endswith(f"({n} of {hud_map.TIMEOUT_TRIES} tries used)")
+        else:
+            assert code["message"].endswith(f"delete {path} to discover it again")
     caplog.set_level("INFO")
     _, ran = _run(home, monkeypatch, _Mapper(), incomplete=["feed labels"])
     assert ran == []  # capped while the preset file stays the same
-    (line,) = [r for r in caplog.records if "not discovered again" in r.getMessage()]
-    assert line.levelname == "INFO" and "delete it" in line.getMessage()
+    (line,) = [
+        r
+        for r in caplog.records
+        if r.levelname == "INFO" and "not discovered again" in r.getMessage()
+    ]
+    assert "(3 tries timed out); delete it" in line.getMessage()
     other = _Mapper()
     other.model = "ollama@localhost:11434:other"
     _, ran = _run(home, monkeypatch, other)
