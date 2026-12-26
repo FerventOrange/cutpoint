@@ -55,12 +55,14 @@ from cutpoint.ui.projects import (
     _events_sig,
     _exclude_globs,
     _joins_of,
+    _LockWait,
     _target_of,
     _usable,
     _valid_target,
     analysis_stats,
     analysis_took,
     current_export,
+    damaged_view,
     forget_network,
     inputs_problem,
     inspect_source,
@@ -90,6 +92,7 @@ owned_delete = APIRouter()
 def list_projects():
     root = projects_dir()
     found = []
+    locks = _LockWait()  # one short wait for locked files across the list
     for d in sorted(root.iterdir()) if root.is_dir() else []:
         try:
             # a command-line 360 project (pano.json, no UI meta) is not listed
@@ -116,17 +119,19 @@ def list_projects():
             )
             continue
         run = run_state(d, (d / HIGHLIGHTS).is_file())
-        found.append(
-            {
-                "id": d.name,
-                "name": read_meta(d).get("name") or d.name,
-                # a run that stopped and Resume continues (#109): the list marks it
-                "interrupted": bool(run and run["resumable"]),
-                # the page words a partial run "incomplete: N failed" (N: its failed steps)
-                "status": run["status"] if run else None,
-                "failed_steps": run["failed_steps"] if run else 0,
-            }
-        )
+        entry = {
+            "id": d.name,
+            "name": read_meta(d).get("name") or d.name,
+            # a run that stopped and Resume continues (#109): the list marks it
+            "interrupted": bool(run and run["resumable"]),
+            # the page words a partial run "incomplete: N failed" (N: its failed steps)
+            "status": run["status"] if run else None,
+            "failed_steps": run["failed_steps"] if run else 0,
+        }
+        # a file there that cannot be read (#1951): the menu marks the project "(damaged)"
+        if (damaged := damaged_view(d, run, locks)) is not None:
+            entry["damaged"] = damaged
+        found.append(entry)
     return {"projects": found}
 
 
