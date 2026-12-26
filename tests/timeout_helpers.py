@@ -20,12 +20,10 @@ mark stays until the test returns, so a kill that does not free the test changes
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +33,8 @@ import traceback
 from pathlib import Path
 
 import pytest
+
+from process_helpers import end_own
 
 try:
     from pytest_timeout import is_debugging
@@ -184,16 +184,6 @@ def children_started_since(since: float, root: int | None = None) -> list[dict]:
     return found
 
 
-def _kill(pid: int) -> None:
-    if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False, timeout=30
-        )
-        return
-    with contextlib.suppress(OSError):
-        os.kill(pid, signal.SIGKILL)
-
-
 def _fire(item: pytest.Item, state: _State, started: float, limit: float, main_ident: int) -> None:
     with state.lock:
         if state.done or is_debugging():  # the test ended meanwhile, or a debugger is attached
@@ -209,6 +199,10 @@ def _fire_locked(item: pytest.Item, started: float, limit: float, main_ident: in
     mark = _mark(item)
     if mark is not None:
         mark.write_text(json.dumps({"limit": round(limit), "stack": where}))
+    # Every listed process had its pid at some moment after this (the listing reads them all
+    # after it starts); one that ended since may have handed it to another worker's process,
+    # created after that moment: end_own ends only one created before it (see process_helpers)
+    listed_at = time.time()
     try:
         kids = children_started_since(started)
     except Exception:  # noqa: BLE001  never fail a test from the helper itself
@@ -230,7 +224,7 @@ def _fire_locked(item: pytest.Item, started: float, limit: float, main_ident: in
     me = os.getpid()
     for p in kids:
         if sys.platform != "win32" or p["ppid"] == me:
-            _kill(p["pid"])
+            end_own(p["pid"], listed_at, tree=sys.platform == "win32")
 
 
 @pytest.hookimpl(wrapper=True)
