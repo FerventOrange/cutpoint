@@ -364,6 +364,36 @@ def test_every_example_and_the_json_only_shape_are_valid_replies() -> None:
         assert reply is shape or reply.get("pauses_clips") != "none"
 
 
+def test_no_example_of_the_reader_is_a_bench_case_message() -> None:
+    """The bench measures reading, not memory: no example message of the reader's prompt equals
+    a message of a case in tests/fixtures/chat_eval/cases.json (its own or an earlier turn's),
+    lowercased with the whitespace collapsed."""
+
+    def norm(text: str) -> str:
+        return " ".join(text.lower().split())
+
+    path = Path(__file__).parent / "fixtures" / "chat_eval" / "cases.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    said = {norm(c["message"]) for c in cases} | {
+        norm(t["user"]) for c in cases for t in c.get("prior", [])
+    }
+    examples = [
+        norm(line.split(" -> ", 1)[0].strip('"'))
+        for line in intent_reader.PROMPT.split("Examples:\n", 1)[1].splitlines()
+        if " -> " in line
+    ]
+    assert len(examples) >= 20
+    # a phrase quoted in a field line teaches as an example does: two words or more
+    quoted = [
+        norm(q)
+        for line in intent_reader.PROMPT.splitlines()
+        for q in re.findall(r'"([^"]+)"', line)
+        if len(q.split()) >= 2
+    ]
+    assert len(quoted) >= 50
+    assert {x for x in examples + quoted if x in said} == set()
+
+
 def test_the_prompt_asks_for_no_middle_of_a_span() -> None:
     """The owner's rule: the model copies both ends of a span, code decides (#1787)."""
     lowered = PROMPT.lower()

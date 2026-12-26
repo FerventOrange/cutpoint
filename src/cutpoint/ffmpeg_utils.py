@@ -581,7 +581,9 @@ def _communicate_in_steps(proc: subprocess.Popen, timeout: float | None) -> tupl
 # and I/O bytes of it and all it started, procs.ProcessTree) for a window is killed, and so is one that runs past a cap.
 POLL_S = 2.0  # how often the child's counters are read
 STALL_S = 120.0  # default window (CUTPOINT_STALL_TIMEOUT): an SMB read may block ~60 s and return
-JUMP_S = 10.0  # two readings further apart than this: the machine slept; the window starts again
+# two readings further apart than this: the machine slept (or the watch did not run); the
+# window starts again and the cap counts this much of the gap, not all of it
+JUMP_S = 10.0
 CPU_MIN_S = 0.5  # CPU seconds since the last sign of life that count as one
 IO_MIN_B = 1 << 20  # bytes read or written since the last sign of life that count as one
 KILL_WAIT_S = 30.0  # a killed child gets this long to end (Windows: it holds its output open)
@@ -617,7 +619,9 @@ class Watch:
     """How :func:`run` watches its child (#2088). ``label`` names the run in logs;
     ``stall_s``: kill it after this long without a sign of life (CPU or I/O, see
     :data:`CPU_MIN_S`, :data:`IO_MIN_B`); ``cap_s``: kill it after this long in all. Either
-    may be None (no such limit). Time the machine slept counts toward neither."""
+    may be None (no such limit). Time the machine slept (a gap over :data:`JUMP_S` between
+    two readings) counts toward the stall window not at all, toward the time limit at most
+    :data:`JUMP_S` a gap: a watch that is late step after step still ends the run at its cap."""
 
     label: str
     cap_s: float | None
@@ -731,7 +735,7 @@ def _watch_loop(
     """``proc.communicate()``, read in :data:`POLL_S` steps (the pipes are drained all along)
     while ``tree`` is sampled; kills the tree as ``watch`` says."""
     start = last = mark = _now()
-    elapsed = 0.0  # the cap's clock: without the time the machine slept
+    elapsed = 0.0  # the cap's clock: at most JUMP_S of each gap over JUMP_S (a sleep)
     base = tree.sample()
     blind = base is None
     if blind:
@@ -751,36 +755,42 @@ def _watch_loop(
                 _communicate_in_steps(proc, KILL_WAIT_S)
             raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
         gap, last = now - last, now
-        if gap > JUMP_S:  # the machine slept (or this thread did not run): start again
+        if gap > JUMP_S:
+            # the machine slept (or this thread did not run): the stall window starts again, no
+            # stall on waking. The cap's clock counts JUMP_S of the gap: a sleep adds at most that
+            # to a cap of CAP_MIN_S or more, and a loop that is late step after step still reaches
+            # its cap instead of leaving the run unjudged
             logger.debug(
                 "%s: %.1f s since the last reading; the stall window starts again",
                 watch.label,
                 gap,
             )
             mark, base = now, tree.sample()
-            continue
-        elapsed += gap
-        sample = tree.sample()
-        if sample is not None and not sample.running:
-            # all of it ended (or what holds the pipes was never listed): only the cap
-            if not ended:
-                ended = True
-                logger.debug(
-                    "%s: the watched tree reads as ended; only the time limit applies", watch.label
-                )
-        elif sample is None:
-            if not blind:
-                logger.debug("%s: process activity cannot be read; only the cap", watch.label)
-            blind = True
-        elif (
-            base is None
-            or sample.changed
-            or sample.cpu_s - base.cpu_s >= CPU_MIN_S
-            or sample.io_bytes - base.io_bytes >= IO_MIN_B
-        ):
-            mark, base = now, sample
-        elif watch.stall_s is not None and now - mark >= watch.stall_s:
-            _kill_watched(proc, tree, watch, "stall", watch.stall_s)
+            elapsed += JUMP_S
+        else:
+            elapsed += gap
+            sample = tree.sample()
+            if sample is not None and not sample.running:
+                # all of it ended (or what holds the pipes was never listed): only the cap
+                if not ended:
+                    ended = True
+                    logger.debug(
+                        "%s: the watched tree reads as ended; only the time limit applies",
+                        watch.label,
+                    )
+            elif sample is None:
+                if not blind:
+                    logger.debug("%s: process activity cannot be read; only the cap", watch.label)
+                blind = True
+            elif (
+                base is None
+                or sample.changed
+                or sample.cpu_s - base.cpu_s >= CPU_MIN_S
+                or sample.io_bytes - base.io_bytes >= IO_MIN_B
+            ):
+                mark, base = now, sample
+            elif watch.stall_s is not None and now - mark >= watch.stall_s:
+                _kill_watched(proc, tree, watch, "stall", watch.stall_s)
         if watch.cap_s is not None and elapsed >= watch.cap_s:
             _kill_watched(proc, tree, watch, "cap", watch.cap_s)
 

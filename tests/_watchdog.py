@@ -152,9 +152,9 @@ def seen(monkeypatch, tmp_path: Path) -> Path:
 # -- what the watch loop did: shown when a stall test fails -------------------------------------
 # A stall test that fails (a stop that never came, one too many) cannot say from the failure why
 # the watch loop did not judge a run: the tree gave no readings, it read as ended, the loop did
-# not step for a while (ffmpeg_utils.JUMP_S, and then neither the window nor the cap's clock
-# count the gap), or the first communicate() returned before any step. Readings records, per run,
-# what the loop was given and how long each of its calls took.
+# not step for a while (ffmpeg_utils.JUMP_S, and then the window does not count the gap and the
+# cap's clock counts JUMP_S of it), or the first communicate() returned before any step.
+# Readings records, per run, what the loop was given and how long each of its calls took.
 
 HEAD_ROWS = 20  # per run: the first rows are kept, and
 TAIL_ROWS = 200  # the last ones (a run's start and the lead-up to its end)
@@ -179,12 +179,12 @@ class _Run:
 
 class Summary(NamedTuple):
     """What the loop did in a run, derived from the recorded step times with the loop's own
-    rule (a gap over ``JUMP_S`` is a jump: the window starts again and the gap does not count
-    toward the cap's clock), not read from the loop."""
+    rule (a gap over ``JUMP_S`` is a jump: the window starts again and the cap's clock counts
+    ``JUMP_S`` of the gap), not read from the loop."""
 
     steps: int  # communicate() calls that timed out: one step of the loop each
     jumps: int  # steps whose gap since the last (the loop's start for the first) was over JUMP_S
-    elapsed: float  # the cap's clock at the end: the gaps of the steps that were not jumps
+    elapsed: float  # the cap's clock at the end: the gaps, JUMP_S for each jump
 
 
 class Readings:
@@ -350,8 +350,7 @@ class Readings:
             gap, last = at - last, at
             if gap > ffmpeg_utils.JUMP_S:
                 jumps += 1
-            else:
-                elapsed += gap
+            elapsed += min(gap, ffmpeg_utils.JUMP_S)
         return Summary(len(run.steps), jumps, elapsed)
 
     @staticmethod

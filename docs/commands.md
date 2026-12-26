@@ -2308,7 +2308,8 @@ Notes:
   when an auto-chosen GPU encoder was in use (that clip only: later clips use the GPU again),
   with an `export_stalled` warning; if that stalls
   too, the run stops with an error and the finished clips are kept for the next run. Time the
-  machine sleeps does not count; a wrapper script or launcher used as ffmpeg is watched together
+  machine sleeps does not count toward the 2 minutes and counts at most 10 s per sleep toward
+  the time limit; a wrapper script or launcher used as ffmpeg is watched together
   with the ffmpeg it starts. `CUTPOINT_STALL_TIMEOUT` sets the 2 minutes
   ([configuration](configuration.md#environment-variables)). The loudness measurements of
   `--compress-peaks` are watched the same way: a stalled one is run once more with a
