@@ -440,7 +440,9 @@ def test_preview_key_keeps_the_whole_rate_and_names_a_fractional_one() -> None:
     assert key(30) == key(Fraction(30)) == "32d830e78ac9a891"
     keys = [key(Fraction(30000, 1001)), key(Fraction(60000, 1001)), key(30), key(60)]
     assert len(set(keys)) == 4
-    assert keys[0] == key(Fraction(30000, 1001))  # stable
+    # not cut to a whole number: with ``int(fmt.fps)`` these pairs had one key
+    assert key(Fraction(30000, 1001)) != key(29)
+    assert key(Fraction(60000, 1001)) != key(59)
 
 
 # --------------------------------------------------------------------------- real ffmpeg
