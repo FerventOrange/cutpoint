@@ -120,6 +120,20 @@ Ops (positions count from 1; an ``at`` or ``to`` of 0 is the first):
   without transcript stay as they are. No pause to cut is an error.
   :attr:`Outcome.adjustments` has a line for the user: the pauses cut, the seconds, the pieces
   left and the shortest one.
+* ``{"op": "snap", "to"?, "edges"?, "direction"?, "max_move"?, "ids"?}``: move the planned
+  edges of the clips ``ids`` (default: every clip; an ``id`` as for tighten) to sentence ends
+  (:mod:`cutpoint.assistant.ops.sentences`; ``to`` is ``"sentence_end"``, the only value):
+  ``edges`` ``"both"`` (default; an end goes a breath after a sentence's last word, a start a
+  lead breath before its first), ``"end"`` or ``"start"``; ``direction`` ``"nearest"``
+  (default; a tie goes later), ``"later"`` or ``"earlier"``; at most ``max_move`` seconds
+  (:data:`SNAP_MAX_MOVE_S`, within :data:`SNAP_MOVE_BOUNDS`). An edge never lands in a dialogue
+  stretch or event, never drops part of one or a clip the export hides there, never reaches
+  another clip of its source, an end moves later only within :func:`end_room` and a start
+  earlier within :data:`MAX_GROW_S`, and the clip keeps :data:`MIN_EXPORT_S`. Each edge moved is
+  sticky; one the export would still move once planned goes back. Exact clips (tightened pieces
+  too), clips the export drops, clips without a transcript and sticky edges stay. Nothing to
+  move is an error naming why (every cut already at a sentence end, none in reach, no
+  transcript). Not in the chat model's tool or rules yet (:data:`UNLISTED_OPS`).
 * ``{"op": "order", "ids"}``: every sequence id once, in the new order.
 * ``{"op": "sort", "by": "time" | "score" | "length", "desc"?}``.
 * ``{"op": "color", "mode": "off" | "auto" | "underwater", "strength"?}``: the project's Color
@@ -150,8 +164,8 @@ A row's own edge settings (:data:`cutpoint.segments.ROW_FLAGS`, #1467) go with i
 keep ``"smart_tail": false`` and ``"speech_aware": false``, and a sticky edge (one the user
 dragged) stays sticky while it is where it was; an op that moves it, or a piece's new inner
 edge, is not sticky: the export plans it (:func:`_unstick`). The exception is the edges a
-shorten or a trim moves on plain rows: they are sticky, and stay so unless a later op other
-than these moves them.
+shorten, a trim or a snap moves on plain rows: they are sticky, and stay so unless a later op
+other than these moves them.
 """
 
 from __future__ import annotations
@@ -245,6 +259,17 @@ from cutpoint.assistant.ops.ranges import (  # noqa: F401 - names callers import
     _whole,
     _widened,
 )
+from cutpoint.assistant.ops.sentences import (  # noqa: F401 - names callers import from here
+    SENTENCE_PAUSE_S,
+    SENTENCE_STOPS,
+    SNAP_DIRECTIONS,
+    SNAP_EDGES,
+    SNAP_MAX_MOVE_S,
+    SNAP_MOVE_BOUNDS,
+    SNAP_TO,
+    _snap,
+    sentence_gaps,
+)
 from cutpoint.assistant.ops.tighten import (  # noqa: F401 - names callers import from here
     DEAD_AIR_BEAT_S,
     DEAD_AIR_BOUNDS,
@@ -277,10 +302,13 @@ from cutpoint.segments import LABEL_MAX, MAX_SEGMENTS, check_segments
 logger = logging.getLogger(__name__)
 
 MAX_OPS = 100  # ops in one proposal
+# the ops the chat model is told of (its propose tool lists each, cutpoint.assistant.toolcalls)
 OPS = (
     *("add", "add_range", "remove", "move", "trim", "rename", "cut_range", "keep_range"),
     *("shorten", "fit_to", "tighten", "order", "sort", "color", "set_output"),
 )
+# ops applied as the others (sequence apply, a proposal), not yet in the model's tool or rules
+UNLISTED_OPS = ("snap",)
 # set_output's fields (#1385), as the clips and assemble flags name them, and their values
 OUTPUT_FIELDS: dict[str, tuple[Any, ...]] = {
     "vertical": (True, False),
@@ -443,9 +471,13 @@ def apply_ops(
         after = _check(rows, durations, name)
     except OpsError as err:
         return Outcome(error=str(err))
+    # after a snap op, longer or shorter as exported (a snapped end can shorten a clip whose raw
+    # range grew: its tail is gone); the other ops plan only near exact rows, so keep raw ranges
+    snapped = any(isinstance(op, dict) and op.get("op") == "snap" for op in ops)
+    planned = (planner.plan(before), planner.plan(after)) if planner and snapped else None
     return Outcome(
         after,
-        diff(before, after),
+        diff(before, after, planned),
         color=color or None,
         output=output or None,
         notes=notes,
@@ -523,7 +555,7 @@ def _apply(
         raise OpsError(f"{where}: {name(sid)} is not in the sequence; {_ABSENT[kind]}")
 
     for n, op in enumerate(ops, 1):
-        if not isinstance(op, dict) or op.get("op") not in OPS:
+        if not isinstance(op, dict) or op.get("op") not in (*OPS, *UNLISTED_OPS):
             raise OpsError(f"op {n}: expected an object with op one of {', '.join(OPS)}")
         kind = op["op"]
         held = _sticky_edges(rows)
@@ -733,6 +765,21 @@ def _apply(
             elif kind == "tighten":
                 rows, line = _tighten(rows, op, where, durations, planner, name, range_removed)
                 adjustments.append(line)
+            elif kind == "snap":
+                given = list(rows)
+                rows, line, moved = _snap(rows, op, where, durations, planner, name, origin)
+                edited = frozenset(
+                    r["id"]
+                    for r, g in zip(rows, given, strict=True)
+                    if (r["start"], r["end"]) != (g["start"], g["end"])
+                )
+                # a snapped edge next to an exact clip it would play into (#1421)
+                rows, pins = _guard_walls(given, rows, planner, edited=edited)
+                if pins.refused:
+                    raise OpsError(f"{where}: {REPLAYS_PLAIN}")
+                range_removed += pins.dropped
+                held = held | moved  # the edges it moved stay sticky, as trim's and shorten's
+                adjustments.append(line[:-1] + "".join(f"; {x}" for x in pins.said()) + ".")
             elif kind == "order":
                 ids = op.get("ids")
                 if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):

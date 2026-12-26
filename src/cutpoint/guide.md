@@ -242,7 +242,7 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    - `uv run cutpoint sequence show clip-edit --json`: `rows` (`cli_id` `h001`, `id`, source,
      planned start and end, `len`, `edit_from`/`edit_to` in seconds of the edited video,
      `exact`, `smart_tail` and `speech_aware` (`false`: off for that clip), `sticky_start` and
-     `sticky_end` (`true`: that edge stays where the user dragged or rolled it, or where `shorten` or a plain `trim` moved it)), `length` and `base_key`.
+     `sticky_end` (`true`: that edge stays where the user dragged or rolled it, or where `shorten`, `snap` or a plain `trim` moved it)), `length` and `base_key`.
    - `uv run cutpoint sequence apply clip-edit ops.json --base <base_key> --json` (`-` reads
      stdin; `--dry-run` first), ops a JSON list:
 
@@ -258,7 +258,10 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
      (`edit_from`, `edit_to`), `shorten` (`seconds` or `to`, each clip's length after the cut (exactly one; `to` takes no `from`; a clip at or under it stays), `ids`?, `from`?: `start`, `end`, `each`,
      `evenly`; never lengthens; the edges it moves are sticky; an edge that would fall in a dialogue stretch or event moves to the span's edge, so that clip gives less; a clip that stays keeps every dialogue stretch it plays whole, an event may be cut out whole, and a stretch across the edge of two touching clips is one piece (from `start` or `end` the two go together or neither); from `start` or `end`, clip by clip in order: a clip that fits in what is left goes, the next gives all it can at its first edge and the one after gives the rest, until it lands or no clip is left (a clip that can give nothing passes the rest on, and none is passed over while one before it could still give); `evenly` takes free room first, then shares the rest by clip length, a clip that cannot give its share passing it on), `fit_to` (`seconds`: the whole edit's length, `bound`? (`exact`, the default, and `about`: landing at the length or up to 0.5 s or 3% under it, whichever is more, plus 0.05 s; `at_most`: never over it; `at_least`: never under it, up to 0.5 s or 3% over): keeps the best-scoring clips that fit, removing plain clips only when the cut is over about 25% of the edit or shortening alone cannot reach the length (the line says `removed N clips, keeping the best that fit`), shortens the rest evenly, lengthens clip ends when the edit is shorter, never adds moments; a clip `tighten` made is removed whole or kept whole; exact clips that are not tightened pieces and sticky edges stay; no cut falls inside an event or a dialogue stretch the clip plays, an event may be cut out whole, a clip that stays keeps every dialogue stretch it plays whole, and a stretch across the edge of two touching clips is one piece (neither clip is cut into its part, and the two are removed or kept together); an error when already within that; the line says how far short or over it stopped), `tighten` (`mode`?: `dead_air`, the default, cuts pauses over `max_pause`? (2 s, 2-10) to a 1 s beat
      and leaves no piece under 4 s, or `every_pause` shrinks each pause over `max_pause` (1 s, 0.6-10) to it, no piece under 1.5 s; `ids`?;
-     the clips become exact pieces), `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
+     the clips become exact pieces), `snap` (moves planned cuts to sentence ends: `edges`? `both`, the default, `end` or `start`;
+     `direction`? `nearest`, the default, `later` or `earlier`; `max_move`? (8 s, 0.5-10); `ids`?; the cuts it moves are sticky;
+     never into a dialogue stretch, an event or another clip of the source; exact clips and sticky edges stay; nothing to move is an error),
+     `order` (`ids`: every row once), `sort` (`by`: `time`, `score`, `length`;
      `desc`?). Ids are `h001` or a row's `id`; positions count from 1 (an `at` or `to` of 0 is the first); `"exact": true` (on
      `add`, `trim`, the range ops and `shorten`) cuts at exactly the times given.
      `outputs.line` is the result for the user. The AI Chat's `color` and `set_output` ops are
