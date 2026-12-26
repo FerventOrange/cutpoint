@@ -259,6 +259,35 @@ def test_snap_moves_a_planned_end_to_a_sentence_end_as_a_sticky_edge(
     assert "every cut of the clips already lands at a sentence end" in doc["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    ("ops_", "says"),
+    [
+        # the end's sentence end is 0.85 s away
+        ([{"op": "snap", "max_move": 0.5}], "op 1 (snap): no sentence end within 0.5 s"),
+        # the start already lands at one, and the end is left alone
+        ([{"op": "snap", "edges": "start"}], "op 1 (snap): every cut of the clips already"),
+        # two snaps stay two: the second finds nothing left to move
+        ([{"op": "snap"}, {"op": "snap"}], "op 2 (snap): every cut of the clips already"),
+    ],
+)
+def test_sequence_apply_keeps_each_snap_and_its_fields(
+    ops_: list[dict[str, Any]],
+    says: str,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    """#2173: the chat's snap drops its other fields and makes several one (the model's ops
+    only, proposing._model_snaps); sequence apply keeps each snap as written."""
+    monkeypatch.setattr(edges, "EdgePlanner", SentencePlanner)
+    before = (project / "ui" / "review.json").read_bytes()
+    code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, ops_)])
+    assert code == 1 and doc["error"]["code"] == "bad_args", doc
+    assert says in doc["error"]["message"], doc["error"]["message"]
+    assert (project / "ui" / "review.json").read_bytes() == before
+
+
 def test_dry_run_writes_nothing(project: Path, tmp_path: Path, capsys) -> None:
     before = (project / "ui" / "review.json").read_bytes()
     argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "move", "id": "h003", "to": 1}])]

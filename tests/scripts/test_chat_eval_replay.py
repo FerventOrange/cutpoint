@@ -26,6 +26,7 @@ import pytest
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
 from cutpoint.assistant import context, providers
+from cutpoint.assistant.providers import Reply
 from cutpoint.moments import moments_view
 from cutpoint.state import reset_state
 
@@ -232,6 +233,111 @@ def test_ideal_op_passes_the_case_checks(
     if only is not None and set(failed[0][1]) <= set(alts[only]["fails"]):
         raise KnownFailure(why)
     pytest.fail(why)
+
+
+@pytest.mark.slow
+def test_the_snap_moves_mid_sentence_cuts_of_its_fixture(
+    replayed: dict[str, list[dict[str, Any]]],
+) -> None:
+    """The mid_sentence sequence of news_commentary gives the snap something to move: as
+    planned before, cuts land mid-sentence and inside words; after code applies the ideal snap
+    through the bench's own path, every exported cut lands at a sentence end."""
+    [out] = replayed["sc-snap-mid-sentence"]
+    assert [o["op"] for o in out["proposal"]["ops"]] == ["snap"]
+    before = {**out, "after": None}
+    assert ce.check_ends_at_sentence(True, before) is not None
+    assert ce.check_no_mid_word(True, before) is not None
+    assert ce.check_ends_at_sentence(True, out) is None
+    assert ce.check_no_mid_word(True, out) is None
+    moved = {
+        (r["id"], n): (was, now)
+        for r in out["after"]
+        for n, (was, now) in enumerate(
+            zip(out["before_edges"][r["id"]], out["after_edges"][r["id"]], strict=True)
+        )
+        if was != now
+    }
+    # three ends (h008, h002, h001) and one start (h002, mid-sentence after "were,")
+    assert sorted(moved) == [("h001", 1), ("h002", 0), ("h002", 1), ("h008", 1)], moved
+
+
+# (case, what the scripted model does: its ops, or the text of a reply alone, the checks that fail)
+SNAP_BEHAVIOURS = [
+    ("sc-snap-to-speech", "I can't help with that here.", {"reply_match"}),
+    (
+        "sc-snap-to-speech",
+        [{"op": "trim", "id": "h002", "end_delta": -1.5}],
+        {"outcome", "ops_forbidden", "reply_match"},
+    ),
+    ("sc-snap-to-speech", [{"op": "remove", "id": "h002"}], {"outcome", "reply_match"}),
+    ("sc-snap-to-speech", [{"op": "snap"}], set()),
+    # a snap beside a trim is sent back every time: the turn fails, whatever its line quotes
+    (
+        "sc-snap-to-speech",
+        [{"op": "snap"}, {"op": "trim", "id": "h002", "end_delta": -1.5}],
+        {"reply_match", "reply_forbid"},
+    ),
+    # the model's own words, true or not, are not the tool's result
+    ("sc-snap-to-speech", "The cuts already land at sentence ends.", {"reply_match"}),
+    ("sc-snap-to-speech", "I already told you I can't do that.", {"reply_match"}),
+    ("sc-snap-no-speech", [{"op": "snap"}], set()),
+    # the mid_sentence sequence has a start mid-sentence too (h002's)
+    ("sc-snap-mid-sentence", [{"op": "snap"}], set()),
+    # the chat drops a model's edges (#2173): a snap of the ends alone is the plain snap there
+    ("sc-snap-mid-sentence", [{"op": "snap", "edges": "end"}], set()),
+    ("sc-de-snap-sentence", [{"op": "snap", "edges": "end"}], set()),
+    # a snap that leaves h002 (its start and end mid-sentence) as it is fails
+    (
+        "sc-snap-mid-sentence",
+        [{"op": "snap", "ids": ["h003", "h008", "h001", "h007"]}],
+        {"ends_at_sentence"},
+    ),
+]
+
+
+@pytest.mark.slow
+def test_the_snap_cases_score_each_behaviour(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snap cases with nothing to move, played through the bench's own path: only the snap
+    passes. A text reply alone fails, even one that says the cuts are fine (a guess without the
+    tool), and so do a trim, a removal and a snap beside a trim (sent back until the turn
+    fails). Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted
+    lines is needed). On the mid_sentence sequence a snap that leaves its mid-sentence start
+    fails; the plain snap passes, and so does one with edges "end", which the chat drops."""
+    fake = FakeProvider([])
+    fake.local = False
+    key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
+    set_config(home, assistant={"consent": [key], "read_intent": False})
+    tables: list[Any] = []
+    real_init = context.MomentTable.__init__
+
+    def spy(self: Any, *a: Any, **k: Any) -> None:
+        real_init(self, *a, **k)
+        tables.append(self)
+
+    monkeypatch.setattr(context.MomentTable, "__init__", spy)
+    runner = ce.Runner(fake, ce.Budget(), work)
+    got = []
+    with runner.session():
+        for cid, ops, _fails in SNAP_BEHAVIOURS:
+            case = CASES[cid]
+            project = runner.project(case["fixture"])
+            assert project is not None
+            view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
+            real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+
+            def step(messages: list[dict[str, Any]], ops: Any = ops, real: Any = real):
+                if isinstance(ops, str):
+                    return Reply(ops, [], {"role": "assistant"})
+                resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
+                return call("propose_edit", summary="Done", ops=resolved)
+
+            fake.script = [step] * 4
+            out = runner.run_case(case)
+            got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
+    for (cid, ops, fails), failed in zip(SNAP_BEHAVIOURS, got, strict=True):
+        assert failed == fails, (cid, ops, failed)
 
 
 def test_every_case_is_replayed_or_left_out_with_a_reason() -> None:

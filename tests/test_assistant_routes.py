@@ -23,6 +23,7 @@ from assistant_helpers import FakeProvider, FakeRing, Reply, _Resp, call
 from conftest import set_config
 from cutpoint import cache, config, sources, ui
 from cutpoint.assistant import cliproxy, keys, lookfor, ops, providers, session, talk
+from cutpoint.assistant import edges as ai_edges
 from cutpoint.assistant import store as ai_store
 from cutpoint.moments import moments_view
 from proxy_helpers import FakeLauncher
@@ -142,6 +143,46 @@ def test_a_tighten_is_applied_as_made_but_never_rebased(
     assert res.status_code == 409 and res.json()["detail"] == TIMING_CHANGED
     same = ui_client.post(url, json={"segments": seq}).json()
     assert same["rebased"] is False and same["after"] == prop["after"]
+
+
+def test_the_revert_of_a_snap_describes_the_change_as_exported(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """A snap's line is of the planned edges (``apply_ops``): its raw end moved 1 s later but,
+    sticky, it plays 1 s shorter than the planned end it had. Its revert, previewed and applied,
+    says the clip gets longer again, as exported, not shorter by its raw range. The op and the
+    export's speech pass are stood in for (the project has no transcript)."""
+    _p, seq, _ids = proj
+    src = seq[0]["source"]
+
+    def snap(rows, op, where, durations, planner, name, origin):
+        moved = {**rows[0], "end": rows[0]["end"] + 1.0, "sticky_end": True}
+        return [moved, *rows[1:]], "Snapped 1 cut", {(src, "end", moved["end"])}
+
+    def plan(self, rows):  # a plain end plays on 2 s; a sticky one stays where it is
+        return {r["id"]: (r["start"], r["end"] + 2.0 * (not r.get("sticky_end"))) for r in rows}
+
+    monkeypatch.setattr(ops, "_snap", snap)
+    monkeypatch.setattr(ai_edges.EdgePlanner, "plan", plan)
+    monkeypatch.setattr(ai_edges.TimedPlanner, "plan", plan)
+    use(monkeypatch, FakeProvider([call("propose_edit", summary="Snapped", ops=[{"op": "snap"}])]))
+    prop = ask(ui_client, "make every cut land at the end of a sentence", seq)["events"][-1]
+    assert prop["kind"] == "proposal", prop
+    assert prop["diff"][0]["changes"] == ["shortened"]  # 10-20 as exported, now 10-19
+    base = "/api/projects/cli/assistant"
+    applied = ui_client.post(f"{base}/proposals/{prop['id']}/applied", json={"segments": seq})
+    assert applied.status_code == 200, applied.text
+    entry = applied.json()
+    assert entry["snap"] is True
+    now = entry["after"]
+    res = ui_client.post(f"{base}/history/{entry['id']}/revert", json={"segments": now})
+    assert res.status_code == 200, res.text
+    revert = res.json()
+    assert revert["diff"][0]["changes"] == ["lengthened"]  # back to 10-20 as exported
+    url = f"{base}/proposals/{revert['id']}/applied"
+    res = ui_client.post(url, json={"segments": now, "base_key": revert["base_key"]})
+    assert res.status_code == 200, res.text
+    assert res.json()["diff"][0]["changes"] == ["lengthened"] and res.json()["snap"] is True
 
 
 def test_a_start_over_rebuilds_to_the_projects_target_total(

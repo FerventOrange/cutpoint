@@ -33,6 +33,7 @@ from cutpoint.assistant.offers import (
     _listed,
     _num,
     _range_edges,
+    snap_said,
 )
 
 # offers' names the tests read from here (proposing.KEPT_LINE)
@@ -107,6 +108,13 @@ LONGER_PAGE = "The proposal made the edit longer; asked again."
 REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
+# A snap op's error when it has nothing to move (ops.sentences._snap: "...; tell the user")
+_SNAP_IDLE = re.compile(r"op \d+ \(snap\b[^)]*\): .+; tell the user", re.S)
+# The snap fields a model's snap loses (_model_snaps): it read "the end of a sentence" as edges
+# "end" and added a reach unasked; the chat's snap keeps only its clips (sequence apply keeps all)
+_SNAP_DEFAULTS = ("to", "edges", "direction", "max_move")
+# An op's words to the model at the end of its error (snap's, tighten's): not for the page
+_TO_MODEL = re.compile(r"; tell the user\b.*\Z", re.S)
 
 # Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
 # the send-back checks, which of them are off, and who is told when one fires with the ops sent
@@ -140,6 +148,7 @@ class Proposing(Offers):
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
+        mapped = _model_snaps(mapped)  # the model's ops (a proposal's or a suggestion's)
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
@@ -636,9 +645,20 @@ class Proposing(Offers):
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
+        alone = _snap_alone(_model_snaps(_real_ops(args.get("ops"), self.table)[0]))
+        if proposed is None and alone and _SNAP_IDLE.match(problem):
+            # one snap with nothing to move: the turn ends with the op's reason in plain
+            # words, no proposal. Not sent back, so the model cannot guess trims instead (#2007)
+            self._unanswered = self._left_out_pending = None
+            logger.info("assistant: the snap has nothing to move: %s", problem)
+            self._emit({"kind": "reply", "text": snap_said(problem)})
+            return "", True
         if proposed is None:
+            # the page's line leaves out an op's words to the model ("; tell the user, or give
+            # a larger max_move"); the model gets the whole error
+            page = _TO_MODEL.sub("", problem)
             return self._rejected(
-                problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
+                page, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
@@ -1374,6 +1394,17 @@ class Check:
     offered: bool = True
 
 
+def _snap_alone(ops: Any) -> bool:
+    """Whether the model's ``ops``, as :func:`_model_snaps` made them (several snaps alone are
+    one), are exactly one snap op: a snap beside other ops is sent back as any other refusal."""
+    return (
+        isinstance(ops, list)
+        and len(ops) == 1
+        and isinstance(ops[0], dict)
+        and ops[0].get("op") == "snap"
+    )
+
+
 def _target(turn: Proposing, main: dict[str, Any]) -> float | None:
     """The length asked that the proposal ``main`` is judged by: none for the rest of a message
     whose talk ``best_talk`` found nothing for (:meth:`Proposing._as_is`)."""
@@ -1531,6 +1562,34 @@ def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
             op["ids"] = reals
         out.append(op)
     return out, ""
+
+
+def _model_snaps(ops: Any) -> Any:
+    """The model's ``ops`` (as :func:`_real_ops` made them) with its snaps as the chat's: each
+    without :data:`_SNAP_DEFAULTS`, and a proposal of several snaps and nothing else one snap.
+    Never ``sequence apply``'s ops, which keep every field and each snap."""
+    if not isinstance(ops, list):
+        return ops
+    # the chat's snap is the default one: both edges, 8 s (#2173)
+    out = [
+        {k: v for k, v in op.items() if k not in _SNAP_DEFAULTS}
+        if isinstance(op, dict) and op.get("op") == "snap"
+        else op
+        for op in ops
+    ]
+    # a snap is one pass over the clips; several in one proposal are the model splitting one
+    # request, and a later one finds nothing left to move and gets the whole proposal refused.
+    # Only snaps alone: an op between two snaps would run after the second; an empty ids is
+    # the op's own error
+    if len(out) < 2 or not all(isinstance(op, dict) and op.get("op") == "snap" for op in out):
+        return out
+    named = [op.get("ids", [op["id"]] if "id" in op else None) for op in out]
+    if not all(x is None or (isinstance(x, list) and x) for x in named):
+        return out
+    merged: dict[str, Any] = {"op": "snap"}
+    if all(named):  # every one names clips: their union, in the order first seen
+        merged["ids"] = list(dict.fromkeys(x for ids in named for x in ids))
+    return [merged]
 
 
 def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | None, str]:
