@@ -22,6 +22,7 @@ import pytest
 
 from cutpoint import ffmpeg_utils, procs
 from cutpoint.ffmpeg_utils import Watch
+from process_helpers import end_own_pid_file, end_own_pid_files, pid_in
 
 GRACE_S = 0.5  # INTERRUPT_GRACE_S of the tests
 OLD_S = 30.0  # SOFT_STOP_S of the tests: the wait an interrupted child got before
@@ -32,7 +33,6 @@ PYTHON = getattr(sys, "_base_executable", sys.executable)
 IGNORE_SIGINT = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n"
 IGNORES = IGNORE_SIGINT + "time.sleep(60)\n"
 WRAP = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
-KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 def pid_line(path: Path) -> str:
@@ -48,8 +48,11 @@ def until_exists(path: Path) -> None:
 
 
 def wait_for(path: Path) -> int:
-    until_exists(path)
-    return int(path.read_text())
+    deadline = time.monotonic() + 60
+    while (pid := pid_in(path)) is None:  # Windows: a file just renamed in may refuse a read
+        assert time.monotonic() < deadline, f"{path.name} never written"
+        time.sleep(0.02)
+    return pid
 
 
 def gone(pid: int) -> bool:
@@ -107,11 +110,7 @@ def children(monkeypatch, tmp_path):
             kill(proc)
         with suppress(subprocess.TimeoutExpired):
             wait(proc, 10)
-    for pid_file in tmp_path.glob("*.pid"):
-        pid = int(pid_file.read_text())
-        if procs.pid_alive(pid):
-            with suppress(OSError):
-                os.kill(pid, KILL)
+    end_own_pid_files(tmp_path)  # a pid file's writer only, never a later owner of its pid
 
 
 def interrupt_once(monkeypatch, method: str, children: Started) -> list:
@@ -291,9 +290,7 @@ def test_a_real_sigint_stops_a_run_whose_child_ignores_it(tmp_path, mode, target
             os.killpg(driver.pid, signal.SIGKILL)
         with suppress(subprocess.TimeoutExpired):
             driver.communicate(timeout=10)
-        if child is not None and procs.pid_alive(child):
-            with suppress(OSError):
-                os.kill(child, signal.SIGKILL)
+        end_own_pid_file(pid_file)
 
 
 # a line to stdout and one to stderr at once, then every 0.5 s for 3 s, the last as it exits
@@ -499,6 +496,5 @@ def test_a_timed_out_child_whose_grandchild_holds_the_pipes_is_not_waited_for(
         if os.name != "nt":  # Windows: the grandchild holds them, and only its end closes them
             assert child.stdout.closed and child.stderr.closed  # review F4
     finally:
-        pid = wait_for(grandchild)
-        with suppress(OSError):
-            os.kill(pid, KILL)
+        until_exists(grandchild)
+        end_own_pid_file(grandchild)

@@ -8,7 +8,6 @@ run for a minute; it is killed afterwards with the ``Popen`` methods as they wer
 from __future__ import annotations
 
 import gc
-import os
 import subprocess
 import time
 import warnings
@@ -18,7 +17,8 @@ import pytest
 
 from cutpoint import procs
 from cutpoint.pano import stitch
-from test_interrupt_after_spawn import KILL, PYTHON, pid_line, written
+from process_helpers import end_own_pid_file
+from test_interrupt_after_spawn import PYTHON, pid_line, written
 
 pytestmark = pytest.mark.slow
 
@@ -85,6 +85,4 @@ def test_a_ctrl_c_before_the_wait_stops_the_sdk(monkeypatch, tmp_path):
                 kill(proc)
             with suppress(subprocess.TimeoutExpired):
                 wait(proc, 10)
-        if pid_file.exists() and procs.pid_alive(pid := int(pid_file.read_text())):
-            with suppress(OSError):
-                os.kill(pid, KILL)
+        end_own_pid_file(pid_file)  # its writer only, never a later owner of its pid

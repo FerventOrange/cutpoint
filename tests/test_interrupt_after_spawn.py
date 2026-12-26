@@ -12,7 +12,6 @@ import ctypes
 import gc
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -25,6 +24,7 @@ import pytest
 
 from cutpoint import ffmpeg_utils, procs
 from cutpoint.ffmpeg_utils import ChildScope, Watch
+from process_helpers import end_own_pid_files, pid_in
 
 GRACE_S = 0.5  # INTERRUPT_GRACE_S of the tests
 OLD_S = 30.0  # SOFT_STOP_S of the tests: a stop that waited it would be far over the bounds
@@ -33,7 +33,6 @@ START_S = 30.0  # a process start on a loaded machine
 # The base interpreter: on Windows a venv's python.exe is a launcher whose kill would leave
 # the real interpreter running
 PYTHON = getattr(sys, "_base_executable", sys.executable)
-KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 IGNORES = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(25)\n"
 
 
@@ -44,10 +43,10 @@ def pid_line(path: Path) -> str:
 
 def written(path: Path) -> int:
     deadline = time.monotonic() + START_S
-    while not path.exists():
+    while (pid := pid_in(path)) is None:  # Windows: a file just renamed in may refuse a read
         assert time.monotonic() < deadline, f"{path.name} not written within {START_S:g} s"
         time.sleep(0.02)
-    return int(path.read_text())
+    return pid
 
 
 def gone(pid: int) -> bool:
@@ -105,11 +104,7 @@ def trap(monkeypatch, tmp_path):
             kill(proc)
         with suppress(subprocess.TimeoutExpired):
             wait(proc, 10)
-    for pid_file in tmp_path.glob("*.pid"):
-        pid = int(pid_file.read_text())
-        if procs.pid_alive(pid):
-            with suppress(OSError):
-                os.kill(pid, KILL)
+    end_own_pid_files(tmp_path)  # a pid file's writer only, never a later owner of its pid
 
 
 def stand_in(monkeypatch, code: str) -> None:
