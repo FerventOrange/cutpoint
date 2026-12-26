@@ -37,6 +37,7 @@ n = int(sys.argv[1])
 if n < {stalls}:
     pathlib.Path(sys.argv[-1]).write_bytes(b"half")
     {wait}
+    sys.exit(3)  # not stopped: an unjudged run fails (exit 3), never passes as a join
 pathlib.Path(sys.argv[-1]).write_bytes(b"joined")
 """
 EARLIER = b"an earlier final"
