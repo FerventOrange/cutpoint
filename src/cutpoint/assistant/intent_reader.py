@@ -160,12 +160,12 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - target_seconds: the length the user wants for the WHOLE video; null when it gives none. A length for one clip or each clip, a change ("30 s longer"), a share ("half that"), a place in the video ("the clip at 3:00"), a part of it ("the first 5 minutes", "2:00 to 3:00") or a statement of the length it has now ("it runs 4 minutes") is null. For a span of lengths ("2 to 3 minutes long", "between 1 and 2 minutes") give its shorter end here and its longer end in max_seconds.
 - max_seconds: the longer end of such a span; else null.
 - length_bound: at_most (under, at most, up to, no longer than, max), at_least (at least, no shorter than, not under), exactly (exactly, precisely), else about; about when target_seconds is null or for a span.
-- change_seconds: seconds to add to the whole video (positive: "30 s longer", "another 20 seconds") or take off it (negative: "20 s shorter", "trim 30 seconds", "cut the first 2 minutes", "tighten it by 10 s"); null when it names no amount. change_from: start when the time comes off the beginning ("the first ...", "from the intro"), end when off the end ("the last ...", "off the end"), else any.
+- change_seconds: seconds to add to the whole video (positive: "30 s longer", "another 20 seconds") or take off it (negative: "20 s shorter", "take 30 seconds off", "cut the first 2 minutes", "tighten it by 10 s"); null when it names no amount. change_from: start when the time comes off the beginning ("the first ...", "from the intro"), end when off the end ("the last ...", "off the end"), else any.
 - length_direction: shorter or longer when it asks for the whole video to be shorter or longer and names no amount, length or share; else none. A part or a clip ("make the intro shorter") is none. A length to stay under or within ("less than 2 minutes", "within 45 s") is none too: it is target_seconds, its length_bound at_most as above.
 - change_factor: the share of its current length the user wants the whole video to have ("half as long" 0.5, "half that" 0.5, "double it" 2); else null.
 - clip_seconds: the length the user wants one named clip or each clip to have ("make clip 2 ten seconds", "each clip 5 s"); else null.
 - range_action, range_from, range_to: a part of the video named by two times ("2:00 to 3:00"). keep: only that part stays. cut: that part goes. Else none with null times. A span of lengths ("between 2 and 3 minutes long") is no range.
-- pauses: dead_air when it asks to take out pauses, silences or dead air, or to tighten the video or a clip with no amount of time ("tighten it", "tighten clip 2"); every_pause when it asks to cut every pause, word by word, jump cuts or a snappy pace; else none. An amount of time to cut ("tighten it by 20 s") is none. Only a message about pauses, silence, dead air, gaps or breathing room, or one that says tighten or tighter, is pauses: one that names what to cut by its words or content ("the bit where they say ...", "the part about ...") or where the cuts land ("at the end of a sentence") is none.
+- pauses: dead_air when it asks to take out pauses, silences or dead air, or to tighten the video or a clip with no amount of time ("tighten the edit", "tighten clip 2"); every_pause when it asks to cut every pause, word by word, jump cuts or a snappy pace; else none. An amount of time to cut ("tighten it by 20 s") is none. Only a message about pauses, silence, dead air, gaps or breathing room, or one that says tighten or tighter, is pauses: one that names what to cut by its words or content ("the bit where they say ...", "the part about ...") or where the cuts land ("at the end of a sentence") is none.
 - pauses_clips: all when the pauses come out of the whole video or every clip; named when the message names the clips they come out of ("in clip 3", "the intro"); none when pauses is none.
 - edit: it asks to change the sequence or the export. advice: it is a question that asks for an opinion or how something works, not for a change. A request worded as a question ("can you ...?") is an edit, not advice.
 - remove: it asks to take whole clips out or replace them; taking time off (trim, shorten, a range, pauses) is not remove. A clip named by one time ("the clip at 1:30") is remove, with no range. clear: it asks to empty the whole sequence or start over.
@@ -222,7 +222,10 @@ Examples:
             "get rid of the long silences, and don't delete any clip",
             {"pauses": "dead_air", "pauses_clips": "all", "edit": True},
         ),
-        ("tighten it", {"pauses": "dead_air", "pauses_clips": "all", "edit": True}),
+        (
+            "can you tighten the whole thing up a bit",
+            {"pauses": "dead_air", "pauses_clips": "all", "edit": True},
+        ),
         ("cut the bit where he says hello to the chat", {"edit": True}),
         ("it runs 5 minutes now. which clip would you drop?", {"advice": True}),
         ("it runs 6 minutes, make it a third of that", {"change_factor": 0.333, "edit": True}),
