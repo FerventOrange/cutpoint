@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+import requests
 from huggingface_hub import constants as hf_constants
 from huggingface_hub import snapshot_download
 from huggingface_hub.utils import LocalEntryNotFoundError
@@ -189,9 +190,86 @@ def test_other_model_name_names_its_setup_command(fakes, caplog):
 
 def test_failed_download_is_raised_not_retried(fakes):
     fakes.download_error = LocalEntryNotFoundError("offline")
-    with pytest.raises(LocalEntryNotFoundError):
+    with pytest.raises(transcribe.ModelMissingError):
         transcribe.Transcriber()._load()
     assert len(fakes.loads) == 2 and fakes.downloads == ["small"]
+
+
+@pytest.mark.parametrize(
+    ("offline", "error", "text"),
+    [
+        (
+            True,
+            LocalEntryNotFoundError("Cannot find an appropriate cached snapshot folder"),
+            "Whisper small (~480 MB) is not downloaded and Hugging Face offline mode is on: "
+            "`cutpoint setup --only whisper` fetches it",
+        ),
+        (
+            False,
+            LocalEntryNotFoundError("An error happened while trying to locate the files"),
+            "The download of Whisper small (~480 MB) failed (no connection to the model host): "
+            "`cutpoint setup --only whisper` fetches it when online",
+        ),
+        (
+            False,
+            requests.ConnectionError("Max retries exceeded"),
+            "The download of Whisper small (~480 MB) failed (no connection to the model host): "
+            "`cutpoint setup --only whisper` fetches it when online",
+        ),
+    ],
+)
+def test_missing_model_error_names_the_model_and_the_command_not_the_library_text(
+    fakes, monkeypatch, caplog, offline, error, text
+):
+    """#2181: analyze without the Whisper model and without network showed the download
+    library's raw text. A partial cache fails the same way (see the partial-cache test)."""
+    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", offline)
+    fakes.download_error = error
+    with (
+        caplog.at_level(logging.DEBUG, logger=transcribe.logger.name),
+        pytest.raises(transcribe.ModelMissingError) as exc,
+    ):
+        transcribe.Transcriber()._load()
+    assert str(exc.value) == text
+    assert str(error) not in str(exc.value) and str(error) in caplog.text  # DEBUG only
+
+
+def test_partial_cache_without_a_download_names_the_model(fakes, hf_cache, monkeypatch):
+    def incomplete(*_a, **_k):
+        from huggingface_hub.errors import IncompleteSnapshotError  # noqa: PLC0415
+
+        raise IncompleteSnapshotError("1 file(s) are missing (model.bin)", snapshot_path="x")
+
+    monkeypatch.setattr(sys.modules[__name__], "snapshot_download", incomplete)
+    fakes.download_error = LocalEntryNotFoundError("offline")
+    with pytest.raises(transcribe.ModelMissingError, match="Whisper small"):
+        transcribe.Transcriber()._load()
+
+
+def test_the_cpu_fallback_load_says_the_same(fakes, monkeypatch):
+    """The CPU fallback loads through the same helper: a missing model is named there too."""
+    fakes.download_error = LocalEntryNotFoundError("offline")
+    tr = transcribe.Transcriber(model="small")
+    tr._fallback_to_cpu(RuntimeError("Library cublas64_12.dll is not found"))
+    with pytest.raises(transcribe.ModelMissingError, match=r"`cutpoint setup --only whisper`"):
+        tr._load()
+
+
+def test_the_error_line_and_the_json_error_carry_the_same_text(
+    fakes, home, monkeypatch, capsys, caplog
+):
+    """analyze --json: error.message is the ERROR line, code not_found."""
+    import cutpoint.analyze as analyze_module  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        analyze_module, "analyze", lambda *_a, **_k: transcribe.Transcriber().load()
+    )
+    fakes.download_error = LocalEntryNotFoundError("offline")
+    assert cli.main(["analyze", "clip.mp4", "--json", "--model", "small"]) == 1
+    error = envelope(capsys.readouterr().out)["error"]
+    assert error["code"] == "not_found"
+    assert messages(caplog, "ERROR") == [error["message"]]
+    assert "Whisper small" in error["message"] and "cutpoint setup" in error["message"]
 
 
 def test_corrupt_model_is_raised_without_a_download(fakes, hf_cache):
@@ -280,7 +358,7 @@ def test_a_cublas_alloc_failure_is_not_a_missing_library(fakes, caplog):
 def test_hub_failure_on_cuda_does_not_retry_on_the_cpu(fakes, monkeypatch, tmp_path):
     monkeypatch.setattr(transcribe, "cuda_available", lambda: True)
     fakes.download_error = LocalEntryNotFoundError("offline")
-    with pytest.raises(LocalEntryNotFoundError):
+    with pytest.raises(transcribe.ModelMissingError, match="Whisper medium"):
         transcribe.Transcriber().transcribe(tmp_path / "a.wav")
     assert [c["device"] for c in fakes.loads] == ["cuda", "cuda"]
     assert fakes.downloads == ["medium"]

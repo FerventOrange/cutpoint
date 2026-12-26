@@ -266,11 +266,18 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
     Only when huggingface_hub reports the model missing or incomplete in the cache
     (``LocalEntryNotFoundError``), it is downloaded once, as before, with an INFO line. Any
     other error (a corrupt model, a bad name) is raised as it is.
+
+    Raises:
+        ModelMissingError: The download found no connection (or offline mode is on); its text
+            names the model and the ``cutpoint setup`` command, the library's text is at DEBUG.
     """
     quiet_hub_handler()
+    import requests  # noqa: PLC0415
     from faster_whisper import WhisperModel  # noqa: PLC0415
+    from huggingface_hub import constants as hf_constants  # noqa: PLC0415
     from huggingface_hub.utils import LocalEntryNotFoundError  # noqa: PLC0415
 
+    network_errors = (ConnectionError, requests.ConnectionError, requests.Timeout)
     try:
         return WhisperModel(name, device=device, compute_type=compute_type, local_files_only=True)
     except LocalEntryNotFoundError as err:
@@ -280,7 +287,31 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
         _sized(name),
         setup_command(name),
     )
-    return WhisperModel(name, device=device, compute_type=compute_type)
+    try:
+        return WhisperModel(name, device=device, compute_type=compute_type)
+    except (LocalEntryNotFoundError, *network_errors) as err:
+        logger.debug("whisper %s download failed: %s", name, err)
+        text = _missing_text(name, offline=hf_constants.HF_HUB_OFFLINE)
+        raise ModelMissingError(text) from err
+
+
+class ModelMissingError(FileNotFoundError):
+    """The whisper model is not in the Hugging Face cache and could not be downloaded: a
+    ``not_found`` error whose text names the model and the command that fetches it (#2181)."""
+
+
+def _missing_text(name: str, *, offline: bool) -> str:
+    """What a run says when whisper ``name`` is not downloaded and the download did not work."""
+    command = f"`{setup_command(name)}`"
+    if offline:
+        return (
+            f"{_sized(name)} is not downloaded and Hugging Face offline mode is on: "
+            f"{command} fetches it"
+        )
+    return (
+        f"The download of {_sized(name)} failed (no connection to the model host): "
+        f"{command} fetches it when online"
+    )
 
 
 # What Whisper writes for a sound that is not speech: "[Laughter]", "(laughs)", "*sighs*".
@@ -474,7 +505,11 @@ class Transcriber:
             if isinstance(err, LowMemoryError):  # the memory guard: no CPU fallback either
                 raise
             # A model the Hub cannot give (offline, unknown repo) is not there on the CPU either
-            if self.device != "cuda" or type(err).__module__.startswith("huggingface_hub"):
+            if (
+                self.device != "cuda"
+                or isinstance(err, ModelMissingError)
+                or type(err).__module__.startswith("huggingface_hub")
+            ):
                 self._raise_if_out_of_memory(err, wav)
                 raise
             self._fallback_to_cpu(err)

@@ -90,6 +90,10 @@ an interrupted download resumes. If that fails (offline, proxy), pre-download it
 with access, or set `HF_HOME` to a folder that already has it, or pass a model folder to
 `--model`. Use `analyze --model small` for a smaller download.
 
+Without the model in the cache and without a connection to the model host (or with
+`HF_HUB_OFFLINE=1`), `analyze` stops with `not_found`. The message names the Whisper model and the
+`cutpoint setup` command that fetches it; the Hub library's own text is shown with `-v`.
+
 ## Wrong language or poor transcript
 
 Force the language with `analyze --language en`. It transcribes the footage again in that
