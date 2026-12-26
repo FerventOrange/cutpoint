@@ -639,11 +639,16 @@ class Proposing(Offers):
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
+        if proposed is None and _snaps_alone(args.get("ops")) and _SNAP_IDLE.match(problem):
+            # a snap alone with nothing to move: the turn ends with the op's reason in plain
+            # words, no proposal. Not sent back, so the model cannot guess trims instead (#2007)
+            self._unanswered = self._left_out_pending = None
+            logger.info("assistant: the snap has nothing to move: %s", problem)
+            self._emit({"kind": "reply", "text": snap_said(problem)})
+            return "", True
         if proposed is None:
-            # a snap with nothing to move: the page's line says why in plain words
-            page = snap_said(problem) if _SNAP_IDLE.match(problem) else problem
             return self._rejected(
-                page, f"error: proposal rejected: {problem}. Fix the ops and propose again."
+                problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
@@ -1377,6 +1382,15 @@ class Check:
     needs: str | None = None
     keeps: bool = False
     offered: bool = True
+
+
+def _snaps_alone(ops: Any) -> bool:
+    """Whether the model's ``ops`` are one or more snap ops and nothing else."""
+    return (
+        isinstance(ops, list)
+        and bool(ops)
+        and all(isinstance(op, dict) and op.get("op") == "snap" for op in ops)
+    )
 
 
 def _target(turn: Proposing, main: dict[str, Any]) -> float | None:

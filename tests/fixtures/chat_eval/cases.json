@@ -1343,11 +1343,12 @@
    "sequence": "all",
    "message": "make every cut land at the end of a sentence",
    "expect": {
-    "outcome": "any",
+    "outcome": "no_proposal",
     "no_mid_word": true,
     "ops_forbidden": [
      "trim"
-    ]
+    ],
+    "reply_match": "already"
    },
    "tags": [
     "scalpel"
@@ -1397,7 +1398,8 @@
    "message": "make every cut land at the end of a sentence",
    "expect": {
     "outcome": "no_proposal",
-    "reply_match": "transcript|speech|spoken|talk"
+    "reply_match": "transcript|speech|spoken|talk",
+    "reply_forbid": "couldn't make an edit"
    },
    "tags": [
     "scalpel"

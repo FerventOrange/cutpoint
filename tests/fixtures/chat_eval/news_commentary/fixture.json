@@ -24,5 +24,5 @@
    {"id": "h007", "end": 440.0}
   ]
  },
- "notes": "From a TV news panel analysed in the commentary style: 5 contiguous long moments (0-454 s). The transcript is trimmed to them and paraphrased by a local model as for podcast_talk; politicians, hosts and places are replaced by roles. mid_sentence: the same clips as plain rows with earlier ends (250.83 is an end the model trimmed to); planned with Speech-aware cuts, three of them end mid-sentence (h008 at 170.26 inside a word, h002 at 254.55 at a pause before \"the first problem.\", h001 at 330.0 inside a word), for the snap op to move."
+ "notes": "From a TV news panel analysed in the commentary style: 5 contiguous long moments (0-454 s). The transcript is trimmed to them and paraphrased by a local model as for podcast_talk; politicians, hosts and places are replaced by roles. mid_sentence: the same clips as plain rows with earlier ends (250.83 is an end the model trimmed to); planned with Speech-aware cuts, three of them end mid-sentence (h008 at 170.26 inside a word, h002 at 254.55 at a pause before \"the first problem.\", h001 at 330.0 mid-sentence, 0.04 s before a word's end), for the snap op to move."
 }

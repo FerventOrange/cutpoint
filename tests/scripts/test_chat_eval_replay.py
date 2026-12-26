@@ -26,6 +26,7 @@ import pytest
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
 from cutpoint.assistant import context, providers
+from cutpoint.assistant.providers import Reply
 from cutpoint.moments import moments_view
 from cutpoint.state import reset_state
 
@@ -250,6 +251,64 @@ def test_the_snap_moves_mid_sentence_cuts_of_its_fixture(
     assert ce.check_no_mid_word(True, out) is None
     moved = [r for r in out["after"] if out["after_edges"][r["id"]] != out["before_edges"][r["id"]]]
     assert len(moved) == 3
+
+
+SAYS_NOTHING = "I can't help with that here."
+# (case, what the scripted model does: ops or None for a text reply alone, the checks that fail)
+SNAP_BEHAVIOURS = [
+    ("sc-snap-to-speech", None, {"reply_match"}),
+    (
+        "sc-snap-to-speech",
+        [{"op": "trim", "id": "h002", "end_delta": -1.5}],
+        {"outcome", "ops_forbidden", "reply_match"},
+    ),
+    ("sc-snap-to-speech", [{"op": "remove", "id": "h002"}], {"outcome", "reply_match"}),
+    ("sc-snap-to-speech", [{"op": "snap"}], set()),
+    ("sc-snap-no-speech", [{"op": "snap"}], set()),
+]
+
+
+@pytest.mark.slow
+def test_the_snap_cases_score_each_behaviour(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snap cases with nothing to move, played through the bench's own path: only the snap
+    passes. A text reply alone that says nothing of why fails, a trim fails, a removal fails.
+    Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted lines is
+    needed)."""
+    fake = FakeProvider([])
+    fake.local = False
+    key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
+    set_config(home, assistant={"consent": [key], "read_intent": False})
+    tables: list[Any] = []
+    real_init = context.MomentTable.__init__
+
+    def spy(self: Any, *a: Any, **k: Any) -> None:
+        real_init(self, *a, **k)
+        tables.append(self)
+
+    monkeypatch.setattr(context.MomentTable, "__init__", spy)
+    runner = ce.Runner(fake, ce.Budget(), work)
+    got = []
+    with runner.session():
+        for cid, ops, _fails in SNAP_BEHAVIOURS:
+            case = CASES[cid]
+            project = runner.project(case["fixture"])
+            assert project is not None
+            view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
+            real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+
+            def step(messages: list[dict[str, Any]], ops: Any = ops, real: Any = real):
+                if ops is None:
+                    return Reply(SAYS_NOTHING, [], {"role": "assistant"})
+                resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
+                return call("propose_edit", summary="Done", ops=resolved)
+
+            fake.script = [step] * 4
+            out = runner.run_case(case)
+            got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
+    for (cid, ops, fails), failed in zip(SNAP_BEHAVIOURS, got, strict=True):
+        assert failed == fails, (cid, ops, failed)
 
 
 def test_every_case_is_replayed_or_left_out_with_a_reason() -> None:

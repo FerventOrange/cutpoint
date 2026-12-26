@@ -35,6 +35,7 @@ SAID_AT_ENDS = [
     for n in range(1, 13)
     for w in (word(80.0 * n + 1, 80.0 * n + 2, "Hi."), word(80.0 * n + 45, 80.0 * n + 49, "there."))
 ]
+TRIMS = [{"op": "trim", "id": "m3", "end": 280.0}, {"op": "trim", "id": "m4", "start": 330.0}]
 TEXT_ONLY = Reply("The cuts are fine as they are.", [], {"role": "assistant"})
 
 
@@ -80,15 +81,23 @@ def test_the_model_s_snap_applies_with_the_op_s_line() -> None:
         ),
     ],
 )
-def test_a_snap_with_nothing_to_move_ends_with_a_plain_line_and_no_proposal(
+def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
     said: Any, op: dict[str, Any], line: str
 ) -> None:
-    """The existing path of a refused proposal: the page gets a muted line (here the op's
-    reason in plain words, :func:`cutpoint.assistant.offers.snap_said`), the model the op's error to fix or tell;
-    nothing of the proposal is shown. Its text answer (after the one nudge) ends the turn."""
-    fake, turn = _turn(_proposed(op), TEXT_ONLY, TEXT_ONLY, said=said)
+    """A snap alone with nothing to move ends the turn: one reply with the op's reason in
+    plain words (:func:`cutpoint.assistant.offers.snap_said`), no proposal, and the model is not
+    asked again, so the trims it would guess next are never made."""
+    fake, turn = _turn(_proposed(op), _proposed(*TRIMS), said=said)
     assert turn.status == "done", turn.error
-    events = turn.view()["events"]
-    assert [e["kind"] for e in events] == ["rejected", "reply"], events
-    assert events[0]["text"] == line
-    assert "tell the user" in str(fake.requests[1]["messages"])  # the model has the error
+    assert len(fake.requests) == 1
+    assert [(e["kind"], e.get("text")) for e in turn.view()["events"]] == [("reply", line)]
+
+
+def test_an_idle_snap_beside_other_ops_is_sent_back() -> None:
+    """A snap mixed with other ops stays an ordinary refused proposal: the model is told the
+    error and may fix the ops."""
+    fake, turn = _turn(_proposed({"op": "remove", "id": "m5"}, {"op": "snap"}), TEXT_ONLY, said=[])
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) >= 2
+    assert _kinds(turn)[0] == "rejected"
+    assert "tell the user" in str(fake.requests[1]["messages"])

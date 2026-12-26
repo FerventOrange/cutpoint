@@ -371,7 +371,7 @@ def off_sentence_cuts(out: dict[str, Any]) -> list[str]:
 def check_ends_at_sentence(want: bool, out: dict[str, Any]) -> str | None:
     if not want:
         return None
-    if not out.get("words"):
+    if not any((out.get("words") or {}).values()):  # run_case gives {source: []} without words
         return "no transcript words to check against"
     bad = off_sentence_cuts(out)
     return f"cuts not at a sentence end: {bad[:5]}" if bad else None
