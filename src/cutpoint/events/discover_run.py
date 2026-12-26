@@ -58,6 +58,7 @@ class DiscoverRun:
         *,
         load_preset: Callable[..., Any],
         game_key_for_path: Callable[..., str],
+        warned_timeout: set[str] | None = None,
     ) -> None:
         self.project = project
         self.sources = sources
@@ -89,7 +90,10 @@ class DiscoverRun:
         self.shown = 0.0  # the discovery part's pct never goes back
         self.keep_pct = False  # a discovery inside the OCR step (#1491): its detail only
         self.out: dict[str, Any] = {}
-        self.warned_timeout: set[str] = set()  # games whose vision timeout was warned (#1086)
+        # games whose vision timeout was warned (#1086), shared with the pipeline's reminder
+        # (:func:`cutpoint.events.pipeline._cut_short`, #1759); the steps of those to warn yet
+        self.warned_timeout: set[str] = set() if warned_timeout is None else warned_timeout
+        self.timed_out: dict[str, list[str]] = {}
 
     def run(self) -> dict[str, Any]:
         """Group the sources per game, then discover and check each game in turn."""
@@ -106,6 +110,7 @@ class DiscoverRun:
                     self._known_game(game, srcs, tested, existing)
         finally:
             self.make_ocr.release()
+            self._flush_timeouts()
         return self.out
 
     def rediscover_feed(self, game: str) -> str | None:
@@ -171,6 +176,7 @@ class DiscoverRun:
             raise
         finally:
             self.make_ocr.release()
+            self._flush_timeouts()
         if self.load_preset(new, self.project) is None:
             logger.info("%s: the discovery made no HUD preset; it keeps '%s'", s.name, game)
             self._undo_move(path, sid, prior, prior_record, game)
@@ -716,18 +722,37 @@ class DiscoverRun:
         return rec
 
     def _warn_timeout(self, game: str, steps: list[str]) -> None:
-        """The ``discovery_timed_out`` warning of ``game``, once per run."""
+        """The ``discovery_timed_out`` warning of ``game``, once per run: given at the end of
+        the discovery (:meth:`_flush_timeouts`), once the attempt is counted."""
         if game in self.warned_timeout:
             return
         self.warned_timeout.add(game)
-        jsonout.log_warn(
-            "discovery_timed_out",
-            f"The vision model timed out in the HUD discovery for {game!r} "
-            f"({', '.join(steps)}): its kill feed and other HUD regions may be missing or "
-            "wrong, so this run may read no kills. The next run with a vision model that "
-            "answers asks again",
-            logger=logger,
-        )
+        self.timed_out[game] = steps
+
+    def _flush_timeouts(self) -> None:
+        """The ``discovery_timed_out`` warnings of :meth:`_warn_timeout`. Of a game whose preset
+        a timeout left incomplete it ends with how that preset is discovered again
+        (:func:`cutpoint.events.hud_map.cut_short_hint`, #1759)."""
+        for game, steps in self.timed_out.items():
+            preset = self.load_preset(game, self.project)
+            path = getattr(preset, "path", None)
+            hint = "The next run with a vision model that answers asks again"
+            if path is not None and feed_labels.incomplete(cache.load_json(path)):
+                # this run's model is the one the next discovery uses
+                model = getattr(self.hud_mapper, "model", None)
+                hint = vision_map.cut_short_hint(
+                    vision_map.cut_short_state(game, path, model),
+                    path,
+                    model_known=model is not None,
+                )
+            jsonout.log_warn(
+                "discovery_timed_out",
+                f"The vision model timed out in the HUD discovery for {game!r} "
+                f"({', '.join(steps)}): its kill feed and other HUD regions may be missing or "
+                f"wrong, so this run may read no kills. {hint}",
+                logger=logger,
+            )
+        self.timed_out = {}
 
     def _timed_out(self, proposal: dict[str, Any] | None) -> bool:
         """Whether a vision attempt gave nothing because of a timeout (the discovery's calls, or
@@ -818,13 +843,15 @@ class DiscoverRun:
         tried_as = f"{mapper.model}|{stamp}"
         if vision_map.tried(game, tried_as, existing.path):
             if feed_labels.incomplete(cache.load_json(existing.path)):
+                # the reason it is skipped: the timeouts, or an attempt that gave nothing (#1759)
+                why = vision_map.tried_why(game, tried_as, existing.path)
                 logger.info(
                     "The HUD preset '%s' (%s) was discovered while the vision model timed out, "
-                    "and is not discovered again with this model after %d tries; delete it to "
-                    "discover it again",
+                    "and is not discovered again with this model (%s); delete it to discover it "
+                    "again",
                     game,
                     existing.path,
-                    vision_map.TIMEOUT_TRIES,
+                    why,
                 )
             return False
         retry = bool(feed_labels.incomplete(cache.load_json(existing.path)))

@@ -740,15 +740,18 @@ def apply(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict[str, Any]]
     saves it), one WARNING per finding and a ``--json`` warning each. Also copies the sources
     whose HUD the OCR layer discovered again for a misplaced feed (:func:`feed_misplaced`;
     events.json ``settings.feed_rediscovered``) into ``hl["settings"]["feed_rediscovered"]``
-    (absent when none). Changes nothing else."""
+    (absent when none), and likewise the HUD presets a vision timeout left incomplete that the
+    OCR layer read with (events.json ``settings.discovery_cut_short``, #1759). Changes nothing
+    else."""
     found = run(hl, ev)
     jsonout.drop_warnings(CODES)  # edit: the events step's findings replace the analysis's
     settings = hl.setdefault("settings", {})
-    moved = _dict(_dict(ev).get("settings")).get("feed_rediscovered")
-    if isinstance(moved, list) and moved:
-        settings["feed_rediscovered"] = moved
-    else:
-        settings.pop("feed_rediscovered", None)
+    for key in ("feed_rediscovered", "discovery_cut_short"):
+        got = _dict(_dict(ev).get("settings")).get(key)
+        if isinstance(got, list) and got:
+            settings[key] = got
+        else:
+            settings.pop(key, None)
     if found:
         settings["self_checks"] = found
     else:  # a finding of an earlier run is stale
