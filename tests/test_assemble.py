@@ -1355,3 +1355,82 @@ def test_a_join_reads_a_clip_whose_name_has_graph_characters(tmp_path, monkeypat
     assemble.concat_copy(files, copy, infos)
     assemble.concat_reencode(files, infos, reencode)
     assert _frames(copy) == _frames(reencode) == sum(_frames(f) for f in files)
+
+
+def _rated(name: str, rate: str) -> MediaInfo:
+    return media_info(Path(name), 2.0, fps=Fraction(rate))
+
+
+@pytest.mark.parametrize(
+    ("rates", "used", "found", "other"),
+    [
+        (["30", "60"], "30 fps", "30 fps: 1 clip, 60 fps: 1 clip", ["002.mp4"]),
+        (["25", "30000/1001", "25"], "25 fps", "25 fps: 2 clips, 29.97 fps: 1 clip", ["002.mp4"]),
+        (
+            ["24000/1001", "25", "30", "25"],
+            "23.976 fps",
+            "23.976 fps: 1 clip, 25 fps: 2 clips, 30 fps: 1 clip",
+            ["002.mp4", "003.mp4", "004.mp4"],
+        ),
+        (["30", "30", "30"], None, None, []),
+    ],
+    ids=["30+60", "25+29.97", "three-rates", "one-rate"],
+)
+def test_clips_of_different_frame_rates_get_one_warning_naming_the_rates(
+    caplog, rates, used, found, other
+):
+    files = [Path(f"{n:03d}.mp4") for n in range(1, len(rates) + 1)]
+    infos = [_rated(f.name, r) for f, r in zip(files, rates, strict=True)]
+    with jsonout.run("assemble") as res, caplog.at_level(logging.WARNING):
+        assemble._warn_mixed_rates(files, infos, timeline=False)
+    if used is None:
+        assert res.warnings == [] and not caplog.records
+        return
+    [w] = res.warnings
+    assert w["code"] == "mixed_frame_rates"
+    assert w["files"] == [str(Path(n).resolve()) for n in other]
+    assert f"({found}); the video is at {used}, the rate of the first clip" in w["message"]
+    assert "/1001" not in w["message"]
+    assert [r.getMessage() for r in caplog.records] == [w["message"]]
+
+
+@needs_ffmpeg
+def test_a_folder_of_30_and_60_fps_clips_is_joined_at_the_first_rate_with_one_warning(
+    tmp_path, monkeypatch, caplog
+):
+    """Clips of two rates in one folder (an old export, a clip added by hand): the video is at
+    the first clip's rate, as always, and says so once, also in the ``--json`` warnings."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    _clip(clips_dir / "001_a.mp4", 1.0, 1.0, rate="30")
+    _clip(clips_dir / "002_b.mp4", 1.0, 1.0, rate="60")
+    with jsonout.run("assemble") as res, caplog.at_level(logging.WARNING):
+        out = assemble.assemble(clips_dir, join=assemble.JoinOptions())
+    assert ffmpeg_utils.probe(out).fps == 30
+    [w] = res.warnings
+    assert (w["code"], w["files"]) == ("mixed_frame_rates", [str(clips_dir / "002_b.mp4")])
+    assert "(30 fps: 1 clip, 60 fps: 1 clip); the video is at 30 fps" in w["message"]
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        w["message"]
+    ]
+
+
+@pytest.mark.parametrize("kind", ["fcpxml", "otio"])
+def test_a_timeline_of_clips_at_two_rates_warns_once_and_says_what_it_does(
+    tmp_path, monkeypatch, caplog, kind
+):
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir()
+    for name in ("001_a", "002_b"):
+        (clips_dir / f"{name}.mp4").write_bytes(b"x")
+    rates = {"001_a.mp4": "25", "002_b.mp4": "30000/1001"}
+    monkeypatch.setattr(assemble, "probe", lambda p: _rated(p.name, rates[p.name]))
+    with jsonout.run("assemble") as res, caplog.at_level(logging.WARNING):
+        assemble.assemble(clips_dir, join=assemble.JoinOptions(output_format=kind))
+    [w] = [w for w in res.warnings if w["code"] == "mixed_frame_rates"]
+    assert w["files"] == [str(clips_dir / "002_b.mp4")]
+    assert "the timeline is at 25 fps, the rate of the first clip" in w["message"]
+    assert "(25 fps: 1 clip, 29.97 fps: 1 clip)" in w["message"]
+    assert "laid out by their length in seconds" in w["message"]
+    assert len([r for r in caplog.records if "different frame rates" in r.getMessage()]) == 1

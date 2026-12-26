@@ -1818,6 +1818,7 @@ def _write_mp4(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions)
     # A run that fails before writing anything leaves no empty output folder behind.
     with folders.output_dir(out.parent):
         infos = [probe(f) for f in files]
+        _warn_mixed_rates(files, infos, timeline=False)
         mode = join.transition
         if join.audio_transition != default_audio_transition(join.transition):
             mode += f", audio {join.audio_transition}"
@@ -1878,12 +1879,46 @@ def _captions(
     return cues
 
 
+def _fps_text(fps: Fraction) -> str:
+    """A frame rate as people say it: ``30``, ``29.97``, ``23.976`` (not ``30000/1001``)."""
+    return f"{float(fps):.3f}".rstrip("0").rstrip(".")
+
+
+def _warn_mixed_rates(files: list[Path], infos: list[MediaInfo], *, timeline: bool) -> None:
+    """The WARNING and ``--json`` warning ``mixed_frame_rates`` when the clips are not all at
+    one frame rate. Nothing changes: the final video (or the ``timeline``) is at the first
+    clip's rate, as without the warning. ``files`` names the clips of another rate."""
+    used = infos[0].fps
+    counts: dict[Fraction, int] = {}
+    for info in infos:
+        counts[info.fps] = counts.get(info.fps, 0) + 1
+    if len(counts) == 1:
+        return
+    found = ", ".join(
+        f"{_fps_text(fps)} fps: {n} clip{'s' if n > 1 else ''}" for fps, n in counts.items()
+    )
+    other = [f for f, i in zip(files, infos, strict=True) if i.fps != used]
+    what = (
+        "the other clips are laid out by their length in seconds, rounded to whole frames of it"
+        if timeline
+        else "the other clips are converted to it"
+    )
+    message = (
+        f"The clips have different frame rates ({found}); the {'timeline' if timeline else 'video'}"
+        f" is at {_fps_text(used)} fps, the rate of the first clip, and {what}. Export the clips "
+        f"again or leave out the {len(other)} clip{'s' if len(other) > 1 else ''} of another "
+        "rate to avoid this"
+    )
+    jsonout.log_warn("mixed_frame_rates", message, other, logger=logger)
+
+
 def _write_timeline(clips_dir: Path, files: list[Path], out: Path, join: JoinOptions) -> Path:
     """The ``join.output_format`` timeline (``fcpxml`` or ``otio``) of :func:`assemble`, and
     ``<out>.srt``: the clips are only probed, nothing is joined or encoded (``join``: its
     ``audio_transition`` decided)."""
     kind, transition, joins = join.output_format, join.transition, join.joins
     infos = [probe(f) for f in files]
+    _warn_mixed_rates(files, infos, timeline=True)
     kinds = hard_cuts(clips_dir, files, transition, join_kinds(files, transition, joins))
     fade = join_fade(infos, transition, join.fade_dur, kinds)
     logger.info(
