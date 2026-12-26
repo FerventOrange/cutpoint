@@ -213,6 +213,52 @@ def test_tighten_cuts_the_dead_air_of_a_clip_into_exact_pieces_by_default(
     assert saved[0]["label"] == saved[1]["label"] == "two" and len(saved) == 3
 
 
+class SentencePlanner(TailPlanner):
+    """:class:`TailPlanner` that keeps a sticky end where it is, with invented words in h002: a
+    sentence ends at 50.0 s and h002's planned end (51.0) is inside the next one's word."""
+
+    def plan(self, rows, **_kw):
+        tail = {r["id"]: not r.get("exact") and r.get("sticky_end") is not True for r in rows}
+        return {r["id"]: (r["start"], r["end"] + (1.0 if tail[r["id"]] else 0)) for r in rows}
+
+    def words(self, source: str) -> list:
+        if not source.endswith("a.mp4"):
+            return []
+        said = [(49.0, 49.5, "It's"), (49.6, 50.0, "done."), (50.3, 51.2, "And"), (51.3, 52, "x")]
+        return [{"word": w, "start": s, "end": e} for s, e, w in said]
+
+
+def test_snap_moves_a_planned_end_to_a_sentence_end_as_a_sticky_edge(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(edges, "EdgePlanner", SentencePlanner)
+    argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "snap"}])]
+    before = (project / "ui" / "review.json").read_bytes()
+    code, doc = run_json(capsys, [*argv, "--base", "0123456789abcdef"])
+    assert code == 1 and doc["error"]["code"] == "stale"  # the base check comes first, as before
+    code, doc = run_json(capsys, [*argv, "--dry-run"])
+    assert code == 0, doc["error"]
+    assert (project / "ui" / "review.json").read_bytes() == before
+    code, doc = run_json(capsys, argv)
+    assert code == 0, doc["error"]
+    out = doc["outputs"]
+    # 51.0 goes back to half the 0.3 s pause after "done." (50.15); the start (40.0) is in the
+    # silence before the first word, so already at one
+    assert out["adjustments"] == [
+        "Snapped 1 cut to a sentence end: 1 clip end (1 earlier), moved 0.9 s; 1 already landed "
+        "on one; 1 clip without a transcript left as it is."
+    ]
+    # the diff compares raw ranges (50.0 -> 50.15), the lengths the planned ones
+    assert out["line"] == "1 lengthened; 16.0 s -> 15.2 s"
+    _, shown = run_json(capsys, ["sequence", "show", "p"])
+    first = shown["outputs"]["rows"][0]
+    assert (first["end"], first["planned_end"], first["sticky_end"]) == (50.15, 50.15, True)
+    assert first["sticky_start"] is False
+    code, doc = run_json(capsys, argv)  # again: nothing left to move
+    assert code == 1 and doc["error"]["code"] == "bad_args"
+    assert "every cut of the clips already lands at a sentence end" in doc["error"]["message"]
+
+
 def test_dry_run_writes_nothing(project: Path, tmp_path: Path, capsys) -> None:
     before = (project / "ui" / "review.json").read_bytes()
     argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "move", "id": "h003", "to": 1}])]
