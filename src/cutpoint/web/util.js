@@ -260,6 +260,18 @@ export function soundNote(clips) {
   ].filter(Boolean).join(' ');
 }
 
+/**
+ * The Export state's sentence for the kept-aside records of exports (``exports_kept``: names in
+ * ``ui/``, newest first; #2156): the newest named, and how many more. '' when there are none.
+ */
+export function keptExportsNote(kept) {
+  const names = (kept ?? []).filter((n) => typeof n === 'string' && n);
+  if (!names.length) return '';
+  const more = names.length - 1;
+  const files = more ? 'those files' : 'that file';
+  return `The earlier record of this project's exports could not be read, so it was kept as ui/${names[0]}${more ? ` (and ${more} older ${more === 1 ? 'file' : 'files'} like it)` : ''}. No clips or videos were removed; only the list of earlier exports is in ${files}. Rename or move ${files} out of ui/ to hide this line.`;
+}
+
 // The CLI's lines while an export makes a recording's sound files (sound.for_export), after the
 // ``HH:MM:SS LEVEL`` start of its log lines. The name is taken from between the fixed words, so
 // spaces, parentheses, % signs and colons in it do not matter.

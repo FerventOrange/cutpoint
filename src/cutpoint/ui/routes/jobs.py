@@ -144,6 +144,8 @@ class _JobRequest:
     written: list[Path] = field(default_factory=list)
     # what ``prepare`` changed, put back the same way
     undo: list[Callable[[], None]] = field(default_factory=list)
+    # WARNING lines ``on_success`` leaves for the job's log (record_export's)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -376,7 +378,8 @@ def _edit_job(r: _JobRequest) -> JobSpec:
         if not (p / clips_name / MANIFEST).is_file() or not (p / final_name).is_file():
             raise RuntimeError("edit finished without its clips and final video")
         analyzed(p, unrecorded_options(args, detect_all))  # edit rewrote the analysis
-        record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name)
+        if why := record_export(p, clips_name, created=stamp, vertical=vertical, final=final_name):
+            r.warnings.append(why)
 
     roles = (args, str(live))
     notes = [recorded.line()] if recorded is not None else []
@@ -472,7 +475,10 @@ def _clips_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / out_name / MANIFEST).is_file():
             raise RuntimeError("clips finished without a manifest")
-        record_export(p, out_name, "append", created=stamp, vertical=vertical, final=None)
+        if why := record_export(
+            p, out_name, "append", created=stamp, vertical=vertical, final=None
+        ):
+            r.warnings.append(why)
 
     return JobSpec(args, prepare=prepare, on_success=on_success, before=before, prune=True)
 
@@ -497,7 +503,10 @@ def _extend_job(r: _JobRequest) -> JobSpec:
     def on_success() -> None:
         if not (p / out_name / MANIFEST).is_file():
             raise RuntimeError("extend finished without a manifest")
-        record_export(p, out_name, "append", created=stamp, vertical=vertical, final=None)
+        if why := record_export(
+            p, out_name, "append", created=stamp, vertical=vertical, final=None
+        ):
+            r.warnings.append(why)
 
     return JobSpec(args, on_success=on_success, prune=True)
 
@@ -588,7 +597,10 @@ def _assemble_job(r: _JobRequest) -> JobSpec:
         if not (p / f"{stem}.{fmt}").is_file():
             what = "a final video" if fmt == "mp4" else f"its {fmt} timeline"
             raise RuntimeError(f"assemble finished without {what}")
-        record_export(p, exp_dir, "update", final=f"{stem}.{fmt}", final_joins=final_joins)
+        if why := record_export(
+            p, exp_dir, "update", final=f"{stem}.{fmt}", final_joins=final_joins
+        ):
+            r.warnings.append(why)
 
     return JobSpec(args, prepare=prepare, on_success=on_success)
 
@@ -688,8 +700,10 @@ def _resume_job(r: _JobRequest) -> JobSpec:
 
     def on_result(job: Job) -> None:
         outputs = (job.result or {}).get("outputs") or {}
-        if outputs.get("resumed") is True:  # not when the record had finished meanwhile
-            resumed(p, rec, options, outputs, stamp)
+        if outputs.get("resumed") is True and (  # not when the record had finished meanwhile
+            why := resumed(p, rec, options, outputs, stamp)
+        ):
+            job.note("WARNING", why)
 
     roles = None
     if run["command"] in ("analyze", "edit"):  # the roles of the command it replays
@@ -797,6 +811,12 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
 
     args = [*spec.args, "--json"]
 
+    def on_result(job: Job) -> None:
+        for line in r.warnings:  # what on_success could not record as always
+            job.note("WARNING", line)
+        if spec.on_result:
+            spec.on_result(job)
+
     def put_back_all() -> None:  # under the jobs lock, so no newer write is overwritten
         for back in reversed(r.undo):  # the last change first: two may have written meta.json
             with contextlib.suppress(OSError):
@@ -812,7 +832,7 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
             spec.plan,
             before,
             cwd=p.parent,
-            on_result=spec.on_result,
+            on_result=on_result,
             on_end=(lambda: prune_resume_folders(p)) if spec.prune else None,
             on_refused=put_back_all,
         ).view()

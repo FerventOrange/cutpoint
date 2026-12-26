@@ -350,6 +350,22 @@ test('Color: the slider names its stop, Strength shows only with a grade, and a 
   assert.equal(g.$('#optColor').value, '0', 'never a grade for gaming footage');
 });
 
+test('the Export state names a kept record of exports as text while the view lists one (#2156)', async (t) => {
+  const { keptExportsNote } = await importPure('util.js');
+  const kept = ['exports.kept-<b>1</b>.json', 'exports.kept-0.json'];
+  const on = await exportTab(t, { project: makeProject({ exports_kept: kept }) });
+  const line = on.$('#exportState .kept-exports');
+  assert.equal(line?.textContent, ` ${keptExportsNote(kept)}`);
+  assert.equal(on.$('#exportState b'), null, 'the name is text, not HTML');
+  assert.equal(on.$('#exportState').getAttribute('aria-live'), null, 'not read out again on every refresh');
+  on.page.close();
+  for (const none of [[], undefined]) {
+    const off = await exportTab(t, { project: makeProject({ exports_kept: none }) });
+    assert.equal(off.$('#exportState .kept-exports'), null, String(none));
+    off.page.close();
+  }
+});
+
 test('every "Latest export" sentence carries the Color note of the exported clips', async (t) => {
   const { colorNote } = await importPure('util.js');
   const clips = [{ file: '001_a.mp4', source: '/videos/a.mp4', start: 10, end: 18, color: { method: 'auto', strength: 1, skip: 'veto_clipped' } }];

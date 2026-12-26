@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -890,6 +891,284 @@ def test_record_export_replaces_appends_and_updates_as_the_jobs_wrote_it(tmp_pat
         "vertical",
         "final",
         "final_joins",
+    ]
+
+
+_OLD_RECORD = cache.json_bytes({"exports": [{"dir": "clips_ui_1", "final": "final.mp4"}]})
+
+
+_VALID = {"dir": "clips_ui_1", "final": "final.mp4", "extra": [1]}
+
+
+@pytest.mark.parametrize(
+    ("raw", "lead"),
+    [
+        (_OLD_RECORD[:-9], []),
+        (b"not json", []),
+        # the valid entry goes on, unchanged and in its place; the bad ones stay in the kept file
+        (json.dumps({"exports": [_VALID, 1, {"dir": "../x"}]}).encode(), [_VALID]),
+        (b"", []),
+    ],
+    ids=["cut-short", "not-json", "wrong-shape", "empty"],
+)
+def test_an_export_keeps_a_damaged_exports_record_aside_instead_of_writing_over_it(
+    tmp_path: Path, raw: bytes, lead: list[dict[str, Any]]
+) -> None:
+    """#2156: record_export read a damaged ui/exports.json as no exports and wrote a record of
+    the new export alone over it. Now the file is kept, byte for byte, as
+    ui/exports.kept-<UTC time>.json (a name no reader takes for the record, never over an earlier
+    one), a new record starts with the export, and the WARNING says so; the next export adds to
+    that record, and a later damage is kept beside the first."""
+    from cutpoint.ui.projects import KEPT_EXPORTS  # noqa: PLC0415
+    from cutpoint.ui.projects import record_export as record  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+    exports = p / "ui" / "exports.json"
+    exports.write_bytes(raw)
+
+    def kept() -> list[Path]:
+        return sorted(f for f in (p / "ui").iterdir() if KEPT_EXPORTS.fullmatch(f.name))
+
+    why = record(p, "clips_ui_2", "append", created="2", vertical=False, final=None)
+    (first,) = kept()
+    assert first.read_bytes() == raw
+    assert why == (
+        "The earlier record of exports (ui/exports.json) could not be read, so Cutpoint kept it "
+        f"as ui/{first.name} and started a new record with clips_ui_2"
+    )
+    two = {"dir": "clips_ui_2", "created": "2", "vertical": False, "final": None}
+    assert exports.read_bytes() == cache.json_bytes({"exports": [*lead, two]})
+    three = {"dir": "clips_ui_3", "created": "3", "vertical": True, "final": None}
+    assert record(p, "clips_ui_3", "append", created="3", vertical=True, final=None) is None
+    assert kept() == [first]
+    assert exports.read_bytes() == cache.json_bytes({"exports": [*lead, two, three]})
+    exports.write_bytes(raw)  # damaged again, maybe within the same second
+    assert record(p, "clips_ui_4", "append") is not None
+    assert len(kept()) == 2
+    assert all(f.read_bytes() == raw for f in kept())
+    assert exports.read_bytes() == cache.json_bytes({"exports": [*lead, {"dir": "clips_ui_4"}]})
+
+
+@pytest.mark.parametrize("damaged", [True, False], ids=["damaged", "healthy"])
+def test_an_export_whose_new_record_cannot_be_written_warns_and_does_not_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool
+) -> None:
+    """PR #2168 review F1: a full disk while writing the new ui/exports.json raised out of the
+    job's success hook, so a finished export was marked failed and, for a damaged record already
+    kept aside, nothing said where it went. Now the WARNING says the export is not recorded
+    (and names the kept file); a healthy record keeps its bytes; the next export starts a new
+    record beside the kept file."""
+    from cutpoint.ui import projects  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+    exports = p / "ui" / "exports.json"
+    raw = b"{" if damaged else _OLD_RECORD
+    exports.write_bytes(raw)
+    write_bytes = Path.write_bytes
+
+    def full(self: Path, data: Any) -> int:  # the temp file of the atomic write: disk full
+        if self.parent == p / "ui" and self.name.startswith("exports.json."):
+            raise OSError(28, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    why = projects.record_export(p, "clips_ui_2", "append", created="2", final=None)
+    kept = projects.kept_exports(p)
+    said = (
+        "ui/exports.json could not be written (No space left on device), so clips_ui_2 is not "
+        "recorded; the export itself is done"
+    )
+    if damaged:
+        (name,) = kept
+        assert why == f"{said}; the earlier record is kept as ui/{name}"
+        assert (p / "ui" / name).read_bytes() == raw
+        assert not exports.exists()
+    else:
+        assert why == said
+        assert kept == []
+        assert exports.read_bytes() == raw
+    assert not [f for f in (p / "ui").iterdir() if f.name.endswith(".tmp")]
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    assert projects.record_export(p, "clips_ui_3", "append") is None  # the next export
+    lead = [] if damaged else json.loads(raw)["exports"]
+    assert exports.read_bytes() == cache.json_bytes({"exports": [*lead, {"dir": "clips_ui_3"}]})
+    assert projects.kept_exports(p) == kept
+
+
+def test_an_extend_job_whose_record_cannot_be_written_completes_with_the_warning_in_its_log(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #2168 review F1, through the job: the job's own hooks, run by the real Jobs after a
+    command that exits 0, end "completed" with the WARNING in the log, not "failed"."""
+    from cutpoint.ui.jobs import Jobs  # noqa: PLC0415
+
+    p, _ = cli_project(tmp_path)
+    (p / "clips_ui_1").mkdir()
+    cache.save_json(p / "clips_ui_1" / "manifest.json", {"clips": []})
+    (p / "clips_ui_1" / "001_a.mp4").write_bytes(b"x")
+    (p / "ui").mkdir()
+    cache.save_json(p / "ui" / "exports.json", {"exports": [{"dir": "clips_ui_1"}]})
+    before = (p / "ui" / "exports.json").read_bytes()
+    real_start = Jobs.start  # before the spy stands in for it
+    spy = JobSpy(monkeypatch)
+    res = client.post("/api/projects/cli/jobs", json={"action": "extend", "extend_end": 1})
+    assert res.status_code == 200, res.text
+    (call,) = spy.calls
+    out = Path(call["args"][call["args"].index("--out") + 1])
+    out.mkdir()
+    cache.save_json(out / "manifest.json", {"clips": []})  # what the command made
+    write_bytes = Path.write_bytes  # then the disk is full
+
+    def full(self: Path, data: Any) -> int:
+        if self.name.startswith("exports.json."):
+            raise OSError(28, "No space left on device")
+        return write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    job = real_start(
+        Jobs(),
+        "cli",
+        "extend",
+        [sys.executable, "-c", "pass"],
+        call["on_success"],
+        on_result=call["on_result"],
+    )
+    assert job.done.wait(PROC_WAIT_S)
+    assert job.status == "completed", job.error
+    assert any(
+        "WARNING ui/exports.json could not be written (No space left on device), so "
+        f"{out.name} is not recorded; the export itself is done" in line
+        for line in job.logs
+    ), list(job.logs)
+    assert (p / "ui" / "exports.json").read_bytes() == before
+
+
+def test_a_record_step_that_raises_leaves_a_finished_export_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #2168 review F1: any other error of the record step (here a ValueError while
+    writing it) is a WARNING, not the export's failure; Ctrl+C still stops it."""
+    from cutpoint.ui import projects  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+
+    def broken(*_: Any, **__: Any) -> bytes:
+        raise ValueError("Out of range float values are not JSON compliant")
+
+    monkeypatch.setattr(cache, "json_bytes", broken)
+    assert projects.record_export(p, "clips_ui_2", "append") == (
+        "ui/exports.json could not be updated (ValueError), so clips_ui_2 is not recorded; "
+        "the export itself is done"
+    )
+
+    def stop(*_: Any, **__: Any) -> bytes:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cache, "json_bytes", stop)
+    with pytest.raises(KeyboardInterrupt):
+        projects.record_export(p, "clips_ui_2", "append")
+
+
+@pytest.mark.parametrize(
+    "err",
+    [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")],
+    ids=["locked", "io-error"],
+)
+def test_an_export_leaves_an_unreadable_exports_record_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: OSError
+) -> None:
+    """#2156: a ui/exports.json that cannot be read now (locked by another program, an I/O
+    error) is not damaged: it is neither kept aside nor written over, the export is not
+    recorded in it and the WARNING names what was not recorded; the export does not fail."""
+    from cutpoint.ui import projects  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+    exports = p / "ui" / "exports.json"
+    exports.write_bytes(_OLD_RECORD)
+    read_text = Path.read_text
+
+    def unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == exports:
+            raise err
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    monkeypatch.setattr(projects, "LOCK_WAIT_S", 0.0)  # the lock wait gives up at once
+    why = projects.record_export(p, "clips_ui_2", "append", created="2", final=None)
+    assert why == (
+        f"ui/exports.json could not be read ({err.strerror}), so Cutpoint left it as it is and "
+        "did not record clips_ui_2 in it; the export itself is done"
+    )
+    assert sorted(f.name for f in (p / "ui").iterdir()) == ["exports.json"]
+    assert exports.read_bytes() == _OLD_RECORD
+
+
+def test_a_resumed_export_on_a_damaged_exports_record_warns_in_the_jobs_log(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#2156: the job's log tells the user where the damaged record is kept; the job's result
+    step does not fail."""
+    p, _ = cli_project(tmp_path)
+    out = p / "clips_ui_20260101-000000"
+    argv = ["clips", str(p), "--segments", "s.json", "--out", str(out), "--json"]
+    progress_record(p, command="clips", argv=argv)
+    res, seen = resume_job(client, monkeypatch, "cli")
+    assert res.status_code == 200, res.text
+    out.mkdir()
+    cache.save_json(out / "manifest.json", {"clips": []})
+    (p / "ui").mkdir(exist_ok=True)
+    (p / "ui" / "exports.json").write_bytes(b"{")
+    notes: list[tuple[str, str]] = []
+    job = SimpleNamespace(
+        result={"outputs": {"resumed": True, "clips_dir": str(out)}},
+        note=lambda level, text: notes.append((level, text)),
+    )
+    seen[0]["on_result"](job)
+    ((level, text),) = notes
+    assert level == "WARNING"
+    assert text.startswith("The earlier record of exports (ui/exports.json) could not be read")
+    assert [e["dir"] for e in cache.load_json(p / "ui" / "exports.json")["exports"]] == [out.name]
+
+
+def test_the_project_view_lists_the_kept_records_of_exports_newest_first(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """#2156: ``exports_kept`` names the records of exports kept aside in ui/ (by name only,
+    newest first: the time in the name, then its number), so the page can say so; [] with
+    none; another kind of kept file is not one."""
+    p, _ = cli_project(tmp_path)
+    assert client.get("/api/projects/cli").json()["exports_kept"] == []
+    (p / "ui").mkdir()
+    for name in [
+        "exports.kept-20261224-090000.json",
+        "highlights.before-rerank.kept-20261225-090000.json",  # a kept ranking, not a record
+        "exports.kept-20261225-090000.json",
+        "exports.kept-20261225-090000-10.json",
+        "exports.kept-20261225-090000-2.json",
+        "exports.kept-x.json",
+    ]:
+        (p / "ui" / name).write_bytes(b"{")
+    (p / "highlights.before-rerank.kept-20261226-090000.json").write_bytes(b"{")
+    (p / "ui" / "exports.kept-20261226-090000.json").mkdir()  # a folder is no kept record
+    with contextlib.suppress(OSError):  # nor a link (where this platform lets one be made)
+        (p / "ui" / "exports.kept-20261226-100000.json").symlink_to(
+            p / "ui" / "exports.kept-20261225-090000.json"
+        )
+    assert client.get("/api/projects/cli").json()["exports_kept"] == [
+        "exports.kept-20261225-090000-10.json",
+        "exports.kept-20261225-090000-2.json",
+        "exports.kept-20261225-090000.json",
+        "exports.kept-20261224-090000.json",
+    ]
+    for f in (p / "ui").glob("exports.kept-2026122[45]-090000-*.json"):
+        f.unlink()
+    (p / "ui" / "exports.kept-20261224-090000.json").unlink()
+    assert client.get("/api/projects/cli").json()["exports_kept"] == [
+        "exports.kept-20261225-090000.json"
     ]
 
 

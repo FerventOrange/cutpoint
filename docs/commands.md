@@ -606,6 +606,15 @@ export from the ranked moments instead:
 | Fade length (advanced; with the Fade video transition, or a join set to Fade in Cut mode) | `assemble --fade-dur` |
 | Assembly audio fade (advanced; off with the Crossfade audio transition, except at joins that come out as cuts in a mixed video): for clips exported without a fade | `assemble --audio-fade` |
 
+Each export adds itself to the project's record of exports, `ui/exports.json`. When that file is
+damaged, the export keeps it as `ui/exports.kept-<date>-<time>.json` and starts a new record (a
+WARNING in the job's log names the kept file). When it cannot be read now (open in another
+program), the file is left as it is and the WARNING names the export it does not list; so it does
+when the new record cannot be written (a full disk), naming the kept file too if one was kept. The
+export itself is done in each case. While `ui/`
+holds such a kept file, the Export panel has a line that names the newest one and says how to hide
+it: rename or move those files out of `ui/`.
+
 The "Latest export ..." facts under the options are advanced too; warnings and guidance there
 (such as "Exported from the 360 preview (not stitched)") always show. A clip exported silent because
 Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirmed"` in the
