@@ -100,3 +100,44 @@ def _counted(count: Path, exe: list[str]):
         return [*exe, str(n), *args]
 
     return command
+
+
+# A wrapper, shim or launcher that leaves a process holding its output open: it starts
+# argv[1] as Python in a child that inherits its stdout and stderr, waits for the files
+# argv[3:], writes a line to each pipe, creates argv[3] + ".exit" and exits with status argv[2]
+LEAVES = (
+    "import os, subprocess, sys, time\n"
+    "subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
+    "for f in sys.argv[3:]:\n"
+    "    while not os.path.exists(f): time.sleep(0.02)\n"
+    "print('child out', flush=True); sys.stderr.write('child err\\n'); sys.stderr.flush()\n"
+    "open(sys.argv[3] + '.exit', 'w').close()\n"
+    "sys.exit(int(sys.argv[2]))\n"
+)
+
+
+def holder(stop: Path) -> str:
+    """Python for the process :data:`LEAVES` leaves: it holds the pipes it inherited until the
+    file ``stop`` exists (the test makes it in its ``finally``), at most 60 s, then exits by
+    itself: no test signals a pid read from a file (a reused pid is another process)."""
+    return (
+        "import os, time\nend = time.monotonic() + 60\n"
+        f"while not os.path.exists({str(stop)!r}) and time.monotonic() < end: time.sleep(0.05)\n"
+    )
+
+
+def seen(monkeypatch, tmp_path: Path) -> Path:
+    """Linux: the file returned is made once a reading of a tree lists more than one process
+    (a stand-in's child is one of the tree: a stop of the tree reaches it), for a stand-in
+    that waits for it (:data:`LEAVES`)."""
+    path = tmp_path / "seen"
+    real = procs.ProcessTree.sample
+
+    def sample(self):
+        got = real(self)
+        if len(self._last) > 1 and not path.exists():
+            path.touch()
+        return got
+
+    monkeypatch.setattr(procs.ProcessTree, "sample", sample)
+    return path
