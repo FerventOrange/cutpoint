@@ -58,6 +58,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from functools import cache as memo
 from pathlib import Path
 from typing import Any
@@ -137,11 +138,18 @@ UPRIGHT = "upright"  # path ``level``: no IMU, level for the nominal mount (sky 
 
 @dataclass(frozen=True)
 class Format360:
-    """Output geometry."""
+    """Output geometry. ``fps`` is a whole number or a Fraction (30000/1001)."""
 
     width: int = 1920
     height: int = 1080
-    fps: int = 30
+    fps: int | Fraction = 30
+
+    @property
+    def rate(self) -> int | str:
+        """``fps`` as ffmpeg and the cache keys take it: the int when whole, else ``"n/d"``
+        (a Fraction is not JSON, and ``int()`` or a float would change 29.97)."""
+        rate = Fraction(self.fps)
+        return rate.numerator if rate.denominator == 1 else f"{rate.numerator}/{rate.denominator}"
 
 
 DEFAULT_FORMAT = Format360()
@@ -702,7 +710,7 @@ def _ffmpeg_runs(
     )
     # fps before scale: after it, ffmpeg 7.1 drops the last frame (#1899)
     body = (
-        f"{sendcmd}{v360},setpts=PTS-STARTPTS,fps={fmt.fps}:round=down,"
+        f"{sendcmd}{v360},setpts=PTS-STARTPTS,fps={fmt.rate}:round=down,"
         f"scale={in_range}out_range=tv,setsar=1,{chain + ',' if chain else ''}format=yuv420p"
     )
     # One GPU decoder for every input, or the CPU: the probed one fits the GPU found here, and

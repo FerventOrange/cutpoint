@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -423,6 +424,23 @@ def test_preview_key_is_stable_and_covers_what_changes_pixels(monkeypatch) -> No
         assert key(s=settings | unrelated) == base, unrelated
     monkeypatch.setattr(C, "PREVIEW_VERSION", C.PREVIEW_VERSION + 1)
     assert key() != base
+
+
+def test_preview_key_keeps_the_whole_rate_and_names_a_fractional_one() -> None:
+    """#2186: a 30 fps key is the one cached previews were made under (the literal is origin/main's,
+    as pinned above); 29.97 is not cut to 29 and 59.94 differs from both."""
+    path = {"keys": [{"t": 0.0, "yaw": 10.0, "pitch": -5.0, "fov": 90.0}], "level": "imu"}
+    settings = {"imu_offset_s": 0.1, "level_strength": 0.7}
+
+    def key(fps) -> str:
+        return C.preview_key(
+            path, vertical=False, fmt=R.Format360(640, 360, fps), settings=settings
+        )
+
+    assert key(30) == key(Fraction(30)) == "32d830e78ac9a891"
+    keys = [key(Fraction(30000, 1001)), key(Fraction(60000, 1001)), key(30), key(60)]
+    assert len(set(keys)) == 4
+    assert keys[0] == key(Fraction(30000, 1001))  # stable
 
 
 # --------------------------------------------------------------------------- real ffmpeg

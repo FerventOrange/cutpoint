@@ -714,7 +714,7 @@ def preview_key(path: dict[str, Any], *, vertical: bool, fmt: Any, settings: dic
         "version": PREVIEW_VERSION,
         "path": path_id(path),
         "vertical": bool(vertical),
-        "format": [int(fmt.width), int(fmt.height), int(fmt.fps)],
+        "format": [int(fmt.width), int(fmt.height), fmt.rate],
         "settings": {k: settings.get(k) for k in PREVIEW_SETTINGS},
     }
     text = json.dumps(blob, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
