@@ -110,6 +110,8 @@ REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
 # A snap op's error when it has nothing to move (ops.sentences._snap: "...; tell the user")
 _SNAP_IDLE = re.compile(r"op \d+ \(snap\b[^)]*\): .+; tell the user", re.S)
+# An op's words to the model at the end of its error (snap's, tighten's): not for the page
+_TO_MODEL = re.compile(r"; tell the user\b.*\Z", re.S)
 
 # Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
 # the send-back checks, which of them are off, and who is told when one fires with the ops sent
@@ -639,16 +641,19 @@ class Proposing(Offers):
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
-        if proposed is None and _snaps_alone(args.get("ops")) and _SNAP_IDLE.match(problem):
-            # a snap alone with nothing to move: the turn ends with the op's reason in plain
+        if proposed is None and _snap_alone(args.get("ops")) and _SNAP_IDLE.match(problem):
+            # one snap with nothing to move: the turn ends with the op's reason in plain
             # words, no proposal. Not sent back, so the model cannot guess trims instead (#2007)
             self._unanswered = self._left_out_pending = None
             logger.info("assistant: the snap has nothing to move: %s", problem)
             self._emit({"kind": "reply", "text": snap_said(problem)})
             return "", True
         if proposed is None:
+            # the page's line leaves out an op's words to the model ("; tell the user, or give
+            # a larger max_move"); the model gets the whole error
+            page = _TO_MODEL.sub("", problem)
             return self._rejected(
-                problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
+                page, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
@@ -1384,12 +1389,14 @@ class Check:
     offered: bool = True
 
 
-def _snaps_alone(ops: Any) -> bool:
-    """Whether the model's ``ops`` are one or more snap ops and nothing else."""
+def _snap_alone(ops: Any) -> bool:
+    """Whether the model's ``ops`` are exactly one snap op: a second snap may find nothing left
+    to move after the first moved cuts, so several are sent back as any other refusal."""
     return (
         isinstance(ops, list)
-        and bool(ops)
-        and all(isinstance(op, dict) and op.get("op") == "snap" for op in ops)
+        and len(ops) == 1
+        and isinstance(ops[0], dict)
+        and ops[0].get("op") == "snap"
     )
 
 

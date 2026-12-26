@@ -1348,7 +1348,8 @@
     "ops_forbidden": [
      "trim"
     ],
-    "reply_match": "already"
+    "reply_match": "^No cut was moved: every cut of the clips( named)? already lands",
+    "reply_forbid": "couldn't make an edit"
    },
    "tags": [
     "scalpel"

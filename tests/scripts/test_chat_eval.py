@@ -293,14 +293,16 @@ def test_cases_file_is_valid_and_covers_every_group() -> None:
         planned = not set(c["expect"].get("ops_required", [])) <= set(ops.OPS)
         assert planned <= bool(c.get("xfail")), c["id"]
     # every planned cut of that fixture already lands at a sentence end: the snap has nothing to
-    # move, so the turn ends with no proposal and says so; guessed trims, removals or a reply
-    # that does not say why never pass (test_chat_eval_replay pins the four behaviours)
+    # move, so the turn ends with no proposal and code's line of why: only a model that ran the
+    # snap gets it. Guessed trims, removals, a failed turn or a reply of the model's own never
+    # pass (test_chat_eval_replay pins the behaviours)
     snap = next(c for c in cases if c["id"] == "sc-snap-to-speech")
     assert "xfail" not in snap and snap["expect"] == {
         "outcome": "no_proposal",
         "no_mid_word": True,
         "ops_forbidden": ["trim"],
-        "reply_match": "already",
+        "reply_match": "^No cut was moved: every cut of the clips( named)? already lands",
+        "reply_forbid": "couldn't make an edit",
     }
     used = {k for c in cases for k in c["expect"]}
     assert used <= set(ce.CHECKS)

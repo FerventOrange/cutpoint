@@ -249,14 +249,21 @@ def test_the_snap_moves_mid_sentence_cuts_of_its_fixture(
     assert ce.check_no_mid_word(True, before) is not None
     assert ce.check_ends_at_sentence(True, out) is None
     assert ce.check_no_mid_word(True, out) is None
-    moved = [r for r in out["after"] if out["after_edges"][r["id"]] != out["before_edges"][r["id"]]]
-    assert len(moved) == 3
+    moved = {
+        (r["id"], n): (was, now)
+        for r in out["after"]
+        for n, (was, now) in enumerate(
+            zip(out["before_edges"][r["id"]], out["after_edges"][r["id"]], strict=True)
+        )
+        if was != now
+    }
+    # three ends (h008, h002, h001) and one start (h002, mid-sentence after "were,")
+    assert sorted(moved) == [("h001", 1), ("h002", 0), ("h002", 1), ("h008", 1)], moved
 
 
-SAYS_NOTHING = "I can't help with that here."
-# (case, what the scripted model does: ops or None for a text reply alone, the checks that fail)
+# (case, what the scripted model does: its ops, or the text of a reply alone, the checks that fail)
 SNAP_BEHAVIOURS = [
-    ("sc-snap-to-speech", None, {"reply_match"}),
+    ("sc-snap-to-speech", "I can't help with that here.", {"reply_match"}),
     (
         "sc-snap-to-speech",
         [{"op": "trim", "id": "h002", "end_delta": -1.5}],
@@ -264,7 +271,20 @@ SNAP_BEHAVIOURS = [
     ),
     ("sc-snap-to-speech", [{"op": "remove", "id": "h002"}], {"outcome", "reply_match"}),
     ("sc-snap-to-speech", [{"op": "snap"}], set()),
+    # a snap beside a trim is sent back every time: the turn fails, whatever its line quotes
+    (
+        "sc-snap-to-speech",
+        [{"op": "snap"}, {"op": "trim", "id": "h002", "end_delta": -1.5}],
+        {"reply_match", "reply_forbid"},
+    ),
+    # the model's own words, true or not, are not the tool's result
+    ("sc-snap-to-speech", "The cuts already land at sentence ends.", {"reply_match"}),
+    ("sc-snap-to-speech", "I already told you I can't do that.", {"reply_match"}),
     ("sc-snap-no-speech", [{"op": "snap"}], set()),
+    # the mid_sentence sequence has a start mid-sentence too: a snap of the ends alone misses it
+    ("sc-snap-mid-sentence", [{"op": "snap"}], set()),
+    ("sc-snap-mid-sentence", [{"op": "snap", "edges": "end"}], {"ends_at_sentence"}),
+    ("sc-de-snap-sentence", [{"op": "snap", "edges": "end"}], {"ends_at_sentence"}),
 ]
 
 
@@ -273,9 +293,11 @@ def test_the_snap_cases_score_each_behaviour(
     work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The snap cases with nothing to move, played through the bench's own path: only the snap
-    passes. A text reply alone that says nothing of why fails, a trim fails, a removal fails.
-    Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted lines is
-    needed)."""
+    passes. A text reply alone fails, even one that says the cuts are fine (a guess without the
+    tool), and so do a trim, a removal and a snap beside a trim (sent back until the turn
+    fails). Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted
+    lines is needed). On the mid_sentence sequence a snap of the ends alone leaves the
+    mid-sentence start: it fails, the plain snap passes."""
     fake = FakeProvider([])
     fake.local = False
     key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
@@ -299,8 +321,8 @@ def test_the_snap_cases_score_each_behaviour(
             real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
 
             def step(messages: list[dict[str, Any]], ops: Any = ops, real: Any = real):
-                if ops is None:
-                    return Reply(SAYS_NOTHING, [], {"role": "assistant"})
+                if isinstance(ops, str):
+                    return Reply(ops, [], {"role": "assistant"})
                 resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
                 return call("propose_edit", summary="Done", ops=resolved)
 

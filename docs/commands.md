@@ -961,11 +961,13 @@ change it.").
 
 Cuts at sentence ends: the assistant can move the cuts to sentence ends ("make every cut land at
 the end of a sentence") with the `snap` op; its tool tells it to use one `snap` and not to guess
-trims. When a proposal of only `snap` has nothing to move (every cut already lands at a sentence
+trims. When a proposal of one `snap` has nothing to move (every cut already lands at a sentence
 end, none is within reach, or the clips have no transcript), the turn ends with no proposal and
 the chat says why ("No cut was moved: the clips have no transcript, so there is no sentence end
-to snap to."); the assistant is not asked again. A `snap` beside other ops that has nothing to
-move is sent back to the assistant, as any op that does not apply. A revert
+to snap to."); the assistant is not asked again. A `snap` beside other ops (a second `snap`
+too) that has nothing to move is sent back to the assistant, as any op that does not apply; the
+chat's muted line gives the op's reason without its words to the assistant ("op 1 (snap): every
+cut of the clips already lands at a sentence end"). A revert
 of an applied snap describes the change by the exported lengths, as the snap's own line does.
 
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional

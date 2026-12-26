@@ -93,11 +93,39 @@ def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
     assert [(e["kind"], e.get("text")) for e in turn.view()["events"]] == [("reply", line)]
 
 
-def test_an_idle_snap_beside_other_ops_is_sent_back() -> None:
-    """A snap mixed with other ops stays an ordinary refused proposal: the model is told the
-    error and may fix the ops."""
-    fake, turn = _turn(_proposed({"op": "remove", "id": "m5"}, {"op": "snap"}), TEXT_ONLY, said=[])
+@pytest.mark.parametrize(
+    ("ops_", "said", "page"),
+    [
+        # a snap beside other ops, or a second snap (the first moved 12 ends, the second finds
+        # nothing left): the page's line is the op's reason without its words to the model
+        (
+            [{"op": "remove", "id": "m5"}, {"op": "snap"}],
+            [],
+            "op 2 (snap): the clips have no transcript, so there is no sentence end to snap to",
+        ),
+        (
+            [{"op": "snap", "edges": "end"}, {"op": "snap", "edges": "start"}],
+            SAID,
+            "op 2 (snap): no sentence end within 8 s of a cut of the clips that it can move to; "
+            "1 already landed on one",
+        ),
+        # a snap alone that does not validate: not "nothing to move"
+        ([{"op": "snap", "max_move": 99}], SAID, None),
+        ([{"op": "snap", "to": "word_end"}], SAID, None),
+        ([{"op": "snap", "ids": ["m99"]}], SAID, None),
+    ],
+)
+def test_a_snap_beside_other_ops_or_that_does_not_validate_is_sent_back(
+    ops_: list[dict[str, Any]], said: Any, page: str | None
+) -> None:
+    """These stay ordinary refused proposals: a muted line on the page and the model told the
+    whole error, to fix the ops. The user never reads the op's words to the model."""
+    fake, turn = _turn(_proposed(*ops_), TEXT_ONLY, said=said)
     assert turn.status == "done", turn.error
     assert len(fake.requests) >= 2
-    assert _kinds(turn)[0] == "rejected"
-    assert "tell the user" in str(fake.requests[1]["messages"])
+    events = turn.view()["events"]
+    assert events[0]["kind"] == "rejected", events
+    assert "tell the user" not in events[0]["text"] and "No cut was moved" not in events[0]["text"]
+    if page is not None:
+        assert events[0]["text"] == page
+        assert "tell the user" in str(fake.requests[1]["messages"])
