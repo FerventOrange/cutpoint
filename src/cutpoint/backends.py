@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json as jsonlib
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
@@ -308,6 +310,80 @@ def ollama_post(
         _check(resp)
         return {}
     return _read(resp)
+
+
+# Seconds a pull may go without a line from Ollama (it checks a big file's digest in silence)
+PULL_READ_TIMEOUT_S = 300.0
+
+
+class OllamaPullError(RuntimeError):
+    """Ollama refused or ended a pull (an error status, an ``error`` line). ``status``: the
+    HTTP status of a refused one (401 and 403: it needs a login), else None."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def ollama_pull(
+    url: str,
+    model: str,
+    on_progress: Callable[[str, int | None, int | None], None],
+    *,
+    read_timeout: float = PULL_READ_TIMEOUT_S,
+) -> None:
+    """Pull ``model`` onto the Ollama at ``url`` (``POST /api/pull``, streamed, as
+    :func:`ollama_send`: the configured login, no redirect). ``on_progress(status, completed,
+    total)`` gets each progress line (bytes of the layer it downloads; None when the line has
+    none). Returns once Ollama says ``success``. Only the model name is sent.
+
+    Raises:
+        OllamaPullError: An error status or an ``error`` line (a full disk, an unknown model),
+            or the answer ended before ``success``.
+        requests.RequestException: Ollama could not be reached or stopped answering.
+        OllamaReplyError: A line is not a JSON object.
+    """
+    resp = ollama_send(
+        "POST",
+        url,
+        "/api/pull",
+        json={"model": model, "stream": True},
+        timeout=(CONNECT_TIMEOUT_S, read_timeout),
+        stream=True,
+    )
+    with resp:
+        refuse_redirect(resp)
+        if resp.status_code >= 400:
+            try:
+                said = resp.json().get("error")
+            except (ValueError, AttributeError):
+                said = None
+            text = f"HTTP {resp.status_code}" + (f": {said}" if isinstance(said, str) else "")
+            raise OllamaPullError(strip_userinfo(text), resp.status_code)
+        for raw in resp.iter_lines():
+            if not raw.strip():
+                continue
+            try:
+                line = jsonlib.loads(raw)
+            except ValueError:
+                raise OllamaReplyError("Ollama answered a line that is not JSON") from None
+            if not isinstance(line, dict):
+                raise OllamaReplyError(f"Ollama answered {type(line).__name__}, not a JSON object")
+            if line.get("error"):
+                raise OllamaPullError(strip_userinfo(str(line["error"])))
+            status = line.get("status")
+            if status == "success":
+                return
+            on_progress(
+                status if isinstance(status, str) else "",
+                _count(line.get("completed")),
+                _count(line.get("total")),
+            )
+    raise OllamaPullError("Ollama ended its answer before the download finished")
 
 
 def same_model(name: Any, model: str) -> bool:

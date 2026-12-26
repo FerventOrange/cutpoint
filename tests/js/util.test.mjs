@@ -289,3 +289,21 @@ test('oneAtATime drops a call made while one is going, and takes the next one af
   finish('again');
   assert.equal(await third, 'again');
 });
+
+test('the Ollama pull helpers (#1876): the confirm text names host and size, a job its running percent', () => {
+  const m = { name: 'qwen3.5:9b', host: '10.0.0.5:11434', size_bytes: 6_600_000_000 };
+  assert.match(u.pullConfirmText(m), /^Ollama at 10\.0\.0\.5:11434 will download qwen3\.5:9b \(about 6\.6 GB\) onto the machine it runs on/);
+  assert.match(u.pullConfirmText({ ...m, size_bytes: null }), /\(size not known\)/);
+  assert.equal(u.sizeText(484_000_000), '484 MB');
+  const job = (steps) => ({ progress: { steps } });
+  const cases = [
+    [job([{ state: 'running', pct: 42.6 }]), 43],
+    [job([{ state: 'done', pct: 100 }, { state: 'running', pct: null }]), null],
+    [job([{ state: 'done', pct: 100 }]), null],
+    [{}, null],
+  ];
+  for (const [j, want] of cases) assert.equal(u.runningPct(j), want);
+  assert.equal(u.pullButtonLabel(m), 'Download qwen3.5:9b to Ollama at 10.0.0.5:11434');
+  assert.equal(u.runningDetail(job([{ state: 'done', detail: 'x' }, { state: 'running', detail: 'verifying sha256 digest' }])), 'verifying sha256 digest');
+  assert.equal(u.runningDetail(job([{ state: 'running', detail: null }])), null);
+});

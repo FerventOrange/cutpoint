@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from cutpoint import paths
+from cutpoint import capabilities, paths
 from cutpoint.assistant import cliproxy
 from cutpoint.assistant import keys as ai_keys
 from cutpoint.assistant import providers as ai_providers
@@ -82,28 +83,65 @@ def session():
 
 
 # -- model files the install expects and does not have (#1718) -------------------------
-# The ``cutpoint setup`` components the page may start; the Ollama model is pulled by hand.
+# The ``cutpoint setup`` components the page may start; the Ollama model is pulled on its own.
 SETUP_COMPONENTS = ("ffmpeg", "whisper", "panns", "visual", "voice")
+# The banner's pull job (#1876), in a child process as setup is: Cancel stops its request
+OLLAMA_PULL_CODE = (
+    "import sys; from cutpoint import capabilities; "
+    "sys.exit(capabilities.pull_ollama_model(sys.argv[1], sys.argv[2]))"
+)
+
+
+def _banner_row(m: dict[str, Any]) -> bool:
+    """Whether the banner lists ``m``: the Ollama model only when that Ollama answered without
+    it and a run would ask it (:func:`capabilities.ollama_vision_on`, #1876)."""
+    if m.get("component") != "ollama":
+        return True
+    return m.get("status") == "missing" and capabilities.ollama_vision_on()
 
 
 @secure.get("/models/missing")
 def missing_models():
     """The files (models, the tested ffmpeg) this install expects and lacks (``capabilities``' ``missing_models``),
     for the page's banner, read in a child process (it loads torch). Nothing is downloaded;
-    ``downloadable``: ``POST /models/download`` can fetch it. A check that fails or takes too
-    long reads as nothing missing: the banner is only a hint."""
+    ``downloadable``: ``POST /models/download`` can fetch it; the Ollama model (listed as
+    :func:`_banner_row` says) has its ``host`` and ``pullable``: ``POST /models/pull``. A check
+    that fails or takes too long reads as nothing missing: the banner is only a hint."""
     try:
         found = missing_models_check()
     except RuntimeError as err:
         logger.warning("could not check for missing model files: %s", err)
         found = []
     keys = ("component", "name", "size_bytes", "command", "status")
-    return {
-        "models": [
-            {**{k: m.get(k) for k in keys}, "downloadable": m.get("component") in SETUP_COMPONENTS}
-            for m in found
-        ]
-    }
+    rows = []
+    for m in filter(_banner_row, found):
+        row = {
+            **{k: m.get(k) for k in keys},
+            "downloadable": m.get("component") in SETUP_COMPONENTS,
+        }
+        if m.get("component") == "ollama":
+            row |= {"host": m.get("path"), "pullable": True}
+        rows.append(row)
+    return {"models": rows}
+
+
+@secure.post("/models/pull")
+def pull_model(request: Request, body: dict[str, Any]):
+    """Pull ``model``, the Vision role's Ollama model, onto that Ollama as a ``models`` job
+    (:func:`capabilities.pull_ollama_model`), when the Ollama answers without it
+    (:func:`capabilities.ollama_pull_url`, one short request); the page asks the user first.
+    One model download at a time: a second one is refused while one runs."""
+    model = body.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise bad("model must be the name of the Ollama model")
+    jobs = request.app.state.jobs
+    if any(j.action == "models" and j.status == "running" for j in list(jobs.jobs.values())):
+        raise bad("a model download is already running: see Jobs", 409)
+    try:
+        url = capabilities.ollama_pull_url(model)
+    except ValueError as err:
+        raise bad(str(err), 409) from err
+    return jobs.start("", "models", [sys.executable, "-c", OLLAMA_PULL_CODE, model, url]).view()
 
 
 @secure.post("/models/download")

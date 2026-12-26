@@ -303,6 +303,33 @@ export function soundReading(lines) {
   return { text: `Reading the sound of ${name}${count}`, pct: share };
 }
 
+/** Bytes in decimal units, as `cutpoint capabilities` and the installers say them: "6.6 GB", "484 MB". */
+export const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+
+/**
+ * The confirm text of the missing-models banner's Download for the Ollama model ``m`` (a row of
+ * GET /api/models/missing with ``pullable``, #1876): it names the Ollama's host and the size the
+ * report has, and says the download lands on the machine that Ollama runs on.
+ */
+export function pullConfirmText(m) {
+  const size = m.size_bytes ? `about ${sizeText(m.size_bytes)}` : 'size not known';
+  return `Ollama at ${m.host} will download ${m.name} (${size}) onto the machine it runs on, where it keeps its models. It runs as a job; you can stop it from Jobs.`;
+}
+
+/** The accessible name of the Ollama row's own Download button: which model, onto which Ollama (the banner has a Download of its own). */
+export const pullButtonLabel = (m) => `Download ${m.name} to Ollama at ${m.host}`;
+
+const runningStep = (j) => (j?.progress?.steps ?? []).find((s) => s.state === 'running');
+
+/** The percent of job ``j``'s running step (its PROGRESS ``pct``, a model download's share), else null. */
+export function runningPct(j) {
+  const step = runningStep(j);
+  return typeof step?.pct === 'number' ? Math.round(step.pct) : null;
+}
+
+/** The ``detail`` of job ``j``'s running step (a model download: what Ollama says it does), else null; plain text for textContent. */
+export const runningDetail = (j) => runningStep(j)?.detail || null;
+
 /** The value of the Model select's last option, "Other model…": no model id has it. */
 export const AI_OTHER = '\u0000other';
 
