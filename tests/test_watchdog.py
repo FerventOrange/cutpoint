@@ -25,8 +25,12 @@ from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
 
-SLEEP = "import time; time.sleep(30)"
-WAKEUPS = "import time\nfor _ in range(1500): time.sleep(0.02)"
+# The end of a stand-in that is meant to be stopped: one the watchdog never judged exits 3 at
+# its own end, an FFmpegError (with the watch readings) in every test, never a run that passes
+# as finished. The stand-ins of the tests where a child must NOT be stopped exit 0.
+UNSTOPPED = "\nimport sys; sys.exit(3)"
+SLEEP = "import time; time.sleep(30)" + UNSTOPPED
+WAKEUPS = "import time\nfor _ in range(1500): time.sleep(0.02)" + UNSTOPPED
 # a wrapper (a shim, a launcher): runs argv[1] as Python in its child and waits, idle itself
 WRAP = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
 
@@ -117,7 +121,7 @@ def test_a_child_without_signs_of_life_is_stopped_with_all_it_started(spawned, t
 
 def test_a_busy_child_past_the_cap_is_stopped(spawned):
     with pytest.raises(FFmpegStalled) as caught:
-        _run("-c", BUSY.format(n=100), stall=None, cap=0.5)
+        _run("-c", BUSY.format(n=100) + UNSTOPPED, stall=None, cap=0.5)
     assert caught.value.kind == "cap"
     assert spawned[0].poll() is not None
 
@@ -148,10 +152,12 @@ def test_a_tree_that_has_ended_is_not_judged(spawned, monkeypatch):
 
 @pytest.mark.slow
 def test_time_the_machine_slept_starts_the_window_again(spawned, tmp_path, monkeypatch):
-    """A jump of the clock (300 s) between two readings is no stall and not counted by the
-    cap: the idle child outlives a 3 s window (4 s of the watchdog's clock without the jump)
-    only because the window restarts. The clock is scripted, one value a reading, and stands
-    at 304 s once it has told the child to end, so no reading of a loaded runner comes late."""
+    """A jump of the clock (300 s) between two readings is no stall and counts only
+    :data:`ffmpeg_utils.JUMP_S` (10 s) toward the cap: the idle child outlives a 3 s window
+    (4 s of the watchdog's clock without the jump) only because the window restarts, and a
+    20 s cap (14 s on its clock; the whole jump would be 304 s). The clock is scripted, one
+    value a reading, and stands at 304 s once it has told the child to end, so no reading of
+    a loaded runner comes late."""
     go = tmp_path / "go"
     clock = iter([0.0, 1.0, 2.0, 302.0, 303.0])
 
@@ -167,9 +173,77 @@ def test_time_the_machine_slept_starts_the_window_again(spawned, tmp_path, monke
         "import os, time\nend = time.monotonic() + 60\n"
         f"while not os.path.exists({str(go)!r}) and time.monotonic() < end: time.sleep(0.05)"
     )
-    _run("-c", idle, stall=3.0, cap=8.0)
+    _run("-c", idle, stall=3.0, cap=20.0)
     assert go.exists(), "the child ended before the watchdog's clock reached 304 s"
     assert spawned[0].returncode == 0
+
+
+def _late(monkeypatch, times: list[float], then: float | None = None) -> list[float]:
+    """The loop's clock reads ``times``, one a call, then goes on in steps of ``then`` (by
+    default it stays at the last); returns the list of the values read."""
+    read: list[float] = []
+
+    def now() -> float:
+        if len(read) < len(times):
+            read.append(times[len(read)])
+        else:
+            read.append(read[-1] + (then or 0.0))
+        return read[-1]
+
+    monkeypatch.setattr(ffmpeg_utils, "_now", now)
+    return read
+
+
+def test_a_watch_late_at_every_step_still_ends_the_run_at_its_cap(spawned, readings, monkeypatch):
+    """Every step comes 11 s after the last (more than JUMP_S: a starved machine or thread):
+    no step is judged for a stall (1 s window), but each counts JUMP_S on the cap's clock, so
+    the idle child is stopped at its 35 s cap on the fourth step (40 s), not left unjudged."""
+    read = _late(monkeypatch, [0.0], then=11.0)
+    with pytest.raises(FFmpegStalled) as caught:
+        _run("-c", SLEEP, stall=1.0, cap=35.0)
+    assert (caught.value.kind, caught.value.seconds) == ("cap", 35.0)
+    assert read == [0.0, 11.0, 22.0, 33.0, 44.0]  # the loop's start, then four steps
+    assert readings.summary(0).steps == 4  # (its jumps are of the real clock, not this one)
+    assert readings.report().count("t.mp4: 11.0 s since the last reading") == 4
+    assert spawned[0].poll() is not None
+
+
+def test_a_watch_late_at_every_step_judges_no_stall(spawned, tmp_path, readings, monkeypatch):
+    """Without a cap, steps that all come late (11 s apart) start the 1 s window again each
+    time: the idle child, which ends once the clock has been read eight times, is not stopped."""
+    go = tmp_path / "go"
+    read = _late(monkeypatch, [0.0], then=11.0)
+    late = ffmpeg_utils._now
+
+    def now() -> float:
+        got = late()
+        if len(read) >= 8:
+            go.touch()
+        return got
+
+    monkeypatch.setattr(ffmpeg_utils, "_now", now)
+    idle = (
+        "import os, time\nend = time.monotonic() + 60\n"
+        f"while not os.path.exists({str(go)!r}) and time.monotonic() < end: time.sleep(0.05)"
+    )
+    _run("-c", idle, stall=1.0)
+    assert go.exists(), "the child ended before the clock was read eight times"
+    assert spawned[0].returncode == 0
+    steps = readings.summary(0).steps
+    assert steps >= 7 and readings.report().count("t.mp4: 11.0 s since the last") == steps
+
+
+def test_one_long_gap_adds_jump_s_to_the_caps_clock_and_starts_the_window_again(
+    spawned, monkeypatch
+):
+    """One gap of 300 s (a machine that slept once) after 1 s of steps: the cap's clock is
+    1 + 10 (JUMP_S, not 300) + 1 + 1 = 13 s at the fourth step, where the 13 s cap stops the
+    idle child; not stopped as stalled (3 s window): it started again at the gap."""
+    read = _late(monkeypatch, [0.0, 1.0, 301.0, 302.0, 303.0, 304.0])
+    with pytest.raises(FFmpegStalled) as caught:
+        _run("-c", SLEEP, stall=3.0, cap=13.0)
+    assert (caught.value.kind, caught.value.seconds) == ("cap", 13.0)
+    assert read == [0.0, 1.0, 301.0, 302.0, 303.0]  # capped at the fourth step, not earlier
 
 
 def test_without_activity_readings_only_the_cap_stops_a_child(spawned, monkeypatch):
@@ -348,6 +422,7 @@ n = int(sys.argv[1])
 pathlib.Path(sys.argv[-1]).write_bytes(b"half" if n < {stalls} else b"clip")
 if n < {stalls}:
     time.sleep(30)
+    sys.exit(3)  # not stopped (UNSTOPPED)
 """
 
 
@@ -474,6 +549,7 @@ import sys, time
 n = int(sys.argv[1])
 if n < {stalls}:
     time.sleep(30)
+    sys.exit(3)  # not stopped (UNSTOPPED)
 for _ in range({busy}):
     t = time.process_time() + 0.1
     while time.process_time() < t: pass
@@ -852,13 +928,16 @@ def test_a_run_that_returns_before_its_first_step_reports_no_step(spawned, readi
     assert "comm    returned" in report and "loop returned" in report
 
 
-def test_the_steps_over_jump_s_are_counted_and_not_on_the_caps_clock(
+def test_the_steps_over_jump_s_are_counted_and_add_jump_s_each_to_the_caps_clock(
     spawned, readings, monkeypatch
 ):
     """Every step later than JUMP_S (shrunk below the poll step) is a jump: derived as the
-    loop does, from the times of the steps."""
-    monkeypatch.setattr(ffmpeg_utils, "JUMP_S", 0.001)
+    loop does, from the times of the steps, each adding JUMP_S to the cap's clock."""
+    monkeypatch.setattr(ffmpeg_utils, "JUMP_S", 0.25)
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.3)
     _watched_nap()
     got = readings.summary(0)
-    assert got.steps >= 3 and got.jumps == got.steps and got.elapsed == 0.0
-    assert f"over JUMP_S {got.jumps}, cap clock 0.00s (all three" in readings.report()
+    assert got.steps >= 1 and got.jumps == got.steps
+    assert got.elapsed == pytest.approx(0.25 * got.jumps)
+    report = readings.report()
+    assert f"over JUMP_S {got.jumps}, cap clock {got.elapsed:.2f}s (all three" in report
