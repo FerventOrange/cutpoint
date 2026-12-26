@@ -38,10 +38,10 @@ limit is fixed.
 - A `shorten` of a plain clip inside one long word (no pause to cut at) can store an end far later than the clip's own, near the end of the word, and keeps it fixed: a 3 s clip inside a 35 s word got an end 27 s later. The planned clip still gets shorter, but if smart tails and speech-aware cuts are turned off for that clip afterwards, it is exported 30 s long, not 3 s. (#1863)
 - Cuts at sentence ends in the chat rely on the assistant choosing the `snap` op: if it proposes trims instead, nothing corrects them, and they may cut inside words. (#2173)
 - The chat's `snap` always moves both edges within its default reach: the chat cannot limit it to clip ends or starts, or change how far it moves a cut; `cutpoint sequence apply` can. (#2173)
-- When the assistant proposes a `snap` together with an export setting you did not ask to change, and the snap has nothing to move, the proposal goes back to the model instead of ending with the plain "No cut was moved" line, so the model can still answer with trims. (#2173)
-- When the assistant's `snap` names only some clips and their cuts already sit at sentence ends, the reply says every cut of "the clips named" already lands at a sentence end, also when you asked for every clip; the cuts of other clips can still be inside a sentence. (#2173)
-- In the chat's fallback mode (a model without tool calls, which answers in JSON), the assistant is not told about the `snap` op, so it cannot use it and answers a request for cuts at sentence ends with trims. (#2173)
-- When the assistant tries to add a look_for window that is not confirmed, the muted line the chat shows for the refused proposal includes the words meant for the model ("or tell the user it is uncertain"). (#681)
+- When the assistant proposes a `snap` together with any other change (for example an export setting), and the snap has nothing to move, the proposal goes back to the model instead of ending with the plain "No cut was moved" line, so the model can still answer with trims. (#2173)
+- When you ask for every cut at a sentence end and the assistant itself names only some clips whose cuts already sit there, the reply says every cut of "the clips named" already lands at a sentence end. It does not say which clips, so it does not show that others were left out; their cuts can still be inside a sentence. (#2173)
+- In the chat's fallback mode (a model without tool calls, which answers in JSON), the assistant is not told about the `snap` op, so a request for cuts at sentence ends is likely to get trims at guessed times, which nothing corrects. (#2173)
+- When the assistant tries to add a moment it found by looking at frames without confirming it, the muted line the chat shows for the refused proposal ("Not accepted, asked again: … confirm it with view_moment first, or tell the user it is uncertain") is the instruction written for the model, not a sentence for you. (#681)
 
 ## Rerank
 
