@@ -21,7 +21,8 @@ from typing import IO
 
 import numpy as np
 
-from cutpoint import sound
+from cutpoint import cache, sound
+from cutpoint.audio_tracks import TRACKS_CACHE, TRACKS_CACHE_VERSION
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
@@ -97,6 +98,29 @@ def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
     return clocked
 
 
+def recorded_tracks(src: Path, streams: int) -> tuple[int, ...]:
+    """The audio tracks of ``src`` (of ``streams``) its preview and waveform mix: those its
+    analysis recorded (:func:`cutpoint.audio_tracks.analysis_tracks`), so a track known to copy
+    another is left out. Every track when it was not analysed, has one track, or the record is
+    missing, unreadable or of another comparison; read from the cache only, nothing decoded."""
+    every = tuple(range(streams))
+    if streams < 2:
+        return every
+    cached = cache.load_json(cache.source_folder(src) / TRACKS_CACHE)
+    if not isinstance(cached, dict):
+        return every
+    found = cached.get("analysis")
+    if not (
+        cached.get("version") == TRACKS_CACHE_VERSION
+        and cached.get("streams") == streams
+        and isinstance(found, list)
+        and found
+        and all(type(i) is int and 0 <= i < streams for i in found)
+    ):
+        return every
+    return tuple(sorted(set(found)))
+
+
 def write_files_pcm(src: Path, tracks: int, out: IO[bytes]) -> bool:
     """Write to ``out`` what :func:`ffmpeg_args` writes for ``src``, from its sound files:
     every track mixed as :func:`cutpoint.sound.write_mix` mixes them, at ``RATE``. False when
@@ -105,7 +129,7 @@ def write_files_pcm(src: Path, tracks: int, out: IO[bytes]) -> bool:
     clocked = usable_files(src, tracks)
     if clocked is None:
         return False
-    blocks = sound.mix_blocks(clocked, range(tracks), RATE)
+    blocks = sound.mix_blocks(clocked, recorded_tracks(src, tracks), RATE)
     try:
         for block in blocks:
             out.write(block.tobytes())

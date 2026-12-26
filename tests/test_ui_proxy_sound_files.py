@@ -21,7 +21,7 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import cache, sound, ui
+from cutpoint import audio_tracks, cache, sound, ui
 from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
 from cutpoint.ui import media as ui_media
 
@@ -375,3 +375,35 @@ def test_the_proxy_key_is_the_same_with_and_without_files(tmp_path):
     before = key()
     _files(src)
     assert key() == before is not None
+
+
+def _record(src: Path, streams: int, analysis: list[int] | None) -> None:
+    """The analysis's record of ``src``'s tracks (``analysis``: the tracks it mixes)."""
+    record = {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": streams, "tracks": [0, 1]}
+    if analysis is not None:
+        record["analysis"] = analysis
+    cache.save_json(cache.source_folder(src) / audio_tracks.TRACKS_CACHE, record)
+
+
+@needs_ffmpeg
+def test_a_track_the_analysis_left_out_as_a_copy_is_not_in_the_preview(tmp_path, monkeypatch):
+    """A copied track played twice in the preview (every track was mixed); now the tracks of the
+    analysis are, and the preview keeps its name, so one made before is still used."""
+    src = make_recording(
+        tmp_path / "a.mkv", 12, [(0.0, None)] * 3, channels=2, rate=RATE, codec="aac"
+    )
+    _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+    key = ui.Media()._proxy_key(ui.Media()._lookup(src)[0])
+
+    def mixed(analysis: list[int] | None) -> int:
+        _record(src, 3, analysis)
+        encodes = Encodes()
+        _whole(_media(monkeypatch, encodes), project, src)
+        return len(_wavs(encodes.calls[0]))
+
+    assert mixed(None) == 3  # not analysed: every track
+    assert mixed([0, 1, 2]) == 3  # analysed without copies: as before
+    assert mixed([0, 1]) == 2  # track 3 is a copy of one of them
+    assert ui.Media()._proxy_key(ui.Media()._lookup(src)[0]) == key

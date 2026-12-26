@@ -139,7 +139,8 @@ def _ts_window(
 
 def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileSound | None:
     """The sound of a proxy of ``real`` from ``lo`` to ``hi`` (s) from the recording's sound
-    files, every one of its ``audio_streams`` tracks mixed as from the recording; None when it
+    files, the tracks its analysis mixes (:func:`~cutpoint.envelope.recorded_tracks`, every one
+    of its ``audio_streams`` when it was not analysed) mixed as from the recording; None when it
     is read from the recording: the files are off, not made (a preview makes none) or not to be
     used (:func:`~cutpoint.encode._file_sound`), or they were made from its timeline copy, whose
     clock the recording read here may not have, or the recording now has another number of
@@ -169,7 +170,9 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
         )
         return None
     name = f"proxy of {real.name}"
-    return _file_sound(real, info, lo, hi, name, tracks=range(info.audio_streams))
+    return _file_sound(
+        real, info, lo, hi, name, tracks=audio_envelope.recorded_tracks(real, info.audio_streams)
+    )
 
 
 def _files_gone(name: str, real: Path) -> None:
