@@ -554,6 +554,7 @@ def test_a_watched_failed_resume_is_an_ffmpeg_error_and_ends_no_closed_job(win):
     assert names.count("terminate") == 1
     assert names.index("terminate") < names.index("close")
     assert fake.child not in scope._procs
+    assert getattr(fake.child, "watch_tree", None) is None, "the child still holds its tree"
 
 
 def test_a_ctrl_c_right_after_the_resume_ends_the_job(win):
@@ -667,4 +668,4 @@ def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, left):
     after = [c for c in fake.calls[4:] if c[0] != "query"]  # after create, limit, assign, resume
     ended = [("terminate", 77)] if left else []
     assert after == [*ended, ("close", 77, False)]
-    assert fake.child.watch_tree._job is None
+    assert fake.child.watch_tree is None, "the child still holds its closed tree"
