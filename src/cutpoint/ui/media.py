@@ -113,7 +113,7 @@ PROXY_PROGRESS_LINE = re.compile(r"([a-z0-9_]+)= *(\S*)")  # bitrate= 4.1kbits/s
 
 
 def _ts_window(
-    real: Path, lo: float, dur: float, audio_streams: int
+    real: Path, lo: float, dur: float, tracks: Sequence[int]
 ) -> tuple[tuple[list[str], str], str] | None:
     """How a range proxy of an MPEG-TS/PS ``real`` reads ``dur`` s from ``lo``, or None for any
     other container, or when the file cannot be probed (DEBUG: the plain read as before):
@@ -130,7 +130,6 @@ def _ts_window(
         info = probe(real)
         if not ts_clock(info):
             return None
-        tracks = range(audio_streams)
         return picture_seek(real, lo), clip_window(info, lo, dur, tracks).audio
     except (FFmpegError, OSError) as err:
         logger.debug("%s: range proxy read plainly: %s", real.name, err)
@@ -209,12 +208,13 @@ def proxy_args(
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
     that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
     """
+    tracks = audio_envelope.recorded_tracks(real, audio_streams)  # all but a known copy
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
     head = ""  # filters the picture goes through first (an MPEG-TS/PS read by its timestamps)
     place = None  # the same for each audio track
     # a window always carries both lo and hi; lo without hi keeps the plain read
     if lo and hi is not None:
-        window = _ts_window(real, lo, hi - lo, audio_streams)
+        window = _ts_window(real, lo, hi - lo, tracks)
         if window is not None:
             (start, head), place = window
     wavs: list[str] = []
@@ -224,12 +224,12 @@ def proxy_args(
     elif sound is not None:  # no sound in the range: no audio, as of a source without any
         audio = []
     elif place is not None and audio_streams > 0:
-        mix = mix_head(range(audio_streams), 0, place).rstrip(",")
+        mix = mix_head(tracks, 0, place).rstrip(",")
         audio = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
-    elif audio_streams > 1:
-        audio = ["-filter_complex", f"{clocked_mix(range(audio_streams))}[a]", "-map", "[a]"]
+    elif len(tracks) > 1:
+        audio = ["-filter_complex", f"{clocked_mix(tracks)}[a]", "-map", "[a]"]
     else:
-        audio = ["-map", "0:a:0?"]
+        audio = ["-map", f"0:a:{tracks[0] if tracks else 0}?"]
     video = (
         [*encoder.args(PROXY_GPU_QUALITY), *(PROXY_NVENC_RATE if encoder.kind == "nvenc" else [])]
         if encoder
@@ -1312,7 +1312,8 @@ class Media:
             # would see
             with stage.unrepaired():
                 ts = ts_clock(probe(real))
-            args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts)
+            picks = audio_envelope.recorded_tracks(real, tracks)
+            args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts, picks=picks)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")

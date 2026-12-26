@@ -82,7 +82,7 @@ def test_the_waveform_mixes_the_recorded_tracks(tmp_path: Path, monkeypatch):
     cache.save_json(
         cache.source_folder(src) / audio_tracks.TRACKS_CACHE,
         {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": 3, "tracks": [0, 1, 2],
-         "analysis": [0, 1]},
+         "analysis": [0, 2]},
     )  # fmt: skip
     asked = []
 
@@ -93,4 +93,12 @@ def test_the_waveform_mixes_the_recorded_tracks(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(envelope, "usable_files", lambda s, t: object())
     monkeypatch.setattr(envelope.sound, "mix_blocks", blocks)
     envelope.write_files_pcm(src, 3, io.BytesIO())
-    assert asked == [(0, 1)]
+    assert asked == [(0, 2)]
+
+
+def test_the_waveform_read_from_the_recording_mixes_the_chosen_tracks():
+    """No sound files: the ffmpeg command takes the picks; one of several is mapped, not mixed."""
+    two = envelope.ffmpeg_args("S", 3, picks=(0, 2))
+    assert "amix=inputs=2:" in two[8] and "[0:a:1]" not in two[8] and "[0:a:2]" in two[8]
+    one = envelope.ffmpeg_args("S", 3, picks=(1,))
+    assert one[6:10] == ["-vn", "-map", "0:a:1", "-af"] and "-filter_complex" not in one

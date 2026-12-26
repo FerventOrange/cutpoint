@@ -774,8 +774,9 @@ without `auto` or `underwater`, and `color` together with `lut` are refused with
 no LUT option. Previews do not apply the grade.
 
 For codecs the browser cannot preview directly, selecting a source starts a local H.264/AAC proxy
-under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview: those the analysis mixes, so a track known to copy
-another one is left out, as in clip export; every track of a recording that was not analysed.
+under `<project>/ui/proxy/`. Multiple audio tracks are mixed for preview, from the sound files or from the recording alike: those the
+analysis mixes, so a track known to copy another one is left out, as in clip export; every track of a
+recording that was not analysed.
 The proxy of an analysed recording takes its sound from the recording's sound files, as clips do:
 48 kHz stereo, its tracks mixed, as long as the preview. It is stereo also for a mono or a 5.1
 recording: a mono recording's preview plays at its exported clip's level, about 3 dB lower than
@@ -816,7 +817,7 @@ gets no filmstrip until the page reloads. With the browser's data saver on
 (the pressed one shows the current width; a level longer than the source is off); pressing the pressed
 level again fits the view to the clip, and Ctrl+wheel over the rail zooms. The source's audio level is drawn in a band under the filmstrip (`GET
 /api/projects/<id>/sources/<sid>/envelope`: the peak per bucket of 0.05 s, merged to at most 6000
-values for a long source, 0 to 1, `peaks` empty without audio; the tracks of the preview mixed (a track known to copy another one left out); decoded once with ffmpeg at low
+values for a long source, 0 to 1, `peaks` empty without audio; the tracks of the analysis mixed (a track known to copy another one left out, every track when it was not analysed); decoded once with ffmpeg at low
 priority, one source at a time, and cached in `<project>/ui/envelope/`, keyed on the source's path,
 size and modification time; the call answers `202` with `{"pending": true}` while the decode runs,
 and the page asks again every 5 s). The level of an analysed recording is computed from its sound

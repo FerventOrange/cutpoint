@@ -21,7 +21,7 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import audio_tracks, cache, sound, ui
+from cutpoint import audio_tracks, cache, envelope, sound, ui
 from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
 from cutpoint.ui import media as ui_media
 
@@ -382,28 +382,147 @@ def _record(src: Path, streams: int, analysis: list[int] | None) -> None:
     record = {"version": audio_tracks.TRACKS_CACHE_VERSION, "streams": streams, "tracks": [0, 1]}
     if analysis is not None:
         record["analysis"] = analysis
-    cache.save_json(cache.source_folder(src) / audio_tracks.TRACKS_CACHE, record)
+    cache.save_json(cache.source_dir(src) / audio_tracks.TRACKS_CACHE, record)
 
 
 @needs_ffmpeg
-def test_a_track_the_analysis_left_out_as_a_copy_is_not_in_the_preview(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kept", [[0, 1], [0, 2]], ids=["last is the copy", "middle is the copy"])
+def test_a_track_the_analysis_left_out_as_a_copy_is_not_in_the_preview(tmp_path, monkeypatch, kept):
     """A copied track played twice in the preview (every track was mixed); now the tracks of the
     analysis are, and the preview keeps its name, so one made before is still used."""
     src = make_recording(
         tmp_path / "a.mkv", 12, [(0.0, None)] * 3, channels=2, rate=RATE, codec="aac"
     )
-    _files(src)
+    files = [t.file for t in _files(src).files.tracks]
     project = tmp_path / "p"
     project.mkdir()
     key = ui.Media()._proxy_key(ui.Media()._lookup(src)[0])
 
-    def mixed(analysis: list[int] | None) -> int:
+    def mixed(analysis: list[int] | None) -> list[str]:
         _record(src, 3, analysis)
         encodes = Encodes()
         _whole(_media(monkeypatch, encodes), project, src)
-        return len(_wavs(encodes.calls[0]))
+        return _wavs(encodes.calls[0])
 
-    assert mixed(None) == 3  # not analysed: every track
-    assert mixed([0, 1, 2]) == 3  # analysed without copies: as before
-    assert mixed([0, 1]) == 2  # track 3 is a copy of one of them
+    assert len(mixed(None)) == 3  # not analysed: every track
+    assert len(mixed([0, 1, 2])) == 3  # analysed without copies: as before
+    assert {Path(w) for w in mixed(kept)} == {files[i] for i in kept}  # the copy's file is not
     assert ui.Media()._proxy_key(ui.Media()._lookup(src)[0]) == key
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "kept", [[0, 1], [0, 2], [1]], ids=["last is the copy", "middle is the copy", "one of three"]
+)
+def test_read_from_the_recording_the_preview_leaves_the_copy_out_too(tmp_path, monkeypatch, kept):
+    """The sound files off (or gone): the command that reads the recording mixes the tracks of
+    the analysis, and the one track left of a recording is mapped, not mixed; it runs."""
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    src = make_recording(
+        tmp_path / "a.mkv", 12, [(0.0, None)] * 3, channels=2, rate=RATE, codec="aac"
+    )
+    _record(src, 3, kept)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes(real=True)
+    _whole(_media(monkeypatch, encodes), project, src)
+    [args] = encodes.calls
+    text = " ".join(args)
+    assert not _wavs(args)
+    if len(kept) > 1:
+        assert [f"[0:a:{i}]" in text for i in range(3)] == [i in kept for i in range(3)]
+        assert f"amix=inputs={len(kept)}:" in text
+    else:
+        assert "amix" not in text and "-filter_complex" not in args
+        assert "0:a:1?" in args
+    [out] = [f for f in (project / "ui" / "proxy").glob("*.mp4") if ".part" not in f.name]
+    assert probe(out).audio_streams == 1
+
+
+_GRAPH = (
+    "[0:a:0]aresample=async=1:min_hard_comp=0.02:first_pts=0,apad=pad_len=1[ck0_0];"
+    "[0:a:1]aresample=async=1:min_hard_comp=0.02:first_pts=0[ck0_1];"
+    "[0:a:2]aresample=async=1:min_hard_comp=0.02:first_pts=0[ck0_2];"
+    "[ck0_0][ck0_1][ck0_2]amix=inputs=3:normalize=0:duration=longest,"
+    "asetnsamples=n=1024:p=0,asetpts=N/SR/TB,aselect='gt(n+samples_n,1)'[a]"
+)
+_PLACE = "asetpts=PTS-({clock})/TB,atrim=0:2.000,"  # ``{clock}``: filled by the test
+_RESAMPLE = "aresample=async=1:min_hard_comp=0.02:first_pts=0"
+_TS_GRAPH = (
+    f"[0:a:0]{_PLACE}{_RESAMPLE},apad=pad_len=1[ck0_0];"
+    f"[0:a:1]{_PLACE}{_RESAMPLE}[ck0_1];"
+    f"[0:a:2]{_PLACE}{_RESAMPLE}[ck0_2];" + _GRAPH.split(";")[3]
+)
+_TAIL = [
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
+]  # fmt: skip
+_END = [
+    "-g", "30", "-fpsmax", "30", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "OUT.mp4",
+]  # fmt: skip
+_SCALE = "scale=-2:min(720\\,ih)"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("record", ["none", "unreadable", "stale"])
+def test_without_a_usable_record_the_preview_and_waveform_commands_are_the_ones_before(
+    tmp_path, record
+):
+    """Never analysed, an unreadable record, one of another recording: the arguments are those of
+    origin/main (taken from running its ``proxy_args`` and ``ffmpeg_args`` on these files), for
+    the plain read, the TS window and the clocked mix of the waveform; so is one track."""
+    ts = make_recording(tmp_path / "a.ts", 12, [(0.0, None)] * 3, rate=16000)
+    mkv = make_recording(tmp_path / "a.mkv", 12, [(0.0, None)] * 3, rate=16000)
+    one = make_recording(tmp_path / "o.mkv", 12, [(0.0, None)], rate=16000)
+    for src in (ts, mkv):
+        folder = cache.source_dir(src)
+        file = folder / audio_tracks.TRACKS_CACHE
+        if record == "unreadable":
+            file.write_text("{not json")
+        elif record == "stale":  # a record of a recording of two tracks, with a copy
+            _record(src, 2, [0])
+    out = Path("OUT.mp4")
+    pre = ["ffmpeg", "-y", "-nostdin", "-v", "error"]
+
+    def head(path: Path, graph: list[str], *, vf: str = _SCALE, window=()) -> list[str]:
+        return [*pre, *window, "-i", str(path), "-map", "0:V:0", *graph, "-vf", vf]
+
+    mix = ["-filter_complex", _GRAPH, "-map", "[a]"]
+    assert ui_media.proxy_args(mkv, out, 3) == [*head(mkv, mix), *_TAIL, *_END]
+    one_args = head(one, ["-map", "0:a:0?"])
+    assert ui_media.proxy_args(one, out, 1) == [*one_args, *_TAIL, *_END]
+    # the one value the muxer decides: the recording's start time, read as the product reads it
+    info = probe(ts)
+    assert info.fstart > 0
+    clock = f"{info.fstart + 5.0:.6f}"
+    trim = f"{info.fstart + 5.0 - 0.5 / float(info.fps):.6f}"
+    ts_vf = f"trim=start={trim},setpts='max(0,PTS-({clock})/TB)'," + _SCALE
+    ts_mix = ["-filter_complex", _TS_GRAPH.replace("{clock}", clock), "-map", "[a]"]
+    want_ts = [
+        *head(ts, ts_mix, vf=ts_vf, window=["-copyts", "-ss", "0.000"]),
+        *_TAIL,
+        "-t",
+        "2.000",
+        *_END,
+    ]
+    assert ui_media.proxy_args(ts, out, 3, lo=5.0, hi=7.0) == want_ts
+    mkv_win = [*head(mkv, mix, window=["-ss", "5.000"]), *_TAIL, "-t", "2.000", *_END]
+    assert ui_media.proxy_args(mkv, out, 3, lo=5.0, hi=7.0) == mkv_win
+
+    env_graph = _GRAPH.replace("first_pts=0", "first_pts=0:rematrix_maxval=1")
+    env_mix = ["-filter_complex", env_graph, "-map", "[a]", "-ac", "1", "-ar", "8000"]
+    env_base = ["ffmpeg", "-v", "error", "-nostdin", "-i", "S", "-vn"]
+    assert envelope.ffmpeg_args("S", 3) == [*env_base, *env_mix, "-f", "s16le", "pipe:1"]
+    ts_tail = ["-map", "0:V:0?", "-c:v", "copy", "-f", "null", "-"]
+    want_env_ts = [*env_base, *env_mix, "-f", "s16le", "pipe:1", *ts_tail]
+    assert envelope.ffmpeg_args("S", 3, video=True) == want_env_ts
+    one_env = [*env_base, "-af", "aresample=async=1:min_hard_comp=0.02:first_pts=0"]
+    assert envelope.ffmpeg_args("S", 1) == [
+        *one_env,
+        "-ac",
+        "1",
+        "-ar",
+        "8000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
