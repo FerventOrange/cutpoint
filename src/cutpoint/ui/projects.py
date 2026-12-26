@@ -1078,7 +1078,7 @@ def kept_exports(p: Path) -> list[str]:
             found = [
                 (m.group(1), int(m.group(2) or 1), e.name)
                 for e in it
-                if (m := KEPT_EXPORTS.fullmatch(e.name))
+                if (m := KEPT_EXPORTS.fullmatch(e.name)) and e.is_file(follow_symlinks=False)
             ]
     except OSError:
         return []
@@ -1155,9 +1155,36 @@ def record_export(
     a damaged file is kept aside (:func:`_keep_exports`) and a new one written with the entries
     it could read and this export; an unreadable one is left as it is and this export is not
     recorded (the export itself is done; project delete goes by ``.cutpoint-written.json``, not
-    by this record). None when it was recorded as always.
+    by this record). None when it was recorded as always. A record step that fails otherwise (the
+    new record cannot be written: a full disk, no permission on ``ui/``) never fails the finished
+    export either: it returns the WARNING, naming a file kept aside in this call; the next export
+    then starts a new record (there is no ``ui/exports.json`` to read).
     """
     file = _own(p, EXPORTS_FILE)
+    kept: list[Path] = []
+    try:
+        return _record(p, file, name, how, fields, kept)
+    except OSError as err:
+        why = (
+            f"{EXPORTS_FILE} could not be written ({err.strerror or err}), so {name} is not "
+            "recorded; the export itself is done"
+        )
+    except Exception as err:  # not the export's failure: a finished export stays done
+        logger.exception("%s: recording export %s failed", p.name, name)
+        why = (
+            f"{EXPORTS_FILE} could not be updated ({type(err).__name__}), so {name} is not "
+            "recorded; the export itself is done"
+        )
+    if kept:
+        why += f"; the earlier record is kept as {UI_DIR}/{kept[0].name}"
+    logger.warning("%s: %s", p.name, why)
+    return why
+
+
+def _record(
+    p: Path, file: Path, name: str, how: str, fields: dict[str, Any], kept_now: list[Path]
+) -> str | None:
+    """:func:`record_export` up to its last guard; a file kept aside goes into ``kept_now``."""
     there = _exports_there(p)
     if isinstance(there, str):
         why = (
@@ -1179,6 +1206,7 @@ def record_export(
             )
             logger.warning("%s: %s", p.name, why)
             return why
+        kept_now.append(kept)
         warning = (
             f"The earlier record of exports ({EXPORTS_FILE}) could not be read, so Cutpoint kept "
             f"it as {UI_DIR}/{kept.name} and started a new record with {name}"

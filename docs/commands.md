@@ -434,11 +434,7 @@ lists a project whose `highlights.json` or `ui/meta.json` is there but cannot be
 videos again or delete the project; for a damaged `ui/meta.json`, or a project that records no
 videos, make a new project from them or delete this one. A missing file is not damaged, and a
 project a run holds is not marked while it runs. `GET /api/projects` gives such a project
-`damaged` (`files`, `text`). An export on a project whose record of exports, `ui/exports.json`,
-is damaged keeps that file as `ui/exports.kept-<date>-<time>.json` and starts a new record (a
-WARNING in the job's log names the kept file); one that cannot be read now (open in another
-program) is left as it is, and the WARNING names the export it does not list. The export itself
-is done either way. Previews in `ui/` go, unless a project recorded them as a
+`damaged` (`files`, `text`). Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
@@ -610,10 +606,17 @@ export from the ranked moments instead:
 | Fade length (advanced; with the Fade video transition, or a join set to Fade in Cut mode) | `assemble --fade-dur` |
 | Assembly audio fade (advanced; off with the Crossfade audio transition, except at joins that come out as cuts in a mixed video): for clips exported without a fade | `assemble --audio-fade` |
 
+Each export adds itself to the project's record of exports, `ui/exports.json`. When that file is
+damaged, the export keeps it as `ui/exports.kept-<date>-<time>.json` and starts a new record (a
+WARNING in the job's log names the kept file). When it cannot be read now (open in another
+program), the file is left as it is and the WARNING names the export it does not list; so it does
+when the new record cannot be written (a full disk), naming the kept file too if one was kept. The
+export itself is done in each case. While `ui/`
+holds such a kept file, the Export panel has a line that names the newest one and says how to hide
+it: rename or move those files out of `ui/`.
+
 The "Latest export ..." facts under the options are advanced too; warnings and guidance there
-(such as "Exported from the 360 preview (not stitched)") always show. While `ui/` holds a damaged
-record of exports that an export kept aside (`ui/exports.kept-<date>-<time>.json`), a line there
-names the newest one; it goes once you remove or rename those files. A clip exported silent because
+(such as "Exported from the 360 preview (not stitched)") always show. A clip exported silent because
 Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirmed"` in the
 manifest) is named there ("Silent: sound not confirmed", the first 3 files and "and N more") with the advice to
 check it; if that part of the recording is quiet, nothing needs doing. A clip exported silent because

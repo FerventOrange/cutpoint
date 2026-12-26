@@ -268,7 +268,8 @@ export function keptExportsNote(kept) {
   const names = (kept ?? []).filter((n) => typeof n === 'string' && n);
   if (!names.length) return '';
   const more = names.length - 1;
-  return `The earlier record of this project's exports could not be read, so it was kept as ui/${names[0]}${more ? ` (and ${more} older ${more === 1 ? 'file' : 'files'} like it)` : ''}. No clips or videos were removed; only the list of earlier exports is in that file.`;
+  const files = more ? 'those files' : 'that file';
+  return `The earlier record of this project's exports could not be read, so it was kept as ui/${names[0]}${more ? ` (and ${more} older ${more === 1 ? 'file' : 'files'} like it)` : ''}. No clips or videos were removed; only the list of earlier exports is in ${files}. Rename or move ${files} out of ui/ to hide this line.`;
 }
 
 // The CLI's lines while an export makes a recording's sound files (sound.for_export), after the

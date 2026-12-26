@@ -131,14 +131,14 @@ test('soundNote names the clips whose sound could not be read first, then the da
 });
 
 test('keptExportsNote names the newest kept record of exports and how many more; none says nothing', () => {
-  const tail = 'No clips or videos were removed; only the list of earlier exports is in that file.';
+  const tail = (f) => `No clips or videos were removed; only the list of earlier exports is in ${f}. Rename or move ${f} out of ui/ to hide this line.`;
   const said = "The earlier record of this project's exports could not be read, so it was kept as ui/";
   const cases = [
     [undefined, ''],
     [[], ''],
-    [['exports.kept-20261225-090000.json'], `${said}exports.kept-20261225-090000.json. ${tail}`],
-    [['b.json', 'a.json'], `${said}b.json (and 1 older file like it). ${tail}`],
-    [['c.json', 'b.json', 'a.json'], `${said}c.json (and 2 older files like it). ${tail}`],
+    [['exports.kept-20261225-090000.json'], `${said}exports.kept-20261225-090000.json. ${tail('that file')}`],
+    [['b.json', 'a.json'], `${said}b.json (and 1 older file like it). ${tail('those files')}`],
+    [['c.json', 'b.json', 'a.json'], `${said}c.json (and 2 older files like it). ${tail('those files')}`],
   ];
   for (const [kept, expected] of cases) assert.equal(u.keptExportsNote(kept), expected);
 });
