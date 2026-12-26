@@ -1074,6 +1074,17 @@ def _rediscover_feed(
         mapper.release()
 
 
+def _vision_missing(mapper: Any) -> str | None:
+    """Why this run's discovery could not discover a preset again with the vision HUD
+    ``mapper`` (:func:`_cut_short`): ``none`` (no vision model), ``consent`` (it needs the
+    Vision consent), ``no answer`` (it does not answer); None when it answers."""
+    if mapper is None:
+        return "none"
+    if mapper.rater.consent_needed:
+        return "consent"
+    return None if mapper.usable(top_up=True) else "no answer"
+
+
 def _cut_short(read_with: dict[str, tuple[Any, list[str]]], run: _Run) -> list[dict[str, Any]]:
     """The presets this run read with (``read_with``: game -> preset, source paths) whose
     discovery a vision timeout left incomplete (``discovery.vision_incomplete`` in the preset
@@ -1082,28 +1093,31 @@ def _cut_short(read_with: dict[str, tuple[Any, list[str]]], run: _Run) -> list[d
     ``cap`` (:func:`~cutpoint.events.hud_map.cut_short_state`; ``stopped`` when it is not
     discovered again; the counts of this run's vision model, else the most of any model). Each
     one this run's discovery did not warn about (``run.timeout_warned``) gets the
-    ``discovery_timed_out`` warning again, with how it is discovered again; a run without a
-    vision model (vision off, none set up, or one that does not answer) says so."""
+    ``discovery_timed_out`` warning again, with how it is discovered again; a run that could
+    not discover it again says why (:func:`_vision_missing`)."""
     if not read_with:
         return []
     from cutpoint.events import hud_map  # noqa: PLC0415
     from cutpoint.events.feed_labels import incomplete  # noqa: PLC0415
 
     out: list[dict[str, Any]] = []
-    vision: bool | None = None  # asked once, only for a preset cut short
+    asked, missing = False, None  # asked once, only for a preset cut short
     for game, (preset, read) in read_with.items():
         path = getattr(preset, "path", None)
         steps = incomplete(cache.load_json(path)) if path is not None else []
         if not steps:
             continue
-        if vision is None and run.discovery_ran:
-            vision = run.mapper is not None and bool(run.mapper.usable(top_up=True))
-        model = getattr(run.mapper, "model", None) if vision else None
+        if not asked and run.discovery_ran:
+            asked, missing = True, _vision_missing(run.mapper)
+        model = run.mapper.model if asked and missing is None else None
         state = hud_map.cut_short_state(game, path, model)
         out.append({"preset": game, "sources": read, "steps": steps, **state})
         if game in run.timeout_warned:
             continue
-        hint = hud_map.cut_short_hint(state, path, model_known=model is not None, vision=vision)
+        consent = str(run.mapper.rater.consent_needed) if missing == "consent" else ""
+        hint = hud_map.cut_short_hint(
+            state, path, model_known=model is not None, missing=missing, consent_key=consent
+        )
         jsonout.log_warn(
             "discovery_timed_out",
             f"The HUD preset for {game!r} ({path}) was discovered while the vision model timed "

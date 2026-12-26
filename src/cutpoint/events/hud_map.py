@@ -1396,24 +1396,41 @@ def cut_short_state(game: str, preset_path: Any, model: str | None = None) -> di
 
 
 def cut_short_hint(
-    state: dict[str, Any], preset_path: Any, *, model_known: bool, vision: bool | None
+    state: dict[str, Any],
+    preset_path: Any,
+    *,
+    model_known: bool,
+    missing: str | None = None,
+    consent_key: str = "",
 ) -> str:
     """How a preset a vision timeout left incomplete is discovered again (its
     :func:`cut_short_state`), the last sentences of the ``discovery_timed_out`` warning.
     ``model_known``: ``state`` is of the model the next discovery uses (this run's), else the
-    most of any model, so it only says "up to" and that another model tries again; ``vision``
-    False: this run had no vision model (None: not known, its discovery did not run)."""
+    most of any model, so it only says "up to" and that another model tries again; ``missing``:
+    why this run could not discover it again: ``none`` (no vision model), ``no answer`` (it did
+    not answer) or ``consent`` (it needs the Vision consent ``consent_key``); None when it could
+    or that is not known (its discovery did not run)."""
     tries, cap, stopped = state["tries"], state["cap"], state.get("stopped")
-    lead = (
-        "This run had no vision model, so it could not discover it again. "
-        if vision is False
-        else ""
-    )
+    lead, retry = {
+        "none": (
+            "This run had no vision model, so it could not discover it again. ",
+            "Run again with a vision model to discover it again",
+        ),
+        "no answer": (
+            "The vision model did not answer in this run, so it could not discover it again. ",
+            "Check that it is running, then run again to discover it again",
+        ),
+        "consent": (
+            "The vision model needs your consent before frames are sent to it, so this run "
+            "could not discover it again. ",
+            "Allow it in the Models tab of `cutpoint ui` (Vision role), or add "
+            f'"{consent_key}" to vision_assistant.consent in config.json, then run again to '
+            "discover it again",
+        ),
+    }.get(missing or "", ("", "The next run with a vision model that answers discovers it again"))
     used = f"{'' if model_known or not tries else 'up to '}{tries} of {cap} tries used"
     if stopped is None:
-        if vision is False:
-            return f"{lead}Run again with the vision model answering to discover it again ({used})"
-        return f"The next run with a vision model that answers discovers it again ({used})"
+        return f"{lead}{retry} ({used})"
     which, other = ("this", "") if model_known else ("one", " (another vision model tries again)")
     if tries >= cap:
         why = f"It was discovered again {tries} times with {which} vision model while it timed out"

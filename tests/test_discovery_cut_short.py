@@ -30,11 +30,18 @@ class _Stop(Exception):
 
 
 class _Mapper:
+    """A vision HUD mapper whose model answers while ``state.answers``; ``state.consent``: the
+    Vision consent it needs (a top-up is then not usable, as the real one)."""
+
     model = "ollama@localhost:11434:m"
     load_timed_out = False
 
+    def __init__(self, state: Any) -> None:
+        self.state = state
+        self.rater = SimpleNamespace(consent_needed=state.consent)
+
     def usable(self, *, top_up: bool = False) -> bool:
-        return True
+        return self.state.answers and not (top_up and self.state.consent)
 
     def ready(self) -> str | None:
         return None
@@ -60,9 +67,9 @@ def ocr_run(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         lambda *a: (SimpleNamespace(provider_name="ollama"), False, None),
     )
     monkeypatch.setattr(feed_labels, "make_labeler", lambda *a, **k: lambda *a, **k: {})
-    monkeypatch.setattr(hud_map, "make_mapper", lambda *a, **k: _Mapper())
+    state = SimpleNamespace(src=str(path), timeout=False, discovered=0, answers=True, consent=None)
+    monkeypatch.setattr(hud_map, "make_mapper", lambda *a, **k: _Mapper(state))
     monkeypatch.setattr(game_fit, "sample_frames", lambda *a, **k: [])
-    state = SimpleNamespace(src=str(path), timeout=False, discovered=0)
 
     def discover_regions(sources, out_dir, game, params, **_):
         state.discovered += 1
@@ -119,7 +126,7 @@ def test_a_cut_short_discovery_is_recorded_and_warned_on_each_run_until_it_compl
         f"The HUD preset for {GAME!r} ({preset}) was discovered while the vision model timed out "
         "(feed labels): its kill feed and other HUD regions may be missing or wrong, so this "
         "run may read no kills. This run had no vision model, so it could not discover it "
-        "again. Run again with the vision model answering to discover it again (0 of 3 tries "
+        "again. Run again with a vision model to discover it again (0 of 3 tries "
         "used)"
     )
 
@@ -134,47 +141,86 @@ def _capped(path: Path) -> None:
         hud_map.mark_timed_out(GAME, TRIED_AS, path, "the vision model timed out")
 
 
+CUT = {"vision_incomplete": ["HUD map"]}
+LEADS = {
+    "none": "This run had no vision model, so it could not discover it again. ",
+    "no answer": "The vision model did not answer in this run, so it could not discover it again. ",
+    "consent": "The vision model needs your consent before frames are sent to it, so this run "
+    "could not discover it again. ",
+}
+
+
 @pytest.mark.parametrize(
-    ("disc", "tried", "says", "stopped"),
+    ("how", "disc", "tried", "says", "stopped"),
     [
-        ({"vision_incomplete": ["HUD map"]}, None, "answering to discover it again (0 of 3", None),
+        ("none", CUT, None, "Run again with a vision model to discover it again (0 of 3", None),
         (
-            {"vision_incomplete": ["HUD map"]},
+            "none",
+            CUT,
             _capped,
             "again 3 times with one vision model while it timed out",
             "timed out 3 times",
         ),
         (
-            {"vision_incomplete": ["HUD map"]},
+            "none",
+            CUT,
             lambda p: hud_map.mark_tried(GAME, TRIED_AS, p, "the vision model gave no labels"),
             "with one vision model gave nothing (the vision model gave no labels)",
             "the vision model gave no labels",
         ),
-        ({"label_v": feed_labels.LABEL_VERSION}, None, None, None),  # completed: no reminder
-        (None, None, None, None),  # an old preset without a discovery record: no crash
+        ("none", {"label_v": feed_labels.LABEL_VERSION}, None, None, None),  # completed
+        ("none", None, None, None, None),  # an old preset without a discovery record: no crash
+        (
+            "no answer",
+            CUT,
+            None,
+            "Check that it is running, then run again to discover it again (0 of 3 tries used)",
+            None,
+        ),
+        (
+            "consent",
+            CUT,
+            None,
+            'Allow it in the Models tab of `cutpoint ui` (Vision role), or add "ollama-vision" '
+            "to vision_assistant.consent in config.json, then run again to discover it again "
+            "(0 of 3 tries used)",
+            None,
+        ),
     ],
-    ids=["tries-left", "capped", "stopped-otherwise", "complete", "old-preset"],
+    ids=[
+        "tries-left",
+        "capped",
+        "stopped-otherwise",
+        "complete",
+        "old-preset",
+        "model-not-answering",
+        "consent-needed",
+    ],
 )
 def test_a_run_without_vision_reads_the_cut_short_state_from_the_preset(
-    ocr_run, disc: Any, tried: Any, says: str | None, stopped: str | None
+    ocr_run, how: str, disc: Any, tried: Any, says: str | None, stopped: str | None
 ) -> None:
-    """#1759: without a vision model, only the preset file (``discovery.vision_incomplete``) and
-    its attempt records tell that its discovery was cut short; the reminder says how to retry:
-    after the cap, or once an attempt gave nothing, deleting the preset."""
+    """#1759: without a vision model that answers, only the preset file
+    (``discovery.vision_incomplete``) and its attempt records tell that its discovery was cut
+    short; the reminder says why this run could not retry and how to: after the cap, or once an
+    attempt gave nothing, deleting the preset."""
     data: dict[str, Any] = {"game": GAME, "source": "discovered", "regions": [FEED]}
     if disc is not None:
         data["discovery"] = {"params": {}, **disc}
     path = write_preset(paths.presets_dir(), data)
     if tried is not None:
         tried(path)
-    run, warned = ocr_run.run(vision=False)
+    ocr_run.answers = how != "no answer"
+    ocr_run.consent = "ollama-vision" if how == "consent" else None
+    run, warned = ocr_run.run(vision=how != "none")
     if says is None:
         assert run.cut_short == [] and warned == []
         return
+    assert ocr_run.discovered == 0  # no retry
     (rec,) = run.cut_short
     assert rec.get("stopped") == stopped
     (w,) = warned
-    assert "This run had no vision model, so it could not discover it again. " in w["message"]
+    assert f"so this run may read no kills. {LEADS[how]}" in w["message"]
     assert says in w["message"]
     # another model would still try: said, so deleting the preset is not the only way
     delete = f"delete {path} to discover it again (another vision model tries again)"
@@ -189,23 +235,21 @@ def test_the_tries_are_those_of_the_model_that_runs_next_when_it_is_known(home: 
     hud_map.mark_timed_out(GAME, f"other|label{feed_labels.LABEL_VERSION}", path, "timed out")
     other = hud_map.cut_short_state(GAME, path, "other")
     assert other == {"tries": 1, "cap": 3}
-    hint = hud_map.cut_short_hint(other, path, model_known=True, vision=True)
+    hint = hud_map.cut_short_hint(other, path, model_known=True)
     assert (
         hint
         == "The next run with a vision model that answers discovers it again (1 of 3 tries used)"
     )
     anyone = hud_map.cut_short_state(GAME, path)
     assert anyone == {"tries": 3, "cap": 3, "stopped": "timed out 3 times"}
-    hint = hud_map.cut_short_hint(anyone, path, model_known=False, vision=False)
+    hint = hud_map.cut_short_hint(anyone, path, model_known=False, missing="none")
     assert hint == (
         "This run had no vision model, so it could not discover it again. It was discovered "
         "again 3 times with one vision model while it timed out, so it is not discovered again "
         f"with that model until the preset changes; delete {path} to discover it again "
         "(another vision model tries again)"
     )
-    tries_left = hud_map.cut_short_hint(
-        {"tries": 2, "cap": 3}, path, model_known=False, vision=None
-    )
+    tries_left = hud_map.cut_short_hint({"tries": 2, "cap": 3}, path, model_known=False)
     assert tries_left.endswith("(up to 2 of 3 tries used)")
 
 

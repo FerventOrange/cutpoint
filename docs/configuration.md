@@ -663,8 +663,9 @@ are listed in `settings.feed_rediscovered` of `events.json` and `highlights.json
 A HUD preset whose discovery a vision timeout cut short (`discovery.vision_incomplete` in the
 preset) is listed in `settings.discovery_cut_short` of `events.json` and `highlights.json` on each
 run that reads footage with it: `preset` (the game key), `sources`, `steps` (`HUD map`,
-`feed labels`), `tries` (the discoveries again a timeout cut short), `cap` (3) and `stopped` (why
-it is not discovered again; absent while it is). It is absent when nothing is cut short and
+`feed labels`), `tries` (the discoveries again a timeout cut short; of this run's vision model;
+without one, the most of any model), `cap` (3) and `stopped` (why it is not discovered again;
+absent while it is). It is absent when nothing is cut short and
 cleared after a discovery completes. Each such run warns `discovery_timed_out` again, also
 without a vision model.
 

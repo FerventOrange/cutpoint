@@ -744,7 +744,6 @@ class DiscoverRun:
                     vision_map.cut_short_state(game, path, model),
                     path,
                     model_known=model is not None,
-                    vision=self.hud_mapper is not None,
                 )
             jsonout.log_warn(
                 "discovery_timed_out",
