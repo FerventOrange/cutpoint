@@ -38,6 +38,10 @@ limit is fixed.
 - A `shorten` of a plain clip inside one long word (no pause to cut at) can store an end far later than the clip's own, near the end of the word, and keeps it fixed: a 3 s clip inside a 35 s word got an end 27 s later. The planned clip still gets shorter, but if smart tails and speech-aware cuts are turned off for that clip afterwards, it is exported 30 s long, not 3 s. (#1863)
 - Cuts at sentence ends in the chat rely on the assistant choosing the `snap` op: if it proposes trims instead, nothing corrects them, and they may cut inside words. (#2173)
 - The chat's `snap` always moves both edges within its default reach: the chat cannot limit it to clip ends or starts, or change how far it moves a cut; `cutpoint sequence apply` can. (#2173)
+- When the assistant proposes a `snap` together with an export setting you did not ask to change, and the snap has nothing to move, the proposal goes back to the model instead of ending with the plain "No cut was moved" line, so the model can still answer with trims. (#2173)
+- When the assistant's `snap` names only some clips and their cuts already sit at sentence ends, the reply says every cut of "the clips named" already lands at a sentence end, also when you asked for every clip; the cuts of other clips can still be inside a sentence. (#2173)
+- In the chat's fallback mode (a model without tool calls, which answers in JSON), the assistant is not told about the `snap` op, so it cannot use it and answers a request for cuts at sentence ends with trims. (#2173)
+- When the assistant tries to add a look_for window that is not confirmed, the muted line the chat shows for the refused proposal includes the words meant for the model ("or tell the user it is uncertain"). (#681)
 
 ## Rerank
 
@@ -62,6 +66,7 @@ limit is fixed.
 - When `cutpoint ui` cannot read where the audio tracks of a `.mkv`, `.ts` or `.mpg` recording with two or more audio tracks start (a WARNING says so), an earlier preview of it is not used and the preview is made again under another name; the next run that reads the starts deletes the extra copy. It costs time and disk space only. (#1921)
 - A recording whose analysis wrote no record of its audio tracks (a span failed to decode, or a `.ts` was analysed from its timeline copy) has a preview and a waveform that mix every track, so a copied track still plays twice in them. (#2177)
 - A preview or waveform built while the analysis of its recording runs, before the record of its audio tracks is written, mixes every track and is then kept, as the name of a preview has no track set. (#2177)
+- A preview made before the analysis of its recording wrote the record of its audio tracks mixes every track, while a waveform made after it shows the analysis track set, so for one recording the sound you hear and the waveform under the filmstrip can differ. (#2177)
 - With `--compress-peaks`, the loudness that sets the compression of a clip of a recording whose sound files cannot be made or used is measured from the recording's own sound, as its export reads it (a 360 clip from its planned start, which its render moves up to the next whole frame: up to one frame later). A clip whose sound comes from the sound files is measured from them (a 360 clip over the span its render reads), at the rate of its tracks (a 44.1 kHz track is measured before the export resamples it to 48 kHz, within about 0.1 LU). Sound files removed by the cache limit after a clip was measured from them, but before its export, make that clip export the recording's own sound with the compression measured from the files. (#1978)
 
 ## Clips and project folders
