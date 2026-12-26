@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Container
 from pathlib import Path
 from typing import Any
 
@@ -29,15 +30,21 @@ def word(start: float, end: float, text: str = "w") -> dict[str, Any]:
     return {"word": text, "start": start, "end": end}
 
 
-def talk(stops: tuple[str, str] = ("w", "end."), pause: float = 0.3) -> list[dict[str, Any]]:
+def talk(
+    stops: tuple[str, str] = ("w", "end."),
+    pause: float = 0.3,
+    first: float = 2.0,
+    marked: Container[int] = range(12),
+) -> list[dict[str, Any]]:
     """Twelve sentences of four 0.4 s words from 2.0 s, 0.3 s after every word (``pause`` after
     the 6th sentence): only the last word's mark (``stops[1]``) ends a sentence. A sentence ``n``
     starts at 2.0 + 2.8 n and its last word ends at 4.5 + 2.8 n, so both snaps of the gap after
-    it land at 4.65 + 2.8 n (half the 0.3 s gap: 10.25, 13.05, 15.85, ...)."""
-    out, t = [], 2.0
+    it land at 4.65 + 2.8 n (half the 0.3 s gap: 10.25, 13.05, 15.85, ...). ``first``: the first
+    word's start instead (all shift); only the sentences ``marked`` end in the mark."""
+    out, t = [], first
     for n in range(12):
         for k in range(4):
-            out.append(word(t, t + 0.4, stops[k == 3]))
+            out.append(word(t, t + 0.4, stops[k == 3 and n in marked]))
             t += 0.4 + (pause if (n, k) == (5, 3) else 0.3)
     return out
 
@@ -87,9 +94,13 @@ class Project:
         own = {} if kw.pop("tail", False) else {"smart_tail": False}
         return {"id": rid, "source": self.src, "start": start, "end": end, "label": rid} | own | kw
 
-    def snap(self, rows: list[dict[str, Any]], **op: Any) -> ops.Outcome:
-        durations = ops.Durations({self.src: LENGTH, self.mute: LENGTH}, lambda _p: None)
-        return ops.apply_ops(rows, [{"op": "snap", **op}], [], durations, planner=self.planner)
+    def snap(
+        self, rows: list[dict[str, Any]], *, before: Any = (), length: float = LENGTH, **op: Any
+    ) -> ops.Outcome:
+        """The snap ``op`` after the ops ``before`` in one proposal; the source ``length`` s."""
+        durations = ops.Durations({self.src: length, self.mute: LENGTH}, lambda _p: None)
+        many = [*before, {"op": "snap", **op}]
+        return ops.apply_ops(rows, many, [], durations, planner=self.planner)
 
     def edges(self, rows: list[dict[str, Any]]) -> dict[str, tuple[float, float]]:
         return self.planner.plan(rows)
@@ -304,8 +315,22 @@ def test_an_end_never_runs_into_the_next_clip_of_its_source(project: Project, ex
 
 
 @needs_ffmpeg
+def test_a_start_never_runs_into_the_clip_before_it(project: Project) -> None:
+    """The sentence starts before d's (10.25 and 7.45) are inside c (planned 9.55-11.75): moving
+    d's start there would drop c from the export, so it stays and the op says why."""
+    seq = [project.row("c", 9.5, 12.15), project.row("d", 12.4, 20.0)]
+    planned = project.edges(seq)["c"]
+    out = project.snap(seq, edges="start", direction="earlier", ids=["d"])
+    assert out.error == (
+        "op 1 (snap): no sentence end earlier within 8 s of a cut of the clips named that it can "
+        "move to; tell the user, or give a larger max_move"
+    )
+    assert project.edges(seq)["c"] == planned
+
+
+@needs_ffmpeg
 @pytest.mark.parametrize("order", [("c", "d"), ("d", "c")])
-def test_two_clips_snapping_to_one_sentence_end_meet_there_without_overlap(
+def test_two_clips_snapping_to_one_sentence_end_meet_there_in_either_order(
     project: Project, order: tuple[str, str]
 ) -> None:
     """c ends mid-sentence before 13.05 and d starts mid-sentence after it: both go to 13.05,
@@ -318,6 +343,76 @@ def test_two_clips_snapping_to_one_sentence_end_meet_there_without_overlap(
     assert got["c"][1] == got["d"][0] == 13.05
     plan = project.edges(out.after or [])
     assert plan["c"][1] <= plan["d"][0]
+
+
+# -- limits ----------------------------------------------------------------------------------------
+
+FIXED = {"speech_aware": False}  # with no smart tail either, planned at its own edges
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("case", "said", "limited", "mover", "op"),
+    [
+        # the end after the last word (35.7) is past the source's 35.5 s
+        ("source end", talk(), (33.0, 35.0), (9.5, 12.15), {"direction": "later", "length": 35.5}),
+        # the first word starts at 0.1: a lead breath before it is before 0
+        ("source start", talk(first=0.1), (0.3, 2.0), (20.0, 23.0), {"edges": "start", "direction": "earlier"}),
+        # 10.25 would leave the clip 0.05 s
+        ("shortest clip", talk(), (10.2, 10.8), (20.0, 23.0), {"direction": "earlier"}),
+        # Auto-fill's trim took c's end to 33.0, its +10 s for the proposal: 35.7 is past it
+        (
+            "proposal cap",
+            talk(marked=(2, 11)),
+            (20.0, 23.0),
+            (2.0, 9.0),
+            {"direction": "later", "max_move": 10, "before": [
+                {"op": "trim", "id": "c", "end_delta": 8, "auto": True}]},
+        ),
+    ],
+)  # fmt: skip
+def test_a_cut_stays_where_a_limit_stops_its_move_and_is_counted(
+    project: Project,
+    case: str,
+    said: list[dict[str, Any]],
+    limited: tuple[float, float],
+    mover: tuple[float, float],
+    op: dict[str, Any],
+) -> None:
+    project.said = said
+    seq = [project.row("c", *limited, **FIXED), project.row("d", *mover, **FIXED)]
+    op = {"edges": "end", **op}
+    out = project.snap(seq, **op)
+    assert out.error is None, (case, out.error)
+    got = {r["id"]: (r["start"], r["end"]) for r in out.after or []}
+    kept = limited
+    if op.get("before"):  # where the ops before the snap left c
+        durations = ops.Durations({project.src: LENGTH}, lambda _p: None)
+        trimmed = ops.apply_ops(seq, op["before"], [], durations, planner=project.planner)
+        kept = next((r["start"], r["end"]) for r in trimmed.after or [] if r["id"] == "c")
+        assert kept[1] == 33.0, kept  # 23.0 + 8, then its phrase end, within the +10 s
+    assert got["c"] == kept, case
+    assert got["d"] != mover, case  # the other clip moved
+    assert "; 1 had none " in out.adjustments[0], case
+
+
+@needs_ffmpeg
+def test_a_cut_the_export_would_still_move_goes_back(project: Project) -> None:
+    """A stand-in planner that adds a 1 s tail to every end, sticky or not: the snapped end
+    (13.05) would export at 14.05, so it is put back."""
+
+    class Tails(edges.EdgePlanner):
+        def plan(self, rows: Any, *_a: Any, **_kw: Any) -> dict[str, tuple[float, float]]:
+            return {r["id"]: (r["start"], r["end"] + 1.0) for r in rows}
+
+    planner = Tails(project.planner.project, resolve=Path)
+    durations = ops.Durations({project.src: LENGTH}, lambda _p: None)
+    seq = [project.row("c", 9.5, 11.0)]  # planned to 12.0, inside a word
+    out = ops.apply_ops(seq, [{"op": "snap", "edges": "end"}], [], durations, planner=planner)
+    assert out.error == (
+        "op 1 (snap): no cut of the clips to snap; 1 cut the export would move again left as it "
+        "was; tell the user"
+    )
 
 
 # -- 6. a second snap ------------------------------------------------------------------------------

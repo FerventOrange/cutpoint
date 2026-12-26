@@ -471,9 +471,13 @@ def apply_ops(
         after = _check(rows, durations, name)
     except OpsError as err:
         return Outcome(error=str(err))
+    # after a snap op, longer or shorter as exported (a snapped end can shorten a clip whose raw
+    # range grew: its tail is gone); the other ops plan only near exact rows, so keep raw ranges
+    snapped = any(isinstance(op, dict) and op.get("op") == "snap" for op in ops)
+    planned = (planner.plan(before), planner.plan(after)) if planner and snapped else None
     return Outcome(
         after,
-        diff(before, after),
+        diff(before, after, planned),
         color=color or None,
         output=output or None,
         notes=notes,

@@ -196,12 +196,19 @@ def summary_gap(
     )
 
 
-def diff(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def diff(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    planned: tuple[Mapping[str, tuple[float, float]], Mapping[str, tuple[float, float]]]
+    | None = None,
+) -> list[dict[str, Any]]:
     """Per row, in ``after``'s order then the removed rows: ``{id, label, changes, before,
     after}``. ``changes`` is ``["added"]``, ``["removed"]`` or any of ``moved`` (out of its old
     order among the kept rows, counting as few rows as possible), ``lengthened`` and
     ``shortened`` (the clip got longer or shorter), ``trimmed`` (its edges moved, its length did
-    not) and ``relabelled``; ``before``/``after`` are ``{pos, start, end, label}`` or None."""
+    not) and ``relabelled``; ``before``/``after`` are ``{pos, start, end, label}`` or None.
+    ``planned``: the exported edges of ``before`` and ``after`` (by id); with them a row whose
+    range changed is longer or shorter as exported, not as its raw range is."""
     old = {s["id"]: (i, s) for i, s in enumerate(before, 1)}
     new_ids = {s["id"] for s in after}
     stayed = _in_order([s["id"] for s in after if s["id"] in old], old)
@@ -219,7 +226,12 @@ def diff(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[dict
             if s["id"] not in stayed:
                 changes.append("moved")
             if (was[1]["start"], was[1]["end"]) != (s["start"], s["end"]):
-                grew = (s["end"] - s["start"]) - (was[1]["end"] - was[1]["start"])
+                old_s, old_e = (was[1]["start"], was[1]["end"])
+                new_s, new_e = (s["start"], s["end"])
+                if planned is not None:
+                    old_s, old_e = planned[0].get(s["id"], (old_s, old_e))
+                    new_s, new_e = planned[1].get(s["id"], (new_s, new_e))
+                grew = (new_e - new_s) - (old_e - old_s)
                 changes.append(
                     "lengthened"
                     if grew > LENGTH_EPS

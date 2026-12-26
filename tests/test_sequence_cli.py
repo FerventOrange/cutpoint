@@ -248,8 +248,8 @@ def test_snap_moves_a_planned_end_to_a_sentence_end_as_a_sticky_edge(
         "Snapped 1 cut to a sentence end: 1 clip end (1 earlier), moved 0.9 s; 1 already landed "
         "on one; 1 clip without a transcript left as it is."
     ]
-    # the diff compares raw ranges (50.0 -> 50.15), the lengths the planned ones
-    assert out["line"] == "1 lengthened; 16.0 s -> 15.2 s"
+    # shorter as exported (51.0 -> 50.15), though its raw end grew (50.0 -> 50.15)
+    assert out["line"] == "1 shortened; 16.0 s -> 15.2 s"
     _, shown = run_json(capsys, ["sequence", "show", "p"])
     first = shown["outputs"]["rows"][0]
     assert (first["end"], first["planned_end"], first["sticky_end"]) == (50.15, 50.15, True)
