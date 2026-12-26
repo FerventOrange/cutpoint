@@ -141,3 +141,53 @@ test('a failed re-check clears Checking… and leaves the banner', async (t) => 
   assert.equal(m.$('#modelsStatus').textContent, '');
   assert.equal(m.$('#modelsBanner').hidden, false);
 });
+
+// The Ollama model (#1876): listed only when that Ollama answered without it; its own Download
+// names the host and the size, then pulls it as a job whose percent shows beside Jobs.
+const PULLABLE = { ...OLLAMA, host: '10.0.0.5:11434', pullable: true };
+
+test('the Ollama row has its own Download: the dialog names the host and size, then the pull starts', async (t) => {
+  const posts = [];
+  const m = await open(t, [WHISPER, PULLABLE], {
+    'POST /api/models/pull': (req) => { posts.push(req.body); return { ...JOB('running'), id: 'p1' }; },
+  });
+  const row = m.page.document.querySelectorAll('#modelsMissing li')[1];
+  assert.match(row.textContent, /qwen3\.5:9b on Ollama at 10\.0\.0\.5:11434: about 6\.6 GB\. Command: ollama pull qwen3\.5:9b/);
+  const asked = answerConfirms(m.page, [false, true]);
+  row.querySelector('button').click();
+  await m.page.settle();
+  assert.equal(posts.length, 0, 'cancelled: no request');
+  row.querySelector('button').click();
+  await m.page.settle();
+  assert.deepEqual(posts, [{ model: 'qwen3.5:9b' }]);
+  assert.match(asked[1], /Ollama at 10\.0\.0\.5:11434 will download qwen3\.5:9b \(about 6\.6 GB\) onto the machine it runs on/);
+  assert.match(m.$('#modelsStatus').textContent, /Downloading qwen3\.5:9b on 10\.0\.0\.5:11434/);
+  assert.equal(m.page.requests.filter((r) => r.path === '/api/models/download').length, 0, 'not the setup download');
+});
+
+test('a running pull shows its percent beside Jobs; once it finished the re-check drops the row', async (t) => {
+  const step = (pct) => ({ step: 'pull', index: 1, label: 'pull', state: 'running', pct, detail: null });
+  let jobs = [{ ...JOB('running'), progress: { total: 1, steps: [step(42.4)] } }];
+  let answer = [PULLABLE];
+  const m = await open(t, [PULLABLE], { 'GET /api/jobs': () => ({ jobs }), 'GET /api/models/missing': () => ({ models: answer }) });
+  t.mock.timers.tick(5000);
+  await m.page.settle();
+  assert.equal(m.$('#jobPct').hidden, false);
+  assert.equal(m.$('#jobPct').textContent, '42%');
+  jobs = [JOB('completed')];
+  answer = [];
+  t.mock.timers.tick(1000);
+  await m.page.settle();
+  assert.equal(m.$('#jobPct').hidden, true);
+  assert.match(m.$('#jobStatus').textContent, /Model download finished/);
+  assert.equal(m.$('#modelsBanner').hidden, true, 'Ollama has it now: no row');
+});
+
+test('a refused pull says why on the banner', async (t) => {
+  const m = await open(t, [PULLABLE], { 'POST /api/models/pull': reply(409, { detail: 'Ollama at 10.0.0.5:11434 does not answer' }) });
+  answerConfirms(m.page, [true]);
+  m.page.document.querySelector('#modelsMissing li button').click();
+  await m.page.settle();
+  assert.match(m.$('#banner').textContent, /does not answer/);
+  assert.equal(m.$('#modelsStatus').textContent, '');
+});
