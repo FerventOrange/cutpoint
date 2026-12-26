@@ -7,14 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+### Highlights
+
+- One sound and timing source: the analysis, clip exports, previews, the waveform and 360 clips read each recording's sound from per-track sound files, so late, empty or copied tracks stay in place and a silent clip of a `.ts` or `.mpg` no longer stops an export (#1978, #2131, #2132, #2148).
+- Damaged sound no longer stops an export: the clip gets the sound that decodes, silence where it is damaged and a warning; a clip that goes silent is reported (#2137).
+- A stuck ffmpeg is stopped and retried once instead of waiting forever, also on a computer too busy to check it on time (#2088, #2174).
+- Ctrl+C and Stop end ffmpeg within seconds, on Windows too, and on Windows a clip export's or `assemble`'s ffmpeg no longer outlives a Cutpoint that crashes or is ended from Task Manager (#2088, #2129, #2139).
+- Safer project files: a clips folder or project file Cutpoint cannot prove its own is kept, a damaged project is marked in the workspace, and a damaged project file or record of exports is not written over (#1993, #2163, #2155, #2168).
+- AI Chat moves cuts to sentence ends with the new `snap` op instead of trimming at guessed times (#2164, #2173).
+
 ### Added
 
 - `cutpoint ui` shows a banner listing the model files the install expects and lacks, with each command; Download runs `cutpoint setup` as a job after a confirmation (#1718).
+- AI Chat makes an edit from what people say: ask for a theme, or the best conversations, and it reads the whole transcript and proposes whole conversations (#1870).
+- `cutpoint setup --only ffmpeg` (also part of `cutpoint setup`) installs the one ffmpeg build Cutpoint is tested with, 9.0.2, into Cutpoint's own folder on Windows and Linux; if it fails, setup still installs the models and then exits 1; `cutpoint capabilities` shows which ffmpeg is used (#1984).
+- `--style auto` and `cutpoint detect` record per source whether the vision footage check answered (`vision_check`), and warn with `vision_check_missing` when a check that could have changed the category got no answer (#2052)
+- `--player` on `analyze` and `edit`, and a field in the Analyze dialog, give your in-game name so the kills in a game's kill feed count as yours; `--player=` forgets it; a later `events` reuses it (#2063)
+- The web UI keeps a project that could only be partly deleted in the project list, marked "Partly deleted" with the files left, and offers only Delete for it (#2072)
+- The web UI shows a finished job's warnings under the Jobs status line, not only in the job log (#2074)
+- A clip exported silent with a `sound_unconfirmed` warning is marked `"sound": "unconfirmed"` in `clips/manifest.json` (and in the `--json` clip list), so it can still be found after the run (#2079).
+- The Export panel names clips exported silent because their sound could not be confirmed ("Silent: sound not confirmed"), so you can check them (#2085)
+- A clip export whose ffmpeg stops making progress (no CPU or disk activity for 2 minutes) is stopped and retried once instead of waiting forever; `CUTPOINT_STALL_TIMEOUT` sets the wait (#2088).
+- While an export first reads a recording's sound, the workspace's Jobs line says so, with how far it is (#2146)
+- The project menu of cutpoint ui marks a project whose highlights.json or ui/meta.json cannot be read as "(damaged)", names the file and says what to do (#2163)
+- sequence apply takes a snap op that moves clip cuts to the nearest sentence end and keeps them there in the export (#2164)
+- The workspace's missing-models banner downloads a missing Ollama vision model onto that Ollama as a job with its progress, and lists it only when Vision uses that Ollama (#2165)
+- AI Chat: "make every cut land at the end of a sentence" moves the cuts to sentence ends with the snap op, instead of trims at guessed times that cut into words (#2173)
 
 ### Changed
 
 - The overlay layer is off by default: `analyze`, `edit` and a plain `events` no longer run it, `cutpoint events <project> --layers overlay` does, and overlay events found earlier are kept (#1485).
 - The oldest ffmpeg Cutpoint supports is now 6.1 (was 5.1); the docs, installer and error hints say so (#1900).
+- The agent guide behind `cutpoint guide` moved to `src/cutpoint/guide.md` and the root `AGENTS.md` is now a short contributor file; `docs/commands.md#json-output` lists every `warnings` code (#1624).
+- AI Chat: when your message says in full which part to keep or cut, how long to make the edit or how much to take off, and the assistant's proposal misses it, Cutpoint now builds that edit itself and shows it first, with the assistant's proposal as the suggestion "As the assistant proposed", instead of asking the model again; "keep only 2 to 3 minutes" keeps that range rather than fitting the edit to 2 to 3 minutes, and an export setting you did not ask to change is left out with a line instead of being sent back (#1842, #1462)
+- A fit to a length in the AI Chat now chooses each clip's cut from every pause it could cut at, so it lands more often and plans far less; a clip that stays keeps each dialogue stretch it plays whole, may lose an event whole, and the line names what kept it from cutting more (#1884)
+- Shorten in the AI Chat now chooses its cuts as a fit to a length does, from every pause each clip edge could be cut at: it no longer cuts a whole dialogue stretch out of a clip that stays, keeps a stretch across two touching clips in one piece, from the start or end takes all a clip can give before cutting the next, never passing over one that could give, and plans the edit far fewer times (#1886)
+- The analysis now reads each recording's sound from saved per-track files, which keeps late, empty or copied tracks in place; the cache keeps about 1.4 GB per hour per stereo track of each recording, speech recognition runs once more for recordings already analysed, and the audio tracks are compared again, so an export of a project analysed before may include other tracks (`CUTPOINT_SOUND_FILES=0` turns this off) (#1978)
+- Changelog lines go into one file per change in `changelog.d/`, joined at release (#1983).
+- Cutpoint uses its tested ffmpeg build before one on `PATH`, and warns once per command when it uses another one (#1984).
+- The installers (install.ps1, install.sh, lite too) and the Docker image install the tested ffmpeg build with `cutpoint setup --only ffmpeg` instead of WinGet, apt, dnf, pacman or zypper; an ffmpeg you have is left alone. A system with no tested build (macOS, Windows on ARM, other rare ones) keeps the old install (Homebrew, WinGet or the package manager) and Cutpoint warns that it is not the tested one (#1989).
+- `clips --force`, `extend` and `edit --force` stop before encoding when a clips folder made before this version, or one with an edited manifest, cannot be proved Cutpoint's; rename it or use `--out` (#1993).
+- AI Chat: a few harmless slips in the assistant's edit (an `add` or `add_range` whose `at` is a time of the edit rather than a position, which now goes in after the clip playing at that time, an `add` at a negative position, a `remove` of a clip that is not there or an `add` of a clip already there) are repaired by Cutpoint instead of asking the model again, so these turns take one model call; the proposal says what the assistant asked and what Cutpoint changed, and a clip already there that Cutpoint moves gets "Leave it where it is" as a suggestion (#1997).
+- `--no-vision` and `"vision": false` now turn off only the per-moment vision rating, no longer the footage check, HUD map, kill-feed labels and overlay reads: to keep sending no frames, add `"vision_detect": false` to config.json (or pass `--no-vision-detect`); detect's `--vision` is now `--vision-detect` (#2041)
+- `assemble --captions` no longer writes `<output>.ass` next to the video, so it can't replace a file of yours with that name; the captions are still burned in and `final.srt` holds their text (#2043)
+- `extend` in place now says that a clip you renamed (also in case only) was kept as it is, not extended and left out of manifest.json; a refused file is named as it is spelled on disk (#2048)
+- Cutpoint records the finals and 360 QA files it writes; `360 qa` no longer replaces a QA file you changed, and keeps a sheet it did not write (#2053)
+- A clip without sound in a `.ts` or `.mpg` recording with several audio tracks no longer stops the export on ffmpeg 7 and later: it gets a silent track and a `sound_unconfirmed` warning that names it, on every ffmpeg version (#2070).
+- The clips manifest also marks a clip whose sound could not be read (`"sound": "unreadable"`, with the `sound_unreadable` warning) (#2079)
+- In the AI Chat, "tighten it" takes out pauses, "tighten it by 20 seconds" shortens, and "delete the clip at 1:30" removes the clip that plays there, built by code when the model's proposal misses it (#2082)
+- A run stopped because ffmpeg stalled twice reports the error code `export_stalled` or `measure_stalled` in `--json`, not `error` (#2088).
+- `assemble` now also stops a hung loudness measurement of the final or of `--compress-peaks`, as it does its other ffmpeg runs, and runs it once more under the same one retry per final (#2109)
+- The Jobs status line says plainly when an export, assembly or loudness measurement ended because ffmpeg got stuck twice, and shows the message with what to do (#2110)
+- The Export panel names clips that are silent because their sound could not be read, next to those whose sound could not be confirmed (#2113)
+- A clip of an analysed recording now has sound as long as the clip also when the recording's sound ends inside it, and a recording whose sound files cannot be used says so once in the log (#2119)
+- With `--compress-peaks`, a clip of an analysed recording is measured from the same saved sound its export reads, so how strongly it is compressed and levelled can change slightly (#2121)
+- Previews in `cutpoint ui` of an analysed recording take their sound from its sound files: every track mixed and placed as in clips; previews made earlier keep their sound; a mono recording's preview then plays at its clip's level (about 3 dB lower than before) (#2122)
+- The waveform in `cutpoint ui` of an analysed recording is computed from its sound files, every track mixed; waveforms made earlier are computed again once (#2130)
+- A clip export from a recording that was not analysed yet, or whose sound files the cache limit removed, now reads its sound once into sound files first, and every clip takes its sound from them (#2131)
+- A 360 clip takes its sound from the recording's sound files when they can be used, as a flat clip does: one render, and a clip without sound in its range is silent at once (#2132)
+- A clip from a recording whose sound is damaged in places now gets the sound that decodes, silence where it is damaged and a `sound_damaged` warning, so one bad audio track no longer stops an export; a clip that goes silent for over half a second because sound is missing gets a `sound_gap` warning (#2137)
+- The Export panel also names clips whose sound is silent in part because it could not be decoded in the recording (#2142)
+- A 360 clip's export makes the recording's sound files first when they are missing, and measures its `--compress-peaks` compression from them (#2148)
+- `clips` says when it ignores `--size` or a crop because the export has 360 clips (#2150)
 
 ### Fixed
 
@@ -28,7 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clips whose display matrix mirrors the picture come out right in the final video, alone or mixed with others (#1936).
 - Games with black bars around them in a vertical or ultrawide video get the same still and text menu checks as without bars (#1665).
 - Crossfade joins no longer play clips that carry a rotation tag partly upside down or turned twice (#1902).
-- A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export, and still does in a `.ts` or `.mpg` recording with several audio tracks (#1955).
+- A clip without any sound in its range, such as one after the recording's audio has ended, is exported with a silent audio track; on ffmpeg 7 and later it stopped the whole export (#1955).
 - Menus that hold still behind a stream's chat overlay are found as menu time again (#1850).
 - 360 clips and previews have the sound of every audio track, as flat clips do, not only the first track's (#1931).
 - Audio: some duplicate audio tracks (mainly speech and music) that play up to 1 ms off the other one are now left out of the mix, so the sound is no longer too loud (#1897).
@@ -61,6 +117,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossfades and re-encoded cut joins work on ffmpeg 7.1 (#1881).
 - AI Chat: the check that a private login or key file was not swapped uses the 128-bit file id on Windows, as ReFS (Dev Drive) does not keep the 64-bit one unique (#1685).
 - AI Chat: when a fit to a length falls short, its line names speech as well as exact clips when speech kept a clip from being cut (#1805).
+- Times read from the picture of a `.ts` or `.mpg` recording whose sound starts before its picture (on-screen text, the visual index) are no longer early or late (#1725).
+- AI Chat keeps the lengths and ranges its model read: "the video is 2 minutes long" is no longer a length to fit to, and "cut out 1:00 to 1:30" removes no clip (#1749).
+- The fallback reading of a cut takes nothing off when any negation comes before the trim verb, reads "shorten/tighten the first N" as no amount (tighten asks the pauses), "remove the first N" as time off that edge, and an edge after the length ("trim 10 s off the end") (#1839).
+- AI Chat reads in any language whether you ask to add clips, keep only some, or change an export setting: "make it shorter, I didn't ask you to add clips" no longer lets a proposal add clips that make the edit longer, and "keep only the kills" may remove most of them (#1855).
+- Events: the vision model's window descriptions on Ollama are asked with the same fixed seed as the ratings, so a run on an empty cache repeats; descriptions cached before are asked again once, and kept while no vision model answers (#1871).
+- On Windows, deleting a project on a network share or a drive that is not fixed now asks at once before deleting for good, instead of saying Cutpoint cannot tell whether the Recycle Bin keeps the files (#1904).
+- Joined `.ts` and `.mpg` recordings are recognised by the timestamps in the file, the same on every ffmpeg version; with ffmpeg 7.1 the end of some was left out of the analysis (#1908).
+- `cutpoint events` no longer looks for a game HUD in footage that is not gameplay, unless `--discover-regions` or `--game` asks for it; a preset made from such footage before is still used until you delete it (#1909).
+- Deleting a project removes a clip, its `.srt` and the clips folder's `manifest.json` only while each is as Cutpoint wrote it; a clip you changed since, and the clips folder of a project made by an older version, stay and are listed with the reason, and clips with accented names on an HFS+ disk no longer stay behind (#1914).
+- 360: after an update that makes the cached orientation track outdated, `360 qa` computes it before the horizon check of exported clips (a recording it cannot read is named), and `360 status` shows `views:old?` instead of `yes` for a view layer the new track may reject (#1916).
+- Taking over a folder lock left by a killed run no longer lets two runs hold the same folder at once, or loses the lock of a run that is still going (#1928).
+- `extend --reuse` no longer copies a clip exported before the last fix of the sound: `manifest.json` records the audio mix of each clip (`audio_mix`), and a clip made with an older one, or from a manifest without it, is exported again once (#1940).
+- `extend` in place makes a clip again that a stopped or killed run had finished, once you moved the file of yours that stopped it, and names any other clip missing from the folder in the new `missing_clips` warning instead of dropping it silently (#1956).
+- Clips of `.ts` and `.mpg` recordings with a duplicate audio track start at the right moment and keep their sound (#1968).
+- Clips of an analysed recording take their sound from its sound files, so a silent clip of a `.ts` or `.mpg` no longer stops the export, gets a "sound not confirmed" warning or uses memory that grows with the recording (#1978)
+- Deleting a project keeps a file another project uses as its source when that source is recorded as a loopback share path such as `\\localhost\H$\...` (#1982)
+- Clips: a file of yours in a clips folder is never replaced or deleted when an export is interrupted or runs at the same moment; Cutpoint replaces only files whose size and time are as it recorded them (#1993).
+- `clips --force` and `extend` keep a clip you trimmed, replaced or renamed, and your edited subtitles, instead of replacing them; they stop before encoding only when a new clip needs that name (#1996).
+- AI Chat and `cutpoint sequence apply`: an `add`, `add_range` or `move` at position 0 puts the clip first, as the assistant means it, where an `add` at 0 went last and a `move` to 0 was refused (#1997).
+- AI Chat: with overlapping speakers, a gap after one speaker's word that another speaker's longer word still covers is no longer taken for a pause, so a range cut, a tighten, a shorten or a fit to a length no longer cuts there through that word (#1999)
+- A joined .ts or .mpg recording whose clock jumps back and later returns is repaired like other joined recordings (#2001).
+- On Windows, deleting a project keeps a file another project uses as a source when that project names it through `127.0.0.1`, `::1`, `localhost.`, this computer's name or a drive share such as `\\<computer>\D$` of any computer, not only through `localhost` (#2003).
+- Deleting a project no longer removes a file added to a `<clips>_qa` folder just before its files are removed (#2018).
+- Deleting a project removes the clips, their `.srt`, the manifest and the QA files one by one, also to the Recycle Bin / Trash, and keeps any file added to or changed in a clips or QA folder meanwhile, or added to `ui/` while the delete runs; the number of items the delete says stayed is now what is left (#2023).
+- Deleting a project keeps every video another project may use when that project's sources cannot be read, instead of dropping the protection (#2030)
+- A transcript made again no longer reuses the crashes, kept dialogue or vision window descriptions made from the old one (#2032)
+- The memory guard no longer lets the visual models load on the CPU with less free memory than CLIP needs (#2035)
+- A 360 stitch in which no video can be read is now a failed stitch, so the export uses the 360 preview instead of failing (#2038)
+- edit --kind funny-moments now runs the analysis steps that fit the footage: no game HUD reading on talk or vlogs, crash detection on action footage; the funny style itself is unchanged (#2042)
+- Deleting a project names the right file when one is in use, a locked `ui/review.json` says once what to do, and the delete reply lists the files that stayed (#2050).
+- Exporting a clip with no sound in its range no longer hangs now and then with ffmpeg 9.0.2 (#2057)
+- Deleting a project no longer removes a file of yours named like a final, such as `wedding-final.mp4`; only finals and QA files Cutpoint recorded go (#2058).
+- One-Click Edit repeats the vision choices of the last analysis and says so in its log (#2060)
+- A project whose delete had to keep a file of Cutpoint's, such as a final another project uses, stays in the list as partly deleted, so a later delete can remove the rest (#2067).
+- Deleting a project to the Recycle Bin names the file that is in use, and the delete dialog mentions final videos and clips only when it moves some (#2069)
+- A 360 clip export gives picture and sound graphs of their own, as a flat clip does, so ffmpeg 9.0.2 no longer hangs on a 360 clip without sound (#2076)
+- After a project delete that could not finish, the page gives the reason in one short phrase and tells a read-only file from one in use (#2077)
+- A fresh analysis of the same recording now gives the same transcript every time on the same machine, also when other recordings are analysed with it; Whisper loads again before each further recording it transcribes, which adds up to about 20 s per further recording (#2081).
+- Ctrl+C stops a run within a few seconds when the ffmpeg or ffprobe it waits for hangs, on Windows too (#2088).
+- A clip, a preview frame or an analysis frame from a `.ts` or `.mpg` recording shows the right picture, not a later frame or no picture at all (#2091).
+- A browser preview window of an MPEG-TS or MPEG-PS recording now starts on the frame you asked for, not frozen on a frame up to one key frame interval later (#2094)
+- After updating, the frame index of a .ts or .mpg recording is made again once where that is quick (with an NVIDIA GPU, or the light index without one): its frame times were on an older clock (#2099)
+- `assemble`'s own ffmpeg runs (the join, the pieces of a fade, the loudness and captions pass) are now stopped when they hang, run once more, and then end the run with an error that says what to do, instead of running forever; an earlier final is left as it was (#2101)
+- `360 qa` stops, changing nothing, when its output folder holds a record of written files that was kept aside (`.cutpoint-written.unreadable.json`), instead of replacing or deleting QA files that record may list (#2112)
+- A 360 clip exported silent because its sound could not be read has "sound": "unreadable" in clips/manifest.json, as other clips do (#2115)
+- Ctrl+C stops analysis within a few seconds while it grabs frames, even when an ffmpeg hangs (#2117)
+- Ctrl+C while `clips --compress-peaks` or `assemble` measure loudness to plan an export now stops within a second or two, on Windows too (#2123)
+- Starting the proxy on Windows no longer fails now and then with a PermissionError while another Cutpoint process checks the proxy's folder (#2126)
+- On Windows a second Cutpoint process no longer makes the proxy's key or credential writes fail for a moment, and reading the proxy's keys while they are rewritten no longer fails (#2127)
+- Ctrl+C right as ffmpeg or ffprobe starts no longer leaves it running after Cutpoint exits (#2129)
+- A Ctrl+C right after the 360 stitcher starts no longer leaves it running (#2133)
+- Ctrl+C right as a watched ffmpeg starts no longer leaves running what it had started (an ffmpeg behind a wrapper script) (#2134)
+- On Windows, a folder whose lock file is still being removed is reported as busy instead of stopping with a permission error (#2138)
+- On Windows, a clip export's or assemble's ffmpeg no longer keeps running when Cutpoint crashes or is ended from Task Manager (#2139)
+- A 360 clip's "director path re-planned" line says when the moment's kind differs, and the help says that --size and --crop do not apply to 360 clips (#2149)
+- --game refuses a name that clashes with an existing preset or that Windows cannot store, instead of writing over the preset, and a detected game uses an existing preset spelt in another case (#2152)
+- Changing a project's style or description in the workspace no longer writes over a damaged ui/meta.json: the change is refused and the page says why (#2155)
+- A 360 clip whose recording has one lens file cut off or written shorter ends where that file ends and is reported as cut short, instead of keeping its length with half of the picture standing still (#2157)
+- A HUD discovery cut short by vision model timeouts is warned about again on every later run that reads with its preset, with how to retry, and is recorded in highlights.json settings (#2162)
+- An export no longer waits for good when a wrapper used as ffmpeg leaves a process holding its output open that the stall check cannot see: the time limit ends it (#2166)
+- An export no longer writes over a damaged record of the project's exports: the old file is kept as ui/exports.kept-<date>-<time>.json, and the job's log and the Export panel say so (#2168).
+- A stalled or runaway ffmpeg is stopped at its time limit also on a computer too busy to check it on time (#2174)
+- A copied sound track no longer plays twice in the preview or counts twice in the waveform of an analysed recording; previews made before are kept. (#2177)
 
 ## [0.7.0] - 2026-12-15
 
@@ -483,7 +602,8 @@ Planned and not yet available: an agent skill, `cutpoint edit` (one-command edit
 `cutpoint init` (first-run setup), JSON output on stdout for every command, SRT transcripts,
 and activity profiles for layers other than crash detection.
 
-[Unreleased]: https://github.com/FerventOrange/cutpoint/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/FerventOrange/cutpoint/compare/0.8.0...HEAD
+[0.8.0]: https://github.com/FerventOrange/cutpoint/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/FerventOrange/cutpoint/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/FerventOrange/cutpoint/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/FerventOrange/cutpoint/compare/0.4.0...0.5.0

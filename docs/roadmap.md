@@ -54,21 +54,15 @@ timeline
                : AI Chat reads requests in more languages, with range cuts and renames
                : Kill feeds and HUD read on more footage
                : Self-checks warn when the kill feed reads little
+    2026-12-26 : 0.8.0 Safe files and one clock
+               : Exports, deletes and the clips folder no longer replace or remove a file of yours
+               : Analysis, clips, previews and 360 read one saved sound and timing source
+               : Stalled or hung ffmpeg runs are stopped and retried
+               : One tested ffmpeg build, installed by setup and the installers
 ```
 
 The footage category is already detected for each source. Known limits are listed in
 [Known limits](known-limits.md).
-
-## 0.8.0: Safe files and one clock
-
-- **Done when:** every open data-loss issue is closed, analysis, export, preview and 360 read one sound and timing source, and every limit moved out of the issue list has a line in [Known limits](known-limits.md).
-- **Measured by:** the per-step comparison of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978) against the current version on real recordings (joined TS, MPG, OBS multitrack, MKV) on Windows and Linux, a regression test per data-loss bug that fails before its fix, and the full Windows suite passing 4 runs in a row ([#1890](https://github.com/FerventOrange/cutpoint/issues/1890)).
-- The UI shows which project is damaged ([#1951](https://github.com/FerventOrange/cutpoint/issues/1951)).
-- An export no longer writes over a damaged record of a project's exports ([#2156](https://github.com/FerventOrange/cutpoint/issues/2156)).
-- A 360 clip is no longer kept as complete when one lens file is cut off ([#1960](https://github.com/FerventOrange/cutpoint/issues/1960)).
-- A timed-out discovery is visible after the run ([#1759](https://github.com/FerventOrange/cutpoint/issues/1759)).
-- Pull a missing Ollama model from the missing-models banner ([#1876](https://github.com/FerventOrange/cutpoint/issues/1876)).
-- Hygiene: shared event-layer helpers ([#1259](https://github.com/FerventOrange/cutpoint/issues/1259)).
 
 ## 0.9.0: Labels first, then ranking
 
@@ -79,6 +73,7 @@ The footage category is already detected for each source. Known limits are liste
 - Scoring: score per second for long dialogue ([#1087](https://github.com/FerventOrange/cutpoint/issues/1087)), corroboration and variety ([#1076](https://github.com/FerventOrange/cutpoint/issues/1076)), loudness against game audio ([#512](https://github.com/FerventOrange/cutpoint/issues/512)), idle gameplay taken for a menu ([#1875](https://github.com/FerventOrange/cutpoint/issues/1875)), black bars in text and menu rules ([#1949](https://github.com/FerventOrange/cutpoint/issues/1949)), no announcement points for a logo or other text that stays on screen or keeps coming back ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)), ad and sponsor segments ([#1862](https://github.com/FerventOrange/cutpoint/issues/1862)).
 - Vision rating on by default, after the labelled set shows a gain ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
 - Detect the player's name from the footage ([#2062](https://github.com/FerventOrange/cutpoint/issues/2062)).
+- A shorten inside one long word can export far more than was asked: about 30 s for a 3 s clip ([#1863](https://github.com/FerventOrange/cutpoint/issues/1863)).
 - Remove the old sound path, step 6 of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978), only after one release with no sound problem ([#2158](https://github.com/FerventOrange/cutpoint/issues/2158)).
 
 ## 0.10.0: Auto everywhere and parity
