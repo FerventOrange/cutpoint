@@ -425,10 +425,16 @@ that path on this computer's drive, as Cutpoint cannot tell without asking the n
 that computer is this one (an unrelated file may stay, none goes). A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
-why. Repair or remove the folder of each, or close the program that holds a locked file, then
+why (a file that "cannot be read", or one that "is incomplete": valid JSON that does not tell the sources). Repair or remove the folder of each, or close the program that holds a locked file, then
 delete this one; otherwise these videos stay until a later delete of this project removes them.
 A project whose `ui/meta.json` cannot be read refuses a change of its style or description
-(also by applying or undoing a ranking), so that file is never written over. Previews in `ui/` go, unless a project recorded them as a
+(also by applying or undoing a ranking), so that file is never written over. The project menu
+lists a project whose `highlights.json` or `ui/meta.json` is there but cannot be read as
+"Name (damaged)", and under the open one a line names the file and what to do: analyze the
+videos again or delete the project; for a damaged `ui/meta.json`, or a project that records no
+videos, make a new project from them or delete this one. A missing file is not damaged, and a
+project a run holds is not marked while it runs. `GET /api/projects` gives such a project
+`damaged` (`files`, `text`). Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item

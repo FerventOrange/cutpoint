@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, pullButtonLabel, pullConfirmText, readStore, round2, rowInPlace, runningDetail, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, projectEntryName, pullButtonLabel, pullConfirmText, readStore, round2, rowInPlace, runningDetail, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -472,14 +472,17 @@ function renderProjectMenu() {
   const busy = !!S.active || held;
   const why = S.active ? 'Another job is running.' : BUSY_TEXT;
   const facts = hl ? projectFacts(S.project) : [];
-  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps, p.partly_deleted]), !!hl, busy, why, S.canReveal, facts]);
+  const sig = JSON.stringify([label, S.id, S.projects.map((p) => [p.id, p.name, !!p.interrupted, p.status, p.failed_steps, p.partly_deleted, p.damaged]), !!hl, busy, why, S.canReveal, facts]);
   if (pop.dataset.sig === sig) return; // nothing to change: leave the menu (and a click under way) alone
   pop.dataset.sig = sig;
   pop.replaceChildren(
-    ...S.projects.map((p, i) => (p.partly_deleted ? partlyCard(p, i) : h('button', {
+    ...S.projects.flatMap((p, i) => (p.partly_deleted ? [partlyCard(p, i)] : [h('button', {
       type: 'button', role: 'menuitemradio', class: 'proj-item', tabindex: '-1', 'aria-checked': String(p.id === S.id), 'data-id': p.id,
+      'aria-describedby': p.damaged ? `damaged${i}` : null,
       onclick: () => pickProject(p.id),
-    }, icon('check'), h('span', { text: p.interrupted ? `${p.name} (${listEnd(p)})` : p.name })))),
+    }, icon('check'), h('span', { text: projectEntryName(p, listEnd(p)) })),
+    // a damaged project (#1951): which file and what to do, a line under it when it is open, else for screen readers only
+    ...(p.damaged ? [h('div', { class: p.id === S.id ? 'proj-damaged' : 'vh', id: `damaged${i}`, role: 'none', text: p.damaged.text })] : [])])),
     ...(S.projects.length ? [h('div', { class: 'proj-sep', role: 'separator' })] : []),
     h('button', { type: 'button', role: 'menuitem', class: 'proj-item', id: 'newProjectItem', tabindex: '-1', onclick: pickNewProject },
       h('span', { text: 'New project…' })),

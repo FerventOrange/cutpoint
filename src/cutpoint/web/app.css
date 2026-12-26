@@ -328,6 +328,8 @@ select { max-width: 100%; }
 .proj-item[aria-disabled="true"]:hover, .proj-item[aria-disabled="true"]:focus { background: none; }
 /* the open project's facts under its actions: text only, no role */
 .proj-stats { display: grid; gap: var(--space-1); padding: var(--space-1) var(--space-2); font-size: var(--fs-small); color: var(--muted); overflow-wrap: anywhere; }
+/* the open project's damaged-file line (#1951) under its entry: text, so not colour alone */
+.proj-damaged { padding: 0 var(--space-2) var(--space-1) calc(var(--space-2) * 2 + 16px); font-size: var(--fs-small); color: var(--muted); overflow-wrap: anywhere; }
 .proj-sep { height: 1px; margin: var(--space-1) 0; background: var(--divider); }
 /* a partly deleted project (#2067): its name, the "Partly deleted" label, what is left, and Delete as its one item */
 .proj-card { display: grid; gap: var(--space-1); margin: var(--space-1) 0; padding: var(--space-1) var(--space-2); border: 1px dashed var(--line); border-radius: var(--radius-sm); cursor: default; }
