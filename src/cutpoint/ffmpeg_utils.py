@@ -734,6 +734,11 @@ def _watch_loop(
     elapsed = 0.0  # the cap's clock: without the time the machine slept
     base = tree.sample()
     blind = base is None
+    if blind:
+        logger.debug(
+            "%s: no readings of the watched tree; only the time limit applies", watch.label
+        )
+    ended = False
     while True:
         try:
             return proc.communicate(timeout=POLL_S)
@@ -747,12 +752,22 @@ def _watch_loop(
             raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
         gap, last = now - last, now
         if gap > JUMP_S:  # the machine slept (or this thread did not run): start again
+            logger.debug(
+                "%s: %.1f s since the last reading; the stall window starts again",
+                watch.label,
+                gap,
+            )
             mark, base = now, tree.sample()
             continue
         elapsed += gap
         sample = tree.sample()
         if sample is not None and not sample.running:
-            pass  # all of it ended (or what holds the pipes was never listed): only the cap
+            # all of it ended (or what holds the pipes was never listed): only the cap
+            if not ended:
+                ended = True
+                logger.debug(
+                    "%s: the watched tree reads as ended; only the time limit applies", watch.label
+                )
         elif sample is None:
             if not blind:
                 logger.debug("%s: process activity cannot be read; only the cap", watch.label)
