@@ -12,9 +12,11 @@ import sys
 import types
 from pathlib import Path
 
+import httpx2
 import pytest
 from huggingface_hub import constants as hf_constants
 from huggingface_hub import snapshot_download
+from huggingface_hub.errors import HfHubHTTPError, IncompleteSnapshotError, OfflineModeIsEnabled
 from huggingface_hub.utils import LocalEntryNotFoundError
 
 from conftest import envelope, messages, write
@@ -189,9 +191,163 @@ def test_other_model_name_names_its_setup_command(fakes, caplog):
 
 def test_failed_download_is_raised_not_retried(fakes):
     fakes.download_error = LocalEntryNotFoundError("offline")
-    with pytest.raises(LocalEntryNotFoundError):
+    with pytest.raises(transcribe.ModelMissingError):
         transcribe.Transcriber()._load()
     assert len(fakes.loads) == 2 and fakes.downloads == ["small"]
+
+
+def caused_by(error: Exception, cause: BaseException | None) -> Exception:
+    """``error`` raised ``from cause``, as huggingface_hub's snapshot_download does."""
+    error.__cause__ = cause
+    return error
+
+
+def http_answer(status: int) -> HfHubHTTPError:
+    request = httpx2.Request("GET", "http://hub.invalid/api/models/x")
+    return HfHubHTTPError(f"{status} answer", response=httpx2.Response(status, request=request))
+
+
+OFFLINE_TEXT = (
+    "Whisper small (~480 MB) is not downloaded and Hugging Face offline mode is on: "
+    "turn it off (HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE) and run `cutpoint setup --only whisper`"
+)
+FAILED_TEXT = (
+    "The download of Whisper small (~480 MB) failed (no connection to the model host): "
+    "`cutpoint setup --only whisper` fetches it when online"
+)
+PARTIAL = "1 file(s) are missing (model.bin)"  # IncompleteSnapshotError's text, as the library's
+
+
+@pytest.mark.parametrize(
+    ("offline", "error", "text"),
+    [
+        (
+            True,
+            caused_by(LocalEntryNotFoundError("Cannot find"), OfflineModeIsEnabled("x")),
+            OFFLINE_TEXT,
+        ),
+        (False, LocalEntryNotFoundError("An error happened"), FAILED_TEXT),
+        (
+            False,
+            caused_by(LocalEntryNotFoundError("Got: ConnectError"), httpx2.ConnectError("refused")),
+            FAILED_TEXT,
+        ),
+        (
+            False,
+            caused_by(LocalEntryNotFoundError("Got: ReadTimeout"), httpx2.ReadTimeout("slow")),
+            FAILED_TEXT,
+        ),
+        (  # a partial cache on the download call
+            False,
+            caused_by(
+                IncompleteSnapshotError(PARTIAL, snapshot_path="x"), httpx2.ConnectError("x")
+            ),
+            FAILED_TEXT,
+        ),
+        (False, IncompleteSnapshotError(PARTIAL, snapshot_path="x"), FAILED_TEXT),
+    ],
+)
+def test_missing_model_error_names_the_model_and_the_command_not_the_library_text(
+    fakes, monkeypatch, caplog, offline, error, text
+):
+    """#2181: analyze without the Whisper model and without network showed the download
+    library's raw text. A partial cache fails the same way (IncompleteSnapshotError rows)."""
+    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", offline)
+    fakes.download_error = error
+    with (
+        caplog.at_level(logging.DEBUG, logger=transcribe.logger.name),
+        pytest.raises(transcribe.ModelMissingError) as exc,
+    ):
+        transcribe.Transcriber()._load()
+    assert str(exc.value) == text
+    assert str(error) not in str(exc.value) and str(error) in caplog.text  # DEBUG only
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        caused_by(LocalEntryNotFoundError("Got: HfHubHTTPError: 503"), http_answer(503)),
+        caused_by(LocalEntryNotFoundError("Got: HfHubHTTPError: 429"), http_answer(429)),
+        caused_by(IncompleteSnapshotError(PARTIAL, snapshot_path="x"), http_answer(503)),
+    ],
+)
+def test_an_answer_of_the_model_host_keeps_the_librarys_error(fakes, error):
+    """The host answered (429, 5xx): not "no connection"; the same error object is raised."""
+    fakes.download_error = error
+    with pytest.raises(LocalEntryNotFoundError) as exc:
+        transcribe.Transcriber()._load()
+    assert exc.value is error and not isinstance(error, transcribe.ModelMissingError)
+
+
+@pytest.fixture
+def no_httpx2(monkeypatch):
+    """``import httpx2`` fails, as with a huggingface_hub that does not bring it."""
+    monkeypatch.setitem(sys.modules, "httpx2", None)
+
+
+def test_a_present_model_loads_without_httpx2(fakes, hf_cache, no_httpx2):
+    snap = cache_model(hf_cache, "small")
+    transcribe.Transcriber()._load()
+    assert fakes.loads == [
+        {"name": "small", "device": "cpu", "local_files_only": True, "path": str(snap)}
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LocalEntryNotFoundError("no cause"),
+        caused_by(LocalEntryNotFoundError("offline"), OfflineModeIsEnabled("x")),
+    ],
+)
+def test_an_absent_model_without_httpx2_still_gets_the_new_message(fakes, no_httpx2, error):
+    fakes.download_error = error
+    with pytest.raises(transcribe.ModelMissingError, match="Whisper small"):
+        transcribe.Transcriber()._load()
+
+
+def test_an_unknown_connection_error_without_httpx2_is_raised_as_it_is(fakes, no_httpx2):
+    error = caused_by(LocalEntryNotFoundError("Got: ConnectError"), ConnectionError("x"))
+    fakes.download_error = error
+    with pytest.raises(LocalEntryNotFoundError) as exc:
+        transcribe.Transcriber()._load()
+    assert exc.value is error and not isinstance(error, transcribe.ModelMissingError)
+
+
+def test_a_connection_reset_on_cuda_still_falls_back_to_the_cpu(fakes, monkeypatch, tmp_path):
+    """As on main: Transcriber.transcribe sends any OSError that is not a huggingface_hub
+    error through the CUDA to CPU fallback; the load does not turn it into ModelMissingError."""
+    monkeypatch.setattr(transcribe, "cuda_available", lambda: True)
+    fakes.load_error = ConnectionResetError("reset")
+    with pytest.raises(ConnectionResetError):
+        transcribe.Transcriber().transcribe(tmp_path / "a.wav")
+    assert [c["device"] for c in fakes.loads] == ["cuda", "cpu"]  # the CPU retry happened
+
+
+def test_the_cpu_fallback_load_says_the_same(fakes, monkeypatch):
+    """The CPU fallback loads through the same helper: a missing model is named there too."""
+    fakes.download_error = LocalEntryNotFoundError("offline")
+    tr = transcribe.Transcriber(model="small")
+    tr._fallback_to_cpu(RuntimeError("Library cublas64_12.dll is not found"))
+    with pytest.raises(transcribe.ModelMissingError, match=r"`cutpoint setup --only whisper`"):
+        tr._load()
+
+
+def test_the_error_line_and_the_json_error_carry_the_same_text(
+    fakes, home, monkeypatch, capsys, caplog
+):
+    """analyze --json: error.message is the ERROR line, code not_found."""
+    import cutpoint.analyze as analyze_module  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        analyze_module, "analyze", lambda *_a, **_k: transcribe.Transcriber().load()
+    )
+    fakes.download_error = LocalEntryNotFoundError("offline")
+    assert cli.main(["analyze", "clip.mp4", "--json", "--model", "small"]) == 1
+    error = envelope(capsys.readouterr().out)["error"]
+    assert error["code"] == "not_found"
+    assert messages(caplog, "ERROR") == [error["message"]]
+    assert "Whisper small" in error["message"] and "cutpoint setup" in error["message"]
 
 
 def test_corrupt_model_is_raised_without_a_download(fakes, hf_cache):
@@ -280,7 +436,7 @@ def test_a_cublas_alloc_failure_is_not_a_missing_library(fakes, caplog):
 def test_hub_failure_on_cuda_does_not_retry_on_the_cpu(fakes, monkeypatch, tmp_path):
     monkeypatch.setattr(transcribe, "cuda_available", lambda: True)
     fakes.download_error = LocalEntryNotFoundError("offline")
-    with pytest.raises(LocalEntryNotFoundError):
+    with pytest.raises(transcribe.ModelMissingError, match="Whisper medium"):
         transcribe.Transcriber().transcribe(tmp_path / "a.wav")
     assert [c["device"] for c in fakes.loads] == ["cuda", "cuda"]
     assert fakes.downloads == ["medium"]
