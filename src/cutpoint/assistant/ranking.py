@@ -86,7 +86,7 @@ def tool(styles: list[str]) -> dict[str, Any]:
                 "Preview the whole moments list ranked in another style, from the cached "
                 "analysis: the user sees the new top moments on a card and decides with Use "
                 "this ranking (nothing changes until then). For asks about the whole list "
-                "('show me the funny bits first', 'more talk'); not for finding moments. "
+                "('put the funniest moments first', 'more talk'); not for finding moments. "
                 "reason: one short sentence for the user."
             ),
             "parameters": {
@@ -103,8 +103,8 @@ def tool(styles: list[str]) -> dict[str, Any]:
 
 RULES = f"""
 
-{NAME}(style): when the user wants the whole list ranked differently ("show me the funny \
-bits first", "more talk", "rank it for sport"), call {NAME} with the style that fits. For \
+{NAME}(style): when the user wants the whole list ranked differently ("put the funniest \
+moments first", "more talk", "rank it for sport"), call {NAME} with the style that fits. For \
 particular moments ("where does she laugh?") use find_moments or find_words instead. It only \
 shows a preview card: the user clicks Use this ranking to apply it, so never say a ranking was \
 applied. The moments are ranked as {{current}} now. Styles: {{styles}}."""
