@@ -21,13 +21,13 @@ from fastapi.testclient import TestClient
 
 from conftest import needs_ffmpeg, set_config, write
 from cutpoint import cache, cli, config, procs, ui
+from process_helpers import end_own
 from ui_helpers import (
     PROC_WAIT_S,
     UP_S,
     JobSpy,
     _after,
     _cli_args,
-    _pid_alive,
     cli_project,
     ffmpeg,
     make_project,
@@ -770,12 +770,13 @@ def test_one_job_at_a_time_and_cancel_kills_the_process_group(tmp_path: Path) ->
     )
     jobs = ui.Jobs()
     job = jobs.start("p", "analyze", [sys.executable, "-S", "-c", script])
-    child = 0
+    child, seen_at = 0, 0.0
     try:
         # two interpreter starts; the waits after it start only once the leader is up
         wait_until(lambda: job.logs or job.status != "running", UP_S, "the child's pid line")
         assert job.logs, (job.status, job.error)
         child = int(job.logs[0].split()[1])
+        seen_at = time.time()  # it sleeps 600 s: it has the pid now, not a later process
         with pytest.raises(HTTPException) as busy:
             jobs.start("p", "clips", [sys.executable, "-c", "pass"])
         assert busy.value.status_code == 409
@@ -788,8 +789,8 @@ def test_one_job_at_a_time_and_cancel_kills_the_process_group(tmp_path: Path) ->
     finally:  # what a failed cancel left running
         if child and sys.platform.startswith("linux") and not _linux_dead(child):
             os.kill(child, signal.SIGKILL)
-        elif child and os.name == "nt" and _pid_alive(child):
-            subprocess.run(["taskkill", "/PID", str(child), "/T", "/F"], capture_output=True)
+        elif child and os.name == "nt":  # the child it printed, never a later owner of the pid
+            end_own(child, seen_at, tree=True)
         if job.proc is not None and job.proc.poll() is None:
             procs.kill_tree(job.proc, 0.0)
     failing = jobs.start(

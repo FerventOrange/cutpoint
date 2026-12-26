@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from conftest import needs_ffmpeg, patch_ui
 from cutpoint import cache, cli, folders, jsonout, procs, runstate, ui
 from cutpoint.ui.common import CLIPS_BUSY_TEXT, EXPORT_BUSY_TEXT, OTHER_BUSY_TEXT
 from cutpoint.ui.jobs import MAX_WARNING_CHARS, MAX_WARNING_FILES, MAX_WARNINGS, busy_text
+from process_helpers import end_own
 from ui_helpers import (
     PROC_WAIT_S,
     UP_S,
@@ -309,7 +311,7 @@ def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
     )
     jobs = ui.Jobs()
     job = jobs.start("p", "analyze", [sys.executable, "-S", "-c", leader])
-    child = 0
+    child, seen_at = 0, 0.0
     try:
         # two interpreter starts; the cancel's own bound starts only once both are up
         wait_until(
@@ -320,6 +322,7 @@ def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
         logs = list(job.logs)
         assert "ready" in logs, (job.status, job.error, logs)
         child = int(next(line for line in logs if line.startswith("child")).split()[1])
+        seen_at = time.time()  # it sleeps 600 s: it has the pid now, not a later process
         cancelled = jobs.cancel(job.id)
         # the leader dies on the event at once (only the grandchild ignores it), so the job
         # object kill follows promptly; JOB_STOP_S bounds the wait, plus time for the watcher
@@ -331,8 +334,8 @@ def test_windows_cancel_ends_a_grandchild_that_ignores_ctrl_break() -> None:
         )
         wait_until(lambda: not _pid_alive(child), PROC_WAIT_S, f"the grandchild {child} to die")
     finally:
-        if child and _pid_alive(child):
-            subprocess.run(["taskkill", "/PID", str(child), "/T", "/F"], capture_output=True)
+        if child:  # the child it printed, never a later owner of the pid
+            end_own(child, seen_at, tree=True)
         if job.proc is not None and job.proc.poll() is None:
             procs.kill_tree(job.proc)
 
