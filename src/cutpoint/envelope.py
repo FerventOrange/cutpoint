@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
 
 import numpy as np
 
-from cutpoint import sound
+from cutpoint import cache, sound
+from cutpoint.audio_tracks import TRACKS_CACHE, TRACKS_CACHE_VERSION
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
     AUDIO_CLOCK,
@@ -41,19 +43,25 @@ READ_BUCKETS = 4096  # buckets per read: about 3.2 MB of PCM at a time
 FILES_GONE = 3  # exit code of the child of :func:`files_args`: the files cannot be used
 
 
-def ffmpeg_args(src: str, tracks: int = 1, *, video: bool = False) -> list[str]:
+def ffmpeg_args(
+    src: str, tracks: int = 1, *, video: bool = False, picks: Sequence[int] | None = None
+) -> list[str]:
     """ffmpeg arguments (first item the tool name) that write ``src``'s audio as raw mono
     16-bit little-endian PCM at ``RATE`` Hz to stdout. ``tracks``: the source's audio streams;
     2 or more are mixed as the analysis audio mixes them (a game track and a separate mic),
     each on the clock first, so a track that starts later keeps its delay (#1724).
     ``video``: also read the video and discard it, so an MPEG-TS/PS keeps the delay of audio
-    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064)."""
+    that starts after the video (:func:`~cutpoint.ffmpeg_utils.ts_clock`, #1064).
+    ``picks``: the tracks mixed (:func:`recorded_tracks`), every one of ``tracks`` by default."""
+    chosen = tuple(range(tracks)) if picks is None else tuple(picks)
     # on the container's clock, so a gap in the timestamps is silence, not cut out (#1056)
-    pick = (
-        ["-filter_complex", f"{clocked_mix(range(tracks), clock=PCM_MIX_CLOCK)}[a]", "-map", "[a]"]
-        if tracks > 1
-        else ["-af", AUDIO_CLOCK]
-    )
+    if len(chosen) > 1:
+        mix = clocked_mix(chosen, clock=PCM_MIX_CLOCK)
+        pick = ["-filter_complex", f"{mix}[a]", "-map", "[a]"]
+    elif tracks > 1 and chosen:  # one track of several: the others copy it
+        pick = ["-map", f"0:a:{chosen[0]}", "-af", AUDIO_CLOCK]
+    else:
+        pick = ["-af", AUDIO_CLOCK]
     return [
         "ffmpeg", "-v", "error", "-nostdin", "-i", src, "-vn", *pick,
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"),
@@ -97,6 +105,32 @@ def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
     return clocked
 
 
+def recorded_tracks(src: Path, streams: int) -> tuple[int, ...]:
+    """The audio tracks of ``src`` (of ``streams``) its preview and waveform mix: those its
+    analysis recorded (:func:`cutpoint.audio_tracks.analysis_tracks`), so a track known to copy
+    another is left out. Every track when it was not analysed, has one track, or the record is
+    missing, unreadable or of another comparison; read from the cache only, nothing decoded."""
+    every = tuple(range(streams))
+    if streams < 2:
+        return every
+    try:
+        cached = cache.load_json(cache.source_folder(src) / TRACKS_CACHE)
+    except OSError:  # the recording cannot be read
+        return every
+    if not isinstance(cached, dict):
+        return every
+    found = cached.get("analysis")
+    if not (
+        cached.get("version") == TRACKS_CACHE_VERSION
+        and cached.get("streams") == streams
+        and isinstance(found, list)
+        and found
+        and all(type(i) is int and 0 <= i < streams for i in found)
+    ):
+        return every
+    return tuple(sorted(set(found)))
+
+
 def write_files_pcm(src: Path, tracks: int, out: IO[bytes]) -> bool:
     """Write to ``out`` what :func:`ffmpeg_args` writes for ``src``, from its sound files:
     every track mixed as :func:`cutpoint.sound.write_mix` mixes them, at ``RATE``. False when
@@ -105,7 +139,7 @@ def write_files_pcm(src: Path, tracks: int, out: IO[bytes]) -> bool:
     clocked = usable_files(src, tracks)
     if clocked is None:
         return False
-    blocks = sound.mix_blocks(clocked, range(tracks), RATE)
+    blocks = sound.mix_blocks(clocked, recorded_tracks(src, tracks), RATE)
     try:
         for block in blocks:
             out.write(block.tobytes())
