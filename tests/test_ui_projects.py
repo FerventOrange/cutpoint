@@ -7,6 +7,7 @@ import contextlib
 import json
 import math
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -497,7 +498,9 @@ def test_the_list_marks_a_project_whose_files_are_there_but_cannot_be_read(
 
 
 @pytest.mark.parametrize("held", ["lock", "record"])
-def test_a_project_a_run_holds_is_never_marked_damaged(client: TestClient, held: str) -> None:
+def test_a_project_a_run_holds_is_never_marked_damaged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
     """The run may be writing its files: a half-written one is not damaged."""
     p = ui.projects_dir() / "trip"
     write(p / "ui" / "meta.json", UI_META)
@@ -507,9 +510,13 @@ def test_a_project_a_run_holds_is_never_marked_damaged(client: TestClient, held:
         ctx = contextlib.nullcontext()
     else:
         ctx = folders.swap_lock(p / runstate.LOCK_NAME)
+    real, reads = ui_projects._read_locked, []
+    monkeypatch.setattr(ui_projects, "_read_locked", lambda f: reads.append(f) or real(f))
     with ctx:
         (entry,) = client.get("/api/projects").json()["projects"]
         assert "damaged" not in entry
+        # neither file is read while the run holds it, and nothing of it is cached (#2163 F2)
+        assert reads == [] and p / "highlights.json" not in ui_projects._HIGHLIGHTS_CHECKED
     progress_record(p, status="interrupted")  # the run is over
     (entry,) = client.get("/api/projects").json()["projects"]
     assert entry["damaged"]["files"] == ["highlights.json"]
@@ -539,6 +546,82 @@ def test_the_list_reads_an_unchanged_analysis_file_once_and_a_changed_one_again(
     assert (listed() is not None, listed() is not None, len(reads)) == (True, True, 2)
     write(hl, json.dumps({"sources": [], "candidates": []}))  # rewritten by an analysis
     assert (listed(), len(reads)) == (None, 3)
+
+
+@pytest.mark.parametrize("file", ["highlights.json", "ui/meta.json"])
+def test_a_file_that_cannot_be_opened_is_not_damaged_and_is_read_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    """#2163 F1: a file another program holds (antivirus, backup, sync) past the lock wait was
+    marked damaged, with the advice to delete the project; the page reads it as missing."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", UI_META)
+    write(p / "highlights.json", json.dumps({"sources": []}))
+    held = write(p / file, "{")  # its bytes are damaged, once they can be read
+    real = ui_projects._read_locked
+
+    def refuse(f: Path) -> object:
+        if f == held:
+            raise PermissionError(13, "The process cannot access the file")
+        return real(f)
+
+    monkeypatch.setattr(ui_projects.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ui_projects, "_read_locked", refuse)
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert "damaged" not in entry
+    monkeypatch.setattr(ui_projects, "_read_locked", real)  # let go: read now, nothing cached
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry["damaged"]["files"] == [file]
+
+
+@pytest.mark.parametrize("file", ["highlights.json", "ui/meta.json"])
+def test_a_folder_at_the_path_of_a_file_is_not_damaged_and_not_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    """Windows refuses to open a folder with a PermissionError: it was retried on every list."""
+    p = ui.projects_dir() / "trip"
+    (p / file).mkdir(parents=True)
+    other = "highlights.json" if file == "ui/meta.json" else "ui/meta.json"
+    write(p / other, json.dumps({"sources": []}))  # a project by its other file
+    real, reads = ui_projects._read_locked, []
+    monkeypatch.setattr(ui_projects, "_read_locked", lambda f: reads.append(f) or real(f))
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert "damaged" not in entry and p / file not in reads
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows denies another handle a read")
+def test_a_file_another_program_holds_open_is_not_damaged(client: TestClient) -> None:
+    """A real handle that shares nothing (as some backup and antivirus programs open a file):
+    neither file is marked, and the list waits for them no longer than its one shared wait."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateFileW.argtypes += [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    p = ui.projects_dir() / "trip"
+    files = [write(p / "ui" / "meta.json", "{"), write(p / "highlights.json", "{")]
+    # GENERIC_READ, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    handles = [kernel.CreateFileW(str(f), 0x80000000, 0, None, 3, 0x80, None) for f in files]
+    try:
+        assert all(h not in (None, ctypes.c_void_p(-1).value) for h in handles)
+        start = time.monotonic()
+        (entry,) = client.get("/api/projects").json()["projects"]
+        took = time.monotonic() - start
+    finally:
+        for h in handles:
+            kernel.CloseHandle(h)
+    assert "damaged" not in entry
+    assert took < ui_projects.LOCK_WAIT_S + 2  # one shared wait (2 s), plus a loaded machine
+    (entry,) = client.get("/api/projects").json()["projects"]
+    assert entry["damaged"]["files"] == ["ui/meta.json", "highlights.json"]
 
 
 @pytest.mark.parametrize("only", [None, "20260101_100000_001"], ids=["folder", "file"])

@@ -331,22 +331,38 @@ def meta_to_change(p: Path) -> dict[str, Any]:
 _HIGHLIGHTS_CHECKED: dict[Path, tuple[tuple[int, int, int], bool]] = {}
 
 
+def _content(d: Path, name: str, locks: _LockWait) -> tuple[dict[str, Any] | None, bool | None]:
+    """``(object, damaged)`` of the project file ``d / name`` (:func:`_read_there`): damaged True
+    when it was read and is not valid, False when valid or missing, None (not known, so not
+    damaged) when it could not be opened or read: another program holds it, or it is not ours
+    to read (a PermissionError, which :class:`_LockWait` retries), or it is a folder (checked
+    first: Windows refuses to open one with a PermissionError, which would cost a wait)."""
+    if (d / name).is_dir():
+        return None, None
+    try:
+        return _read_there(d, name, locks), False
+    except ValueError as err:
+        if isinstance(err.__cause__, PermissionError):
+            return None, None
+        return None, True
+
+
 def _highlights_damaged(d: Path, locks: _LockWait) -> bool:
-    """``d``'s ``highlights.json`` is there but cannot be read as the page reads it
-    (:func:`~cutpoint.ui.files._highlights`); False when it is missing. A file that is still
-    locked after the wait counts as damaged this time only: it is read again next time."""
+    """``d``'s ``highlights.json`` was read and cannot be used as the page uses it
+    (:func:`~cutpoint.ui.files._highlights`); False when it is missing, a folder, or could not
+    be opened or read (:func:`_content`), which is not cached: it is read again next time."""
     file = d / HIGHLIGHTS
     stamp = file_stamp(file)
     if stamp is not None and (seen := _HIGHLIGHTS_CHECKED.get(file)) and seen[0] == stamp:
         return seen[1]
-    try:
-        if (read := _read_there(d, HIGHLIGHTS, locks)) is not None:
+    read, damaged = _content(d, HIGHLIGHTS, locks)
+    if damaged is None:
+        return False
+    if read is not None:
+        try:
             check_candidates(read, file)
-        damaged = False
-    except ValueError as err:
-        if isinstance(err.__cause__, PermissionError):  # locked, or not ours to read
-            return True
-        damaged = True
+        except ValueError:
+            damaged = True
     if stamp is not None:
         _HIGHLIGHTS_CHECKED[file] = (stamp, damaged)
     return damaged
@@ -354,22 +370,23 @@ def _highlights_damaged(d: Path, locks: _LockWait) -> bool:
 
 def damaged_view(d: Path, run: dict[str, Any] | None, locks: _LockWait) -> dict[str, Any] | None:
     """How the project list marks project ``d`` when its ``ui/meta.json`` or ``highlights.json``
-    is there but cannot be read (#1951): ``{"files": [names], "text": str}``, the text naming
-    the files and what the user can do. None when both read or are missing, and while a run
-    holds the project (:func:`project_busy`): it may be writing them."""
+    was read and is not valid (#1951): ``{"files": [names], "text": str}``, the text naming
+    the files and what the user can do. None when both are valid, missing or could not be
+    opened (:func:`_content`), and while a run holds the project (:func:`project_busy`): it may
+    be writing them, so neither is read then."""
+    if project_busy(d, run):
+        return None
     files: list[str] = []
-    meta: dict[str, Any] = {}
-    try:
-        meta = _read_there(d, META_FILE, locks) or {}
-    except ValueError:
+    meta, damaged = _content(d, META_FILE, locks)
+    if damaged:
         files.append(META_FILE)
     if _highlights_damaged(d, locks):
         files.append(HIGHLIGHTS)
-    if not files or project_busy(d, run):
+    if not files:
         return None
     if META_FILE in files:
         choices = "Delete the project, or analyze the videos again in a new project."
-    elif picked_inputs(meta):
+    elif picked_inputs(meta or {}):
         choices = "Analyze the videos again, or delete the project."
     else:  # no videos recorded (a command-line project): nothing to analyze again here
         choices = "Make a new project from the videos, or delete this one."
