@@ -14,6 +14,9 @@ limit is fixed.
 - Two kill-feed rows that overlap on screen can be read as one line when the text is very small, as on a low-resolution or letterboxed video; their kills can then be merged or missed. Seen only in generated tests. (#1681)
 - A kill feed whose rows fade out within seconds, in the same screen region as stream chat, can be dropped together with the chat, so its kills are lost. No real footage like this has been found. (#1700)
 - Without a preset's own `kill_words`, only "killed", "eliminated", "destroyed" and "assist" count as kill words, so a kill-feed line such as "shot down" or "crashed" gives no kill. Feeds like that are untested on real footage, as none has been found. (#1225)
+- When the vision model does not answer, the reminder that a HUD discovery was cut short says to check that it is running. It says the same when the real cause is a missing or rejected key of a hosted model, or a model without the abilities needed. (#2162)
+- A discovered HUD preset whose `source` was changed by hand so that it is no longer "discovered" keeps its cut-short mark and is never discovered again, although the reminder says it will be. (#2162)
+- After a reload, the workspace shows the cut-short reminder only in the warnings of the job that gave it, not from the saved `settings.discovery_cut_short`; a plain `rerank` copies that record without a warning. (#2162)
 
 ## Talk
 
@@ -27,6 +30,7 @@ limit is fixed.
 ## AI Chat
 
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
+- For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that makes the clip's end sticky, which drops its tail, can read "lengthened" when the exported clip got shorter. (#2164)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
 
@@ -67,6 +71,12 @@ limit is fixed.
 - On Windows, a run whose own lock file other runs were reading at the moment it finished may leave the lock behind with a WARNING; other runs see the folder as busy until that run's process has ended, then take it over; a lock left by a run on another computer stays until you delete the lock file. (#2138)
 - A `sound` value in an interrupted export's record that Cutpoint does not write (edited by hand, or from a newer version) is copied into `clips/manifest.json` unchecked, for a flat clip and for a 360 clip. (#2115)
 - When a graphics-card encoder was chosen automatically and one piece of a fade join stalls, that piece is made again on the CPU and no longer matches the others, so the whole video is encoded again: the result is right, the join takes several times longer. (#2088)
+- In the workspace's project menu, a link that loops back on itself is not marked "(damaged)". (#2163)
+- A project file that can never be read (its permissions, a network share that stays down) is never marked "(damaged)": each load of the project list tries it again and can wait up to the shared 2 s for it. (#2163)
+- The first load of the project list after `cutpoint ui` starts reads every project's analysis file once, so it takes longer with many or large projects; later loads use a cache. (#2163)
+- When a damaged `ui/exports.json` was kept aside and the new record then cannot be written (a full disk), the earlier record stays aside until the next export, and Extend and Assemble ask for an export first. (#2168)
+- Two `cutpoint ui` servers on one projects folder can lose each other's entry in `ui/exports.json`; no file is lost. (#2168)
+- Save sequence writes over a `ui/review.json` that holds valid JSON which is not an object; Cutpoint itself never writes such a file. (#2168)
 
 ## 360
 
@@ -74,10 +84,15 @@ limit is fixed.
 - A QA output folder that cannot be listed is treated as having no record kept aside, so the check that refuses such a folder passes it. (#2112)
 - A 360 clip that an older version exported silent because its sound could not be read gets no `"sound"` mark in the manifest when a newer version takes it over from an interrupted export. (#2115)
 - The 360 export of a recording without usable sound files has no "sound could not be confirmed" case: where a flat clip of a `.ts` or `.mpg` recording with several audio tracks is exported silent and marked `"unconfirmed"`, a 360 clip whose sound cannot be confirmed and that ffmpeg then fails to write for lack of audio ends with that ffmpeg error. (#2115)
+- When one lens file of a 360 recording is cut off and the clip's sound comes from that same file, the sound stops a frame after the picture without a fade-out. (#2157)
+- A lens file of a 360 recording that is valid but shorter than the other is reported as a read error at its end. (#2157)
+- A damaged stretch in the middle of a recording, where the file goes on afterwards, makes the picture stand still for about two seconds in a clip, flat or 360, without a warning: the errors ffmpeg's decoder reports there are not counted as read errors. (#2157)
 
 ## Install and CI
 
-None listed.
+- The Ollama model download in the workspace shows the percent of the largest layer only: a model whose second layer is as large as the first, or whose large layer comes after a small one, stays at 99 % during that layer, with the layer named beside it. (#2165)
+- The missing-models banner hides the Ollama model when vision is off or the Vision role is a hosted provider, but activity detection can still ask a local Ollama then. (#2165)
+- One job runs at a time in the workspace, so an analysis waits while a model downloads. (#2165)
 
 ## For contributors
 
