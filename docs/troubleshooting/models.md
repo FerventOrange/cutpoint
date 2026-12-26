@@ -92,7 +92,9 @@ with access, or set `HF_HOME` to a folder that already has it, or pass a model f
 
 Without the model in the cache and without a connection to the model host (or with
 `HF_HUB_OFFLINE=1`), `analyze` stops with `not_found`. The message names the Whisper model and the
-`cutpoint setup` command that fetches it; the Hub library's own text is shown with `-v`.
+`cutpoint setup` command that fetches it (with offline mode on, turn it off first:
+`HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE`); the Hub library's own text is shown with `-v`. An
+answer of the model host (429, a server error) keeps the library's own message.
 
 ## Wrong language or poor transcript
 

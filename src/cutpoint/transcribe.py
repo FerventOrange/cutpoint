@@ -272,12 +272,12 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
             names the model and the ``cutpoint setup`` command, the library's text is at DEBUG.
     """
     quiet_hub_handler()
-    import requests  # noqa: PLC0415
+    import httpx2  # noqa: PLC0415 - the HTTP client of huggingface_hub
     from faster_whisper import WhisperModel  # noqa: PLC0415
     from huggingface_hub import constants as hf_constants  # noqa: PLC0415
+    from huggingface_hub.errors import OfflineModeIsEnabled  # noqa: PLC0415
     from huggingface_hub.utils import LocalEntryNotFoundError  # noqa: PLC0415
 
-    network_errors = (ConnectionError, requests.ConnectionError, requests.Timeout)
     try:
         return WhisperModel(name, device=device, compute_type=compute_type, local_files_only=True)
     except LocalEntryNotFoundError as err:
@@ -289,7 +289,14 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
     )
     try:
         return WhisperModel(name, device=device, compute_type=compute_type)
-    except (LocalEntryNotFoundError, *network_errors) as err:
+    except LocalEntryNotFoundError as err:
+        # The library also wraps an answer of the host (429, 5xx) in this error, from the
+        # HTTP error: only a missing cause or no connection (offline mode, connect, timeout)
+        # is "not downloaded"; any other cause is raised as it is.
+        cause = err.__cause__
+        no_connection = (OfflineModeIsEnabled, httpx2.ConnectError, httpx2.TimeoutException)
+        if cause is not None and not isinstance(cause, no_connection):
+            raise
         logger.debug("whisper %s download failed: %s", name, err)
         text = _missing_text(name, offline=hf_constants.HF_HUB_OFFLINE)
         raise ModelMissingError(text) from err
@@ -306,7 +313,7 @@ def _missing_text(name: str, *, offline: bool) -> str:
     if offline:
         return (
             f"{_sized(name)} is not downloaded and Hugging Face offline mode is on: "
-            f"{command} fetches it"
+            f"turn it off (HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE) and run {command}"
         )
     return (
         f"The download of {_sized(name)} failed (no connection to the model host): "
