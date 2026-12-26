@@ -428,7 +428,11 @@ project's files are damaged and do not tell its sources: the dialog names that p
 why. Repair or remove the folder of each, or close the program that holds a locked file, then
 delete this one; otherwise these videos stay until a later delete of this project removes them.
 A project whose `ui/meta.json` cannot be read refuses a change of its style or description
-(also by applying or undoing a ranking), so that file is never written over. Previews in `ui/` go, unless a project recorded them as a
+(also by applying or undoing a ranking), so that file is never written over. An export on a
+project whose record of exports, `ui/exports.json`, is damaged keeps that file as
+`ui/exports.kept-<date>-<time>.json` and starts a new record (a WARNING in the job's log names the
+kept file); one that cannot be read now (open in another program) is left as it is, and the
+WARNING names the export it does not list. The export itself is done either way. Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
@@ -601,7 +605,9 @@ export from the ranked moments instead:
 | Assembly audio fade (advanced; off with the Crossfade audio transition, except at joins that come out as cuts in a mixed video): for clips exported without a fade | `assemble --audio-fade` |
 
 The "Latest export ..." facts under the options are advanced too; warnings and guidance there
-(such as "Exported from the 360 preview (not stitched)") always show. A clip exported silent because
+(such as "Exported from the 360 preview (not stitched)") always show. While `ui/` holds a damaged
+record of exports that an export kept aside (`ui/exports.kept-<date>-<time>.json`), a line there
+names the newest one; it goes once you remove or rename those files. A clip exported silent because
 Cutpoint could not confirm that its recording has no sound (`"sound": "unconfirmed"` in the
 manifest) is named there ("Silent: sound not confirmed", the first 3 files and "and N more") with the advice to
 check it; if that part of the recording is quiet, nothing needs doing. A clip exported silent because

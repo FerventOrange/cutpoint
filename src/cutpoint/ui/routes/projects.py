@@ -64,6 +64,7 @@ from cutpoint.ui.projects import (
     forget_network,
     inputs_problem,
     inspect_source,
+    kept_exports,
     on_network,
     output_names,
     plain_text,
@@ -287,6 +288,9 @@ def get_project(request: Request, pid: str):
         # The transition each join of that final came out with, for the page's "Assemble
         # again" note; null when not known, as for a One-Click Edit's final.
         "final_joins": (exp or {}).get("final_joins"),
+        # damaged records of exports an export kept aside in ui/ (#2156), newest first: the
+        # Export state names them while they are there
+        "exports_kept": kept_exports(p),
         "sources": found,
         # The picked folder could not be listed (gone, unreadable): a field, so Settings
         # (source remap), Reveal and Delete still work.

@@ -893,6 +893,148 @@ def test_record_export_replaces_appends_and_updates_as_the_jobs_wrote_it(tmp_pat
     ]
 
 
+_OLD_RECORD = cache.json_bytes({"exports": [{"dir": "clips_ui_1", "final": "final.mp4"}]})
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [_OLD_RECORD[:-9], b"not json", b'{"exports": [1, {"dir": "../x"}]}', b""],
+    ids=["cut-short", "not-json", "wrong-shape", "empty"],
+)
+def test_an_export_keeps_a_damaged_exports_record_aside_instead_of_writing_over_it(
+    tmp_path: Path, raw: bytes
+) -> None:
+    """#2156: record_export read a damaged ui/exports.json as no exports and wrote a record of
+    the new export alone over it. Now the file is kept, byte for byte, as
+    ui/exports.kept-<UTC time>.json (a name no reader takes for the record, never over an earlier
+    one), a new record starts with the export, and the WARNING says so; the next export adds to
+    that record, and a later damage is kept beside the first."""
+    from cutpoint.ui.projects import KEPT_EXPORTS  # noqa: PLC0415
+    from cutpoint.ui.projects import record_export as record  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+    exports = p / "ui" / "exports.json"
+    exports.write_bytes(raw)
+
+    def kept() -> list[Path]:
+        return sorted(f for f in (p / "ui").iterdir() if KEPT_EXPORTS.fullmatch(f.name))
+
+    why = record(p, "clips_ui_2", "append", created="2", vertical=False, final=None)
+    (first,) = kept()
+    assert first.read_bytes() == raw
+    assert why == (
+        "The earlier record of exports (ui/exports.json) could not be read, so Cutpoint kept it "
+        f"as ui/{first.name} and started a new record with clips_ui_2"
+    )
+    two = {"dir": "clips_ui_2", "created": "2", "vertical": False, "final": None}
+    assert exports.read_bytes() == cache.json_bytes({"exports": [two]})
+    three = {"dir": "clips_ui_3", "created": "3", "vertical": True, "final": None}
+    assert record(p, "clips_ui_3", "append", created="3", vertical=True, final=None) is None
+    assert kept() == [first]
+    assert exports.read_bytes() == cache.json_bytes({"exports": [two, three]})
+    exports.write_bytes(raw)  # damaged again, maybe within the same second
+    assert record(p, "clips_ui_4", "append") is not None
+    assert len(kept()) == 2
+    assert all(f.read_bytes() == raw for f in kept())
+    assert exports.read_bytes() == cache.json_bytes({"exports": [{"dir": "clips_ui_4"}]})
+
+
+@pytest.mark.parametrize(
+    "err",
+    [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")],
+    ids=["locked", "io-error"],
+)
+def test_an_export_leaves_an_unreadable_exports_record_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: OSError
+) -> None:
+    """#2156: a ui/exports.json that cannot be read now (locked by another program, an I/O
+    error) is not damaged: it is neither kept aside nor written over, the export is not
+    recorded in it and the WARNING names what was not recorded; the export does not fail."""
+    from cutpoint.ui import projects  # noqa: PLC0415
+
+    p = tmp_path / "p"
+    (p / "ui").mkdir(parents=True)
+    exports = p / "ui" / "exports.json"
+    exports.write_bytes(_OLD_RECORD)
+    read_text = Path.read_text
+
+    def unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == exports:
+            raise err
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    monkeypatch.setattr(projects, "LOCK_WAIT_S", 0.0)  # the lock wait gives up at once
+    why = projects.record_export(p, "clips_ui_2", "append", created="2", final=None)
+    assert why == (
+        f"ui/exports.json could not be read ({err.strerror}), so Cutpoint left it as it is and "
+        "did not record clips_ui_2 in it; the export itself is done"
+    )
+    assert sorted(f.name for f in (p / "ui").iterdir()) == ["exports.json"]
+    assert exports.read_bytes() == _OLD_RECORD
+
+
+def test_a_resumed_export_on_a_damaged_exports_record_warns_in_the_jobs_log(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#2156: the job's log tells the user where the damaged record is kept; the job's result
+    step does not fail."""
+    p, _ = cli_project(tmp_path)
+    out = p / "clips_ui_20260101-000000"
+    argv = ["clips", str(p), "--segments", "s.json", "--out", str(out), "--json"]
+    progress_record(p, command="clips", argv=argv)
+    res, seen = resume_job(client, monkeypatch, "cli")
+    assert res.status_code == 200, res.text
+    out.mkdir()
+    cache.save_json(out / "manifest.json", {"clips": []})
+    (p / "ui").mkdir(exist_ok=True)
+    (p / "ui" / "exports.json").write_bytes(b"{")
+    notes: list[tuple[str, str]] = []
+    job = SimpleNamespace(
+        result={"outputs": {"resumed": True, "clips_dir": str(out)}},
+        note=lambda level, text: notes.append((level, text)),
+    )
+    seen[0]["on_result"](job)
+    ((level, text),) = notes
+    assert level == "WARNING"
+    assert text.startswith("The earlier record of exports (ui/exports.json) could not be read")
+    assert [e["dir"] for e in cache.load_json(p / "ui" / "exports.json")["exports"]] == [out.name]
+
+
+def test_the_project_view_lists_the_kept_records_of_exports_newest_first(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """#2156: ``exports_kept`` names the records of exports kept aside in ui/ (by name only,
+    newest first: the time in the name, then its number), so the page can say so; [] with
+    none; another kind of kept file is not one."""
+    p, _ = cli_project(tmp_path)
+    assert client.get("/api/projects/cli").json()["exports_kept"] == []
+    (p / "ui").mkdir()
+    for name in [
+        "exports.kept-20261224-090000.json",
+        "highlights.before-rerank.kept-20261225-090000.json",  # a kept ranking, not a record
+        "exports.kept-20261225-090000.json",
+        "exports.kept-20261225-090000-10.json",
+        "exports.kept-20261225-090000-2.json",
+        "exports.kept-x.json",
+    ]:
+        (p / "ui" / name).write_bytes(b"{")
+    (p / "highlights.before-rerank.kept-20261226-090000.json").write_bytes(b"{")
+    assert client.get("/api/projects/cli").json()["exports_kept"] == [
+        "exports.kept-20261225-090000-10.json",
+        "exports.kept-20261225-090000-2.json",
+        "exports.kept-20261225-090000.json",
+        "exports.kept-20261224-090000.json",
+    ]
+    for f in (p / "ui").glob("exports.kept-2026122[45]-090000-*.json"):
+        f.unlink()
+    (p / "ui" / "exports.kept-20261224-090000.json").unlink()
+    assert client.get("/api/projects/cli").json()["exports_kept"] == [
+        "exports.kept-20261225-090000.json"
+    ]
+
+
 @pytest.mark.slow
 def test_a_project_another_process_holds_reads_busy(client: TestClient, tmp_path: Path) -> None:
     p, _ = cli_project(tmp_path)

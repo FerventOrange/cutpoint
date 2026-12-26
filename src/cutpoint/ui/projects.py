@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
@@ -984,10 +985,85 @@ def load_exports(p: Path) -> list[dict[str, Any]]:
     ]
 
 
+EXPORTS_FILE = f"{UI_DIR}/exports.json"
+# A damaged ui/exports.json that record_export kept aside (#2156): no reader takes it for the
+# record; project delete trashes it with the rest of ui/
+KEPT_EXPORTS = re.compile(r"exports\.kept-(\d{8}-\d{6})(?:-(\d+))?\.json")
+
+
+def kept_exports(p: Path) -> list[str]:
+    """The names of the records of exports kept aside in ``p``'s ``ui/`` (:data:`KEPT_EXPORTS`),
+    newest first: by the time in the name, then its number. One listing, no file read; none when
+    ``ui`` is missing, unreadable or a link out of the project."""
+    if not _inside(p, UI_DIR):
+        return []
+    try:
+        with os.scandir(p / UI_DIR) as it:
+            found = [
+                (m.group(1), int(m.group(2) or 1), e.name)
+                for e in it
+                if (m := KEPT_EXPORTS.fullmatch(e.name))
+            ]
+    except OSError:
+        return []
+    return [name for *_, name in sorted(found, reverse=True)]
+
+
+def _exports_there(p: Path) -> tuple[list[dict[str, Any]], bool] | str:
+    """``p``'s ``ui/exports.json`` for :func:`record_export` to rewrite: ``(its entries,
+    False)``, ``([], False)`` when there is none; ``(the entries load_exports would keep, True)``
+    when it is damaged: read, but empty, not UTF-8 JSON, not an object whose ``exports`` is a
+    list, or with an entry that is not an object whose ``dir`` is a plain name (the whole file
+    is then kept aside: no entry of it is dropped unseen). Why it cannot be read when it is there
+    but unreadable (locked after :data:`LOCK_WAIT_S`, no permission, an I/O error): such a file
+    is not damaged, nothing may move or replace it."""
+    try:
+        data = _LockWait().read(p / EXPORTS_FILE, True)
+    except FileNotFoundError:
+        return [], False
+    except OSError as err:  # still locked
+        return err.strerror or str(err)
+    except RecursionError:  # nested too deep
+        return [], True
+    except ValueError as err:
+        if isinstance(err.__cause__, NotADirectoryError):  # a file named ui: the write refuses
+            return [], False
+        if isinstance(err.__cause__, OSError):
+            return err.__cause__.strerror or str(err.__cause__)
+        return [], True  # not UTF-8 JSON (an empty file too)
+    items = data.get("exports") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return [], True
+    good = [
+        e
+        for e in items
+        if isinstance(e, dict) and isinstance(e.get("dir"), str) and SAFE_NAME.fullmatch(e["dir"])
+    ]
+    return good, len(good) != len(items)
+
+
+def _keep_exports(p: Path) -> Path:
+    """Rename ``p``'s damaged ``ui/exports.json`` to ``ui/exports.kept-<UTC time>.json``
+    (:data:`KEPT_EXPORTS`), never over an earlier kept one; the path it is kept at.
+
+    Raises:
+        OSError: It could not be renamed (it stays as it is).
+    """
+    folder = p / UI_DIR
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    kept = folder / f"exports.kept-{stamp}.json"
+    n = 1
+    while os.path.lexists(kept):  # never over an earlier kept record
+        n += 1
+        kept = folder / f"exports.kept-{stamp}-{n}.json"
+    (p / EXPORTS_FILE).rename(kept)
+    return kept
+
+
 def record_export(
     p: Path, name: str, how: Literal["replace", "append", "update"] = "replace", **fields: Any
-) -> None:
-    """Record the clips folder ``name`` of ``p`` in ``ui/exports.json`` (:func:`load_exports`,
+) -> str | None:
+    """Record the clips folder ``name`` of ``p`` in ``ui/exports.json`` (:func:`_exports_there`,
     then rewritten whole by ``cache.save_json``; 409 when a link takes the file out of the
     project). ``how``:
 
@@ -996,8 +1072,42 @@ def record_export(
     - ``append``: appended as is (``clips`` and ``extend`` write a fresh folder each);
     - ``update``: ``fields`` set on the entries of ``name``, their order kept (``assemble``'s
       final).
+
+    The jobs that call it run one at a time serverwide (:class:`cutpoint.ui.jobs.Jobs`: a job
+    stays running until this returned), so no two read, keep aside or rewrite it at once.
+    Returns the WARNING for the job's log when the record was not the one Cutpoint wrote (#2156):
+    a damaged file is kept aside (:func:`_keep_exports`) and a new one written with the entries
+    it could read and this export; an unreadable one is left as it is and this export is not
+    recorded (the export itself is done; project delete goes by ``.cutpoint-written.json``, not
+    by this record). None when it was recorded as always.
     """
-    items = load_exports(p)
+    file = _own(p, EXPORTS_FILE)
+    there = _exports_there(p)
+    if isinstance(there, str):
+        why = (
+            f"{EXPORTS_FILE} could not be read ({there}), so Cutpoint left it as it is and did "
+            f"not record {name} in it; the export itself is done"
+        )
+        logger.warning("%s: %s", p.name, why)
+        return why
+    items, damaged = there
+    warning = None
+    if damaged:
+        try:
+            kept = _keep_exports(p)
+        except OSError as err:
+            why = (
+                f"{EXPORTS_FILE} cannot be read as a record of exports and could not be kept "
+                f"aside ({err.strerror or err}), so Cutpoint left it as it is and did not record "
+                f"{name} in it; the export itself is done"
+            )
+            logger.warning("%s: %s", p.name, why)
+            return why
+        warning = (
+            f"The earlier record of exports ({EXPORTS_FILE}) could not be read, so Cutpoint kept "
+            f"it as {UI_DIR}/{kept.name} and started a new record with {name}"
+        )
+        logger.warning("%s: %s", p.name, warning)
     if how == "update":
         for e in items:
             if e["dir"] == name:
@@ -1006,7 +1116,8 @@ def record_export(
         if how == "replace":
             items = [e for e in items if e["dir"] != name]
         items.append({"dir": name, **fields})
-    cache.save_json(_own(p, f"{UI_DIR}/exports.json"), {"exports": items}, remake=True)
+    cache.save_json(file, {"exports": items}, remake=True)
+    return warning
 
 
 def _events_sig(p: Path) -> str | None:
@@ -1296,17 +1407,18 @@ def resumed(
     options: tuple[list[str], bool] | None,
     outputs: dict[str, Any],
     stamp: str,
-) -> None:
+) -> str | None:
     """A resumed run finished: record what its own job would have (the run that stopped never
     got there). An analysis keeps its ``options`` (:func:`analyzed`; None: no analysis); a clips
     folder of the project that ``clips`` or ``edit`` wrote (``outputs.clips_dir`` of the ``--json``
-    envelope) becomes the latest export, with ``edit``'s final video."""
+    envelope) becomes the latest export, with ``edit``'s final video. Returns
+    :func:`record_export`'s WARNING, if any."""
     command, argv = rec.get("command"), [str(a) for a in rec.get("argv") or []]
     if options is not None:
         analyzed(p, options)
     clips_dir = outputs.get("clips_dir")
     if command not in ("clips", "edit") or not isinstance(clips_dir, str):
-        return
+        return None
     name = Path(clips_dir).name
     if (
         not SAFE_NAME.fullmatch(name)
@@ -1314,7 +1426,7 @@ def resumed(
         or (p / name).resolve() != Path(clips_dir).resolve()
         or not (p / name / MANIFEST).is_file()
     ):
-        return  # not a clips folder of this project (an --out elsewhere)
+        return None  # not a clips folder of this project (an --out elsewhere)
     final = outputs.get("final") if command == "edit" else None
     final_name = Path(final).name if isinstance(final, str) else None
     if (
@@ -1325,7 +1437,7 @@ def resumed(
     ):
         final_name = None
     _ui_folder(p)
-    record_export(p, name, created=stamp, vertical="--vertical" in argv, final=final_name)
+    return record_export(p, name, created=stamp, vertical="--vertical" in argv, final=final_name)
 
 
 def current_export(p: Path) -> dict[str, Any] | None:

@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, pullButtonLabel, pullConfirmText, readStore, round2, rowInPlace, runningDetail, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, keptExportsNote, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, pullButtonLabel, pullConfirmText, readStore, round2, rowInPlace, runningDetail, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -4570,7 +4570,10 @@ function renderExport() {
   // Clips written silent because their sound could not be confirmed: visible text with the advice
   const silent = clips ? soundNote(clips.clips) : '';
   const sound = silent ? h('span', { class: 'sound-note', text: ` ${silent}` }) : null;
-  const show = (...parts) => st.replaceChildren(...parts.filter(Boolean)); // no 360 or Color note: say() gives null
+  // A damaged record of exports kept aside (#2156): text in every state, while the file is there
+  const keptText = keptExportsNote(p?.exports_kept);
+  const kept = keptText ? h('span', { class: 'kept-exports', text: ` ${keptText}` }) : null;
+  const show = (...parts) => st.replaceChildren(...[...parts, kept].filter(Boolean)); // no 360 or Color note: say() gives null
   if (!p) show();
   else if (picks() === 'auto') {
     if (!p.highlights?.candidates?.length) show(say('Analyze the footage to export automatic picks.'));
