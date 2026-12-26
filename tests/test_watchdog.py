@@ -8,19 +8,17 @@ from __future__ import annotations
 
 import gc
 import os
-import signal
 import struct
 import subprocess
 import sys
 import threading
 import time
 import weakref
-from contextlib import suppress
 from pathlib import Path
 
 import pytest
 
-from _watchdog import BUSY, LEAVES, WIDE_S, _counted, alive_from, seen, started
+from _watchdog import BUSY, LEAVES, WIDE_S, _counted, alive_from, holder, seen, started
 from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
@@ -666,16 +664,9 @@ def test_a_measurement_that_stalls_twice_has_the_error_code_measure_stalled(mete
 # -- the end of a watched run: a child whose leftover holds its output open; the tree's cycle
 # (a listed idle leftover: test_a_child_without_signs_of_life_..., orphaned)
 
-LONG = "import time; time.sleep(60)"
 linux = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="Linux: readings of the tree, POSIX pipes"
 )
-
-
-def _kill_pid(pid_file: Path) -> None:
-    if pid_file.exists():
-        with suppress(OSError):
-            os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
 def _unlisted(monkeypatch) -> None:
@@ -708,13 +699,15 @@ def test_a_leftover_the_tree_never_listed_is_stopped_by_the_cap(spawned, tmp_pat
     """Main skipped the cap while the tree read ended, so a leftover that never ends held the
     run forever: the cap stops it now (no stall check there: no readings to judge)."""
     _unlisted(monkeypatch)
-    grand = tmp_path / "grand.pid"
+    grand, stop = tmp_path / "grand.pid", tmp_path / "stop"
     try:
         with pytest.raises(FFmpegStalled) as caught:
-            _run("-c", LEAVES, pid_line(grand) + LONG, "0", str(grand), stall=WIDE_S, cap=1.0)
+            _run(
+                "-c", LEAVES, pid_line(grand) + holder(stop), "0", str(grand), stall=WIDE_S, cap=1.0
+            )
         assert (caught.value.kind, caught.value.seconds) == ("cap", 1.0)
     finally:
-        _kill_pid(grand)
+        stop.touch()  # the holder (out of the tree's reach) ends by itself
 
 
 @linux
