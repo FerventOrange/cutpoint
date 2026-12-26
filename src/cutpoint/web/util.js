@@ -423,6 +423,16 @@ export function namesFile(text, name) {
   return new RegExp(`(?<!${NAME_CHAR})${base}${end}`, 'u').test(String(text ?? ''));
 }
 
+/**
+ * A project menu entry's name (``p``: an entry of the project list): "Name (damaged)" when a file of
+ * it cannot be read (#1951), "Name (<end>)" when it has a run Resume continues (``end``: that run's
+ * mark, such as "interrupted"), "Name (damaged, <end>)" for both, else the name.
+ */
+export function projectEntryName(p, end) {
+  const marks = [p.damaged ? 'damaged' : null, p.interrupted ? end : null].filter(Boolean);
+  return marks.length ? `${p.name} (${marks.join(', ')})` : p.name;
+}
+
 /** The folders a chat reply points to: 'project' and/or 'clips' (in that order), for the files of ``files`` (``{name, target}``) that ``text`` names. */
 export function namedFolders(text, files) {
   const found = new Set((files ?? []).filter((f) => typeof f?.name === 'string' && namesFile(text, f.name)).map((f) => f.target));

@@ -27,6 +27,8 @@ limit is fixed.
 ## AI Chat
 
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
+- An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
+- A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
 
 ## Rerank
 

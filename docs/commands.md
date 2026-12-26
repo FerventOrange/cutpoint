@@ -425,10 +425,16 @@ that path on this computer's drive, as Cutpoint cannot tell without asking the n
 that computer is this one (an unrelated file may stay, none goes). A final or a clips folder with a video that another
 project finds in its source folder stays too, and so do all finals and clips while another
 project's files are damaged and do not tell its sources: the dialog names that project and says
-why. Repair or remove the folder of each, or close the program that holds a locked file, then
+why (a file that "cannot be read", or one that "is incomplete": valid JSON that does not tell the sources). Repair or remove the folder of each, or close the program that holds a locked file, then
 delete this one; otherwise these videos stay until a later delete of this project removes them.
 A project whose `ui/meta.json` cannot be read refuses a change of its style or description
-(also by applying or undoing a ranking), so that file is never written over. Previews in `ui/` go, unless a project recorded them as a
+(also by applying or undoing a ranking), so that file is never written over. The project menu
+lists a project whose `highlights.json` or `ui/meta.json` is there but cannot be read as
+"Name (damaged)", and under the open one a line names the file and what to do: analyze the
+videos again or delete the project; for a damaged `ui/meta.json`, or a project that records no
+videos, make a new project from them or delete this one. A missing file is not damaged, and a
+project a run holds is not marked while it runs. `GET /api/projects` gives such a project
+`damaged` (`files`, `text`). Previews in `ui/` go, unless a project recorded them as a
 source. Each file goes only while its size and time are still the ones the delete found when it
 started, so a file added or changed meanwhile stays, and so does its folder. Deleting for good removes the files one by one. To the Recycle Bin / Trash,
 the clips, `.srt`, manifest and QA files of a clips or `<clips>_qa` folder go each as an item
@@ -1275,7 +1281,8 @@ is made exact the same way. An edge that is on no `find_words` hit is moved as b
 - The chat plans clip lengths with your Smart edges and Cut Timing settings,
   as the sequence's total does. If you change them after a proposal, a note says so and
   Apply plans it again with them (Apply on its card opens the preview first); for a proposal that
-  cuts a range, shortens or tightens, the note says to ask the assistant again and Apply is off.
+  cuts a range, shortens, tightens or snaps cuts to sentence ends, the note says to ask the
+  assistant again and Apply is off.
 - A proposal can also set Color (the Color slider of Export clips and One-Click Edit):
   `off`, `auto` or `underwater` with an optional strength. The preview names it ("Color: Auto,
   strength 80% (now Off)"); Apply moves the sliders, which are saved for the project as if you had
@@ -1312,7 +1319,7 @@ unless the page has them so already).
 (`smart_tail` and `speech_aware`, on when not sent, `event_tails`, `event_window`, `tail_min`,
 `tail_max`, `speech_max_*`, `extend_*`; a wrong value is 400); a proposal records them as
 `timing` (none: the defaults). `applied` with other settings plans the proposal again
-(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten`, `fit_to` or `tighten` with 409; the
+(`rebased`) and refuses a `cut_range`, `keep_range`, `shorten`, `fit_to`, `tighten` or `snap` with 409; the
 history entry records the `timing` it was applied with.
 `GET .../assistant` also returns `consent` (`needed`, `key`, `host`, `missing_key`: how to add a missing API key or log in to a subscription, or null, and `missing_kind`: `"login"` for a subscription provider, `"key"` otherwise, null when nothing is missing); `POST .../turns` answers
 409 while `needed` is true. `POST /api/assistant/consent` with that `key` records the consent.
@@ -2152,7 +2159,7 @@ Optional per-segment keys:
 | `tail` | Extend the end by exactly this many seconds (no detection) |
 | `smart_tail` | `false` disables smart and event tails for the segment |
 | `speech_aware` | `false` keeps both boundaries exactly as given |
-| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` on each edge they move on a plain clip |
+| `sticky_start`, `sticky_end` | `true` keeps that edge exactly as given (no speech-aware move or `--extend*` padding; a sticky end gets no smart or event tail; an overlapping neighbour's edge gives way, two sticky edges are split with a `sticky_edges_overlap` warning); the other edge still adjusts. `cutpoint ui` sets it on an edge you drag or roll, and the AI Chat's `shorten` and `trim` and the `snap` op on each edge they move on a plain clip |
 | `kind` | The moment's dominant feature, as a name (`cutpoint mix` writes it into its segments). The manifest records it, `extend` passes it on again, and for a 360 clip it picks the director's settings; the camera path `360 analyze` saved for that exact range is reused only when the row names the kind the analysis gave the moment; without it, or with another, the path is planned again (the log says the moment's kind differs) |
 | `crop` | `auto`, `none` or `W:H:X:Y`; overrides `--crop` |
 | `extend`, `extend_start`, `extend_end` | Padding for this segment |
@@ -2795,11 +2802,27 @@ sequence row by its `id` from `sequence show`. The ops:
   inside an event and its reaction stay too. Each tightened clip becomes exact pieces at its planned edges (the first
   keeps its id, all keep its label), joined with hard cuts. Exact clips and clips without a
   transcript stay as they are; no pause to cut is an error.
+- `{"op": "snap", "to"?, "edges"?, "direction"?, "max_move"?, "ids"?}`: moves the cuts of the
+  clips `ids` (default: all; `"id"` is taken for one clip) from their planned edges to sentence
+  ends. `to` is `sentence_end` (the only value). `edges` is `both` (the default), `end` or
+  `start`: an end goes a breath (up to 0.4 s) after a sentence's last word, a start a lead
+  breath (up to 0.15 s) before its first word. `direction` is `nearest` (the default; a tie goes
+  later), `later` or `earlier`; a cut moves at most `max_move` seconds (default 8, 0.5-10). A
+  sentence ends after a word ending in `.`, `!`, `?`, `…`, `。`, `！` or `？`, and before the first
+  word and after the last; a transcript without any of these marks ends one at each pause of
+  0.7 s or more. A cut never lands in a dialogue stretch or an event, never cuts off part of one,
+  never runs into another clip of the same source, and leaves the clip at least 0.1 s; an end
+  moves at most 10 s past the clip's end before the proposal, a start 10 s before its start.
+  Each cut it moves is sticky, so the export cuts there; one the export would still move is put
+  back. Exact clips (tightened pieces too), clips the export drops, clips without a transcript
+  and sticky edges stay. The line says what moved, what already landed at a sentence end, what
+  had none in reach and what was left as it was. Nothing to move is an error, so a second snap
+  says every cut already lands at a sentence end. The AI Chat does not propose it yet.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1; an `at` or `to` of 0 is the first.
   A row's pieces keep its `smart_tail` and `speech_aware` settings; an op that moves a sticky edge,
-  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten` and a plain `trim` move. The `color` op of the chat is refused:
+  and a piece's new inner edge, are not sticky (the export plans them), except the edges `shorten`, `snap` and a plain `trim` move. The `color` op of the chat is refused:
   use `clips --color`. So is its `set_output` op: the message names the flags to give
   `clips` or `assemble <project> --sequence` instead (such as `--vertical --captions --transition
   fade --no-smart-tail`).

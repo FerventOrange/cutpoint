@@ -290,6 +290,17 @@ test('oneAtATime drops a call made while one is going, and takes the next one af
   assert.equal(await third, 'again');
 });
 
+test('projectEntryName marks a damaged project (#1951) and a run Resume continues, both when both hold', () => {
+  const damaged = { files: ['highlights.json'], text: 'Its highlights.json cannot be read.' };
+  const cases = [
+    [{ name: 'Trip' }, 'Trip'],
+    [{ name: 'Trip', damaged }, 'Trip (damaged)'],
+    [{ name: 'Trip', interrupted: true }, 'Trip (interrupted)'],
+    [{ name: 'Trip', interrupted: true, damaged }, 'Trip (damaged, interrupted)'],
+  ];
+  for (const [p, expected] of cases) assert.equal(u.projectEntryName(p, 'interrupted'), expected, JSON.stringify(p));
+});
+
 test('the Ollama pull helpers (#1876): the confirm text names host and size, a job its running percent', () => {
   const m = { name: 'qwen3.5:9b', host: '10.0.0.5:11434', size_bytes: 6_600_000_000 };
   assert.match(u.pullConfirmText(m), /^Ollama at 10\.0\.0\.5:11434 will download qwen3\.5:9b \(about 6\.6 GB\) onto the machine it runs on/);
