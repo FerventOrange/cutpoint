@@ -1398,6 +1398,7 @@ def test_no_vision_gives_the_hud_discovery_no_vision_map(
         stats={},
         timings={},
         vision_detect_off=off,
+        timeout_warned=set(),  # the games whose discovery warned discovery_timed_out (#1759)
     )
     with caplog.at_level(logging.INFO):
         pipeline._ocr_discovery(

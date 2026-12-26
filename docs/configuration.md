@@ -660,6 +660,15 @@ preset does not count: the source keeps its key and a later run tries again. Sou
 are listed in `settings.feed_rediscovered` of `events.json` and `highlights.json` (`source`,
 `from`, `to`; absent when none).
 
+A HUD preset whose discovery a vision timeout cut short (`discovery.vision_incomplete` in the
+preset) is listed in `settings.discovery_cut_short` of `events.json` and `highlights.json` on each
+run that reads footage with it: `preset` (the game key), `sources`, `steps` (`HUD map`,
+`feed labels`), `tries` (the discoveries again a timeout cut short; of this run's vision model;
+without one, the most of any model), `cap` (3) and `stopped` (why it is not discovered again;
+absent while it is). It is absent when nothing is cut short and
+cleared after a discovery completes. Each such run warns `discovery_timed_out` again, also
+without a vision model.
+
 The OCR layer also keeps its raw read of each source (the text it read per frame) in the source's
 cache folder, `ocr-raw-*`. When an update changes only how that text is interpreted, the next run
 replays the raw read in seconds instead of reading the footage again; a change of the preset's
