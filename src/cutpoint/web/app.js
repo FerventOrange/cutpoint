@@ -1,7 +1,7 @@
 // cutpoint editing workspace: ranked moments, trim preview, sequence, export and assemble.
 import { api, startSession, whenExpired, whenPartlyDeleted } from './api.js';
 import { initNewProject, pickPath } from './picker.js';
-import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, pullConfirmText, readStore, round2, rowInPlace, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
+import { $, baseName, colorNote, crashOf, crashText, filtersOn, fmt, fmtBytes, fmtLen, h, KINDS, kindOf, momentMatches, NO_FILTERS, oneAtATime, parseTime, positionCompare, pullButtonLabel, pullConfirmText, readStore, round2, rowInPlace, runningDetail, runningPct, scoreText, setPlayerAspect, sizeText, soundNote, soundReading, spanText, svg, writeStore } from './util.js';
 import { bindAssistant, loadAssistant, markMoments, refreshFrameIndex, renderChat, renderProposal, renderRankUndo, syncRankingBusy, undoRanking } from './chat.js';
 import { bindModelsTab, modelsDirty } from './models.js';
 import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo, pendingSeek, prepareSource, screenMsg, seek, seekTo, seekWant, setPendingSeek, setSeekWant, setV, setWasIn, showPlaying, spare, togglePlay, unload, updatePlayhead, v } from './player.js';
@@ -5049,7 +5049,8 @@ function jobLine(j) {
   const on = j.project_id ? ` for ${name}` : ''; // a model download belongs to no project
   if (j.status === 'running') {
     const reading = soundReading(j.logs); // an export making a recording's sound files says so (minutes for a long one)
-    return `${n} running${on}${reading ? `. ${reading.text}` : ''}`; // its percent: renderJobs, outside the live region
+    const doing = j.action === 'models' ? runningDetail(j) : null; // a model download: what Ollama says it does (#1876)
+    return `${n} running${on}${reading ? `. ${reading.text}` : doing ? `. ${doing}` : ''}`; // its percent: renderJobs, outside the live region
   }
   if (j.status === 'cancelling') return `${n} stopping${on}`;
   if (j.status === 'completed') return `${n} finished${on}${j.taken_over ? `. ${takenOver(j.taken_over)}` : ''}`;
@@ -5156,7 +5157,7 @@ async function checkModels() {
     $('#modelsMissing').replaceChildren(...models.map((m) => h('li', {},
       `${m.name}${m.pullable ? ` on Ollama at ${m.host}` : ''}: ${modelSize(m.size_bytes) || 'download size not known'}. Command: `,
       h('code', {}, m.command),
-      m.pullable ? [' ', h('button', { type: 'button', class: 'btn small models-pull', onclick: oneAtATime(() => pullModel(m)) }, 'Download…')] : null)));
+      m.pullable ? [' ', h('button', { type: 'button', class: 'btn small models-pull', 'aria-label': pullButtonLabel(m), onclick: oneAtATime(() => pullModel(m)) }, 'Download…')] : null)));
     $('#modelsDownload').hidden = !models.some((m) => m.downloadable);
     $('#modelsDownload').disabled = false;
   }

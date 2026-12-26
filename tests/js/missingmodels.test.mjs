@@ -153,6 +153,8 @@ test('the Ollama row has its own Download: the dialog names the host and size, t
   });
   const row = m.page.document.querySelectorAll('#modelsMissing li')[1];
   assert.match(row.textContent, /qwen3\.5:9b on Ollama at 10\.0\.0\.5:11434: about 6\.6 GB\. Command: ollama pull qwen3\.5:9b/);
+  assert.equal(row.querySelector('button').getAttribute('aria-label'), 'Download qwen3.5:9b to Ollama at 10.0.0.5:11434');
+  assert.equal(row.querySelector('button').textContent, 'Download…', 'the visible label stays');
   const asked = answerConfirms(m.page, [false, true]);
   row.querySelector('button').click();
   await m.page.settle();
@@ -174,6 +176,11 @@ test('a running pull shows its percent beside Jobs; once it finished the re-chec
   await m.page.settle();
   assert.equal(m.$('#jobPct').hidden, false);
   assert.equal(m.$('#jobPct').textContent, '42%');
+  jobs = [{ ...JOB('running'), progress: { total: 1, steps: [{ ...step(99), detail: 'verifying <b>sha256</b> digest' }] } }];
+  t.mock.timers.tick(1000);
+  await m.page.settle();
+  assert.equal(m.$('#jobStatus').textContent, 'Model download running. verifying <b>sha256</b> digest', "Ollama's words, as text");
+  assert.equal(m.$('#jobStatus').querySelector('b'), null);
   jobs = [JOB('completed')];
   answer = [];
   t.mock.timers.tick(1000);

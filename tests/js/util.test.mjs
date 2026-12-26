@@ -303,4 +303,7 @@ test('the Ollama pull helpers (#1876): the confirm text names host and size, a j
     [{}, null],
   ];
   for (const [j, want] of cases) assert.equal(u.runningPct(j), want);
+  assert.equal(u.pullButtonLabel(m), 'Download qwen3.5:9b to Ollama at 10.0.0.5:11434');
+  assert.equal(u.runningDetail(job([{ state: 'done', detail: 'x' }, { state: 'running', detail: 'verifying sha256 digest' }])), 'verifying sha256 digest');
+  assert.equal(u.runningDetail(job([{ state: 'running', detail: null }])), null);
 });

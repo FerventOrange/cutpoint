@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import logging
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -39,11 +40,20 @@ def checks_open(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def jobs_at_normal_priority(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A job's child runs at low priority, which a busy machine starves for minutes: the
-    pull jobs here run at normal priority (nothing else about the start changes)."""
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The command line of each job started (as other users of the machine can read it).
+
+    A job's child runs at low priority, which a busy machine starves for minutes: the pull
+    jobs here run at normal priority (nothing else about the start changes)."""
     real = ui_jobs.spawn
-    monkeypatch.setattr(ui_jobs, "spawn", lambda args, **kw: real(args, **kw, low_priority=False))
+    started: list[list[str]] = []
+
+    def spawn(args: list[str], **kw: Any) -> Any:
+        started.append(list(args))
+        return real(args, **kw, low_priority=False)
+
+    monkeypatch.setattr(ui_jobs, "spawn", spawn)
+    return started
 
 
 PROGRESS_LINES = [
@@ -53,6 +63,12 @@ PROGRESS_LINES = [
     {"status": "verifying sha256 digest"},
 ]
 NO_SPACE = "write /models/blobs/sha256-abc-partial: no space left on device"
+LOGIN = "cpuser:s3cret"  # the user:password of the Ollama URL in OLLAMA_HOST
+
+
+def _no_login(text: str) -> bool:
+    """Neither the user name nor the password of :data:`LOGIN` is in ``text``."""
+    return not any(part in text for part in LOGIN.split(":"))
 
 
 class FakeOllama:
@@ -67,6 +83,7 @@ class FakeOllama:
     def __init__(self, tags: list[str] | None = None, pull: str = "ok") -> None:
         self.tags = list(tags or [])
         self.pull = pull
+        self.lines: list[dict[str, Any]] = PROGRESS_LINES  # an ``ok`` pull's before ``success``
         self.bodies: list[Any] = []
         self.auth: list[str | None] = []
         self.first = threading.Event()
@@ -114,7 +131,7 @@ class FakeOllama:
                 self.send_header("Content-Type", "application/x-ndjson")
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                lines = PROGRESS_LINES if fake.pull == "ok" else PROGRESS_LINES[1:2]
+                lines = fake.lines if fake.pull == "ok" else PROGRESS_LINES[1:2]
                 for line in lines:
                     self._chunk(line)
                 fake.first.set()
@@ -255,44 +272,87 @@ def test_a_pull_sends_the_model_name_with_the_configured_login_and_reports_each_
     ("pull", "login", "says"),
     [
         ("401", "", "needs a login (HTTP 401): give it in OLLAMA_HOST or ollama_url"),
-        ("403", "me:s3cret", "refused its login (HTTP 403)"),
-        ("nospace", "me:s3cret", f"could not download {MODEL}: {NO_SPACE} (the disk of the"),
-        ("drop", "me:s3cret", f"stopped answering during the download of {MODEL}"),
+        ("401", LOGIN, "refused its login (HTTP 401)"),
+        ("403", LOGIN, "refused its login (HTTP 403)"),
+        ("nospace", LOGIN, f"could not download {MODEL}: {NO_SPACE} (the disk of the"),
+        ("drop", LOGIN, f"stopped answering during the download of {MODEL}"),
     ],
 )
 def test_a_failed_pull_says_why_and_never_the_login(
     fake_ollama: Callable[..., FakeOllama],
     capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
     pull: str,
     login: str,
     says: str,
 ) -> None:
     fake = fake_ollama(pull=pull, login=login)
-    assert capabilities.pull_ollama_model(MODEL, fake.url) == 1
+    with caplog.at_level(logging.DEBUG):  # every logger, urllib3's connection lines too
+        assert capabilities.pull_ollama_model(MODEL, fake.url) == 1
     out, err = capfd.readouterr()
     envelope = json.loads(out.strip().splitlines()[-1])
     host = f"127.0.0.1:{fake.port}"
     assert envelope["ok"] is False
     assert envelope["error"]["message"].startswith(f"Ollama at {host} {says}")
-    assert "s3cret" not in out + err
+    assert _no_login(out + err + caplog.text)
     failed = [ln for ln in err.splitlines() if '"state":"failed"' in ln]
     assert len(failed) == 1  # the job's step ends failed
 
 
-def test_a_pull_reports_its_percent_and_ends_done(
+def _layer(name: str, total: int, done: int) -> dict[str, Any]:
+    return {
+        "status": f"pulling {name}",
+        "digest": f"sha256:{name}",
+        "total": total,
+        "completed": done,
+    }
+
+
+@pytest.mark.parametrize(
+    ("layers", "shown"),
+    [
+        # weights, then two small layers: these keep the weights' percent, not 0 again
+        (
+            [_layer("w", 1000, d) for d in (0, 500, 1000)]
+            + [_layer("t", 10, d) for d in (0, 10)]
+            + [_layer("p", 20, d) for d in (0, 20)],
+            [0, 50, 99],
+        ),
+        # two large layers of one size: the second stays at 99 % (its status says it runs)
+        ([_layer(n, 1000, d) for n in ("a", "b") for d in (0, 500, 1000)], [0, 50, 99]),
+    ],
+)
+def test_a_pull_percent_never_goes_back_nor_reaches_100_before_success(
     fake_ollama: Callable[..., FakeOllama],
     capfd: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    layers: list[dict[str, Any]],
+    shown: list[int],
 ) -> None:
     monkeypatch.setattr(progress, "MIN_INTERVAL_S", 0.0)  # every update, not two a second
     fake = fake_ollama()
+    long = "writing manifest <b>" + "x" * 200  # Ollama's text, cut short: never HTML
+    fake.lines = [
+        {"status": "pulling manifest"},
+        *layers,
+        {"status": "verifying sha256 digest"},
+        {"status": long},
+    ]
     assert capabilities.pull_ollama_model(MODEL, fake.url) == 0
     lines = [
         json.loads(ln.removeprefix("PROGRESS "))
         for ln in capfd.readouterr().err.splitlines()
         if ln.startswith("PROGRESS ")
     ]
-    assert [ln["pct"] for ln in lines if ln["state"] == "running"] == [None, None, 25, 100, 100]
+    running = [ln for ln in lines if ln["state"] == "running"]
+    pcts = [ln["pct"] for ln in running if ln["pct"] is not None]
+    assert [p for i, p in enumerate(pcts) if i == 0 or p != pcts[i - 1]] == shown
+    assert pcts == sorted(pcts) and max(pcts) < 100
+    details = [ln["detail"] for ln in running]
+    assert "verifying sha256 digest" in details and long[:80] in details
+    assert all(len(d) <= 80 for d in details if d)
+    if layers[-1]["digest"] == "sha256:b":
+        assert {ln["pct"] for ln in running if ln["detail"] == "pulling b"} == {99}
     assert (lines[-1]["state"], lines[-1]["pct"]) == ("done", 100)
     assert lines[-1]["detail"] == f"{MODEL} is on 127.0.0.1:{fake.port}"
 
@@ -305,6 +365,14 @@ def test_a_pull_reports_its_percent_and_ends_done(
         ([], {}, "other:1b", f"the Vision model is {MODEL} now, not other:1b"),
         ([MODEL], {}, MODEL, f"already has {MODEL}"),
         (None, {}, MODEL, "does not answer"),
+        # an Ollama on another machine without the Vision consent: not even its check runs
+        (
+            [],
+            {"vision_assistant": {"provider": "ollama", "url": "http://10.255.0.1:11434"}},
+            MODEL,
+            "Ollama at 10.255.0.1:11434 is not on this machine: allow vision requests to it in "
+            "the Models tab (Vision role, Ollama with this URL) first",
+        ),
     ],
 )
 def test_a_pull_is_refused_when_the_banner_would_not_offer_it(
@@ -331,9 +399,16 @@ def _job(client: TestClient, job_id: str) -> dict[str, Any]:
 
 
 def test_a_pull_job_shows_its_percent_refuses_a_second_and_cancel_stops_its_request(
-    client: TestClient, fake_ollama: Callable[..., FakeOllama]
+    client: TestClient,
+    fake_ollama: Callable[..., FakeOllama],
+    spawned: list[list[str]],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    fake = fake_ollama(pull="hold", login="me:s3cret")
+    """Also: the configured login stays out of the job's command line (other users of the
+    machine can read it), its record and view, every log line and the texts shown."""
+    caplog.set_level(logging.DEBUG)
+    fake = fake_ollama(pull="hold", login=LOGIN)
+    assert capabilities.ollama_pull_url(MODEL) == fake.url  # the URL, without the login
     res = client.post("/api/models/pull", json={"model": MODEL})
     assert res.status_code == 200, res.text
     job = res.json()
@@ -346,14 +421,21 @@ def test_a_pull_job_shows_its_percent_refuses_a_second_and_cancel_stops_its_requ
 
     assert _until(at_25), "the job shows the stream's completed/total"
     second = client.post("/api/models/pull", json={"model": MODEL})
-    assert second.status_code == 409 and "already running" in second.json()["detail"]
+    # the route's own refusal, not the jobs' "another job is already running"
+    assert second.status_code == 409
+    assert "a model download is already running" in second.json()["detail"]
     assert len(fake.bodies) == 1, "one pull, not two"
 
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
     assert fake.gone.wait(WAIT_S), "Cancel closed the request to Ollama"
     assert _until(lambda: _job(client, job["id"])["status"] == "cancelled")
     view = _job(client, job["id"])
-    assert "s3cret" not in json.dumps(view)
+    record = client.app.state.jobs.get(job["id"])  # type: ignore[attr-defined]
+    kept = {k: v for k, v in vars(record).items() if k not in ("proc", "done")}
+    assert len(spawned) == 1 and fake.url in spawned[0]
+    assert _no_login(json.dumps(spawned)), "the login is not on the job's command line"
+    assert _no_login(json.dumps([view, kept, second.json()], default=str))
+    assert _no_login(caplog.text)
 
 
 @pytest.mark.parametrize(
