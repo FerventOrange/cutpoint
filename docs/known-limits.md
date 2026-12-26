@@ -30,7 +30,7 @@ limit is fixed.
 ## AI Chat
 
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
-- For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that makes the clip's end sticky, which drops its tail, can read "lengthened" when the exported clip got shorter. (#2164)
+- For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
 
@@ -92,7 +92,7 @@ limit is fixed.
 
 - The Ollama model download in the workspace shows the percent of the largest layer only: a model whose second layer is as large as the first, or whose large layer comes after a small one, stays at 99 % during that layer, with the layer named beside it. (#2165)
 - The missing-models banner hides the Ollama model when vision is off or the Vision role is a hosted provider, but activity detection can still ask a local Ollama then. (#2165)
-- One job runs at a time in the workspace, so an analysis waits while a model downloads. (#2165)
+- One job runs at a time in the workspace, so an analysis is refused while a model downloads; start it again when the download ends. (#2165)
 
 ## For contributors
 
