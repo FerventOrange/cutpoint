@@ -27,7 +27,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from cutpoint import __version__, cache, folders, jsonout
+from cutpoint import __version__, cache, folders, jsonout, sound, stage
 from cutpoint.config import remap_source
 from cutpoint.encode import Grade, Lut, OutputFormat
 from cutpoint.utils import file_stamp
@@ -53,10 +53,13 @@ def clip_key(
 ) -> str:
     """Identity of one clip render (the arguments of
     :func:`~cutpoint.encode.export_clip_checked`, the size and modification time of the source
-    and of a LUT file, and the Cutpoint version): an earlier clip with the same key renders
-    exactly like the new one."""
+    and of a LUT file, and the Cutpoint version; of a source read through a stream copy, how its
+    sound files place the sound after a join, :data:`cutpoint.sound.JOINS`, #2185): an earlier
+    clip with the same key renders exactly like the new one."""
+    joins = {"joins": sound.JOINS} if stage.timeline_copy(str(remap_source(src))) else {}
     return cache.params_hash(
         {
+            **joins,
             "version": __version__,
             "src": str(src),
             "stamp": _stamp(src),

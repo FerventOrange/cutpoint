@@ -20,7 +20,9 @@ source with a stream copy (:mod:`cutpoint.tsrepair`) is read from that copy. A t
 late has no leading silence: its first sample is at ``start_sample`` (in the sidecar). Where a
 track has no sound (a pause, or packets that could not be decoded) the file has silence; a frame
 more than :data:`HARD_S` off its place is moved there (silence added, or samples dropped), less
-runs on, as ffmpeg's ``aresample=async=1:min_hard_comp=0.02`` does (``AUDIO_CLOCK``). A track
+runs on, as ffmpeg's ``aresample=async=1:min_hard_comp=0.02`` does (``AUDIO_CLOCK``). Read from
+a stream copy, the first frame after a break in the packet times (:data:`BREAK_S`: a join whose
+jump the copy took out) is moved to its place whatever the offset (#2185). A track
 without packets, or none that decode, gets no file; the sidecar says why. So does a track that
 would write more than the space asked for (``too_long``, a placement bug: never written past it).
 
@@ -74,6 +76,22 @@ VERSION = 2
 FOLDER = "sound"  # in the source's cache folder (offset 0)
 SIDECAR = "sound.json"
 HARD_S = 0.02  # a frame this far off its place is moved there (AUDIO_CLOCK's min_hard_comp)
+# Read from a stream copy (:mod:`cutpoint.tsrepair`), a frame whose timestamp is more than this
+# (s) from where the frame before it ends by its own timestamp (its time plus its samples) is the
+# first after a break in the packet times, a join whose jump the copy took out: it is moved to
+# its place however little it is off (#2185). Each frame is measured from the one before, not
+# from where the file is, so the drift a run of frames builds up still runs on as above. Within
+# a run a frame is at most 1 ms off the end of the one before: the copy (Matroska) rounds each
+# timestamp to the millisecond, from the MPEG-TS/PS's 90 kHz ones; far below HARD_S. A frame
+# after a packet that did not decode is off by that frame's length: its silence is put in to the
+# sample. Not used for other reads, so their files stay as they were: their timestamps can be
+# off by more within a run (a recorder that stamps the sound as it comes)
+BREAK_S = 0.002
+# ``"joins"`` in the ``read`` of a stream copy's files (:func:`_read_file`): version 1 places
+# the first sound after a break (:data:`BREAK_S`, #2185). Files of a copy without it are made
+# again once (:func:`load`), and their analysis WAV (:func:`joins_before`); the files of other
+# recordings, whose sound did not change, are kept
+JOINS = 1
 FREE_FACTOR = 1.05  # free space the files need, times their expected size
 # Free space left after the files for the rest of a source's analysis: the analysis WAV (16 kHz
 # 16-bit mono, 32 kB/s), the scene cut proxy (up to about 0.6 MB a second, its temp file has no
@@ -240,10 +258,24 @@ class SoundFiles:
 
 def _read_file(src: Path) -> tuple[Path, dict[str, Any]]:
     """The file the sound of ``src`` is read from (its stream copy when it has one, else the
-    recording or its staged copy) and what identifies that read."""
+    recording or its staged copy) and what identifies that read (of a copy also :data:`JOINS`)."""
     io = str(remap_source(src))
     path = Path(stage.staged_path(io))
-    return path, {"timeline": stage.timeline_copy(io) is not None, "size": path.stat().st_size}
+    timeline = stage.timeline_copy(io) is not None
+    read: dict[str, Any] = {"timeline": timeline, "size": path.stat().st_size}
+    return path, (read | {"joins": JOINS}) if timeline else read
+
+
+def joins_before(old: Any, read: dict[str, Any]) -> bool:
+    """Whether ``old`` (the ``read`` of a sidecar or of the analysis WAV's record) is ``read``
+    (of the files now) as files of a stream copy made before :data:`JOINS` read it: the same
+    copy, its sound after a join placed as before (#2185)."""
+    return (
+        isinstance(old, dict)
+        and old.get("joins") != read.get("joins")
+        and {**old, "joins": read.get("joins")} == read
+        and read.get("timeline") is True
+    )
 
 
 def load(src: Path) -> SoundFiles | None:
@@ -268,6 +300,8 @@ def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
         read = _read_file(src)[1]
     except OSError:
         return None, None
+    if joins_before(found.read, read):
+        return None, "they were made by an earlier version of Cutpoint"
     if found.read != read:
         return None, "they were made from another copy of the recording"
     for t in found.tracks:
@@ -381,7 +415,9 @@ def _make(
                         # the cap only when the length is known (a container's duration can be an
                         # estimate, as of an MPEG-TS)
                         cap = needs[n] if known is not None and seconds > 0 else None
-                        writers[stream.index] = _Writer(n, stream, folder, cap)
+                        writers[stream.index] = _Writer(
+                            n, stream, folder, cap, joins=read["timeline"]
+                        )
                     pictures = _skip_pictures(src, path, media)
                     try:
                         found = _pass(src, path, media, writers, progress)
@@ -590,10 +626,21 @@ def _pass(
 class _Writer:
     """Decodes one audio track and writes its samples, in place, to a temp WAV; at most ``cap``
     bytes of them (None: no limit): a track that would write more stops there, flagged
-    :data:`TOO_LONG`, and gets no file."""
+    :data:`TOO_LONG`, and gets no file. ``joins``: read from a stream copy, the first frame
+    after a break in the packet times is put on its place (:data:`BREAK_S`)."""
 
-    def __init__(self, number: int, stream: AudioStream, folder: Path, cap: int | None = None):
+    def __init__(
+        self,
+        number: int,
+        stream: AudioStream,
+        folder: Path,
+        cap: int | None = None,
+        *,
+        joins: bool = False,
+    ):
         self.cap = cap
+        self.joins = joins
+        self.due: float | None = None  # where the last frame placed ends by its own timestamp
         self.too_long = False
         self.number = number
         self.index = stream.index
@@ -707,12 +754,15 @@ class _Writer:
             self._error(at, f"{CHANGED}{frame.sample_rate} Hz {frame.layout.name}")
             return
         data = _samples(frame)
+        due, self.due = self.due, None if at is None else at + frame.samples / frame.sample_rate
         if at is not None:
             off = at - self._here()
-            if off > HARD_S:
+            # after a break, on its place to the sample (a smaller offset rounds to none)
+            exact = self.joins and due is not None and abs(at - due) > BREAK_S
+            if off > HARD_S or (exact and round(off * self.rate) > 0):
                 self._gap(off)
                 self._silence(round(off * self.rate))
-            elif off < -HARD_S:
+            elif off < -HARD_S or (exact and round(-off * self.rate) > 0):
                 drop = round(-off * self.rate)
                 self._gap(-drop / self.rate)
                 data = data[drop:]

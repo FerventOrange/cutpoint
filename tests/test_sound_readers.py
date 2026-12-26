@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from _tsmedia import fixed_dts, make_recording, remux
+from _tsmedia import fixed_dts, join_parts, make_recording, remux
 from conftest import ffmpeg_found
 from cutpoint import analyze, audio_tracks, cache, cacheprune, folders, sound, state, tsrepair
 from cutpoint.ffmpeg_utils import (
@@ -468,6 +468,38 @@ def test_a_wav_of_other_files_is_made_again(tmp_path, caplog):
         assert not (cdir / "audio16k.wav").exists()
         earlier = "was made from the sound files by an earlier version" in caplog.text
         assert earlier == ("mix" not in record)
+
+
+def test_a_wav_of_a_stream_copys_files_before_joins_is_made_again_alone(
+    tmp_path, monkeypatch, caplog
+):
+    """#2185: an analysis WAV made from a stream copy's files before the sound after a join
+    was placed does not keep analyze from making the files again, and then goes alone: its
+    transcript and the rest made from it are kept (a few ms apart)."""
+    caplog.set_level(logging.INFO)
+    a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
+    b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
+    src = join_parts(tmp_path / "joined.ts", a, b)
+    tsrepair.prepare_sources([src])
+    files = sound.ensure(src)
+    assert files is not None and files.read["joins"] == sound.JOINS
+    info = probe(src)
+    cdir = cache.source_dir(src)
+    wav = cdir / "audio16k.wav"
+    monkeypatch.setattr(analyze, "cached_transcript", lambda _tr, _cdir: wav)
+    old = {k: v for k, v in files.read.items() if k != "joins"}
+    made = {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "mix": sound.MIX_VERSION}
+    _old_wav(cdir, {**made, "read": files.read})
+    assert analyze._mix_cached(cdir, wav, None)
+    _old_wav(cdir, {**made, "read": old})
+    (cdir / "transcript-small.json").write_text("{}", encoding="utf-8")
+    assert not analyze._mix_cached(cdir, wav, None)  # so analyze makes the files first
+
+    analyze._audio_clock(src, info, 0, cdir, (0,), analyze._mix_files(src, info, 0, (0,)))
+
+    assert not wav.exists() and not (cdir / analyze.CLOCK_FILE).exists()
+    assert (cdir / "loudness.json").exists() and (cdir / "transcript-small.json").exists()
+    assert "made from sound files placed by an earlier version" in caplog.text
 
 
 # --------------------------------------------------------------------------- the write cap

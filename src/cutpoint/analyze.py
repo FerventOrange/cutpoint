@@ -485,13 +485,19 @@ def _audio_mix(src: Path, cdir: Path, tracks: tuple[int, ...], streams: int) -> 
         cache.save_json(cdir / MIX_FILE, {"tracks": want})
 
 
-def _purge_audio(src: Path, cdir: Path, why: str, extra: tuple[str, ...] = ()) -> bool:
+def _purge_audio(
+    src: Path,
+    cdir: Path,
+    why: str,
+    extra: tuple[str, ...] = (),
+    caches: tuple[str, ...] = AUDIO_CACHES,
+) -> bool:
     """Remove the analysis WAV of ``src`` from ``cdir`` with every cache made from it
-    (:data:`AUDIO_CACHES`) and the ``extra`` files, the WAV last; ``why`` is what the INFO line
+    (``caches``, the WAV last) and the ``extra`` files; ``why`` is what the INFO line
     says was wrong with the old audio. A file that cannot be removed (open in another program)
     is named in a WARNING; the WAV is then kept too, so the old WAV and the caches left are
     used together meanwhile. Returns whether every file is gone."""
-    patterns = (*AUDIO_CACHES[:-1], *extra, AUDIO_CACHES[-1])
+    patterns = (*caches[:-1], *extra, caches[-1])
     stale = [f for pattern in patterns for f in cdir.glob(pattern)]
     kept: list[Path] = []
     for f in stale:
@@ -528,8 +534,10 @@ def _audio_clock(
     With ``clocked`` (the sound files it is to be made from, :func:`_mix_files`), a WAV not
     made from them is removed with every cache made from it and the read-error record, so it is
     made again once from them (#1978), unless making it from them failed before
-    (``sound_failed``). Without, a WAV made from sound files is kept as it is (the switch is
-    off, or they cannot be read now): it is on the clock. The rest is of the WAVs of ffmpeg.
+    (``sound_failed``); one made from the files of a stream copy before
+    :data:`cutpoint.sound.JOINS` goes alone, with its record and read-error record (#2185).
+    Without, a WAV made from sound files is kept as it is (the switch is off, or they cannot be
+    read now): it is on the clock. The rest is of the WAVs of ffmpeg.
 
     A WAV made before :data:`CLOCK_FILE` existed left out the stretch where a forward jump in
     the timestamps (under tsrepair's limit) was: it is shorter than the source, its read-error
@@ -558,6 +566,16 @@ def _audio_clock(
     if clocked is not None:
         failed = isinstance(record, dict) and record.get("sound_failed") == sound.VERSION
         if not (failed or sound.made_from(record, clocked.files)):
+            if (
+                isinstance(record, dict)
+                and (record.get("sound"), record.get("mix")) == (sound.VERSION, sound.MIX_VERSION)
+                and sound.joins_before(record.get("read"), clocked.files.read)
+            ):
+                # of the files before the sound after a join was put on its place (#2185): the
+                # WAV only, its transcript and the rest made from it are kept (a few ms apart)
+                why = "was made from sound files placed by an earlier version"
+                _purge_audio(src, cdir, why, (READ_ERRORS_FILE,), (CLOCK_FILE, "audio16k.wav"))
+                return
             why = "was not made from the sound files"
             if (
                 isinstance(record, dict)
@@ -681,12 +699,16 @@ def _mix_cached(cdir: Path, wav: Path, tr: Any) -> bool:
     from the sound files of this :data:`cutpoint.sound.VERSION` and
     :data:`~cutpoint.sound.MIX_VERSION`, or as they failed: then they are not made again
     (#1978). Pruned by a cache cap, the source is read with ffmpeg meanwhile, without decoding
-    it all again."""
+    it all again. Not for files of a stream copy made before :data:`cutpoint.sound.JOINS`: they
+    are made again once, and the WAV from them (#2185)."""
     record = cache.load_json(cdir / CLOCK_FILE)
     of_files = isinstance(record, dict) and (
         (record.get("sound"), record.get("mix")) == (sound.VERSION, sound.MIX_VERSION)
         or record.get("sound_failed") == sound.VERSION
     )
+    read = record.get("read") if isinstance(record, dict) else None
+    if isinstance(read, dict) and read.get("timeline") is True:
+        of_files = of_files and read.get("joins") == sound.JOINS
     return of_files and wav.exists() and cached_transcript(tr, cdir) is not None
 
 
