@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 import math
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -1255,3 +1256,72 @@ def test_find_studio_export_does_not_take_another_recordings_export(home, tmp_pa
     for c in two:
         found, why = project.find_studio_export(c, [shared])
         assert found is None and "trip_029.mp4: named by clip number 029 only" in why
+
+
+class TestFormatRate:
+    """#2186 PR1: ``Format360.fps`` is a whole number or a Fraction; whole rates change nothing."""
+
+    def _args(self, clip, tmp_path, fps, monkeypatch):
+        monkeypatch.setattr(render, "probe", lambda p: media_info(duration=1.0))
+        calls: list[list[str]] = []
+
+        def run(args, cwd=None):
+            calls.append(args)
+            Path(args[-1]).write_bytes(b"x")
+            return ""
+
+        monkeypatch.setattr(render, "run", run)
+        path = _path((0.0, 10.0, -5.0), (10.0, 10.0, -5.0))
+        render.render_segment(
+            clip, path, 3.0, 4.0, tmp_path / "g.mp4", src=_src("equirect", True),
+            work_dir=tmp_path, fmt=render.Format360(640, 360, fps),
+        )  # fmt: skip
+        return [a.replace(str(tmp_path), "<tmp>").replace("\\", "/") for a in calls[0]]
+
+    ARGS_30: ClassVar[list[str]] = [
+        "ffmpeg", "-y", "-v", "error", "-ss", "3.000000", "-t", "1.000", "-i", "in.mp4",
+        "-ss", "3.000000", "-t", "1.000", "-i", "LRV_20260101_100000_11_001.lrv",
+        "-filter_complex",
+        "[0:V]v360@cam=input=equirect:output=flat:rorder=ryp:yaw=10.000:pitch=-5.000:roll=0.000:"
+        "h_fov=90.000:v_fov=58.716:w=640:h=360:interp=line,setpts=PTS-STARTPTS,fps=30:round=down,"
+        "scale=in_range=pc:out_range=tv,setsar=1,"
+        "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709,format=yuv420p[v]",
+        "-filter_complex",
+        "[1:a:0]aresample=48000:async=1:min_hard_comp=0.02:first_pts=0,"
+        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+        "afade=t=in:st=0:d=0.250:curve=qsin,afade=t=out:st=0.750:d=0.250:curve=qsin[a]",
+        "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+        "-pix_fmt", "yuv420p", "-force_key_frames", "0.500", "-color_range", "tv",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        "-fps_mode", "cfr", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-t", "1.000", "-video_track_timescale", "90000", "-movflags", "+faststart",
+        "<tmp>/.g.part.mp4",
+    ]  # fmt: skip
+
+    def test_a_whole_rate_builds_the_same_command_as_before(self, clip, tmp_path, monkeypatch):
+        """Captured from origin/main (9f6fbad0) with ``Format360(640, 360, 30)``."""
+        for fps in (30, Fraction(30)):
+            assert self._args(clip, tmp_path, fps, monkeypatch) == self.ARGS_30
+
+    @pytest.mark.parametrize(
+        ("fps", "text"),
+        [(Fraction(30000, 1001), "30000/1001"), (Fraction(60000, 1001), "60000/1001")],
+    )
+    def test_a_fractional_rate_reaches_ffmpeg_exact(self, clip, tmp_path, monkeypatch, fps, text):
+        args = self._args(clip, tmp_path, fps, monkeypatch)
+        assert (
+            f"setpts=PTS-STARTPTS,fps={text}:round=down,scale="
+            in args[args.index("-filter_complex") + 1]
+        )
+        want = [a.replace("fps=30:", f"fps={text}:") for a in self.ARGS_30]
+        assert args == want
+        assert not any("29.97" in a or "59.94" in a for a in args)
+
+    @pytest.mark.parametrize(
+        ("fps", "rate"),
+        [(30, 30), (Fraction(60), 60), (Fraction(30000, 1001), "30000/1001"), (Fraction(25), 25)],
+    )
+    def test_the_rate_is_an_int_when_whole_and_json_round_trips(self, fps, rate):
+        got = render.Format360(640, 360, fps).rate
+        assert got == rate and type(got) is type(rate)
+        assert Fraction(json.loads(json.dumps(got))) == fps
