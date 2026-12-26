@@ -86,15 +86,10 @@ _TIGHTEN_PROPS = {
 }
 # shorten takes seconds (to take off) or to (each clip's length, #1369), for ids or every clip
 _SHORTEN_PROPS = {"seconds": _NUM, "to": _NUM, "ids": {"type": "array", "items": _STR}}
-# snap's fields (ops.SNAP_TO, SNAP_EDGES, SNAP_DIRECTIONS, the defaults first), all optional:
-# code finds the sentence ends, the model names only the clips and which way
-_SNAP_PROPS = {
-    "to": {"type": "string", "enum": list(ops.SNAP_TO)},
-    "edges": {"type": "string", "enum": list(ops.SNAP_EDGES)},
-    "direction": {"type": "string", "enum": list(ops.SNAP_DIRECTIONS)},
-    "max_move": _NUM,
-    "ids": {"type": "array", "items": _STR},
-}
+# snap's clips, optional: code finds the sentence ends, both edges within the default reach; the
+# model names only the clips (it read "the end of a sentence" as edges "end", #2173). The other
+# fields are sequence apply's only: a model's are dropped (proposing._real_ops)
+_SNAP_PROPS = {"ids": {"type": "array", "items": _STR}}
 _OPTIONAL: dict[str, dict[str, Any]] = {
     "set_output": _OUTPUT_PROPS,
     "tighten": _TIGHTEN_PROPS,
@@ -104,8 +99,8 @@ _OPTIONAL: dict[str, dict[str, Any]] = {
 # the one op with a description of its own (its branch of propose_edit's ops, sent once): when
 # and how to use it; a guessed trim cuts inside words
 _DESCRIBED = {
-    "snap": 'Cuts at sentence ends: one {"op": "snap"}, fields only for clips or limits the user '
-    "names; never trims at guessed times."
+    "snap": 'Cuts at sentence ends: one {"op": "snap"}; ids only for clips the user names; never '
+    "trims at guessed times."
 }
 _OPS_TEXT = (
     "edits in order: add, add_range, remove, move, trim, rename, cut_range, keep_range, shorten, "

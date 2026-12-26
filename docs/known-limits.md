@@ -37,6 +37,7 @@ limit is fixed.
 - When an event and its reaction keep a clip from giving its share, the result line of a `shorten` that comes short can say the rest would cut into speech, also where there are no words. (#1864)
 - A `shorten` of a plain clip inside one long word (no pause to cut at) can store an end far later than the clip's own, near the end of the word, and keeps it fixed: a 3 s clip inside a 35 s word got an end 27 s later. The planned clip still gets shorter, but if smart tails and speech-aware cuts are turned off for that clip afterwards, it is exported 30 s long, not 3 s. (#1863)
 - Cuts at sentence ends in the chat rely on the assistant choosing the `snap` op: if it proposes trims instead, nothing corrects them, and they may cut inside words. (#2173)
+- The chat's `snap` always moves both edges within its default reach: the chat cannot limit it to clip ends or starts, or change how far it moves a cut; `cutpoint sequence apply` can. (#2173)
 
 ## Rerank
 

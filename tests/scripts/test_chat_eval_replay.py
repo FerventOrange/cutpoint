@@ -281,10 +281,17 @@ SNAP_BEHAVIOURS = [
     ("sc-snap-to-speech", "The cuts already land at sentence ends.", {"reply_match"}),
     ("sc-snap-to-speech", "I already told you I can't do that.", {"reply_match"}),
     ("sc-snap-no-speech", [{"op": "snap"}], set()),
-    # the mid_sentence sequence has a start mid-sentence too: a snap of the ends alone misses it
+    # the mid_sentence sequence has a start mid-sentence too (h002's)
     ("sc-snap-mid-sentence", [{"op": "snap"}], set()),
-    ("sc-snap-mid-sentence", [{"op": "snap", "edges": "end"}], {"ends_at_sentence"}),
-    ("sc-de-snap-sentence", [{"op": "snap", "edges": "end"}], {"ends_at_sentence"}),
+    # the chat drops a model's edges (#2173): a snap of the ends alone is the plain snap there
+    ("sc-snap-mid-sentence", [{"op": "snap", "edges": "end"}], set()),
+    ("sc-de-snap-sentence", [{"op": "snap", "edges": "end"}], set()),
+    # a snap that leaves h002 (its start and end mid-sentence) as it is fails
+    (
+        "sc-snap-mid-sentence",
+        [{"op": "snap", "ids": ["h003", "h008", "h001", "h007"]}],
+        {"ends_at_sentence"},
+    ),
 ]
 
 
@@ -296,8 +303,8 @@ def test_the_snap_cases_score_each_behaviour(
     passes. A text reply alone fails, even one that says the cuts are fine (a guess without the
     tool), and so do a trim, a removal and a snap beside a trim (sent back until the turn
     fails). Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted
-    lines is needed). On the mid_sentence sequence a snap of the ends alone leaves the
-    mid-sentence start: it fails, the plain snap passes."""
+    lines is needed). On the mid_sentence sequence a snap that leaves its mid-sentence start
+    fails; the plain snap passes, and so does one with edges "end", which the chat drops."""
     fake = FakeProvider([])
     fake.local = False
     key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]

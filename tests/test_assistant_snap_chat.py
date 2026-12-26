@@ -35,6 +35,27 @@ SAID_AT_ENDS = [
     for n in range(1, 13)
     for w in (word(80.0 * n + 1, 80.0 * n + 2, "Hi."), word(80.0 * n + 45, 80.0 * n + 49, "there."))
 ]
+# ... the next sentence ("Then we go.") starts 1.5 s before each clip's start, which is
+# mid-sentence: the snap moves it to that sentence's start; the end as in SAID
+SAID_MID_START = [
+    w
+    for n in range(1, 13)
+    for w in (
+        word(80.0 * n - 4, 80.0 * n - 2, "said."),
+        word(80.0 * n - 1.5, 80.0 * n - 0.8, "Then"),
+        word(80.0 * n + 0.3, 80.0 * n + 0.9, "we"),
+        word(80.0 * n + 1, 80.0 * n + 2, "go."),
+        word(80.0 * n + 45, 80.0 * n + 47.5, "there."),
+        word(80.0 * n + 48, 80.0 * n + 52, "and"),
+    )
+]
+# ... a sentence ends 2 s into each clip and 10 s after its end (one long word over the end): no
+# end in reach of 8 s; every start already lands at a sentence start
+SAID_FAR = [
+    w
+    for n in range(1, 13)
+    for w in (word(80.0 * n + 1, 80.0 * n + 2, "Hi."), word(80.0 * n + 3, 80.0 * n + 60, "so."))
+]
 TRIMS = [{"op": "trim", "id": "m3", "end": 280.0}, {"op": "trim", "id": "m4", "start": 330.0}]
 TEXT_ONLY = Reply("The cuts are fine as they are.", [], {"role": "assistant"})
 
@@ -60,34 +81,113 @@ def test_the_model_s_snap_applies_with_the_op_s_line() -> None:
 
 
 @pytest.mark.parametrize(
-    ("said", "op", "line"),
+    "fields",
+    [{"edges": "end"}, {"direction": "later", "max_move": 99, "to": "word_end"}],
+)
+def test_the_model_s_snap_fields_are_dropped_so_both_edges_move(fields: dict[str, Any]) -> None:
+    """#2173: a model read "land at the end of a sentence" as edges "end" (and set a reach
+    unasked), so a start mid-sentence stayed. The chat's snap is the default one: its other
+    fields never reach the op (an invalid one is no error), both edges move within 8 s."""
+    fake, turn = _turn(_proposed({"op": "snap", **fields}), said=SAID_MID_START)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == [{"op": "snap"}]
+    for r in proposal["after"]:
+        n = int(r["id"][1:])
+        assert r["start"] < 80.0 * n - 1.5 and r["sticky_start"], r  # before "Then"
+        assert r["end"] == 80.0 * n + 47.75 and r["sticky_end"], r
+
+
+@pytest.mark.parametrize(
+    "split",
     [
-        (
-            [],
-            {"op": "snap"},
-            "No cut was moved: the clips have no transcript, so there is no sentence end to "
-            "snap to.",
-        ),
-        (
-            SAID_AT_ENDS,
-            {"op": "snap"},
-            "No cut was moved: every cut of the clips already lands at a sentence end.",
-        ),
-        (
-            SAID,
-            {"op": "snap", "max_move": 1},
-            "No cut was moved: no sentence end within 1 s of a cut of the clips that it can "
-            "move to; 1 already landed on one.",
-        ),
+        [{"op": "snap", "ids": ["m5"]}, {"op": "snap", "ids": ["m3", "m5"]}],
+        [{"op": "snap", "id": "m5"}, {"op": "snap", "id": "m3"}],  # as qwen3.5 split it
     ],
 )
-def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
-    said: Any, op: dict[str, Any], line: str
+def test_several_snaps_naming_clips_are_one_snap_over_their_clips(
+    split: list[dict[str, Any]],
 ) -> None:
-    """A snap alone with nothing to move ends the turn: one reply with the op's reason in
-    plain words (:func:`cutpoint.assistant.offers.snap_said`), no proposal, and the model is not
-    asked again, so the trims it would guess next are never made."""
-    fake, turn = _turn(_proposed(op), _proposed(*TRIMS), said=said)
+    """#2173: a model split one request into a snap per clip; a later one found nothing left
+    and the whole proposal was refused. Several snaps are one, over the clips they name."""
+    fake, turn = _turn(_proposed(*split))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == [{"op": "snap", "ids": ["k5", "k3"]}]  # in the order first seen
+    moved = [r["id"] for r in proposal["after"] if r.get("sticky_end")]
+    assert moved == ["k3", "k5"]
+    assert all(r["end"] == r["start"] + 47.75 for r in proposal["after"] if r["id"] in moved)
+    assert proposal["summary"].startswith("Done Snapped 2 cuts"), proposal["summary"]
+
+
+@pytest.mark.parametrize(
+    "split",
+    [
+        [{"op": "snap", "edges": "end"}, {"op": "snap", "edges": "start"}],
+        [{"op": "snap", "ids": ["m3"]}, {"op": "snap"}],
+    ],
+)
+def test_several_snaps_one_of_all_clips_are_one_plain_snap(split: list[dict[str, Any]]) -> None:
+    """If one of them names no clip, the one snap is over every clip, both edges."""
+    fake, turn = _turn(_proposed(*split), said=SAID_MID_START)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    proposal = turn.view()["events"][0]
+    assert proposal["ops"] == [{"op": "snap"}]
+    for r in proposal["after"]:
+        n = int(r["id"][1:])
+        assert r["start"] < 80.0 * n - 1.5 and r["sticky_start"], r
+        assert r["end"] == 80.0 * n + 47.75 and r["sticky_end"], r
+
+
+def test_a_snap_beside_a_remove_stays_two_ops() -> None:
+    fake, turn = _turn(_proposed({"op": "remove", "id": "m5"}, {"op": "snap"}))
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 1 and _kinds(turn) == ["proposal"]
+    proposal = turn.view()["events"][0]
+    assert [op["op"] for op in proposal["ops"]] == ["remove", "snap"]
+    assert len(proposal["after"]) == 11
+    assert all(r["end"] == r["start"] + 47.75 for r in proposal["after"])
+
+
+IDLE = [
+    (
+        SAID_AT_ENDS,
+        [{"op": "snap", "id": "m3"}, {"op": "snap", "ids": ["m5"]}, {"op": "snap", "id": "m4"}],
+        "No cut was moved: every cut of the clips named already lands at a sentence end.",
+    ),
+    (
+        [],
+        {"op": "snap"},
+        "No cut was moved: the clips have no transcript, so there is no sentence end to snap to.",
+    ),
+    (
+        SAID_AT_ENDS,
+        {"op": "snap"},
+        "No cut was moved: every cut of the clips already lands at a sentence end.",
+    ),
+    (
+        SAID_FAR,
+        {"op": "snap"},
+        "No cut was moved: no sentence end within 8 s of a cut of the clips that it can "
+        "move to; 12 already landed on one.",
+    ),
+]
+
+
+@pytest.mark.parametrize(("said", "op", "line"), IDLE)
+def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
+    said: Any, op: dict[str, Any] | list[dict[str, Any]], line: str
+) -> None:
+    """A snap alone (or several, which are one) with nothing to move ends the turn: one reply
+    with the op's reason in plain words (:func:`cutpoint.assistant.offers.snap_said`), no
+    proposal, and the model is not asked again, so the trims it would guess next are never
+    made."""
+    fake, turn = _turn(
+        _proposed(*(op if isinstance(op, list) else [op])), _proposed(*TRIMS), said=said
+    )
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 1
     assert [(e["kind"], e.get("text")) for e in turn.view()["events"]] == [("reply", line)]
@@ -96,22 +196,14 @@ def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
 @pytest.mark.parametrize(
     ("ops_", "said", "page"),
     [
-        # a snap beside other ops, or a second snap (the first moved 12 ends, the second finds
-        # nothing left): the page's line is the op's reason without its words to the model
+        # a snap beside other ops (several snaps are one: test_several_snaps_*): the page's
+        # line is the op's reason without its words to the model
         (
             [{"op": "remove", "id": "m5"}, {"op": "snap"}],
             [],
             "op 2 (snap): the clips have no transcript, so there is no sentence end to snap to",
         ),
-        (
-            [{"op": "snap", "edges": "end"}, {"op": "snap", "edges": "start"}],
-            SAID,
-            "op 2 (snap): no sentence end within 8 s of a cut of the clips that it can move to; "
-            "1 already landed on one",
-        ),
-        # a snap alone that does not validate: not "nothing to move"
-        ([{"op": "snap", "max_move": 99}], SAID, None),
-        ([{"op": "snap", "to": "word_end"}], SAID, None),
+        # a snap alone that does not validate (its other fields are dropped: an unknown clip)
         ([{"op": "snap", "ids": ["m99"]}], SAID, None),
     ],
 )

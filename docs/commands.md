@@ -961,11 +961,15 @@ change it.").
 
 Cuts at sentence ends: the assistant can move the cuts to sentence ends ("make every cut land at
 the end of a sentence") with the `snap` op; its tool tells it to use one `snap` and not to guess
-trims. When a proposal of one `snap` has nothing to move (every cut already lands at a sentence
-end, none is within reach, or the clips have no transcript), the turn ends with no proposal and
-the chat says why ("No cut was moved: the clips have no transcript, so there is no sentence end
-to snap to."); the assistant is not asked again. A `snap` beside other ops (a second `snap`
-too) that has nothing to move is sent back to the assistant, as any op that does not apply; the
+trims. The chat's snap always moves both edges of the clips named (or of every clip) within the
+default reach of 8 s: the assistant can only name clips (`ids`), and any other field it sends
+is dropped. Several `snap` ops in one proposal are one `snap`, over the clips they name (over
+every clip if one names none). To move only clip ends or starts, or with another reach, use
+`cutpoint sequence apply`. When a proposal of one `snap` has nothing to move (every cut already
+lands at a sentence end, none is within reach, or the clips have no transcript), the turn ends
+with no proposal and the chat says why ("No cut was moved: the clips have no transcript, so
+there is no sentence end to snap to."); the assistant is not asked again. A `snap` beside other
+ops that has nothing to move is sent back to the assistant, as any op that does not apply; the
 chat's muted line gives the op's reason without its words to the assistant ("op 1 (snap): every
 cut of the clips already lands at a sentence end"). A revert
 of an applied snap describes the change by the exported lengths, as the snap's own line does.
