@@ -23,7 +23,6 @@ video, as in final.mp4 (:func:`clip_offsets`).
 
 from __future__ import annotations
 
-import logging
 import os
 import xml.etree.ElementTree as ET
 from fractions import Fraction
@@ -31,8 +30,6 @@ from pathlib import Path
 
 from cutpoint.ffmpeg_utils import MediaInfo
 from cutpoint.written import recorded_output
-
-logger = logging.getLogger(__name__)
 
 
 def per_join[T: float](fade: T | list[T], clips: int) -> list[T]:
@@ -306,9 +303,6 @@ def write_timeline(
     writers = {"fcpxml": write_fcpxml, "otio": write_otio}
     if kind not in writers:
         raise ValueError(f"unknown timeline format {kind!r}")
-    out = writers[kind](
+    return writers[kind](
         clips, output_video.with_suffix(f".{kind}"), output_video.stem, fade, audio_cut
     )
-    if len({c.fps for c in clips}) > 1:
-        logger.warning("Clips have mixed frame rates; the timeline uses %s fps", clips[0].fps)
-    return out
