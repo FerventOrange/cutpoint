@@ -317,7 +317,15 @@ def _ollama_model() -> dict[str, Any] | None:
     answer (``unreachable``). One short ``/api/tags`` request to the Ollama Cutpoint would use
     (``--ollama-url`` is not an option here; ``OLLAMA_HOST``, ``config.json``); None when a hosted
     Vision model is set, or the Ollama is on another machine without the Vision consent."""
-    from cutpoint.backends import ollama_get, same_model  # noqa: PLC0415
+    rater = _ollama_rater()
+    return None if rater is None else _ollama_entry(rater)
+
+
+def _ollama_rater(*, consented: bool = True) -> Any:
+    """The :class:`~cutpoint.vision.VisionRater` of the Vision role when it is the Ollama this
+    install may ask (on this machine, or on another one with the Vision consent); else None.
+    ``consented`` False: also the Ollama on another machine without the consent (its
+    ``consent_needed`` says so; nothing may be asked there)."""
     from cutpoint.vision import VisionRater  # noqa: PLC0415
 
     try:
@@ -327,8 +335,13 @@ def _ollama_model() -> dict[str, Any] | None:
         rater = VisionRater()
     except ValueError:  # a malformed setting, such as an Ollama URL
         return None
-    if rater.via or rater.consent_needed:
-        return None
+    return None if rater.via or (consented and rater.consent_needed) else rater
+
+
+def _ollama_entry(rater: Any) -> dict[str, Any] | None:
+    """:func:`_ollama_model` for ``rater``: one short ``/api/tags`` request."""
+    from cutpoint.backends import ollama_get, same_model  # noqa: PLC0415
+
     size = _OLLAMA_MODEL_SIZE if rater.model == "qwen3.5:9b" else None
     entry = _model_entry("ollama", rater.model, rater.host, size, f"ollama pull {rater.model}")
     try:
@@ -340,6 +353,107 @@ def _ollama_model() -> dict[str, Any] | None:
         [m.get("name") for m in models if isinstance(m, dict)] if isinstance(models, list) else []
     )
     return None if any(same_model(n, rater.model) for n in names) else entry
+
+
+def ollama_vision_on() -> bool:
+    """Whether ``config.json`` turns a use of the Ollama vision model on: ``vision_assistant``'s
+    provider is Ollama and the per-moment rating (``vision`` true) or the detection's vision
+    (``vision_detect``, on unless false) is on. Only those settings: a run's own flags
+    (``--vision``, ``--no-vision-detect``, ``--ollama-url``) and whether its footage needs the
+    vision model are not known here. A malformed ``config.json``: False. For cutpoint ui's
+    missing-models banner, which offers the Ollama model only then (#1876)."""
+    try:
+        cfg = get_config()
+    except ValueError:
+        return False
+    return cfg.vision_assistant.provider == "ollama" and (
+        cfg.vision is True or cfg.vision_detect is not False
+    )
+
+
+def ollama_pull_url(model: str) -> str:
+    """The Ollama URL (without its login) a pull of ``model`` from cutpoint ui's banner goes to:
+    the Vision role's Ollama, while a run would use it (:func:`ollama_vision_on`), it answers
+    and lacks ``model``. One short ``/api/tags`` request.
+
+    Raises:
+        ValueError: Why there is nothing to pull there (the text is for the user).
+    """
+    from cutpoint.assistant.providers import host_port  # noqa: PLC0415
+    from cutpoint.backends import without_login  # noqa: PLC0415
+
+    rater = _ollama_rater(consented=False) if ollama_vision_on() else None
+    if rater is None:
+        raise ValueError("Cutpoint does not use an Ollama vision model now: nothing to download")
+    if rater.consent_needed:  # nothing goes there, not even the check
+        raise ValueError(
+            f"Ollama at {host_port(rater.url)} is not on this machine: allow vision requests to "
+            "it in the Models tab (Vision role, Ollama with this URL) first"
+        )
+    if rater.model != model:
+        raise ValueError(f"the Vision model is {rater.model} now, not {model}")
+    entry = _ollama_entry(rater)
+    if entry is None:
+        raise ValueError(f"Ollama at {rater.host} already has {model}")
+    if entry["status"] == "unreachable":
+        raise ValueError(f"Ollama at {rater.host} does not answer")
+    return without_login(rater.url)
+
+
+def _pull_error(err: Exception, model: str, host: str, url: str) -> str:
+    """What the banner's pull job says when the pull of ``model`` failed (never a login)."""
+    from cutpoint.backends import OllamaPullError, strip_userinfo, with_login  # noqa: PLC0415
+
+    said = strip_userinfo(str(err))
+    if isinstance(err, OllamaPullError) and err.status in (401, 403):
+        if with_login(url) != url:
+            return f"Ollama at {host} refused its login (HTTP {err.status})"
+        return (
+            f"Ollama at {host} needs a login (HTTP {err.status}): give it in OLLAMA_HOST or "
+            "ollama_url in config.json as http://user:password@host:port"
+        )
+    if isinstance(err, OllamaPullError):
+        full = " (the disk of the machine Ollama runs on is full)" if "no space" in said else ""
+        return f"Ollama at {host} could not download {model}: {said}{full}"
+    return f"Ollama at {host} stopped answering during the download of {model}: {said}"
+
+
+PULL_STATUS_CHARS = 80  # of Ollama's status text a pull job's step shows
+
+
+def pull_ollama_model(model: str, url: str) -> int:
+    """Pull ``model`` onto the Ollama at ``url`` (given without a login; the configured one is
+    added, never printed): the job of cutpoint ui's banner (#1876). One ``pull`` step in
+    PROGRESS lines: its ``pct`` the stream's ``completed``/``total`` of the largest layer seen
+    (a smaller layer, the manifest and the digest check keep the last one; it never goes back
+    and stays under 100 until Ollama says ``success``), its ``detail`` Ollama's ``status``
+    text (:data:`PULL_STATUS_CHARS` at most); on a failure an ``ok: false`` envelope says why.
+    The exit code: 0 once Ollama has it, else 1."""
+    from cutpoint import backends, jsonout, progress  # noqa: PLC0415
+    from cutpoint.assistant.providers import host_port  # noqa: PLC0415
+
+    host = host_port(url)
+    run = progress.Run(["pull"], active=True, observed=False)
+    run.start("pull", f"Downloading {model} on {host}")
+    shown: dict[str, float] = {"biggest": 0, "pct": 0}
+
+    def seen(status: str, done: int | None, total: int | None) -> None:
+        pct = None
+        if total:
+            shown["biggest"] = max(shown["biggest"], total)
+        if done is not None and total and total >= shown["biggest"]:
+            pct = shown["pct"] = max(shown["pct"], min(99.0, 100 * done / total))
+        run.update(pct, " ".join(status.split())[:PULL_STATUS_CHARS] or None)
+
+    try:
+        backends.ollama_pull(url, model, seen)
+    except (requests.RequestException, ValueError, backends.OllamaPullError) as err:
+        message = _pull_error(err, model, host, url)
+        run.fail(message)
+        jsonout.emit_error("ollama pull", "ollama_pull_failed", message)
+        return 1
+    run.done(f"{model} is on {host}")
+    return 0
 
 
 def missing_models(edition: str) -> list[dict[str, Any]]:

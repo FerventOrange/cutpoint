@@ -480,6 +480,14 @@ class _Run:
     # settings.feed_rediscovered of events.json: {source, from, to} per source read with a key
     # of its own for a misplaced feed (:func:`_feed_moved`)
     feed_moved: list[dict[str, str]] = field(default_factory=list)
+    # the games whose discovery_timed_out warning this run gave (the discovery's, #1086)
+    timeout_warned: set[str] = field(default_factory=set)
+    # settings.discovery_cut_short of events.json: the presets a vision timeout left incomplete
+    # that this run read with (:func:`_cut_short`, #1759)
+    cut_short: list[dict[str, Any]] = field(default_factory=list)
+    # whether the HUD discovery ran, and its vision HUD mapper (None: no vision model)
+    discovery_ran: bool = False
+    mapper: Any = None
     # the audio and ocr layers: the source paths whose events were read or found, cached ones
     # of a layer left out included (:func:`_layers_ran`)
     read: dict[str, set[str]] = field(default_factory=dict)
@@ -821,9 +829,18 @@ def _ocr_discovery(
     )
     labeler = make_labeler(vision_rater, calls) if vision_rater is not None and calls else None
     mapper = make_mapper(vision_rater, words, calls) if vision_rater is not None and calls else None
+    run.discovery_ran, run.mapper = True, mapper if labeler is not None else None
     if labeler is not None and mapper is not None:  # no new frames with vision off (#1491)
         run.rediscover = functools.partial(
-            _rediscover_feed, run.project, ocr, bursts, scope, hint, labeler, mapper
+            _rediscover_feed,
+            run.project,
+            ocr,
+            bursts,
+            scope,
+            hint,
+            labeler,
+            mapper,
+            warned=run.timeout_warned,
         )
     try:
         run.stats["discovery"] = _discover(
@@ -838,6 +855,7 @@ def _ocr_discovery(
             mapper,
             # a top-up changes the preset the background OCR reads with: stopped first
             before_top_up=prefetch.close if prefetch is not None else None,
+            warned_timeout=run.timeout_warned,
         )
     except LowMemoryError:
         raise
@@ -876,6 +894,7 @@ def _ocr_layer(
     ocr_stats: dict[str, Any] = {}
     run.stats["ocr"] = ocr_stats  # the sources read before a failure keep their menu spans
     failed: list[tuple[Any, Exception]] = []  # sources whose read failed, skipped
+    read_with: dict[str, tuple[Any, list[str]]] = {}  # game -> (its preset, the sources read)
     with VramMonitor() as vm:
         ocr_sources = sources if "ocr" in layers or cached_ocr else []  # action-cam: no HUD
         shown = [base]  # the step's pct never goes back
@@ -943,6 +962,8 @@ def _ocr_layer(
                     )
                 game = game_key_for_path(str(s.path), ocr.game, run.project)
                 preset = load_preset(game, run.project)
+                if preset is not None:
+                    read_with.setdefault(game, (preset, []))[1].append(str(s.path))
                 teamkills = bool(preset and preset.feed.get("teamkills"))
                 link_teamkills(evs, generic_teamkills=teamkills)
                 derive_streaks(evs)
@@ -963,6 +984,7 @@ def _ocr_layer(
             ocr_stats[ocr_stats_key(s.path, [t.path for t in sources])] = st
     run.vram["ocr"] = vm.summary()
     run.feed_moved = [m for s in ocr_sources if (m := _feed_moved(s, ocr, run.project))]
+    run.cut_short = _cut_short(read_with, run)
     run.stats["ocr"] = ocr_stats
     if failed:  # the first error, naming every source that was skipped
         _mark_ocr_failure(failed[0][1], [s for s, _ in failed], discovery=False)
@@ -1022,6 +1044,8 @@ def _rediscover_feed(
     mapper: Any,
     source: Any,
     game: str,
+    *,
+    warned: set[str] | None = None,
 ) -> str | None:
     """:meth:`~cutpoint.events.discover_run.DiscoverRun.rediscover_feed` of ``source``, read
     with the preset ``game``; None when the vision model does not answer (no new frames)."""
@@ -1044,9 +1068,65 @@ def _rediscover_feed(
             None,
             load_preset=load_preset,
             game_key_for_path=game_key_for_path,
+            warned_timeout=warned,
         ).rediscover_feed(game)
     finally:
         mapper.release()
+
+
+def _vision_missing(mapper: Any) -> str | None:
+    """Why this run's discovery could not discover a preset again with the vision HUD
+    ``mapper`` (:func:`_cut_short`): ``none`` (no vision model), ``consent`` (it needs the
+    Vision consent), ``no answer`` (it does not answer); None when it answers."""
+    if mapper is None:
+        return "none"
+    if mapper.rater.consent_needed:
+        return "consent"
+    return None if mapper.usable(top_up=True) else "no answer"
+
+
+def _cut_short(read_with: dict[str, tuple[Any, list[str]]], run: _Run) -> list[dict[str, Any]]:
+    """The presets this run read with (``read_with``: game -> preset, source paths) whose
+    discovery a vision timeout left incomplete (``discovery.vision_incomplete`` in the preset
+    file, :func:`~cutpoint.events.feed_labels.incomplete`), for ``settings.discovery_cut_short``
+    of events.json (#1759): ``preset`` (the game key), ``sources``, ``steps``, ``tries`` and
+    ``cap`` (:func:`~cutpoint.events.hud_map.cut_short_state`; ``stopped`` when it is not
+    discovered again; the counts of this run's vision model, else the most of any model). Each
+    one this run's discovery did not warn about (``run.timeout_warned``) gets the
+    ``discovery_timed_out`` warning again, with how it is discovered again; a run that could
+    not discover it again says why (:func:`_vision_missing`)."""
+    if not read_with:
+        return []
+    from cutpoint.events import hud_map  # noqa: PLC0415
+    from cutpoint.events.feed_labels import incomplete  # noqa: PLC0415
+
+    out: list[dict[str, Any]] = []
+    asked, missing = False, None  # asked once, only for a preset cut short
+    for game, (preset, read) in read_with.items():
+        path = getattr(preset, "path", None)
+        steps = incomplete(cache.load_json(path)) if path is not None else []
+        if not steps:
+            continue
+        if not asked and run.discovery_ran:
+            asked, missing = True, _vision_missing(run.mapper)
+        model = run.mapper.model if asked and missing is None else None
+        state = hud_map.cut_short_state(game, path, model)
+        out.append({"preset": game, "sources": read, "steps": steps, **state})
+        if game in run.timeout_warned:
+            continue
+        consent = str(run.mapper.rater.consent_needed) if missing == "consent" else ""
+        hint = hud_map.cut_short_hint(
+            state, path, model_known=model is not None, missing=missing, consent_key=consent
+        )
+        jsonout.log_warn(
+            "discovery_timed_out",
+            f"The HUD preset for {game!r} ({path}) was discovered while the vision model timed "
+            f"out ({', '.join(steps)}): its kill feed and other HUD regions may be missing or "
+            f"wrong, so this run may read no kills. {hint}",
+            read,
+            logger=logger,
+        )
+    return out
 
 
 def _feed_moved(s: Any, ocr: OcrParams, project: Path) -> dict[str, str] | None:
@@ -1564,6 +1644,8 @@ def _write_events(
     }
     if run.feed_moved:  # sources whose HUD was discovered again for a misplaced feed (#1491)
         settings["feed_rediscovered"] = run.feed_moved
+    if run.cut_short:  # presets a vision timeout left incomplete, read with (#1759)
+        settings["discovery_cut_short"] = run.cut_short
     return write_outputs(
         run.project,
         [str(s.path) for s in run.sources],
@@ -1840,6 +1922,7 @@ def _discover(
     labeler: Callable[..., dict[str, Any]] | None = None,
     hud_mapper: Any = None,
     before_top_up: Callable[[], None] | None = None,
+    warned_timeout: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run region discovery per game where needed; install new presets. ``labeler`` names the
     proposals with the shared vision model (:mod:`cutpoint.events.feed_labels`), after
@@ -1884,6 +1967,7 @@ def _discover(
         before_top_up,
         load_preset=load_preset,
         game_key_for_path=game_key_for_path,
+        warned_timeout=warned_timeout,
     ).run()
 
 
