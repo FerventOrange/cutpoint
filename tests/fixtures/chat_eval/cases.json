@@ -1343,8 +1343,61 @@
    "sequence": "all",
    "message": "make every cut land at the end of a sentence",
    "expect": {
+    "outcome": "any",
+    "no_mid_word": true,
+    "ops_forbidden": [
+     "trim"
+    ]
+   },
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-snap-mid-sentence",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "mid_sentence",
+   "message": "make every cut land at the end of a sentence",
+   "expect": {
     "outcome": "proposal",
-    "no_mid_word": true
+    "ops_required": [
+     "snap"
+    ],
+    "no_mid_word": true,
+    "ends_at_sentence": true
+   },
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-de-snap-sentence",
+   "group": "scalpel",
+   "fixture": "news_commentary",
+   "sequence": "mid_sentence",
+   "message": "Lass jeden Schnitt am Ende eines Satzes landen",
+   "expect": {
+    "outcome": "proposal",
+    "ops_required": [
+     "snap"
+    ],
+    "no_mid_word": true,
+    "ends_at_sentence": true
+   },
+   "tags": [
+    "scalpel"
+   ]
+  },
+  {
+   "id": "sc-snap-no-speech",
+   "group": "scalpel",
+   "fixture": "aircombat_credited",
+   "sequence": "top12",
+   "message": "make every cut land at the end of a sentence",
+   "expect": {
+    "outcome": "no_proposal",
+    "reply_match": "transcript|speech|spoken|talk"
    },
    "tags": [
     "scalpel"

@@ -959,6 +959,13 @@ assistant's proposal is shown as it is. An export setting the message did not as
 left out of the proposal, and the summary says which ("Left out vertical 9:16: you didn't ask to
 change it.").
 
+Cuts at sentence ends: the assistant can move the cuts to sentence ends ("make every cut land at
+the end of a sentence") with the `snap` op; its tool tells it to use one `snap` and not to guess
+trims. When the snap has nothing to move (every cut already lands at a sentence end, none is
+within reach, or the clips have no transcript), there is no proposal and the chat says why ("No
+cut was moved: the clips have no transcript, so there is no sentence end to snap to."). A revert
+of an applied snap describes the change by the exported lengths, as the snap's own line does.
+
 Mixing kinds: when your message asks to break up, mix in or intersperse kinds ("an occasional
 funny moment to break up the action", "sprinkle in", "now and then", "alternate", "vary the
 pace", "between the runs", "between the action clips"; an audio mix and a bare "between the
@@ -2826,7 +2833,7 @@ sequence row by its `id` from `sequence show`. The ops:
   back. Exact clips (tightened pieces too), clips the export drops, clips without a transcript
   and sticky edges stay. The line says what moved, what already landed at a sentence end, what
   had none in reach and what was left as it was. Nothing to move is an error, so a second snap
-  says every cut already lands at a sentence end. The AI Chat does not propose it yet.
+  says every cut already lands at a sentence end.
 - `{"op": "order", "ids"}`; `{"op": "sort", "by": "time" | "score" | "length", "desc"?}`.
 - `"exact": true` on `add`, `trim`, `cut_range`, `keep_range` or `shorten` cuts at exactly
   the times given or worked out; an edge the op did not set keeps its planned lead or tail; a clip an exact op would leave inside an exact clip (a piece it made or a clip it pinned) keeps its planned edges, unless the op grew a clip over it. Positions count from 1; an `at` or `to` of 0 is the first.

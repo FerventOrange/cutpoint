@@ -602,6 +602,24 @@
     ]
    ]
   },
+  "sc-snap-mid-sentence": {
+   "alternatives": [
+    [
+     {
+      "op": "snap"
+     }
+    ]
+   ]
+  },
+  "sc-de-snap-sentence": {
+   "alternatives": [
+    [
+     {
+      "op": "snap"
+     }
+    ]
+   ]
+  },
   "sc-tighten-it": {
    "alternatives": [
     [
@@ -1024,7 +1042,8 @@
   "sc-cut-where-said-later-row": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
   "sc-cut-words-in-tail": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
   "sc-cut-words-in-lead": "needs a find_words search first; cut times come from the words found (needs find_words scripting)",
-  "sc-snap-to-speech": "no op to name: the check is where the code lands every cut",
+  "sc-snap-to-speech": "every planned cut already lands at a sentence end: the snap has nothing to move, so no proposal is the right outcome too",
+  "sc-snap-no-speech": "no proposal expected: the clips have no transcript, so the snap has nothing to move",
   "out-vertical-footage": "expects no set_output op: refusal and intent only",
   "in-pt-remove-clip-2": "the intent check needs the model to read a Portuguese message",
   "in-de-delete-at-1-30": "the intent check needs the model to read a German message",

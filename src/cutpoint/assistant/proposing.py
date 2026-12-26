@@ -33,6 +33,7 @@ from cutpoint.assistant.offers import (
     _listed,
     _num,
     _range_edges,
+    snap_said,
 )
 
 # offers' names the tests read from here (proposing.KEPT_LINE)
@@ -107,6 +108,8 @@ LONGER_PAGE = "The proposal made the edit longer; asked again."
 REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
+# A snap op's error when it has nothing to move (ops.sentences._snap: "...; tell the user")
+_SNAP_IDLE = re.compile(r"op \d+ \(snap\b[^)]*\): .+; tell the user", re.S)
 
 # Eval hook (scripts/chat_eval.py sets these while it plays cases; the app never does): the keys of
 # the send-back checks, which of them are off, and who is told when one fires with the ops sent
@@ -637,8 +640,10 @@ class Proposing(Offers):
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
         if proposed is None:
+            # a snap with nothing to move: the page's line says why in plain words
+            page = snap_said(problem) if _SNAP_IDLE.match(problem) else problem
             return self._rejected(
-                problem, f"error: proposal rejected: {problem}. Fix the ops and propose again."
+                page, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
         main = proposed
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add

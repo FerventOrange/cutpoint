@@ -656,6 +656,16 @@ class Offers(TurnHost):
         return self._offer_as_end(summary, main, full)
 
 
+def snap_said(problem: str) -> str:
+    """The user's line on a snap op with nothing to move: its error (``problem``, from
+    :func:`cutpoint.assistant.ops.sentences._snap`: every cut already at a sentence end, none
+    in reach, no transcript) without the op it names and its words to the model ("tell the
+    user"): "No cut was moved: every cut of the clips already lands at a sentence end."."""
+    said = problem.split("; tell the user", 1)[0]
+    said = said.split(": ", 1)[1] if said.startswith("op ") and ": " in said else said
+    return f"No cut was moved: {said.rstrip('.')}."
+
+
 def _listed(fields: list[str]) -> str:
     """The set_output ``fields`` by their user's names (:data:`LEFT_OUT_NAMES`): "loudness
     normalization and Smart tails"."""

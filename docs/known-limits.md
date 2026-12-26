@@ -33,6 +33,7 @@ limit is fixed.
 - For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
+- Cuts at sentence ends in the chat rely on the assistant choosing the `snap` op: if it proposes trims instead, nothing corrects them, and they may cut inside words. (#PR)
 
 ## Rerank
 

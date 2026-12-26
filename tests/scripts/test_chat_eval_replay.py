@@ -234,6 +234,24 @@ def test_ideal_op_passes_the_case_checks(
     pytest.fail(why)
 
 
+@pytest.mark.slow
+def test_the_snap_moves_mid_sentence_cuts_of_its_fixture(
+    replayed: dict[str, list[dict[str, Any]]],
+) -> None:
+    """The mid_sentence sequence of news_commentary gives the snap something to move: as
+    planned before, cuts land mid-sentence and inside words; after code applies the ideal snap
+    through the bench's own path, every exported cut lands at a sentence end."""
+    [out] = replayed["sc-snap-mid-sentence"]
+    assert [o["op"] for o in out["proposal"]["ops"]] == ["snap"]
+    before = {**out, "after": None}
+    assert ce.check_ends_at_sentence(True, before) is not None
+    assert ce.check_no_mid_word(True, before) is not None
+    assert ce.check_ends_at_sentence(True, out) is None
+    assert ce.check_no_mid_word(True, out) is None
+    moved = [r for r in out["after"] if out["after_edges"][r["id"]] != out["before_edges"][r["id"]]]
+    assert len(moved) == 3
+
+
 def test_every_case_is_replayed_or_left_out_with_a_reason() -> None:
     cases, excluded = set(IDEAL["cases"]), set(IDEAL["excluded"])
     assert not cases & excluded

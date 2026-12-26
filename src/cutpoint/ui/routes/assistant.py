@@ -128,6 +128,30 @@ def _target_total(hl: dict[str, Any] | None) -> float | None:
     return float(total)
 
 
+def _has_snap(ops: Any) -> bool:
+    """Whether a proposal's ``ops`` have a ``snap`` op."""
+    return isinstance(ops, list) and any(
+        isinstance(op, dict) and op.get("op") == "snap" for op in ops
+    )
+
+
+def _revert_diff(
+    app: FastAPI,
+    p: Path,
+    entry: dict[str, Any],
+    now: list[dict[str, Any]],
+    back: list[dict[str, Any]],
+    timing: ai_edges.Timing,
+) -> list[dict[str, Any]]:
+    """The diff of putting ``back`` the "before" of applied change ``entry`` on the sequence
+    ``now``: of the edges planned with ``timing`` for a change with a snap op (``snap``), as
+    its own diff was (:func:`cutpoint.assistant.ops.apply_ops`), else of the raw ranges."""
+    if entry.get("snap") is not True:
+        return ai_ops.diff(now, back)
+    planner = edge_planner(app, p).timed(timing)
+    return ai_ops.diff(now, back, (planner.plan(now), planner.plan(back)))
+
+
 def edge_planner(app: FastAPI, p: Path) -> ai_edges.EdgePlanner:
     planners = app.state.planners
     planner = planners.get(p)
@@ -397,7 +421,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         color = (undone.get("color") or {}).get("before")
         output = _output_back(undone, None)
     else:
-        back = None
+        undone, back = {}, None
         found = next(
             ((t.id, hit) for t in turns.of(str(p)) if (hit := t.proposal(prop)) is not None),
             None,
@@ -415,10 +439,12 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     # the timing after its set_output op, page and proposal alike: a toggle the user already set
     # as the op does is no change
     op_sets = output if isinstance(output, dict) else {}
+    # a snap's diff is of the planned edges (ops.apply_ops), and so is its revert's
+    snapped = undone.get("snap") is True if back is not None else _has_snap(proposal.get("ops"))
     if back is not None:
         if body.get("base_key") != key:
             raise bad("the sequence changed since this revert was previewed: preview it again", 409)
-        after, changes = back, ai_ops.diff(before, back)
+        after, changes = back, _revert_diff(app, p, undone, before, back, timing)
     elif (moved := key != proposal.get("base_key")) or timing.with_output(
         op_sets
     ) != ai_edges.Timing.from_json(proposal.get("timing")).with_output(op_sets):
@@ -462,6 +488,8 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
         "after": after,
         "diff": changes,
     }
+    if snapped:
+        entry["snap"] = True
     if isinstance(color, dict) and color.get("mode") in COLOR_MODES:
         entry["color"] = {"before": now, "after": _color_after(color, now)}
     if (sets := _output_state(output)) is not None:
@@ -497,7 +525,7 @@ def revert_change(request: Request, pid: str, hid: str, body: dict[str, Any]):
     p = project_dir(pid)
     entry, back = assistant_revert(app, p, hid)
     now = validate_segments(body.get("segments"), sources.entries(p), media)
-    changes = ai_ops.diff(now, back)
+    changes = _revert_diff(app, p, entry, now, back, _timing(body))
     color = (entry.get("color") or {}).get("before")
     if color is not None and color == _color_state(body.get("color")):
         color = None  # the Color is already as it was
