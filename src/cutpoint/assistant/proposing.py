@@ -110,7 +110,7 @@ REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
 # A snap op's error when it has nothing to move (ops.sentences._snap: "...; tell the user")
 _SNAP_IDLE = re.compile(r"op \d+ \(snap\b[^)]*\): .+; tell the user", re.S)
-# The snap fields a model's snap loses (_real_ops): it read "the end of a sentence" as edges
+# The snap fields a model's snap loses (_model_snaps): it read "the end of a sentence" as edges
 # "end" and added a reach unasked; the chat's snap keeps only its clips (sequence apply keeps all)
 _SNAP_DEFAULTS = ("to", "edges", "direction", "max_move")
 # An op's words to the model at the end of its error (snap's, tighten's): not for the page
@@ -148,6 +148,7 @@ class Proposing(Offers):
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
+        mapped = _model_snaps(mapped)  # the model's ops (a proposal's or a suggestion's)
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
@@ -644,7 +645,7 @@ class Proposing(Offers):
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False
         proposed, problem = self._checked(args.get("ops"))
-        alone = _snap_alone(_real_ops(args.get("ops"), self.table)[0])  # several snaps are one
+        alone = _snap_alone(_model_snaps(_real_ops(args.get("ops"), self.table)[0]))
         if proposed is None and alone and _SNAP_IDLE.match(problem):
             # one snap with nothing to move: the turn ends with the op's reason in plain
             # words, no proposal. Not sent back, so the model cannot guess trims instead (#2007)
@@ -1394,8 +1395,8 @@ class Check:
 
 
 def _snap_alone(ops: Any) -> bool:
-    """Whether the model's ``ops``, as :func:`_real_ops` made them (several snaps are one), are
-    exactly one snap op: a snap beside other ops is sent back as any other refusal."""
+    """Whether the model's ``ops``, as :func:`_model_snaps` made them (several snaps alone are
+    one), are exactly one snap op: a snap beside other ops is sent back as any other refusal."""
     return (
         isinstance(ops, list)
         and len(ops) == 1
@@ -1515,11 +1516,8 @@ def _orders_as_adds(ops: Any, has_rows: bool) -> Any:
 
 
 def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
-    """``ops`` with their short ids replaced by the real ones, without the fields only code sets
-    (``auto``) or the chat leaves at their defaults (a snap's :data:`_SNAP_DEFAULTS`), and
-    several snaps made one (their clips together, or all clips if one names none);
-    ``(None, why)`` for an unknown id. Anything else (not a list) is left for :func:`apply_ops`
-    to judge."""
+    """``ops`` with their short ids replaced by the real ones; ``(None, why)`` for an unknown
+    id. Anything else (not a list) is left for :func:`apply_ops` to judge."""
     if isinstance(ops, str):  # some models send the list as a JSON string
         text = ops
         try:
@@ -1545,9 +1543,6 @@ def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
             continue
         op = dict(op)
         op.pop("auto", None)  # only code marks its own ops (topup, pacing): never the input's
-        if op.get("op") == "snap":  # the chat's snap is the default one: both edges, 8 s (#2173)
-            for key in _SNAP_DEFAULTS:
-                op.pop(key, None)
         if op.get("op") == "add_range":  # a file name, not a moment: no id to map
             op.pop("id", None)
             source, problem = _source_of(op.pop("file", op.get("source")), table, n)
@@ -1566,16 +1561,35 @@ def _real_ops(ops: Any, table: context.MomentTable) -> tuple[Any, str]:
                 return None, f"op {n}: unknown moment ids {', '.join(unknown)}"
             op["ids"] = reals
         out.append(op)
-    # a snap is one pass over the clips; several in one proposal are the model splitting one
-    # request, and a later one finds nothing left to move and gets the whole proposal refused
-    at = [i for i, op in enumerate(out) if isinstance(op, dict) and op.get("op") == "snap"]
-    named = [out[i].get("ids", [out[i]["id"]] if "id" in out[i] else None) for i in at]
-    if len(at) > 1 and all(x is None or isinstance(x, list) for x in named):
-        merged: dict[str, Any] = {"op": "snap"}
-        if all(named):  # every one names clips: their union, in the order first seen
-            merged["ids"] = list(dict.fromkeys(x for ids in named for x in ids))
-        out = [merged if i == at[0] else op for i, op in enumerate(out) if i not in at[1:]]
     return out, ""
+
+
+def _model_snaps(ops: Any) -> Any:
+    """The model's ``ops`` (as :func:`_real_ops` made them) with its snaps as the chat's: each
+    without :data:`_SNAP_DEFAULTS`, and a proposal of several snaps and nothing else one snap.
+    Never ``sequence apply``'s ops, which keep every field and each snap."""
+    if not isinstance(ops, list):
+        return ops
+    # the chat's snap is the default one: both edges, 8 s (#2173)
+    out = [
+        {k: v for k, v in op.items() if k not in _SNAP_DEFAULTS}
+        if isinstance(op, dict) and op.get("op") == "snap"
+        else op
+        for op in ops
+    ]
+    # a snap is one pass over the clips; several in one proposal are the model splitting one
+    # request, and a later one finds nothing left to move and gets the whole proposal refused.
+    # Only snaps alone: an op between two snaps would run after the second; an empty ids is
+    # the op's own error
+    if len(out) < 2 or not all(isinstance(op, dict) and op.get("op") == "snap" for op in out):
+        return out
+    named = [op.get("ids", [op["id"]] if "id" in op else None) for op in out]
+    if not all(x is None or (isinstance(x, list) and x) for x in named):
+        return out
+    merged: dict[str, Any] = {"op": "snap"}
+    if all(named):  # every one names clips: their union, in the order first seen
+        merged["ids"] = list(dict.fromkeys(x for ids in named for x in ids))
+    return [merged]
 
 
 def _source_of(name: Any, table: context.MomentTable, n: int) -> tuple[str | None, str]:

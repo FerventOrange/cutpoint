@@ -26,7 +26,7 @@ from cutpoint.assistant import (
 )
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import EDGE_S
-from cutpoint.assistant.proposing import MAX_SUMMARY, _num, _real_ops
+from cutpoint.assistant.proposing import MAX_SUMMARY, _model_snaps, _num, _real_ops
 from cutpoint.assistant.providers import ToolCall
 from cutpoint.intervals import merge, overlap
 from cutpoint.utils import footage_context
@@ -88,7 +88,7 @@ _TIGHTEN_PROPS = {
 _SHORTEN_PROPS = {"seconds": _NUM, "to": _NUM, "ids": {"type": "array", "items": _STR}}
 # snap's clips, optional: code finds the sentence ends, both edges within the default reach; the
 # model names only the clips (it read "the end of a sentence" as edges "end", #2173). The other
-# fields are sequence apply's only: a model's are dropped (proposing._real_ops)
+# fields are sequence apply's only: a model's are dropped (proposing._model_snaps)
 _SNAP_PROPS = {"ids": {"type": "array", "items": _STR}}
 _OPTIONAL: dict[str, dict[str, Any]] = {
     "set_output": _OUTPUT_PROPS,
@@ -763,6 +763,7 @@ class ToolCalls(TurnHost):
         assert picked is not None
         picked.tries += 1
         mapped, problem = _real_ops(args.get("ops"), self.table)
+        mapped = _model_snaps(mapped)  # the model's ops
         mapped, _left = self._asked_output(mapped)
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}

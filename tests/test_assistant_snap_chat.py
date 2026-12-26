@@ -142,6 +142,26 @@ def test_several_snaps_one_of_all_clips_are_one_plain_snap(split: list[dict[str,
         assert r["end"] == 80.0 * n + 47.75 and r["sticky_end"], r
 
 
+def test_snaps_beside_another_op_keep_the_model_s_order() -> None:
+    """Snaps are one only alone (#2173 review F7): here the three ops run as written, so the
+    second snap measures k3 after the shorten left its end sticky and finds nothing to move: the
+    proposal is refused at op 3 and sent back. Made one snap before the shorten, it applied."""
+    split = [
+        {"op": "snap", "ids": ["m4"], "edges": "end"},
+        {"op": "shorten", "seconds": 10, "ids": ["m3"]},
+        {"op": "snap", "ids": ["m3"]},
+    ]
+    fake, turn = _turn(_proposed(*split), TEXT_ONLY)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) >= 2
+    events = turn.view()["events"]
+    assert events[0]["kind"] == "rejected" and "proposal" not in _kinds(turn), events
+    assert events[0]["text"] == (
+        "op 3 (snap): every cut of the clips named already lands at a sentence end; 1 sticky "
+        "edge left where it is"
+    )
+
+
 def test_a_snap_beside_a_remove_stays_two_ops() -> None:
     fake, turn = _turn(_proposed({"op": "remove", "id": "m5"}, {"op": "snap"}))
     assert turn.status == "done", turn.error
@@ -205,6 +225,12 @@ def test_a_snap_with_nothing_to_move_ends_the_turn_with_a_plain_line(
         ),
         # a snap alone that does not validate (its other fields are dropped: an unknown clip)
         ([{"op": "snap", "ids": ["m99"]}], SAID, None),
+        # an empty ids is the op's error, not "every clip": such snaps are not made one
+        (
+            [{"op": "snap", "ids": []}, {"op": "snap", "ids": ["m3"]}],
+            SAID,
+            "op 1 (snap): ids must be a list of moment ids in the sequence",
+        ),
     ],
 )
 def test_a_snap_beside_other_ops_or_that_does_not_validate_is_sent_back(
