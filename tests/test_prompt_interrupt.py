@@ -22,7 +22,7 @@ import pytest
 
 from cutpoint import ffmpeg_utils, procs
 from cutpoint.ffmpeg_utils import Watch
-from process_helpers import end_own_pid_file, end_own_pid_files
+from process_helpers import end_own_pid_file, end_own_pid_files, pid_in
 
 GRACE_S = 0.5  # INTERRUPT_GRACE_S of the tests
 OLD_S = 30.0  # SOFT_STOP_S of the tests: the wait an interrupted child got before
@@ -48,8 +48,11 @@ def until_exists(path: Path) -> None:
 
 
 def wait_for(path: Path) -> int:
-    until_exists(path)
-    return int(path.read_text())
+    deadline = time.monotonic() + 60
+    while (pid := pid_in(path)) is None:  # Windows: a file just renamed in may refuse a read
+        assert time.monotonic() < deadline, f"{path.name} never written"
+        time.sleep(0.02)
+    return pid
 
 
 def gone(pid: int) -> bool:

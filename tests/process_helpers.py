@@ -4,13 +4,26 @@ A clean-up that kills by a pid it read earlier (from a pid file, a job's output)
 stranger: once its own stand-in has ended, the pid is free, and Windows hands pids out again
 at once. Under xdist that stranger can be another worker's healthy ffmpeg, which then fails
 with ``exit 15`` and no output (``os.kill(pid, SIGTERM)`` on Windows is TerminateProcess with
-exit code 15). So the process with that pid is ended only when it was created no later than
+exit code 15). So the process with that pid is ended only when it was created before
 ``alive_at``, a moment the test's own process certainly had the pid (its pid file's mtime: it
 was writing the file): any process given the pid after that was created later.
 
+The proof: a live process created before ``alive_at`` holds the pid now, and the test's own
+process held it at ``alive_at``; only one process holds a pid at a time, so both are the same
+one. It needs ``alive_at`` to be a moment the own process certainly held the pid: a pid file's
+mtime (it was writing it), the time a job's pid line was read while the job's child sleeps,
+or the start of a process listing (every process the listing shows held its pid at some
+moment after that start). A time read from the record itself (a listing's creation time, in
+whole seconds on Windows) is no proof: another process created in the same second matches.
+
 The check and the kill go through one handle (Windows: OpenProcess; Linux: a pidfd), so the
 pid cannot change hands between them. Elsewhere (no creation time to read) nothing is ended:
-the stand-ins end by themselves after their bounded sleep."""
+the stand-ins end by themselves after their bounded sleep.
+
+The helper may decline its own process: one whose start is less than a clock tick (Windows:
+16 ms; Linux: 1/CLK_TCK) before ``alive_at`` (a stand-in whose first line writes its pid file
+on a fast machine). That is the safe direction: it is not ended, and a test that failed then
+leaves its stand-in to that stand-in's bounded sleep."""
 
 from __future__ import annotations
 
@@ -46,8 +59,14 @@ def is_same_instance(created: float | None, alive_at: float) -> bool:
 
 def end_own(pid: int, alive_at: float, *, tree: bool = False) -> bool:
     """End the process ``pid`` if it is still the one that had that pid at ``alive_at``
-    (epoch seconds); ``tree``: with its descendants (Windows: ``taskkill /T``, while the handle
-    holds the pid). True when it was ended; never raises."""
+    (epoch seconds). True when it was ended; never raises.
+
+    ``tree`` (Windows): ``taskkill /T`` too, while the handle holds the pid. Proven: the pid
+    names the process checked. Not proven: its descendants, which taskkill finds by their
+    recorded parent pid; a stranger is among them only if it records a parent pid of the tree
+    that is not its parent (Windows keeps a parent pid after that parent ends: the pid went
+    on to a process of the tree): unlikely in a test's short tree, not excluded. Linux: the
+    process only, as the sites' SIGKILL."""
     if pid <= 0 or pid > 0xFFFFFFFF:
         return False
     with _opened(pid) as proc:
@@ -59,15 +78,32 @@ def end_own(pid: int, alive_at: float, *, tree: bool = False) -> bool:
     return False
 
 
-def end_own_pid_file(pid_file: Path) -> bool:
-    """:func:`end_own` for the process that wrote ``pid_file`` (its pid; its mtime, a moment
-    the writer had that pid)."""
+def pid_in(pid_file: Path) -> int | None:
+    """The pid in ``pid_file``, or None: not there yet, or not readable at this moment (on
+    Windows a file just renamed into place can refuse a read: PermissionError)."""
     try:
-        alive_at = pid_file.stat().st_mtime
-        pid = int(pid_file.read_text())
-    except (OSError, ValueError):  # never written, or half written
-        return False
-    return end_own(pid, alive_at)
+        return int(pid_file.read_text())
+    except (OSError, ValueError):  # ValueError: empty or partial
+        return None
+
+
+def end_own_pid_file(pid_file: Path, retry_s: float = 1.0) -> bool:
+    """:func:`end_own` for the process that wrote ``pid_file`` (its pid; its mtime, a moment
+    the writer had that pid). A file that is there but cannot be read yet is read again for up
+    to ``retry_s``; a missing one at once ends nothing."""
+    deadline = time.monotonic() + retry_s
+    while True:
+        try:
+            alive_at = pid_file.stat().st_mtime
+            pid = int(pid_file.read_text())
+        except FileNotFoundError:  # never written
+            return False
+        except (OSError, ValueError):  # PermissionError (Windows), or empty or partial
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+            continue
+        return end_own(pid, alive_at)
 
 
 def end_own_pid_files(folder: Path) -> None:

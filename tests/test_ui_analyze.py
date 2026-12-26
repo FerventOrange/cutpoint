@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -787,10 +786,8 @@ def test_one_job_at_a_time_and_cancel_kills_the_process_group(tmp_path: Path) ->
         if sys.platform.startswith("linux"):  # a reaped-or-zombie child counts as dead
             wait_until(lambda: _linux_dead(child), PROC_WAIT_S, f"the child {child} to die")
     finally:  # what a failed cancel left running
-        if child and sys.platform.startswith("linux") and not _linux_dead(child):
-            os.kill(child, signal.SIGKILL)
-        elif child and os.name == "nt":  # the child it printed, never a later owner of the pid
-            end_own(child, seen_at, tree=True)
+        if child:  # the child it printed (the job's, not ours), never a later owner of the pid
+            end_own(child, seen_at, tree=os.name == "nt")
         if job.proc is not None and job.proc.poll() is None:
             procs.kill_tree(job.proc, 0.0)
     failing = jobs.start(

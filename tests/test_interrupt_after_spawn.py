@@ -24,7 +24,7 @@ import pytest
 
 from cutpoint import ffmpeg_utils, procs
 from cutpoint.ffmpeg_utils import ChildScope, Watch
-from process_helpers import end_own_pid_files
+from process_helpers import end_own_pid_files, pid_in
 
 GRACE_S = 0.5  # INTERRUPT_GRACE_S of the tests
 OLD_S = 30.0  # SOFT_STOP_S of the tests: a stop that waited it would be far over the bounds
@@ -43,10 +43,10 @@ def pid_line(path: Path) -> str:
 
 def written(path: Path) -> int:
     deadline = time.monotonic() + START_S
-    while not path.exists():
+    while (pid := pid_in(path)) is None:  # Windows: a file just renamed in may refuse a read
         assert time.monotonic() < deadline, f"{path.name} not written within {START_S:g} s"
         time.sleep(0.02)
-    return int(path.read_text())
+    return pid
 
 
 def gone(pid: int) -> bool:

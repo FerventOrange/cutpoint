@@ -151,3 +151,58 @@ def test_an_ended_writer_is_not_ended_again(tmp_path):
     finally:
         proc.kill()
         proc.wait(10)
+
+
+@pytest.mark.skipif(not REAL, reason="no process handle to prove identity on this platform")
+def test_a_stand_in_that_writes_its_pid_file_at_once_is_its_own(tmp_path):
+    """As the real stand-ins: the pid line first. Its creation and its pid file are a Python
+    start apart (Windows: about 27 ms; Linux: 1 to 10 ms after the rounding up of its start to
+    the next tick); the helper ends it when its start reads as before the file, and never ends
+    one it does not read so. On Windows the start is well over the 16 ms tick: always its own."""
+    tmp = f"{tmp_path / 'child.pid'}.tmp"
+    pid_file = tmp_path / "child.pid"
+    code = (
+        f"import os; open({tmp!r}, 'w').write(str(os.getpid())); "
+        f"os.replace({tmp!r}, {str(pid_file)!r})\nimport time; time.sleep({SLEEPS_S})"
+    )
+    proc = subprocess.Popen([PYTHON, "-c", code])
+    try:
+        _written(pid_file)
+        with process_helpers._opened(proc.pid) as handle:
+            assert handle is not None
+            created = handle.created()
+        before = is_same_instance(created, pid_file.stat().st_mtime)
+        if os.name == "nt":
+            assert before, f"started {created} is not before its pid file"
+        assert end_own_pid_file(pid_file) is before
+        if before:
+            assert proc.wait(10) == (1 if os.name == "nt" else -9)
+        else:  # younger than a tick: declined, the safe direction
+            assert proc.poll() is None
+    finally:
+        proc.kill()
+        proc.wait(10)
+
+
+def test_a_pid_file_that_refuses_its_first_reads_is_read_again(monkeypatch, tmp_path):
+    """The Windows flake: a pid file just renamed into place refused a read (PermissionError);
+    the clean-up gave up on it. Now it reads again, for a bounded time, then gives up."""
+    pid_file = tmp_path / "child.pid"
+    pid_file.write_text("4242")
+    real, refusals = Path.read_text, [2]
+
+    def read_text(self, *a, **kw):
+        if self == pid_file and refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError(13, "in use")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    writer = _Fake(created=0.0)
+    _fake_open(monkeypatch, writer)
+    assert process_helpers.pid_in(pid_file) is None  # a refused read: not there yet
+    assert end_own_pid_file(pid_file) is True and writer.ended == [False]
+    refusals[0] = 10**6  # never readable: bounded
+    t0 = time.monotonic()
+    assert end_own_pid_file(pid_file, retry_s=0.2) is False
+    assert time.monotonic() - t0 < 5
