@@ -33,6 +33,9 @@ limit is fixed.
 - For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
+- When a `fit_to` comes short of the length asked, its result line can leave out the speech or event that kept a plain clip whole and name only exact clips or clips at their shortest; the edit itself is right. (#1886)
+- When an event and its reaction keep a clip from giving its share, the result line of a `shorten` that comes short can say the rest would cut into speech, also where there are no words; the edit itself is right. (#1864)
+- A `shorten` of a plain clip inside one long word (no pause to cut at) can store an end far later than the clip's own, near the end of the word, and keeps it fixed: a 3 s clip inside a 35 s word got an end 27 s later. The planned clip still gets shorter, but with smart tails and speech-aware cuts turned off afterwards it exports at that length. (#1863)
 
 ## Rerank
 
@@ -53,6 +56,7 @@ limit is fixed.
 - A clip cut across a place where the recording's sound changes its channel layout (seen on a `.ts` joined from stereo and mono parts) gets more sound than it is long, with a silent stretch at the change as long as the clip ran before it: a 6 s clip whose sound changes 2 s in had 8 s of sound, 2 s of it silent, measured on ffmpeg 6.1 and 9, with the sound files on or off. A clip that does not cross a change is right. The analysis hears the same added silence at every change (a 30 s recording with two changes was heard as 60 s), so what it finds after the first change is not where it is in the recording. (#1978)
 - The sound files list at most 1000 gaps of an audio track; in a recording whose audio timestamps jitter so much that the list is full (about 5 minutes of such a recording), a clip from later in it gets no `sound_gap` warning for a hole in its sound. Its sound is still exported as the recording has it. (#1978)
 - The preview of a joined `.ts` or `.mpg` recording that needed a repaired stream copy reads the recording itself, so its picture and sound follow the recording's own clock, while its export follows the repaired copy's; such a preview, and its audio level under the filmstrip, never take their sound from the sound files.
+- When `cutpoint ui` cannot read where a recording's audio tracks start (a WARNING says so), the preview made before under the right name can be kept but not used, so the preview is encoded once more under another name; the next run that reads the starts deletes that copy. It costs time and disk space only. (#1921)
 - With `--compress-peaks`, the loudness that sets the compression of a clip of a recording whose sound files cannot be made or used is measured from the recording's own sound, as its export reads it (a 360 clip from its planned start, which its render moves up to the next whole frame: up to one frame later). A clip whose sound comes from the sound files is measured from them (a 360 clip over the span its render reads), at the rate of its tracks (a 44.1 kHz track is measured before the export resamples it to 48 kHz, within about 0.1 LU). Sound files removed by the cache limit after a clip was measured from them, but before its export, make that clip export the recording's own sound with the compression measured from the files. (#1978)
 
 ## Clips and project folders
@@ -82,6 +86,7 @@ limit is fixed.
 
 - `360 qa` holds no lock on its output folder: two runs into the same folder at the same time can interleave their files. (#2112)
 - A QA output folder that cannot be listed is treated as having no record kept aside, so the check that refuses such a folder passes it. (#2112)
+- `360 qa` looks up each clip in `manifest.json` by its exact name, so on a disk that lists accented names decomposed (HFS+) a clip with such a name finds no entry: it is left out of the check without a warning, and a folder of only such clips stops with "no rendered clips". (#1925)
 - A 360 clip that an older version exported silent because its sound could not be read gets no `"sound"` mark in the manifest when a newer version takes it over from an interrupted export. (#2115)
 - The 360 export of a recording without usable sound files has no "sound could not be confirmed" case: where a flat clip of a `.ts` or `.mpg` recording with several audio tracks is exported silent and marked `"unconfirmed"`, a 360 clip whose sound cannot be confirmed and that ffmpeg then fails to write for lack of audio ends with that ffmpeg error. (#2115)
 - When one lens file of a 360 recording is cut off and the clip's sound comes from that same file, the sound stops a frame after the picture without a fade-out. (#2157)
