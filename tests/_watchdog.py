@@ -416,6 +416,11 @@ def readings(request, monkeypatch) -> Iterator[Readings]:
     request.node.stash[READINGS] = got
     yield got
     got.stop()
+    # pytest keeps every item for the session: let go of the runs (their children's and trees'
+    # handles) now; a failed call's report was built before this teardown
+    del request.node.stash[READINGS]
+    got._runs.clear()
+    got._spawned.clear()
 
 
 @pytest.hookimpl(tryfirst=True)
