@@ -272,10 +272,7 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
             names the model and the ``cutpoint setup`` command, the library's text is at DEBUG.
     """
     quiet_hub_handler()
-    import httpx2  # noqa: PLC0415 - the HTTP client of huggingface_hub
     from faster_whisper import WhisperModel  # noqa: PLC0415
-    from huggingface_hub import constants as hf_constants  # noqa: PLC0415
-    from huggingface_hub.errors import OfflineModeIsEnabled  # noqa: PLC0415
     from huggingface_hub.utils import LocalEntryNotFoundError  # noqa: PLC0415
 
     try:
@@ -294,12 +291,39 @@ def load_model(name: str, device: str, compute_type: str) -> Any:
         # HTTP error: only a missing cause or no connection (offline mode, connect, timeout)
         # is "not downloaded"; any other cause is raised as it is.
         cause = err.__cause__
-        no_connection = (OfflineModeIsEnabled, httpx2.ConnectError, httpx2.TimeoutException)
-        if cause is not None and not isinstance(cause, no_connection):
+        if cause is not None and not isinstance(cause, _no_connection_errors()):
             raise
         logger.debug("whisper %s download failed: %s", name, err)
-        text = _missing_text(name, offline=hf_constants.HF_HUB_OFFLINE)
+        text = _missing_text(name, offline=_hub_offline())
         raise ModelMissingError(text) from err
+
+
+def _no_connection_errors() -> tuple[type[BaseException], ...]:
+    """The causes huggingface_hub gives a ``LocalEntryNotFoundError`` when it found no
+    connection: offline mode, a connect error or a timeout of its HTTP client. Each is imported
+    here, only on the failure path, so a present model loads without them; one the installed
+    huggingface_hub does not have is left out (that cause is then raised as it is)."""
+    found: list[type[BaseException]] = []
+    try:
+        from huggingface_hub.errors import OfflineModeIsEnabled  # noqa: PLC0415
+
+        found.append(OfflineModeIsEnabled)
+    except ImportError:
+        pass
+    try:
+        import httpx2  # noqa: PLC0415 - huggingface_hub's HTTP client, a transitive dependency
+
+        found += [httpx2.ConnectError, httpx2.TimeoutException]
+    except ImportError:
+        pass
+    return tuple(found)
+
+
+def _hub_offline() -> bool:
+    """Whether huggingface_hub's offline mode is on (``HF_HUB_OFFLINE``, ``TRANSFORMERS_OFFLINE``)."""
+    from huggingface_hub import constants  # noqa: PLC0415
+
+    return bool(getattr(constants, "HF_HUB_OFFLINE", False))
 
 
 class ModelMissingError(FileNotFoundError):

@@ -279,6 +279,41 @@ def test_an_answer_of_the_model_host_keeps_the_librarys_error(fakes, error):
     assert exc.value is error and not isinstance(error, transcribe.ModelMissingError)
 
 
+@pytest.fixture
+def no_httpx2(monkeypatch):
+    """``import httpx2`` fails, as with a huggingface_hub that does not bring it."""
+    monkeypatch.setitem(sys.modules, "httpx2", None)
+
+
+def test_a_present_model_loads_without_httpx2(fakes, hf_cache, no_httpx2):
+    snap = cache_model(hf_cache, "small")
+    transcribe.Transcriber()._load()
+    assert fakes.loads == [
+        {"name": "small", "device": "cpu", "local_files_only": True, "path": str(snap)}
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LocalEntryNotFoundError("no cause"),
+        caused_by(LocalEntryNotFoundError("offline"), OfflineModeIsEnabled("x")),
+    ],
+)
+def test_an_absent_model_without_httpx2_still_gets_the_new_message(fakes, no_httpx2, error):
+    fakes.download_error = error
+    with pytest.raises(transcribe.ModelMissingError, match="Whisper small"):
+        transcribe.Transcriber()._load()
+
+
+def test_an_unknown_connection_error_without_httpx2_is_raised_as_it_is(fakes, no_httpx2):
+    error = caused_by(LocalEntryNotFoundError("Got: ConnectError"), ConnectionError("x"))
+    fakes.download_error = error
+    with pytest.raises(LocalEntryNotFoundError) as exc:
+        transcribe.Transcriber()._load()
+    assert exc.value is error and not isinstance(error, transcribe.ModelMissingError)
+
+
 def test_a_connection_reset_on_cuda_still_falls_back_to_the_cpu(fakes, monkeypatch, tmp_path):
     """As on main: Transcriber.transcribe sends any OSError that is not a huggingface_hub
     error through the CUDA to CPU fallback; the load does not turn it into ModelMissingError."""
