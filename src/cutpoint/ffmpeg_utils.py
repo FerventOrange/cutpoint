@@ -1482,12 +1482,22 @@ def clip_window(
       file: ffmpeg puts such a seek up to 1.4 s off, by version (#1968).
 
     ``-copyts`` holds for every input of the command, and ffmpeg does not follow a jump of the
-    timestamps with it: a recording whose timestamps jump is read from a copy (tsrepair)."""
-    if video and ts_clock(info):
+    timestamps with it: a recording whose timestamps jump is read from a copy (tsrepair). Its
+    picture is read so too: a plain seek drops every frame before the clip, so the clip started
+    on the first one at or after it, a frame late for half of all starts (#2190)."""
+    if video and (ts_clock(info) or timeline_read(info)):
         return keyframe_window(info, start, dur, digits)
     if ts_placed(info, tracks, video):
         return placed_window(info, start, dur, video, digits)
     return ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
+
+
+def timeline_read(info: MediaInfo) -> bool:
+    """Whether ``info``'s recording is read through its timeline copy (:mod:`cutpoint.tsrepair`),
+    the stream copy of an MPEG-TS/PS whose timestamps jump."""
+    from cutpoint.stage import timeline_copy  # noqa: PLC0415
+
+    return timeline_copy(str(info.path)) is not None
 
 
 def ts_placed(info: MediaInfo, tracks: Sequence[int], video: bool = True) -> bool:
@@ -1511,8 +1521,8 @@ def placed_window(
 
 
 def keyframe_window(info: MediaInfo, start: float, dur: float, digits: int = 3) -> ClipWindow:
-    """The read of :func:`clip_window` of an MPEG-TS/PS with the picture: as
-    :func:`placed_window`, from just before the key frame at or before ``start``
+    """The read of :func:`clip_window` of an MPEG-TS/PS (or its timeline copy) with the picture:
+    as :func:`placed_window`, from just before the key frame at or before ``start``
     (:func:`key_seek`) instead of a fixed lead."""
     return _placed(info, start, dur, key_seek(info, round(start, digits), 10**-digits), digits)
 

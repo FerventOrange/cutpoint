@@ -164,16 +164,20 @@ def join_parts(out: Path, *parts: Path) -> Path:
 
 W, H = 96, 54  # size of a numbered recording
 # Each frame shows its number in 12 bars, bit k in bar k (black 0, white 1)
-NUMBERED = "geq=lum='255*mod(floor(N/pow(2,floor(X*12/W))),2)':cb=128:cr=128"
+NUMBERED = "geq=lum='255*mod(floor(({n})/pow(2,floor(X*12/W))),2)':cb=128:cr=128"
 CLICKS = "aevalsrc='0.9*lt(mod(t-0.25,1),0.003)':s=48000"  # a click at every x.25 s
 
 
-def numbered(out: Path, fps: int, length: float, *gop: str, lead: float = 0.0) -> Path:
+def numbered(
+    out: Path, fps: int, length: float, *gop: str, lead: float = 0.0, first: int = 0
+) -> Path:
     """A ``length`` s recording of numbered frames at ``fps`` with a click track, key frames
     only where ``gop`` puts them: an MPEG-TS of H.264, or an MPEG-PS of MPEG-2 for a ``.mpg``
-    ``out``. ``lead``: the picture starts that long (s) after the sound."""
+    ``out``. ``lead``: the picture starts that long (s) after the sound; ``first``: the number
+    of its first frame."""
     ps = out.suffix == ".mpg"
-    vf = f"{NUMBERED},setpts=PTS+{lead}/TB" if lead else NUMBERED
+    vf = NUMBERED.format(n=f"N+{first}" if first else "N")
+    vf = f"{vf},setpts=PTS+{lead}/TB" if lead else vf
     args = [find_tool("ffmpeg"), "-v", "error", "-y"]
     args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r={fps}:d={length}"]
     args += ["-f", "lavfi", "-i", f"{CLICKS}:d={length}", "-vf", vf]
