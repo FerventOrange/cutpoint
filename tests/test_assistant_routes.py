@@ -8,6 +8,7 @@ from __future__ import annotations
 import getpass
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -1613,6 +1614,28 @@ def test_the_chat_lists_the_project_files_and_the_page_gets_their_folders(
     assert json.dumps({"folder": str(p)}, separators=(",", ":")) in block
 
 
+def _leaks_name(name: str, text: str) -> bool:
+    """Whether ``name`` (a folder, user or host name) stands in ``text`` as a word or path
+    part: delimited by anything but a letter or digit, or by the text's ends. A short name
+    (a temp folder ``bt``) is not found inside an ordinary word ("subtitles"); the same rule
+    lets a user name ``al`` pass inside "also", which no path or name leak looks like."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text) is not None
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "leaks"),
+    [
+        ("bt", "the subtitles are ready", False),
+        ("bt", "H:/x/bt/clip.mp4", True),
+        ("bt", "the bt folder", True),
+        ("al", "it is also there", False),
+        ("al", '{"user":"al"}', True),
+    ],
+)
+def test_the_name_matcher_finds_whole_names_only(name: str, text: str, leaks: bool) -> None:
+    assert _leaks_name(name, text) is leaks
+
+
 def test_no_path_user_or_host_name_reaches_a_hosted_model(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
 ) -> None:
@@ -1655,12 +1678,21 @@ def test_no_path_user_or_host_name_reaches_a_hosted_model(
         assert json.dumps(f'"file":"clip.mp4 ({n})"')[1:-1] in sent, n
     assert "transcript.txt" in sent and "final.mp4" in sent and "clips/" in sent
     assert '"folder"' not in sent
-    secrets_ = {str(tmp_path), str(p), str(p.parent), getpass.getuser(), socket.gethostname()}
-    secrets_ |= set(TWIN_FOLDERS)
-    secrets_ |= {part for part in tmp_path.parts[1:] if part.lower() not in {"tmp", "temp"}}
-    for secret in secrets_:
+    paths = {str(tmp_path), str(p), str(p.parent), *TWIN_FOLDERS}  # long: found anywhere
+    names = {getpass.getuser(), socket.gethostname()}  # any length: always checked
+    # a folder of 1 to 3 letters (``--basetemp bt/s``) is also an ordinary word or "'s": only its
+    # full path above stands for it
+    names |= {
+        part
+        for part in tmp_path.parts[1:]
+        if part.lower() not in {"tmp", "temp"} and len(part) >= 4
+    }
+    for secret in paths:
         for spelling in {secret, json.dumps(secret)[1:-1]}:  # as is and JSON-escaped
             assert spelling not in sent, secret
+    for name in names:
+        for spelling in {name, json.dumps(name)[1:-1]}:
+            assert not _leaks_name(spelling, sent), name
 
 
 def test_an_earlier_reply_with_the_folder_reaches_only_a_model_on_this_machine(

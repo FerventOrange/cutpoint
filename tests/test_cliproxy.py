@@ -1465,6 +1465,7 @@ def test_cli_proxy_interrupt_exit_130_and_child_cleanup(tmp_path: Path) -> None:
         env=env,
         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
     )
+    child_pid = 0
     try:
         child_pid = _read_pid(pid_file)
         with _pid_kept(child_pid):
@@ -1475,6 +1476,9 @@ def test_cli_proxy_interrupt_exit_130_and_child_cleanup(tmp_path: Path) -> None:
         if parent.poll() is None:
             parent.kill()
             parent.wait()
+        if child_pid and procs.pid_alive(child_pid):  # a failed test leaves no sleeping daemon
+            with contextlib.suppress(OSError):
+                os.kill(child_pid, signal.SIGTERM)
 
 
 @pytest.mark.slow
@@ -1515,6 +1519,7 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
         "cp.run()\n"
     )
     parent = subprocess.Popen([sys.executable, "-c", bootstrap], env=env)
+    daemon_pid = 0
     try:
         daemon_pid = _read_pid(pid_file)
         with _pid_kept(daemon_pid):
@@ -1539,6 +1544,9 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
         if parent.poll() is None:
             parent.kill()
             parent.wait()
+        if daemon_pid and procs.pid_alive(daemon_pid):  # it would hold the port for 60 s
+            with contextlib.suppress(OSError):
+                os.kill(daemon_pid, signal.SIGTERM)
 
 
 def test_custom_port_18317_status_without_starting_or_download(
