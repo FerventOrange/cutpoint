@@ -4,20 +4,29 @@ For contributors. The package is `src/cutpoint/`; `cli.py` is the entry point fo
 
 ## Pipeline
 
-```text
-sources --> analyze --> highlights.json, transcript.txt
-                |
-                +--> events (optional) --> events.json, events.txt, re-ranked highlights.json
-                |
-           clips  --> clips/NNN_label.mp4 + manifest.json
-                |
-           extend (optional) --> clips_ext<S>s/
-                |
-          assemble --> final.mp4, or final.fcpxml / final.otio (--format); + final.srt
+```mermaid
+flowchart TD
+    SRC[/"Sources"/] --> ANA["analyze"]
+    ANA --> HL[("highlights.json, transcript.txt")]
+    HL -.-> EV["events (optional)"]
+    EV -.-> EVF[("events.json, events.txt, re-ranked highlights.json")]
+    HL --> CL["clips"]
+    EVF -.-> CL
+    CL --> CLF[("clips/NNN_label.mp4, manifest.json")]
+    CLF -.-> EXT["extend (optional)"]
+    EXT -.-> EXF[("clips_ext#60;S#62;s/")]
+    CLF --> ASM["assemble"]
+    EXF -.-> ASM
+    ASM --> FIN[("final.mp4, or final.fcpxml / final.otio (--format); final.srt")]
+```
 
-clips --vertical --> clips_vertical/  --assemble--> final_vertical.mp4
-assemble <project> --> .assemble-tmp-<id>/ (temporary clips, removed) --> final.mp4
-edit = analyze + clips + assemble (--no-keep-clips: the temporary path above)
+Variants of the same path:
+
+```mermaid
+flowchart LR
+    V1["clips --vertical"] --> V2[("clips_vertical/")] --> V3["assemble"] --> V4[("final_vertical.mp4")]
+    A1["assemble #60;project#62;"] --> A2[(".assemble-tmp-#60;id#62;/ (temporary clips, removed)")] --> A3[("final.mp4")]
+    E1["edit"] --> E2["analyze + clips + assemble (--no-keep-clips: the temporary path)"]
 ```
 
 Each stage reads the previous stage's files in the project folder, so any stage can be re-run

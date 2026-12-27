@@ -66,7 +66,7 @@ def clip_key(
             "lut_stamp": _stamp(grade.path) if isinstance(grade, Lut) else None,
             "start": round(float(start), 3),
             "end": round(float(end), 3),
-            "format": [fmt.width, fmt.height, fmt.fps, bool(vertical)],
+            "format": [fmt.width, fmt.height, fmt.rate, bool(vertical)],
             "crop": None if crop is None else str(crop),
             "audio_fade": float(audio_fade),
             "peak": peak,

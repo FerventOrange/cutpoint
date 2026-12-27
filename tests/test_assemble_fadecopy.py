@@ -18,7 +18,7 @@ from assemble_helpers import SHORT, export_clips, record_runs
 from conftest import media_info, needs_ffmpeg
 from cutpoint import assemble, encode, jsonout, sources, timeline
 from cutpoint.assemble import Body, Run, VideoPackets
-from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
+from cutpoint.ffmpeg_utils import VideoEncoder, ffprobe_json, find_tool, probe
 
 
 def _packets(frames: int, keys: tuple[int, ...]) -> VideoPackets:
@@ -202,15 +202,18 @@ def test_a_quote_in_a_piece_path_is_escaped_in_the_listing(tmp_path):
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize(("rate", "frames"), [("60", 44), ("30000/1001", 22)])
+@pytest.mark.parametrize(
+    ("rate", "frames"), [("60", 44), ("30000/1001", 22), ("60000/1001", 44), ("24000/1001", 22)]
+)
 def test_many_windows_of_no_whole_microseconds_join_on_the_frame_grid(tmp_path, rate, frames):
-    # 24 fade windows written as _encode_run writes them (90 kHz movie and track time scale):
-    # summed in whole microseconds, the 24th started a tick early (frame 748 at 60 fps).
-    window = tmp_path / "window.mp4"
+    # 24 fade windows written as _encode_run writes them (movie and track time scale the clips',
+    # encode.track_timescale): summed in whole microseconds, the 24th started a tick early
+    # (frame 748 at 60 fps).
+    window, timescale = tmp_path / "window.mp4", str(encode.track_timescale(Fraction(rate)))
     subprocess.run(
         [find_tool("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
          f"testsrc2=size=64x36:rate={rate}", "-frames:v", str(frames), "-an", "-c:v", "libx264",
-         "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", "-movie_timescale", "90000",
+         "-pix_fmt", "yuv420p", "-video_track_timescale", timescale, "-movie_timescale", timescale,
          str(window)],
         check=True,
     )  # fmt: skip
@@ -223,6 +226,26 @@ def test_many_windows_of_no_whole_microseconds_join_on_the_frame_grid(tmp_path, 
     )  # fmt: skip
     got = assemble._video_packets(joined, Fraction(rate))  # None unless every step is a frame
     assert got is not None and got.frames == 24 * frames
+
+
+@needs_ffmpeg
+@pytest.mark.slow
+@pytest.mark.parametrize("rate", ["24000/1001", "60000/1001"])
+def test_clips_at_a_rate_of_no_whole_90khz_frame_step_one_frame_apart(tmp_path, monkeypatch, rate):
+    """#2186: clips at 23.976 and 59.94 fps (a frame is no whole number of 90 kHz ticks) are
+    one whole step apart at exactly their rate, and so fit the quick crossfade."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    fps = Fraction(rate)
+    files = assemble.list_clips(export_clips(tmp_path, rate, SHORT), exclude=set())
+    infos = [probe(f) for f in files]
+    packets = [assemble._video_packets(f, fps) for f in files]  # None unless one step apart
+    assert [p and (p.frames, p.time_base) for p in packets] == [
+        (round(fps * Fraction(b - a)), Fraction(1, fps.numerator)) for a, b in SHORT
+    ]  # 96, 84, 72 frames at 23.976
+    rates = [ffprobe_json(f, streams="V:0", entries="stream=r_frame_rate,avg_frame_rate")
+             ["streams"][0] for f in files]  # fmt: skip
+    assert rates == [{"r_frame_rate": rate, "avg_frame_rate": rate}] * 3  # not snapped: exact
+    assert assemble._why_no_copy(infos, packets) is None
 
 
 @needs_ffmpeg
@@ -465,11 +488,13 @@ def _make_clip(path: Path, *, size="320x180", rate="30", tagged=True, preset="me
             "-color_range", "tv"] if tagged else []  # fmt: skip
     setp = (",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
             if tagged else "")  # fmt: skip
+    timescale = str(encode.track_timescale(Fraction(rate)))  # as the exported clips'
     subprocess.run(
         [find_tool("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i",
          f"testsrc2=size={size}:rate={rate}:duration={dur}{setp}", "-f", "lavfi", "-i",
          f"sine=frequency=440:sample_rate=48000:duration={dur}", "-c:v", "libx264", "-preset",
-         preset, "-pix_fmt", "yuv420p", *tags, "-c:a", "aac", "-video_track_timescale", "90000", str(path)],
+         preset, "-pix_fmt", "yuv420p", *tags, "-c:a", "aac", "-video_track_timescale", timescale,
+         str(path)],
         check=True,
     )  # fmt: skip
 
@@ -484,7 +509,7 @@ def _assemble_to(clips: Path, folder: Path, **kw) -> Path:
 
 @needs_ffmpeg
 @pytest.mark.slow
-@pytest.mark.parametrize("rate", ["30", "24", "30000/1001"])
+@pytest.mark.parametrize("rate", ["30", "24000/1001", "24", "25", "30000/1001", "50", "60000/1001"])
 @pytest.mark.parametrize(
     ("transition", "audio"),
     [("cut", None), ("fade", "crossfade"), ("fade", "cut")],

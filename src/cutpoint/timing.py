@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+# 2: a time a packet is shown at over AHEAD_S after its decoding time is no stream's end (#2198)
+VERSION = 2
 MAP_FILE = "timing.json"  # in the source's cache folder
 # What counts as a jump: the steps ffmpeg corrects when it reads an MPEG-TS/PS. A smaller gap
 # ahead is a pause, which ffmpeg keeps.
@@ -101,8 +102,13 @@ class TimingMap:
         return {"version": VERSION, "streams": [s.to_json() for s in self.streams]}
 
     @classmethod
-    def from_json(cls, data: Any) -> TimingMap | None:
-        if not isinstance(data, dict) or data.get("version") != VERSION:
+    def from_json(cls, data: Any, *, current: bool = False) -> TimingMap | None:
+        """The map stored in ``data``; ``current``: only one of this :data:`VERSION` (:func:`read`
+        reads an older one again). An older one differs only for a recording with a packet
+        shown over :data:`AHEAD_S` after it is decoded (#2198); the sound files take it as they
+        were made with it."""
+        versions = (VERSION,) if current else (1, VERSION)
+        if not isinstance(data, dict) or data.get("version") not in versions:
             return None
         try:
             return cls(
@@ -123,12 +129,14 @@ class TimingMap:
 
 def read(src: Path) -> TimingMap:
     """The timing map of ``src``, cached in its cache folder. A staged copy is read when there
-    is one, never the stream copy of :mod:`cutpoint.tsrepair`.
+    is one, never the stream copy of :mod:`cutpoint.tsrepair`. A map of an older version is
+    read again.
 
     Raises:
         FFmpegError: When the file cannot be opened or read to its end (nothing is cached).
     """
-    found = TimingMap.from_json(cache.load_json(cache.source_dir(src, create=False) / MAP_FILE))
+    found = cache.load_json(cache.source_dir(src, create=False) / MAP_FILE)
+    found = TimingMap.from_json(found, current=True)
     if found is not None:
         return found
     found = scan(Path(stage.staged_path(str(remap_source(src)), repaired=False)), src.name)
@@ -148,6 +156,15 @@ class _Track:
     end: float
     jumps: list[Jump] = field(default_factory=list)
     offset: float = 0.0  # the sum of its jumps so far
+
+
+def _until(shown: float, at: float, length: float) -> float:
+    """Where a packet shown at ``shown`` and decoded at ``at`` ends, as its stream's end counts
+    it. A picture shown over :data:`AHEAD_S` after it is decoded is not one put back a few frames
+    but one stamped from elsewhere, as a demuxer stamps the last reference picture before a join
+    from a picture after it (#2198): its decoding time stands for it, so that it does not seem
+    to play over the join."""
+    return (at if shown - at > AHEAD_S else shown) + length
 
 
 def _jumps_ahead(track: _Track, at: float, others: Iterable[_Track]) -> bool:
@@ -188,7 +205,8 @@ def walk(container: InputContainer) -> Generator[tuple[Packet, float], None, Tim
         if track is None:
             at = shown if dts is None else dts * base
             last = -math.inf if dts is None else at
-            tracks[packet.stream_index] = _Track(kind, shown, at, last, at + length, shown + length)
+            end = _until(shown, at, length)
+            tracks[packet.stream_index] = _Track(kind, shown, at, last, at + length, end)
             yield packet, 0.0
             continue
         if dts is None:  # an MKV's first pictures: their decoding time is not known
@@ -201,7 +219,7 @@ def walk(container: InputContainer) -> Generator[tuple[Packet, float], None, Tim
             track.offset += at - track.next
             track.run_start = at
             track.end = -math.inf
-        track.end = max(track.end, shown + length)
+        track.end = max(track.end, _until(shown, at, length))
         if not track.jumps:
             track.start = min(track.start, shown)
         track.last = at
@@ -224,7 +242,8 @@ def from_index(path: Path, media: InputContainer) -> tuple[dict[int, StreamTimin
     :func:`walk` would find a jump: nowhere when each index goes on in time by at most
     :data:`AHEAD_S` (sound included: then no pause of a sound stream asks the picture whether
     it played meanwhile). Not in the index: the presentation times, of which :func:`walk` takes
-    a picture stream's start (the earliest) and end (the latest, plus the picture's length).
+    a picture stream's start (the earliest) and end (the latest, plus the picture's length; see
+    :func:`_until`).
     Those are read from the packets of its first and its last group, at most
     :data:`ENDS_BYTES` or :data:`ENDS_SHARE` of the file in all. A fragmented MP4 (no full
     index), an edit list that leaves pictures out, an index past the end of the file (a cut
@@ -357,9 +376,9 @@ class _Ends:
             if self.used > budget:
                 return False
             base = float(packet.time_base)
-            shown = packet.pts * base
+            shown, length = packet.pts * base, (packet.duration or 0) * base
             self.start = min(self.start, shown)
-            self.end = max(self.end, shown + (packet.duration or 0) * base)
+            self.end = max(self.end, _until(shown, packet.dts * base, length))
             i += 1
         return i is not None and i >= until
 

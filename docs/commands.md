@@ -254,7 +254,7 @@ PROGRESS {"step":"reactions","index":2,"total":7,"label":"Reactions","state":"ru
 | `pct` | 0 to 100, or `null` when there is no cheap measure |
 | `detail` | Short text (a skip reason, an error) or `null` |
 
-The `dialogue` step is new: `analyze` now has 7 steps and `edit` 9 (it was 6 and 8), and `ranking`, `vision`, `clips` and `assemble` moved down one. `dialogue` reports `skipped` with a reason for every style but `gaming`. Running updates come at most 2 per second. Steps run in table order. The `pct` of `transcribe` covers each source's audio extract (its first 10%) and then Whisper. While the export of `edit` makes the sound files of a recording that has none (see `CUTPOINT_SOUND_FILES` in [configuration](configuration.md#environment-variables)), the `detail` of its `clips` step is `reading the sound of <name>: N%`, then what it was before.
+`dialogue` reports `skipped` with a reason for every style but `gaming`. Running updates come at most 2 per second. Steps run in table order. The `pct` of `transcribe` covers each source's audio extract (its first 10%) and then Whisper. While the export of `edit` makes the sound files of a recording that has none (see `CUTPOINT_SOUND_FILES` in [configuration](configuration.md#environment-variables)), the `detail` of its `clips` step is `reading the sound of <name>: N%`, then what it was before.
 
 | `step` | `analyze` | `edit` |
 |---|---|---|
@@ -1020,7 +1020,7 @@ that request fails, gives no usable answer or takes too long (25 s for Ollama on
 
 Ranking preview: when you ask for a different kind of moment first ("show me the funny bits
 first", "more talk"), the chat can preview the whole moments list ranked in another style, a
-built-in or one you saved. A card shows the new top 10 next to the current list. Nothing changes
+built-in or one you saved (not for a mix request). A card shows the new top 10 next to the current list. Nothing changes
 until you click **Use this ranking**: it writes `highlights.json` and keeps
 `highlights.before-rerank.json`, the same as `cutpoint rerank`. When the project
 changed since the preview, the card says it is out of date: click Preview again. When the
@@ -1886,11 +1886,11 @@ on CUDA and `small` on CPU), so it is reused only when both runs use the same `-
 ## detect
 
 ```text
-cutpoint detect <file|folder> [<file|folder> ...] [--exclude GLOB] [--recursive] [--vision-detect | --no-vision-detect] [--vision-detect-all | --no-vision-detect-all] [--ollama-url URL] [--ollama-model NAME] [--context TEXT] [--json]
+cutpoint detect <file|folder> [<file|folder> ...] [--exclude GLOB] [--recursive | --no-recursive] [--vision-detect | --no-vision-detect] [--vision-detect-all | --no-vision-detect-all] [--ollama-url URL] [--ollama-model NAME] [--context TEXT] [--json]
 ```
 
 Tells which category the footage is and which style `--style auto` would use, without analyzing
-it. It reads the container tags, the camera telemetry and 24 small frames per source (spread over
+it. Folder inputs are searched without their sub-folders unless `--recursive` is given (`--no-recursive` is the default). It reads the container tags, the camera telemetry and 24 small frames per source (spread over
 the source, read at 640x360; a few seconds each; cached as `category-v4.json` in the source's
 cache folder), plus the HUD text check and the vision
 check (below) for unsure sources (the vision check also for camera-tagged sources without telemetry), and writes nothing to a project. An older cache
@@ -2666,12 +2666,12 @@ are renamed. `extend` applies the same preset to the re-exported clips, measured
 ## stage
 
 ```text
-cutpoint stage [inputs ...] [--exclude GLOB] [--recursive] [--list] [--clear] [--json]
+cutpoint stage [inputs ...] [--exclude GLOB] [--recursive | --no-recursive] [--list] [--clear] [--json]
 ```
 
 Copies sources on slow or network storage to a local folder once; every later ffmpeg or ffprobe
 read of those files uses the copy. Projects, caches, manifests and timelines keep the original
-path. A copy that would leave less than 5 GB free is refused. `--list` shows what is staged,
+path. A copy that would leave less than 5 GB free is refused. Folder inputs are searched without their sub-folders unless `--recursive` is given (`--no-recursive` is the default). `--list` shows what is staged,
 `--clear` deletes the copies (all, or those `stage` would copy for the given inputs with the same
 `--recursive` and `--exclude`). Each input is cleared on its own: one that no longer exists, even
 through `source_remap`, clears the copies recorded under its path (the file itself, or the files
