@@ -126,7 +126,7 @@ def test_no_text_the_model_is_shown_quotes_a_bench_case_message() -> None:
     assert every & said == set()
     # the floors count phrases of two words or more
     assert len({q for q in every if len(q.split()) >= 2}) >= 60
-    outside = set().union(*(v for k, v in found.items() if k != "const:intent_reader"))
+    outside = set().union(*(v for k, v in found.items() if "intent_reader" not in k))
     assert len({q for q in outside if len(q.split()) >= 2}) >= 8
     anchors = {
         "built:ranking.tool": "put the funniest moments first",  # a tool's description

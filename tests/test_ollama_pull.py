@@ -221,7 +221,7 @@ def test_the_ollama_row_shows_only_when_that_ollama_answers_without_it_and_visio
     shown: bool,
 ) -> None:
     _set_config(config)
-    FakeCheck(monkeypatch, [WHISPER, {**OLLAMA, "path": "10.0.0.5:11434", "status": status}])
+    FakeCheck(monkeypatch, [WHISPER, {**OLLAMA, "path": "192.0.2.5:11434", "status": status}])
     got = client.get("/api/models/missing").json()["models"]
     ollama = [m for m in got if m["component"] == "ollama"]
     assert [m["component"] for m in got if m["component"] != "ollama"] == ["whisper"]
@@ -231,7 +231,7 @@ def test_the_ollama_row_shows_only_when_that_ollama_answers_without_it_and_visio
                 **{k: OLLAMA[k] for k in ("component", "name", "size_bytes", "command")},
                 "status": "missing",
                 "downloadable": False,
-                "host": "10.0.0.5:11434",
+                "host": "192.0.2.5:11434",
                 "pullable": True,
             }
         ]
@@ -368,9 +368,9 @@ def test_a_pull_percent_never_goes_back_nor_reaches_100_before_success(
         # an Ollama on another machine without the Vision consent: not even its check runs
         (
             [],
-            {"vision_assistant": {"provider": "ollama", "url": "http://10.255.0.1:11434"}},
+            {"vision_assistant": {"provider": "ollama", "url": "http://192.0.2.1:11434"}},
             MODEL,
-            "Ollama at 10.255.0.1:11434 is not on this machine: allow vision requests to it in "
+            "Ollama at 192.0.2.1:11434 is not on this machine: allow vision requests to it in "
             "the Models tab (Vision role, Ollama with this URL) first",
         ),
     ],
