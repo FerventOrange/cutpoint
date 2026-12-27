@@ -126,7 +126,7 @@ command that `edit` runs gives it there too.
 | `sticky_edges_overlap` | `clips --sequence`, `assemble <project> --sequence` | Two fixed edges of clips of one source overlap and were split | Move one of them out of the other clip |
 | `sticky_edge_dropped_clip` | `clips`, `assemble <project>` (`--sequence` or `--segments`) | A fixed edge would leave a clip shorter than 1 s, so that clip was left out | Tell the user: the message names the clip |
 | `cache_remove_failed` | `cache`, the cache cap pass | A cache folder could not be removed (open file or no permission) | Close the program; the next `cache` run removes the rest |
-| `cache_over_cap` | `cache --max-size`, the cache cap pass | The cache is still over the cap after every removable folder went | Read the message. `cache --max-size SIZE --all` also removes project folders |
+| `cache_over_cap` | `cache --max-size`, the cache cap pass | The cache is still over the cap after every removable folder went | Read the message. `cache --max-size SIZE --all` also removes the cache folders of projects |
 | `cache_cap_failed` | the cache cap pass | The cache size was not checked. The command itself succeeded | Fix `cache_max_size` in `config.json`, or retry |
 | `vision_unavailable` | `analyze` | Vision rating was asked for but did not run, or stopped | Check the provider and model the message names |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision provider lacks the Vision consent. Nothing was sent | Allow vision in the Models tab of `cutpoint ui`, or add the key the message names to `vision_assistant.consent` |

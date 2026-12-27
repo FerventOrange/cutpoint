@@ -61,7 +61,7 @@ limit is fixed.
 - When the assistant tries to add a moment it found by looking at frames without confirming it, the muted line the chat shows for the refused proposal ("Not accepted, asked again: … confirm it with view_moment first, or tell the user it is uncertain") is the instruction written for the model, not a sentence for you. (#681)
 - With `assistant.read_intent` off, or when the model's reading of a message fails, the model chooses its tools alone, and a small local model often searches the moments instead of using `best_talk`. (#2215)
 - Whisper's word times are not always exact, so a word placed with `add_range` or cut at with `find_words` can start or end a little early or late: trim the row if it does. (#2215)
-- `look_for` match bars are calibrated for CLIP ViT-L/14. A source whose frame index records another model is skipped, and with only such sources the page says the index "was made with another CLIP model". (#2215)
+- `look_for` match bars are calibrated for CLIP ViT-L/14. A source whose frame index records another model is skipped, and the `look_for` result tells the model how many sources "have a frame index made with another CLIP model". (#2215)
 - A `best_talk` conversation over twice the length asked (or the project's target) is left out; when all are, a shorter whole one inside is looked for, and the reply names what was left out. (#2215)
 - `best_talk` leaves out a conversation with a clip in it that was cut at exact times, and the reply says how much plays twice when a clip in the sequence plays part of an added one. (#2215)
 - A `best_talk` part the model gave no usable answer for is named in the reply; Cancel keeps the parts already read for the next time. (#2215)
@@ -114,7 +114,7 @@ limit is fixed.
 - Reading the recording's own sound, a clip of a `.ts` or `.mpg` with several audio tracks is exported silent with `sound_unconfirmed` only when no audio packet of its tracks reaches into its range (1 s before to 10 s past it). When a packet does reach in, or the check fails, the export stops on ffmpeg 7 and later. (#2215)
 - A recording whose sound did not all decode is read from its sound files by a flat clip (a 360 clip reads the recording itself): the clip has silence where the sound is damaged, with a `sound_damaged` warning naming the tracks and where. (#2215)
 - `--loudnorm` can land below -14 LUFS on peaky material; a WARNING names the level when it is over 1 LU below. (#2215)
-- On a set whose peak-compression makeup gain reaches its cap, the result ends below `off` (1.9 LU for `light`, 2.8 LU for `strong` in one test); on stereo the compressor acts about 2-3 dB later. (#2215)
+- On a set whose peak-compression makeup gain reaches its cap, the result ends below `off`; on stereo the compressor acts about 2-3 dB later. (#2215)
 
 ## Clips and project folders
 
