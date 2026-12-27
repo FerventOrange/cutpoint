@@ -282,7 +282,8 @@ def test_a_later_turn_learns_an_earlier_proposal_was_not_applied(
     plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
     fake = use(monkeypatch, FakeProvider([add, plain, plain]))
     fake.context_tokens = 64000  # room for the earlier turns
-    first = ask(ui_client, "any falls? add them", seq)
+    # no question: a question with an edit now gets its answer shown after the card
+    first = ask(ui_client, "add the falls", seq)
     (prop,) = [e for e in first["events"] if e["kind"] == "proposal"]
 
     def earlier_reply() -> str:
