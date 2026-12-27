@@ -1740,18 +1740,46 @@ def test_an_export_ask_in_another_language_is_not_sent_back() -> None:
 
 def test_a_clear_only_the_model_read_never_lets_its_proposal_remove_every_clip() -> None:
     """The owner's rule: a clear the model alone read opens no guard; code's own offer to
-    clear is the user's to apply (#1787)."""
+    clear is the user's to apply (#1787). The model's removals and nothing else are not sent
+    back (it then proposed an unrelated sort, which ended the turn): code's clear is shown at
+    once. A removal beside another op is sent back with the refusal."""
     text = "butta via tutto, si riparte"
     assert not Intent.from_regex(text).clear
     everything = at_positions("remove", 1, 2, 3)
-    fake = FakeProvider([reply(clear=True, remove=True, edit=True), everything, Reply("Ok.")])
+    fake = FakeProvider([reply(clear=True, remove=True, edit=True), everything])
     turn = run_turn(fake, text, IntentReader(fake))
     assert turn.intent.clear_model and not turn.intent.clear
+    assert len(fake.requests) == 2  # the reading and ONE request of the turn: no send-back
+    assert not [e for e in turn.view()["events"] if e["kind"] == "rejected"]
+    [offer] = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
+    assert offer["after"] == [] and offer["summary"] == (
+        "Remove all 3 clips to start over (the assistant didn't propose an edit)."
+    )
+    assert turn.status == "done"
+
+    def removes_and_sorts(messages: list[dict[str, Any]]) -> Any:
+        ops = [*everything(messages).tool_calls[0].arguments["ops"], {"op": "sort", "by": "score"}]
+        return call("propose_edit", summary="Done", ops=ops)
+
+    fake = FakeProvider(
+        [reply(clear=True, remove=True, edit=True), removes_and_sorts, Reply("Ok.")]
+    )
+    turn = run_turn(fake, text, IntentReader(fake))
     back = str(fake.requests[2]["messages"][-1]["content"])
     assert "the app offers that clear for the user to confirm" in back
     assert "did not ask to clear" not in back  # it did, in the model's reading
     [offer] = [e for e in turn.view()["events"] if e["kind"] == "proposal"]
     assert offer["after"] == [] and "start over" in offer["summary"]
+
+
+def test_a_removal_of_every_clip_without_a_clear_in_the_reading_is_sent_back_as_before() -> None:
+    fake = FakeProvider(
+        [reply(remove=True, edit=True), at_positions("remove", 1, 2, 3), Reply("Ok.")]
+    )
+    turn = run_turn(fake, "butta via tutto", IntentReader(fake))
+    back = str(fake.requests[2]["messages"][-1]["content"])
+    assert "did not ask to clear or start over" in back
+    assert not [e for e in turn.view()["events"] if e["kind"] == "proposal" and not e["after"]]
 
 
 def test_a_clear_only_reading_gets_the_codes_clear_and_its_rebuild() -> None:
