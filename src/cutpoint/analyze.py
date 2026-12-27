@@ -2066,6 +2066,7 @@ LAYER_STEP = {
     "ocr": "keyframes",
     "crash": "crashes",
     "dialogue": "dialogue",  # the dialogue reader, run by run_events before it writes
+    "ads": "ads",  # the ads reader, after the dialogue reader
     "write": "ranking",
 }
 
@@ -2471,23 +2472,42 @@ def _dialogue_backend(
     ollama_url: str | None,
     ollama_model: str | None,
 ) -> Any:
-    """The text model that reads the transcripts for the ``dialogue`` step
-    (:func:`cutpoint.events.dialogue.choose_backend`, made once per run), or None with the step
-    planned as skipped and the reason logged. Open-list styles only."""
+    """The text model that reads the transcripts for the ``dialogue`` and ``ads`` steps
+    (:func:`cutpoint.events.dialogue.choose_backend`, made once per run and shared by both), or
+    None. A step that will not read is planned as skipped with its reason logged: dialogue is
+    for open-list styles only, ads for every style. Speech without a usable text model or
+    consent for the ads step gives the ``ads_not_checked`` warning (not with ``--skip ads``)."""
     from cutpoint.events import dialogue  # noqa: PLC0415
 
-    if "dialogue" in skip:  # planned by plan_layers
-        return None
-    if not style.open_list:
-        steps.skip("dialogue", f"for open-list styles only, not the {style.name} style")
+    wanted: list[str] = []
+    if "dialogue" not in skip:  # else planned by plan_layers
+        if style.open_list:
+            wanted.append("dialogue")
+        else:
+            steps.skip("dialogue", f"for open-list styles only, not the {style.name} style")
+    if "ads" not in skip:  # every style (#1862): rerank --style X sees the same marks
+        wanted.append("ads")
+    if not wanted:
         return None
     if not any(s.get("text") for segs in transcripts.values() for s in segs):
-        steps.skip("dialogue", "no speech to read")
+        for step in wanted:
+            steps.skip(step, "no speech to read")
         return None
-    choice = dialogue.choose_backend(ollama_url, ollama_model)
+    names = " and ".join(wanted)
+    skipping = f"the {names} step{'s' if len(wanted) > 1 else ''}"
+    choice = dialogue.choose_backend(ollama_url, ollama_model, skipping)
     if choice.backend is None:
-        logger.info("Dialogue step skipped: %s", choice.reason)
-        steps.skip("dialogue", choice.reason)
+        for step in wanted:
+            logger.info("%s step skipped: %s", LABELS[step], choice.reason)
+            steps.skip(step, choice.reason)
+        if "ads" in wanted:
+            message = (
+                f"The speech was not checked for ads or sponsor reads ({choice.reason}); "
+                "nothing is marked as an ad. Give a text model (the AI Chat model or a local "
+                "Ollama), or pass --skip ads"
+            )
+            logger.warning("%s", message)
+            jsonout.warn("ads_not_checked", message)
     return choice.backend
 
 
@@ -2515,6 +2535,7 @@ def _dialogue_reader(
                 backend,
                 lambda pct, name: steps.update(pct, name),
                 context=context,
+                close=False,  # shared with the ads reader: _run_event_steps frees it
             )
         except LowMemoryError:  # an optional step never aborts the analysis
             message = f"Dialogue skipped: not enough free memory for {backend.model}"
@@ -2523,6 +2544,47 @@ def _dialogue_reader(
             found = []
         timings["dialogue_s"] = round(time.perf_counter() - t0, 2)
         return found
+
+    return read
+
+
+def _ads_reader(
+    backend: Any,
+    transcripts: dict[str, list[dict[str, Any]]],
+    steps: progress.Run,
+    timings: dict[str, float],
+    ran: list[bool],
+    record: dict[str, Any],
+    context: str | None = None,
+) -> Callable[[], list[dict[str, Any]]]:
+    """The ads step: reads the ``transcripts`` with ``backend`` (the dialogue reader's) and
+    returns the ad rows of events.json. Records ``timings["ads_s"]``, appends to ``ran`` and
+    fills ``record`` (``settings.ads``: backend, model, sources read, spans) when it read.
+    ``context``: the user's ``--context`` words, given to the prompt."""
+    from cutpoint.events import ads  # noqa: PLC0415
+
+    def read() -> list[dict[str, Any]]:
+        ran.append(True)
+        t0 = time.perf_counter()
+        rows: list[dict[str, Any]] = []
+        try:
+            found = ads.read_all(
+                transcripts, backend, lambda pct, name: steps.update(pct, name), context=context
+            )
+        except LowMemoryError:  # an optional step never aborts the analysis
+            message = f"Ads skipped: not enough free memory for {backend.model}"
+            logger.warning("%s", message)
+            jsonout.warn("step_failed", message)
+        else:
+            rows = found.rows
+            record.update(
+                backend=backend.name,
+                model=backend.model,
+                sources_read=found.sources_read,
+                spans=found.spans,
+            )
+        timings["ads_s"] = round(time.perf_counter() - t0, 2)
+        return rows
 
     return read
 
@@ -2566,6 +2628,25 @@ def _dialogue_alone(
             report.replace_dialogue(project, found, list(dict.fromkeys(sources)))
 
 
+def _ads_alone(
+    project: Path,
+    hl: dict[str, Any],
+    transcript: str,
+    steps: progress.Run,
+    reader: Callable[[], list[dict[str, Any]]],
+    sources: list[str],
+) -> None:
+    """The ``ads`` step when the event layers did not run it: as :func:`_dialogue_alone`, its
+    rows replace the earlier ad rows of events.json (made if there is none) and events.txt."""
+    from cutpoint.events import ads, report  # noqa: PLC0415
+    from cutpoint.events.common import pending_highlights  # noqa: PLC0415
+
+    with _StepHook(steps)("ads"):
+        found = reader()
+        with pending_highlights(project, hl, transcript):
+            report.replace_text(project, found, list(dict.fromkeys(sources)), ads.AD_TYPE)
+
+
 def _run_layers(
     project: Path,
     plan: LayerPlan,
@@ -2582,6 +2663,7 @@ def _run_layers(
     context: str | None = None,
     vision_detect: bool | None = None,
     player: Sequence[str] = (),
+    ads: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> bool:
     """Run the planned event layers on the analysis ``hl`` (not written yet) and write
     events.json, as ``cutpoint events`` would (held back with the other
@@ -2595,7 +2677,8 @@ def _run_layers(
     ``--ocr-det-skip`` (``OcrParams.det_skip``); ``context``: ``--context``, for the crash
     layer's activity profile; ``vision_detect``: ``--vision-detect`` / ``--no-vision-detect``
     (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`);
-    ``player``: ``--player`` (:func:`_ocr_options`)."""
+    ``player``: ``--player`` (:func:`_ocr_options`); ``ads``: the ads reader, run as the ``ads``
+    step after the dialogue reader (:func:`_ads_reader`)."""
     from cutpoint.crash import no_visual_reason  # noqa: PLC0415
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.common import pending_highlights  # noqa: PLC0415
@@ -2629,6 +2712,7 @@ def _run_layers(
                 dialogue=dialogue,
                 context=context,
                 vision_detect=vision_detect,
+                ads=ads,
             )
     except Exception as err:
         if steps.current == "ranking" or isinstance(err, LowMemoryError):
@@ -3534,28 +3618,62 @@ def _run_event_steps(
     opts: AnalyzeOptions,
 ) -> bool:
     """The event layers (reactions, keyframes, crashes: :func:`plan_layers`) and the dialogue
-    step, with ``layers``.
+    and ads steps, with ``layers``.
 
     Returns:
         Whether the event layers wrote this run's events.json.
     """
-    events_new = False
     plan = plan_layers(style, sources, opts.skip, cat, opts.visual_index)
     for step, reason in plan.skipped.items():
         steps.skip(step, reason)
-    # ---- 5. dialogue: a text model reads the transcripts (open-list styles only).
-    # Inside the event layers it runs before events.json is written; without them
-    # (lite, every layer skipped) after, on the events.json there is.
+    # ---- 5. dialogue (open-list styles only) and ads (every style): a text model reads the
+    # transcripts. Inside the event layers they run before events.json is written; without
+    # them (lite, every layer skipped) after, on the events.json there is.
     spoken: dict[str, list[dict[str, Any]]] = {}
     for r in results:
         spoken.setdefault(str(r.source), []).extend(r.segments)
     for segments in spoken.values():
         segments.sort(key=lambda s: s["start"])
     backend = _dialogue_backend(style, opts.skip, steps, spoken, opts.ollama_url, opts.ollama_model)
+    try:
+        return _read_text(
+            hl, results, style, transcript, timings, prefetch, out_dir, steps, opts, plan, spoken,
+            backend,
+        )  # fmt: skip
+    finally:
+        if backend is not None:  # one model for both readers: freed after both
+            backend.close()
+
+
+def _read_text(
+    hl: dict[str, Any],
+    results: list[SourceResult],
+    style: Style,
+    transcript: str,
+    timings: dict[str, float],
+    prefetch: OcrPrefetch | None,
+    out_dir: Path,
+    steps: progress.Run,
+    opts: AnalyzeOptions,
+    plan: LayerPlan,
+    spoken: dict[str, list[dict[str, Any]]],
+    backend: Any,
+) -> bool:
+    """The event layers of ``plan`` with the dialogue and ads readers of ``backend`` (None:
+    neither reads), or the readers alone when no layer runs (:func:`_run_event_steps`).
+    ``settings.ads`` of ``hl`` records the ads reading when there was one."""
+    events_new = False
     ran: list[bool] = []
     reader = (
         _dialogue_reader(backend, spoken, steps, timings, ran, opts.context)
-        if backend is not None
+        if backend is not None and not {"dialogue"} & {*opts.skip, *steps.reasons}
+        else None
+    )
+    ads_ran: list[bool] = []
+    record: dict[str, Any] = {}
+    ad_reader = (
+        _ads_reader(backend, spoken, steps, timings, ads_ran, record, opts.context)
+        if backend is not None and not {"ads"} & {*opts.skip, *steps.reasons}
         else None
     )
     if plan.layers:
@@ -3580,11 +3698,17 @@ def _run_event_steps(
             context=None if opts.context_recorded else opts.context,
             vision_detect=opts.vision_detect,
             player=opts.player,
+            ads=ad_reader,
         )
         timings["events_s"] = round(time.perf_counter() - t0, 2)
         free_models()
+    sources = [str(r.source) for r in results]
     if reader is not None and not ran:
-        _dialogue_alone(out_dir, hl, transcript, steps, reader, [str(r.source) for r in results])
+        _dialogue_alone(out_dir, hl, transcript, steps, reader, sources)
+    if ad_reader is not None and not ads_ran:
+        _ads_alone(out_dir, hl, transcript, steps, ad_reader, sources)
+    if record:  # settings.ads: absent when the step did not read
+        hl["settings"]["ads"] = record
     return events_new
 
 

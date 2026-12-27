@@ -33,6 +33,7 @@ from cutpoint.config import source_fingerprint
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
+from cutpoint.events.ads import AD_TYPE
 from cutpoint.events.audio_events import (
     AudioParams,
     PannsDetector,
@@ -58,7 +59,7 @@ from cutpoint.events.menu_spans import ocr_stats_key
 from cutpoint.events.ocr_engine import OcrEngine, clear_engines, engine_cache
 from cutpoint.events.ocr_prefetch import OcrPrefetch
 from cutpoint.events.regions import game_key_for_path, load_preset
-from cutpoint.events.report import kept_dialogue, normalize, write_outputs
+from cutpoint.events.report import kept_dialogue, kept_text, normalize, write_outputs
 from cutpoint.events.setup import COMPONENTS, EVENTS_MODULES
 from cutpoint.events.tracker import derive_streaks, link_teamkills
 from cutpoint.events.vlm_windows import (
@@ -262,6 +263,7 @@ def run_events(
     dialogue: Callable[[dict[str, list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     context: str | None = None,
     vision_detect: bool | None = None,
+    ads: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> tuple[Path, Path]:
     """Run the event layers on every source of ``project``.
 
@@ -324,6 +326,9 @@ def run_events(
             with the layer-1 events per source path (before they are normalized) after the
             VLM layer; returns events.json entries (:func:`cutpoint.events.dialogue.to_events`)
             that replace the earlier dialogue events. None: the earlier ones are kept.
+        ads: ``cutpoint analyze``'s ads reader: called, as the ``ads`` stage, after the
+            dialogue reader; returns events.json entries (:func:`cutpoint.events.ads.to_rows`)
+            that replace the earlier ad events. None: the earlier ones are kept.
         vision_detect: ``--no-vision-detect`` / ``"vision_detect": false`` (False): no frames
             go to a vision model for the HUD map, its top-up, the feed labels or the overlays
             (:func:`vision_detect_off`); None: as the analysis recorded it
@@ -444,6 +449,11 @@ def run_events(
             talk = dialogue(run.layer1)
     else:  # not read by this run: what an earlier one marked stays
         talk = kept_dialogue(project, [str(s.path) for s in sources], transcript)
+    if ads is not None:
+        with run.stage("ads"):
+            talk = talk + ads()
+    else:  # as the dialogue events
+        talk = talk + kept_text(project, [str(s.path) for s in sources], transcript, AD_TYPE)
     with run.stage("write"):
         return _write_events(run, results, talk, transcript, vlm, cam_prompts, audio, boom, ocr)
 

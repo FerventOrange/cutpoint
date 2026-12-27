@@ -420,17 +420,20 @@ def to_events(
     return out
 
 
-def cache_key(lines: Sequence[Line], model_key: str, context: str | None = None) -> str:
+def cache_key(
+    lines: Sequence[Line], model_key: str, context: str | None = None, version: int | None = None
+) -> str:
     """Name of a source's cache entry: a hash of the transcript (times and text), the model
-    (:attr:`Backend.key`), the prompt version, the piece length and the overlap, and of the
-    user's ``context`` words when given (without any the key is as before)."""
+    (:attr:`Backend.key`), the prompt version (``version``; None: :data:`PROMPT_VERSION`), the
+    piece length and the overlap, and of the user's ``context`` words when given (without any
+    the key is as before)."""
     digest = hashlib.sha1()
     for start, end, text in lines:
         digest.update(f"{start:.2f}|{end:.2f}|{text}\n".encode())
     words = context_hash(context)
     return cache.params_hash(
         {
-            "v": PROMPT_VERSION,
+            "v": PROMPT_VERSION if version is None else version,
             "model": model_key,
             "piece": PIECE_S,
             "overlap": OVERLAP_S,
@@ -443,10 +446,16 @@ def cache_key(lines: Sequence[Line], model_key: str, context: str | None = None)
 def prompt(context: str | None = None) -> str:
     """:data:`PROMPT` with the user's ``context`` words about the recording before the
     transcript (#1068); :data:`PROMPT` as it is without any."""
+    return with_context(PROMPT, context)
+
+
+def with_context(base: str, context: str | None) -> str:
+    """The prompt ``base`` (ending in :data:`TRANSCRIPT_HEADER`) with the user's ``context``
+    words before the transcript header; ``base`` as it is without any."""
     block = context_block(context, "The user describes the recording as")
     if not block:
-        return PROMPT
-    head, sep, tail = PROMPT.rpartition(TRANSCRIPT_HEADER)
+        return base
+    head, sep, tail = base.rpartition(TRANSCRIPT_HEADER)
     return f"{head}{block}\n{sep}{tail}"
 
 
@@ -463,6 +472,9 @@ class Backend:
         ask: ``prompt -> the reply's JSON object`` (None: the request failed; logged).
         workers: Pieces asked at once.
         close: Frees the model (Ollama's memory) after the run.
+        ask_as: ``(prompt, schema, json_only, who) -> reply``: ``ask`` for another reader
+            (:class:`Task`) with its own schema, the text added for a provider that cannot
+            constrain its reply, and the reader's name in log lines (None: ``ask`` serves all).
     """
 
     name: str
@@ -471,6 +483,7 @@ class Backend:
     ask: Callable[[str], dict[str, Any] | None]
     workers: int = 1
     close: Callable[[], None] = field(default=lambda: None)
+    ask_as: Callable[[str, dict[str, Any], str, str], dict[str, Any] | None] | None = None
 
 
 @dataclass
@@ -494,29 +507,44 @@ def _warn_consent(message: str) -> None:
         jsonout.warn("chat_consent_needed", message)
 
 
-def consent_message(provider: Any, key: str) -> str:
+SKIPPING = "the dialogue step"  # what a chat_consent_needed message says is skipped
+
+
+def _readers(skipping: str) -> tuple[str, bool]:
+    """The readers that would send the transcripts, named after the steps ``skipping`` names
+    ("the dialogue step": "the dialogue reader"), and whether they are more than one."""
+    if skipping.endswith(" steps"):
+        return skipping.removesuffix(" steps") + " readers", True
+    return skipping.removesuffix(" step") + " reader", False
+
+
+def consent_message(provider: Any, key: str, skipping: str = SKIPPING) -> str:
     """The ``chat_consent_needed`` message for a hosted ``provider`` the user has not agreed
-    to (``key``: the consent key for config.json)."""
+    to (``key``: the consent key for config.json; ``skipping``: the steps left out)."""
     from cutpoint.assistant import providers  # noqa: PLC0415
 
+    readers, many = _readers(skipping)
     return (
         f"AI Chat provider {provider.name} ({providers.endpoint(provider)}) needs your consent "
-        "before the dialogue reader sends it whole transcripts: allow it in the AI Chat tab of "
-        f'`cutpoint ui`, or add "{key}" to assistant.consent in config.json; skipping the '
-        "dialogue step"
+        f"before {readers} {'send' if many else 'sends'} it whole transcripts: allow it in the "
+        "AI Chat tab of "
+        f'`cutpoint ui`, or add "{key}" to assistant.consent in config.json; skipping '
+        f"{skipping}"
     )
 
 
-def ollama_consent_message(url: str, key: str) -> str:
+def ollama_consent_message(url: str, key: str, skipping: str = SKIPPING) -> str:
     """The ``chat_consent_needed`` message for an Ollama at ``url`` on another machine the user
-    has not agreed to (``key``: :func:`ollama_consent_key`)."""
+    has not agreed to (``key``: :func:`ollama_consent_key`; ``skipping``: the steps left out)."""
     from cutpoint.assistant import providers  # noqa: PLC0415
 
+    readers, many = _readers(skipping)
     return (
-        f"Ollama at {providers.host_port(url)} is not on this machine: the dialogue reader needs "
-        "your consent before it sends whole transcripts there (Vision consent does not cover "
+        f"Ollama at {providers.host_port(url)} is not on this machine: {readers} "
+        f"{'need' if many else 'needs'} your consent before {'they send' if many else 'it sends'} "
+        "whole transcripts there (Vision consent does not cover "
         f'this): choose it as the AI Chat model and agree in the AI Chat tab, or add "{key}" to '
-        "assistant.consent in config.json; skipping the dialogue step"
+        f"assistant.consent in config.json; skipping {skipping}"
     )
 
 
@@ -537,20 +565,26 @@ def _hosted_backend(provider: Any) -> Backend | None:
     except (providers.ProviderError, keys.KeyringError) as err:
         logger.info("Dialogue reader: %s", keys.redact(str(err)))
         return None
-    schema = SCHEMA if caps.json_schema else None
+    constrained = caps.json_schema
 
-    def ask(prompt: str) -> dict[str, Any] | None:
-        text = prompt if schema else prompt + JSON_ONLY
+    def ask_as(
+        prompt: str, wanted: dict[str, Any], json_only: str, who: str
+    ) -> dict[str, Any] | None:
+        schema = wanted if constrained else None
+        text = prompt if schema else prompt + json_only
         try:
             reply = provider.chat([{"role": "user", "content": text}], schema=schema).text
         except (providers.ProviderError, keys.KeyringError) as err:
-            logger.warning("Dialogue reader: request failed: %s", keys.redact(str(err)))
+            logger.warning("%s: request failed: %s", who, keys.redact(str(err)))
             return None
         found = json_object(reply)
         if found is None:
-            logger.warning("Dialogue reader: the reply is not JSON (%d characters)", len(reply))
-            logger.debug("Dialogue reader: the reply is not JSON: %.120s", keys.redact(reply))
+            logger.warning("%s: the reply is not JSON (%d characters)", who, len(reply))
+            logger.debug("%s: the reply is not JSON: %.120s", who, keys.redact(reply))
         return found
+
+    def ask(prompt: str) -> dict[str, Any] | None:
+        return ask_as(prompt, SCHEMA, JSON_ONLY, "Dialogue reader")
 
     return Backend(
         "hosted",
@@ -558,6 +592,7 @@ def _hosted_backend(provider: Any) -> Backend | None:
         f"{provider.name}@{providers.endpoint(provider)}:{model}",
         ask,
         HOSTED_WORKERS,
+        ask_as=ask_as,
     )
 
 
@@ -582,10 +617,12 @@ def _local_backend(rater: Any) -> Backend | None:
     if not rater.available():
         return None
 
-    def ask(prompt: str) -> dict[str, Any] | None:
+    def ask_as(
+        prompt: str, schema: dict[str, Any], _json_only: str, _who: str
+    ) -> dict[str, Any] | None:
         return rater.ask_json(
             prompt,
-            schema=SCHEMA,
+            schema=schema,
             num_predict=LOCAL_NUM_PREDICT,
             timeout=LOCAL_TIMEOUT_S,
             num_ctx=LOCAL_NUM_CTX,
@@ -593,14 +630,25 @@ def _local_backend(rater: Any) -> Backend | None:
             seed=DIALOGUE_SEED,
         )
 
+    def ask(prompt: str) -> dict[str, Any] | None:
+        return ask_as(prompt, SCHEMA, JSON_ONLY, "Dialogue reader")
+
     digest = f"@{rater.digest[:12]}" if rater.digest else ""
     name = "local" if providers.is_consent_exempt(rater.url) else "remote"
     return Backend(
-        name, rater.model, f"ollama@{rater.host}:{rater.model}{digest}", ask, 1, rater.unload
+        name,
+        rater.model,
+        f"ollama@{rater.host}:{rater.model}{digest}",
+        ask,
+        1,
+        rater.unload,
+        ask_as,
     )
 
 
-def choose_backend(ollama_url: str | None = None, ollama_model: str | None = None) -> Choice:
+def choose_backend(
+    ollama_url: str | None = None, ollama_model: str | None = None, skipping: str = SKIPPING
+) -> Choice:
     """The backend of this run (see the module doc), logging what it decides.
 
     ``ollama_url``, ``ollama_model``: ``analyze --ollama-url`` and ``--ollama-model`` (None:
@@ -608,7 +656,8 @@ def choose_backend(ollama_url: str | None = None, ollama_model: str | None = Non
     the user agreed to included (#805); the other one takes its default as in
     :class:`~cutpoint.vision.VisionRater`. An Ollama on another machine needs the same
     ``assistant-v3:`` consent; without it the step is skipped with the warning, never handed
-    to the AI Chat model.
+    to the AI Chat model. ``skipping``: the steps a ``chat_consent_needed`` message says are
+    left out (the dialogue and the ads step share the backend).
     """
     from cutpoint.assistant import keys, providers  # noqa: PLC0415
     from cutpoint.backends import ollama_url as ollama_url_default  # noqa: PLC0415
@@ -630,7 +679,7 @@ def choose_backend(ollama_url: str | None = None, ollama_model: str | None = Non
     if provider is not None and not provider.local:
         key = providers.consent_key(provider)
         if key is not None and key not in settings.consent:
-            consent_missing = consent_message(provider, key)
+            consent_missing = consent_message(provider, key, skipping)
             if isinstance(provider, providers.OllamaProvider):
                 remote_host = providers.host_port(provider.url)
         elif (
@@ -667,7 +716,7 @@ def choose_backend(ollama_url: str | None = None, ollama_model: str | None = Non
     if rater is not None and need and need not in settings.consent:
         # an Ollama on another machine: whole transcripts need the assistant consent for it
         if consent_missing is None:
-            consent_missing = ollama_consent_message(rater.url, need)
+            consent_missing = ollama_consent_message(rater.url, need, skipping)
             remote_host = providers.host_port(rater.url)
         rater = None
     if rater is not None and (local := _local_backend(rater)) is not None:
@@ -698,15 +747,80 @@ class SourceRead:
     cached: bool = False
 
 
+@dataclass(frozen=True)
+class Task:
+    """What one reader of whole transcripts asks and keeps: the dialogue reader
+    (:func:`_dialogue_task`) or another one (``cutpoint.events.ads``) on the same pieces,
+    backend, cache helpers and asking.
+
+    Attributes:
+        noun: The reader's word in log lines ("dialogue").
+        items: The cache field of what a reading found ("stretches").
+        prefix: The cache file names' start (:data:`CACHE_PREFIX`).
+        version: Its prompt version, in the cache key and the cache files.
+        prompt: ``context -> the prompt`` before a piece's lines.
+        parse: ``(reply, lines, piece) -> (found, dropped)``.
+        merge: The found items of every piece as the cache keeps them.
+        settle: ``(merged, lines) -> what the reading gives``.
+        ok: Whether a cached list of items can be used.
+        schema: The reply's schema (None: the backend's ``ask`` as it is).
+        json_only: Added after the transcript for a provider that cannot follow ``schema``.
+        who: The reader's name in the backend's log lines.
+    """
+
+    noun: str
+    items: str
+    prefix: str
+    version: int
+    prompt: Callable[[str | None], str]
+    parse: Callable[[Any, Sequence[Line], Sequence[int]], tuple[list[Any], int]]
+    merge: Callable[[list[Any]], list[Any]]
+    settle: Callable[[list[Any], Sequence[Line]], list[Any]]
+    ok: Callable[[Any], bool]
+    schema: dict[str, Any] | None = None
+    json_only: str = ""
+    who: str = "Dialogue reader"
+
+
+def _dialogue_task() -> Task:
+    """The dialogue reader's :class:`Task`, made at each reading so the module's names are
+    read then (a test's PROMPT_VERSION, say)."""
+    return Task(
+        "dialogue",
+        "stretches",
+        CACHE_PREFIX,
+        PROMPT_VERSION,
+        lambda context: prompt(context),
+        lambda reply, lines, idx: parse_reply(reply, lines, idx),
+        lambda found: merge_stretches(found),
+        lambda merged, lines: settle_stretches(merged, lines),
+        lambda found: _cached_stretches_ok(found),
+    )
+
+
+def _asker(backend: Backend, task: Task) -> Callable[[str], dict[str, Any] | None]:
+    """How ``backend`` is asked for ``task``: with its schema when the backend can take one."""
+    if task.schema is None or backend.ask_as is None:
+        return backend.ask
+    ask_as, schema = backend.ask_as, task.schema
+    return lambda text: ask_as(text, schema, task.json_only, task.who)
+
+
 def _cache_path(
-    src: Path, lines: Sequence[Line], backend: Backend, context: str | None = None
+    src: Path,
+    lines: Sequence[Line],
+    backend: Backend,
+    context: str | None = None,
+    task: Task | None = None,
 ) -> Path | None:
-    """Where the reading of ``src`` is cached (None: the source cannot be keyed)."""
+    """Where the reading of ``src`` is cached (None: the source cannot be keyed); ``task``:
+    the reader (None: the dialogue reader)."""
+    task = task or _dialogue_task()
     try:
-        key = cache_key(lines, backend.key, context)
-        return cache.source_dir(src) / f"{CACHE_PREFIX}{key}.json"
+        key = cache_key(lines, backend.key, context, task.version)
+        return cache.source_dir(src) / f"{task.prefix}{key}.json"
     except OSError as err:
-        logger.debug("No dialogue cache for %s: %s", src, err)
+        logger.debug("No %s cache for %s: %s", task.noun, src, err)
         return None
 
 
@@ -720,9 +834,11 @@ def _piece_key(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 
-def _cached_pieces(path: Path | None) -> dict[str, dict[str, Any]]:
-    """The read pieces of an unfinished reading (``{piece key: {stretches, dropped}}``) in the
-    file ``path``; empty when it is missing, unreadable or malformed."""
+def _cached_pieces(path: Path | None, task: Task | None = None) -> dict[str, dict[str, Any]]:
+    """The read pieces of an unfinished reading (``{piece key: {stretches, dropped}}``, the
+    ``task``'s items field for another reader) in the file ``path``; empty when it is missing,
+    unreadable or malformed."""
+    task = task or _dialogue_task()
     data = cache.load_json(path) if path is not None else None
     found = data.get("pieces") if isinstance(data, dict) else None
     if not isinstance(found, dict):
@@ -730,9 +846,7 @@ def _cached_pieces(path: Path | None) -> dict[str, dict[str, Any]]:
     return {
         k: v
         for k, v in found.items()
-        if isinstance(v, dict)
-        and isinstance(v.get("dropped"), int)
-        and _cached_stretches_ok(v.get("stretches"))
+        if isinstance(v, dict) and isinstance(v.get("dropped"), int) and task.ok(v.get(task.items))
     }
 
 
@@ -743,11 +857,13 @@ def _cached_stretches_ok(found: Any) -> bool:
     )
 
 
-def _cached_stretches(path: Path | None) -> list[Stretch] | None:
-    """The stretches in the cache file ``path``, or None (missing, unreadable or malformed)."""
+def _cached_stretches(path: Path | None, task: Task | None = None) -> list[Stretch] | None:
+    """The stretches (the ``task``'s items) in the cache file ``path``, or None (missing,
+    unreadable or malformed)."""
+    task = task or _dialogue_task()
     data = cache.load_json(path) if path is not None else None
-    found = data.get("stretches") if isinstance(data, dict) else None
-    return found if _cached_stretches_ok(found) else None
+    found = data.get(task.items) if isinstance(data, dict) else None
+    return found if task.ok(found) else None
 
 
 def ask_many[T, R](
@@ -807,31 +923,46 @@ def read_source(
     asks only the failed ones again.
     ``on_piece(done, total)`` is called after each piece. ``context``: the user's
     ``--context`` words, in the prompt (:func:`prompt`) and the cache key."""
-    path = _cache_path(src, lines, backend, context)
-    head = prompt(context)
-    hit = _cached_stretches(path)
+    return read_with(_dialogue_task(), src, lines, backend, on_piece, context)
+
+
+def read_with(
+    task: Task,
+    src: Path,
+    lines: Sequence[Line],
+    backend: Backend,
+    on_piece: Callable[[int, int], None] | None = None,
+    context: str | None = None,
+) -> SourceRead:
+    """:func:`read_source` for the reader ``task``: its prompt, reply parsing, merging and cache
+    files (``task.prefix``, ``task.version``); ``SourceRead.stretches`` holds what it found."""
+    noun = task.noun
+    path = _cache_path(src, lines, backend, context, task)
+    head = task.prompt(context)
+    hit = _cached_stretches(path, task)
     if hit is not None:
-        logger.info("%s: dialogue reading from the cache (%d stretches)", src.name, len(hit))
-        return SourceRead(settle_stretches(hit, lines), cached=True)
+        logger.info("%s: %s reading from the cache (%d %s)", src.name, noun, len(hit), task.items)
+        return SourceRead(task.settle(hit, lines), cached=True)
     pieces = split_pieces(lines)
     result = SourceRead(pieces=len(pieces))
     keys = [_piece_key(head + piece_text(lines, idx)) for idx in pieces]
     ppath = _pieces_path(path)
-    read = _cached_pieces(ppath)  # the good pieces of an earlier, unfinished reading
+    read = _cached_pieces(ppath, task)  # the good pieces of an earlier, unfinished reading
     read = {k: read[k] for k in keys if k in read}
     if read:
-        logger.info("%s: %d of %d dialogue pieces from the cache", src.name, len(read), len(pieces))
+        logger.info("%s: %d of %d %s pieces from the cache", src.name, len(read), len(pieces), noun)
     todo = [(k, idx) for k, idx in zip(keys, pieces, strict=True) if k not in read]
+    asker = _asker(backend, task)
 
     def ask(item: tuple[str, list[int]]) -> dict[str, Any] | None:
-        return backend.ask(head + piece_text(lines, item[1]))
+        return asker(head + piece_text(lines, item[1]))
 
     def take(item: tuple[str, list[int]], reply: dict[str, Any] | None) -> None:
         if reply is None:
             result.failed += 1
             return
-        got, dropped = parse_reply(reply, lines, item[1])
-        read[item[0]] = {"stretches": got, "dropped": dropped}
+        got, dropped = task.parse(reply, lines, item[1])
+        read[item[0]] = {task.items: got, "dropped": dropped}
 
     done0 = len(pieces) - len(todo)
     if backend.workers > 1 and len(todo) > 1:
@@ -845,63 +976,66 @@ def read_source(
             take(item, ask(item))
             if on_piece:
                 on_piece(done, len(pieces))
-    found = [s for k in keys if k in read for s in read[k]["stretches"]]  # in piece order
+    found = [s for k in keys if k in read for s in read[k][task.items]]  # in piece order
     result.dropped = sum(read[k]["dropped"] for k in keys if k in read)
-    merged = merge_stretches(found)  # what the cache keeps
-    result.stretches = settle_stretches(merged, lines)
+    merged = task.merge(found)  # what the cache keeps
+    result.stretches = task.settle(merged, lines)
     if result.dropped:
-        logger.info("%s: %d invalid dialogue entries dropped", src.name, result.dropped)
+        logger.info("%s: %d invalid %s entries dropped", src.name, result.dropped, noun)
     if result.failed:
         logger.warning(
-            "%s: %d of %d dialogue pieces got no usable reply; skipped",
+            "%s: %d of %d %s pieces got no usable reply; skipped",
             src.name,
             result.failed,
             len(pieces),
+            noun,
         )
         if ppath is not None and read:
             try:
                 cache.save_json(
-                    ppath, {"version": PROMPT_VERSION, "model": backend.key, "pieces": read}
+                    ppath, {"version": task.version, "model": backend.key, "pieces": read}
                 )
             except OSError as err:  # a cache must not fail the run
-                logger.warning("Could not save the dialogue cache %s: %s", ppath, err)
+                logger.warning("Could not save the %s cache %s: %s", noun, ppath, err)
     elif path is not None:
         try:
             cache.save_json(
                 path,
                 {
-                    "version": PROMPT_VERSION,
+                    "version": task.version,
                     "model": backend.key,
                     "pieces": result.pieces,
                     "dropped": result.dropped,
-                    "stretches": merged,
+                    task.items: merged,
                 },
             )
         except OSError as err:  # a cache must not fail the run
-            logger.warning("Could not save the dialogue cache %s: %s", path, err)
+            logger.warning("Could not save the %s cache %s: %s", noun, path, err)
         else:
-            _drop_old_caches(path, backend.key)
+            _drop_old_caches(path, backend.key, task)
     return result
 
 
-def _drop_old_caches(path: Path, model: str) -> None:
-    """Delete the stale dialogue cache files next to the fresh one ``path``: those of an
-    earlier prompt version, of the same ``model`` (other transcripts of the source) and
-    unreadable ones. A reading by another model under the current version stays."""
-    for old in path.parent.glob(f"{CACHE_PREFIX}*.json"):
+def _drop_old_caches(path: Path, model: str, task: Task | None = None) -> None:
+    """Delete the stale cache files of the reader ``task`` (None: the dialogue reader) next to
+    the fresh one ``path``: those of an earlier prompt version, of the same ``model`` (other
+    transcripts of the source) and unreadable ones. A reading by another model under the
+    current version stays; another reader's files (another prefix) are not looked at."""
+    task = task or _dialogue_task()
+    for old in path.parent.glob(f"{task.prefix}*.json"):
         if old == path:
             continue
         data = cache.load_json(old)
         if (
             isinstance(data, dict)
-            and data.get("version") == PROMPT_VERSION
+            and data.get("version") == task.version
             and data.get("model") != model
         ):
             continue
         try:
             old.unlink(missing_ok=True)
         except OSError as err:  # a locked file: it stays, the run goes on
-            logger.debug("Could not remove the old dialogue cache %s: %s", old, err)
+            logger.debug("Could not remove the old %s cache %s: %s", task.noun, old, err)
 
 
 def read_all(
@@ -911,8 +1045,10 @@ def read_all(
     on_progress: Callable[[float, str], None] | None = None,
     *,
     context: str | None = None,
+    close: bool = True,
 ) -> list[dict[str, Any]]:
-    """The dialogue events of every source.
+    """The dialogue events of every source; ``close``: free the backend's model at the end
+    (False: the caller does, after another reader shares it).
 
     Args:
         transcripts: Whisper segments (absolute time) per source path.
@@ -960,5 +1096,6 @@ def read_all(
                 ranked,
             )
     finally:
-        backend.close()
+        if close:
+            backend.close()
     return out
