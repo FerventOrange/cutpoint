@@ -264,10 +264,22 @@ def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(tmp_path, 
     media.copy_reads.add(content)  # what the probe did when the copy was registered
     folder = project / "ui" / "proxy"
     window = (0.0, 3.0) if kind == "window" else None
+    # the builds check the copy once prepare has returned: its own status call would otherwise
+    # probe again a key a fast build has just forgotten (a later request, not this one)
+    returned = threading.Event()
+    changed = ui_media._copy_changed
+
+    def copy_changed(real, copy):
+        assert returned.wait(10)
+        return changed(real, copy)
+
+    monkeypatch.setattr(ui_media, "_copy_changed", copy_changed)
 
     def request() -> None:
         # through prepare: it passes the copy flag and the content key on to the build
+        returned.clear()
         media.prepare(project, str(src), window)
+        returned.set()
         media.pool.submit(lambda: None).result(10)
         _wait_until(lambda: lane_idle(media))
 

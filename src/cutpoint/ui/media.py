@@ -527,7 +527,7 @@ class Media:
         try:
             i = probe(real)
             read = timeline_read(i)
-            if key == self._hash(real, real.stat(), not read):  # the other copy state's name
+            if key == self._other_name(real, read):
                 return False
             ok = (
                 real.suffix.lower() in BROWSER_CONTAINERS
@@ -556,6 +556,14 @@ class Media:
         except (FFmpegError, OSError, ValueError, KeyError):
             self.probed[key] = None
         return True
+
+    def _other_name(self, real: Path, read: bool) -> str | None:
+        """The content key of ``real`` named for the other copy state than the probe ``read``,
+        or None if ``real`` cannot be stat'ed now: no comparison then, the probe is kept."""
+        try:
+            return self._hash(real, real.stat(), not read)
+        except OSError:
+            return None
 
     @overload
     def _proxy_key(self, key: str) -> str: ...

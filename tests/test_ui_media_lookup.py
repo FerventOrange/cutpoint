@@ -329,6 +329,34 @@ def test_a_probe_not_kept_is_a_409_the_page_asks_again_and_a_failed_probe_a_404(
     assert (res.status_code, res.json()["detail"]) == (404, "source is failed")
 
 
+@pytest.mark.parametrize(
+    ("named", "vanishes"),
+    [(True, True), (False, False), (False, True)],
+    ids=["vanishes-after-probe", "made-up-key", "made-up-key-missing-file"],
+)
+def test_a_probe_is_kept_when_its_key_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool, vanishes: bool
+) -> None:
+    """The check that a probe read the copy state its key names stats the source again: a source
+    gone by then (or a key not named from it) keeps its probe result as before that check,
+    instead of a stat error turning a probe that succeeded into "failed"."""
+    src = tmp_path / "a.mkv"
+    src.write_bytes(DATA)
+    media = ui.Media()
+    key = media.key(src) if named else "k"
+    assert key is not None
+
+    def probe(path: Path):
+        if vanishes:
+            src.unlink()
+        return media_info(Path(path), duration=10.0)
+
+    patch_ui(monkeypatch, "probe", probe)
+    res = media.info(src, key)
+    assert res is not None and res[:3] == (False, 10.0, 1)
+    assert media.probed[key] == res and media._proxy_key(key) == key
+
+
 def test_window_content_keys_are_per_project(
     client: TestClient, tmp_path: Path, stat_keys: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
