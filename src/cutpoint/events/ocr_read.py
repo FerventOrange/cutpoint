@@ -659,8 +659,9 @@ def _box_cy(b: list) -> Any:
 
 # The OCR read's text geometry on a frame that is not 16:9 (raw OCR cache key "geometry"): 1:
 # row tolerances, layout steps, row padding, feed gaps and ``upscale`` follow the source's
-# picture as ``min_text_h`` does; 2: ``upscale`` follows the frame again (#1565)
-READ_GEOMETRY_VERSION = 2
+# picture as ``min_text_h`` does; 2: ``upscale`` follows the frame again (#1565); 3: the
+# generic big-text region is read on the picture, not at fixed frame coordinates (#1949)
+READ_GEOMETRY_VERSION = 3
 
 # Region kinds whose interpretation looks at pixels: only their reads keep a band.
 PIXEL_KINDS = ("feed",)
