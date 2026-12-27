@@ -1519,7 +1519,7 @@ def write_manifest(
             "format": {
                 "width": fmt.width,
                 "height": fmt.height,
-                "fps": fmt.fps,
+                "fps": fmt.rate,
                 "vertical": options.vertical,
             },
             "smart_tail": {
@@ -2001,11 +2001,11 @@ def _plan_export(project: Path, setup: _Setup, options: ExportOptions, out_dir: 
     fmt = _export_format(infos, pano, vertical, options.size, ordered)
     tail = setup.edges.tail
     logger.info(
-        "Exporting %d clips at %dx%d@%d (%s order); smart tail %s",
+        "Exporting %d clips at %dx%d@%g (%s order); smart tail %s",
         len(ordered),
         fmt.width,
         fmt.height,
-        fmt.fps,
+        float(fmt.fps),
         setup.order,
         f"on (min {tail.tail_min:.1f}s, max {tail.tail_max:.1f}s)"
         if _smart_tail_used(tail, ordered)

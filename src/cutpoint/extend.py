@@ -59,6 +59,7 @@ from cutpoint.encode import (
     check_lut,
     export_clip_checked,
     grade_from_entry,
+    read_rate,
 )
 from cutpoint.ffmpeg_utils import MediaInfo, probe
 from cutpoint.planning import (
@@ -583,7 +584,11 @@ def _plan_extend(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
     )
     by_file = {e["file"]: e for e in entries}
-    fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), int(fmt_d["fps"]))
+    try:
+        fps = read_rate(fmt_d["fps"])
+    except ValueError as err:
+        raise ValueError(f"{clips_dir / MANIFEST} is not a clips manifest ({err})") from None
+    fmt = OutputFormat(int(fmt_d["width"]), int(fmt_d["height"]), fps)
     vertical = bool(fmt_d.get("vertical"))
     files = clip_files(clips_dir)
     missing: list[str] = []

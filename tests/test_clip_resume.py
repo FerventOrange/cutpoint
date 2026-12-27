@@ -471,6 +471,36 @@ def test_the_key_changes_with_the_lut_file_and_the_version(tmp_path, monkeypatch
     assert key() != second
 
 
+def test_the_key_of_a_whole_rate_is_that_of_before_and_a_fraction_has_its_own(
+    tmp_path, monkeypatch
+):
+    """#2186: 30 and 60 fps hash as the ints they were (finished clips stay reusable), however
+    the rate is carried; 30000/1001 gets a key of its own."""
+    from fractions import Fraction  # noqa: PLC0415
+
+    from cutpoint import clipresume  # noqa: PLC0415
+    from cutpoint.encode import OutputFormat  # noqa: PLC0415
+
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    hashed: list[str] = []
+    real = cache.params_hash
+    monkeypatch.setattr(
+        cache, "params_hash", lambda p, length=10: hashed.append(json.dumps(p["format"])) or
+        real(p, length)
+    )  # fmt: skip
+
+    def key(fps) -> str:
+        return clipresume.clip_key(src, 0, 2, OutputFormat(1920, 1080, fps), False, None, 0.25,
+                                   "", None)  # fmt: skip
+
+    assert key(30) == key(Fraction(30)) and key(60) == key(Fraction(60))
+    assert hashed[0] == hashed[1] == "[1920, 1080, 30, false]"
+    assert hashed[2] == "[1920, 1080, 60, false]"
+    assert key(Fraction(30000, 1001)) not in {key(30), key(60)}
+    assert hashed[4] == '[1920, 1080, "30000/1001", false]'
+
+
 def test_a_hard_kill_leftover_that_cannot_be_renamed_is_left_alone(home, monkeypatch):
     """F9: recover_swap stops with an error and never deletes finished clips it cannot keep;
     an older resume folder is removed only once the rename went ahead."""

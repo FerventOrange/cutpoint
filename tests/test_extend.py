@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -496,6 +497,44 @@ def test_extend_rejects_a_manifest_entry_without_a_range(tmp_path):
     write(clips / "manifest.json", json.dumps({"format": FMT, "clips": [{"file": "001_a.mp4"}]}))
     with pytest.raises(ValueError, match=r"manifest.json is not a clips manifest"):
         extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+
+
+@pytest.mark.parametrize(("fps", "rate"), [(30, 30), ("30000/1001", Fraction(30000, 1001))])
+def test_extend_keeps_the_manifests_rate_old_or_fractional(tmp_path, reads, fake_export, fps, rate):
+    """#2186: an old manifest's int rate and a new "n/d" one reach the encoder and the new
+    manifest as they were, and ``--reuse`` from a folder of the same rate copies its clips."""
+    src = write(tmp_path / "a.mp4")
+    fmt_d = FMT | {"fps": fps}
+    clips = _clips_dir(tmp_path, source=str(src))
+    doc = json.loads((clips / "manifest.json").read_text(encoding="utf-8")) | {"format": fmt_d}
+    write(clips / "manifest.json", json.dumps(doc))
+    got: list = []
+    fake_export.on_call = lambda c: got.append(c.arguments["fmt"].fps)
+    out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert got == [rate] and type(got[0]) is type(rate)
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["format"] == fmt_d
+    again = extend.extend_clips(
+        clips,
+        Padding(1.0, 1.0),
+        out_dir=tmp_path / "again",
+        speech=SpeechSettings(enabled=False),
+        reuse_dir=out,
+    )
+    assert len(got) == 1 and (again / "001_a.mp4").read_bytes() == b"encoded"  # copied
+
+
+@pytest.mark.parametrize("bad", ["30/0", "29.97", 29.97])
+def test_extend_rejects_a_manifest_with_an_unreadable_rate(tmp_path, bad):
+    """#2186: a clean error, not the ValueError of ``int("30000/1001")`` or a traceback; the
+    manifest is left as it was (a rate ``rate_json`` never writes is not written back)."""
+    clips = tmp_path / "proj" / "clips"
+    write(clips / "001_a.mp4")
+    entry = {"file": "001_a.mp4", "source": "a.mp4", "start": 1.0, "end": 2.0}
+    text = json.dumps({"format": FMT | {"fps": bad}, "clips": [entry]})
+    write(clips / "manifest.json", text)
+    with pytest.raises(ValueError, match=r"manifest.json is not a clips manifest \(not a frame"):
+        extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert (clips / "manifest.json").read_text(encoding="utf-8") == text
 
 
 def test_extend_reuse_manifest_entry_without_start_is_not_reused(home, tmp_path, reads):
