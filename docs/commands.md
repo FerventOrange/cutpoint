@@ -945,8 +945,8 @@ it is" (the proposal without that move) as a suggestion under it, or is left out
 position or at the position it has. The proposal's `cut_range` or `keep_range` given in the source
 seconds of words `find_words` found in the same message goes to the times the edit plays them, and
 the summary says so. It is left as it is when its seconds, read as the edit's, are at words found
-in the chat, when those words play more than once, or when the moved proposal would go back to the
-assistant. Anything else, such as a position in words, an `add` of a
+in the chat, when those words play more than once, or when Cutpoint would have sent the proposal
+back or built its own, for either times. Anything else, such as a position in words, an `add` of a
 clip already there with times of its own, a `shorten` from each clip of more than the whole edit,
 or a proposal with nothing left after the repair, is sent back as before.
 

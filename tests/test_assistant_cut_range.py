@@ -1147,31 +1147,100 @@ def _said_in_later() -> Any:
     return p
 
 
-def test_a_moved_proposal_that_is_refused_is_refused_as_the_model_wrote_it(
-    monkeypatch: pytest.MonkeyPatch,
+GO_CUT = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}  # GO's source seconds
+GO_FIND = call("find_words", query="keep going")
+# message, the model's calls, whether the model's own proposal is shown at the end
+DECIDED = {
+    "refused": (  # F1: the move of the second cut is refused; the ops as written are too
+        "cut keep going and later",
+        [
+            GO_FIND,
+            call("find_words", query="later"),
+            call(
+                "propose_edit",
+                summary="Cut both.",
+                ops=[
+                    {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2},
+                    {"op": "cut_range", "edit_from": 60.0, "edit_to": 60.6},
+                ],
+            ),
+        ],
+        False,
+    ),
+    "built": (  # G1: the cut as written misses the opening's 10 s: code's own is shown
+        "cut the first 10 seconds and where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "built-if-moved": (  # moved, the cut would miss the closing 10 s: shown as written
+        "cut the last 10 seconds and where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "sent-back-kept": (  # sent back short of the length and kept; shown over a farther retry
+        "cut the part where she says keep going and make it 120 seconds",
+        [
+            GO_FIND,
+            call("propose_edit", summary="Cut it.", ops=[GO_CUT]),
+            call(
+                "propose_edit",
+                summary="Cut it.",
+                ops=[{"op": "cut_range", "edit_from": 10.0, "edit_to": 20.0}],
+            ),
+        ],
+        False,
+    ),
+    "answer-offered": (  # sent back for the answer; offered as it was when none comes
+        "why does she say keep going? cut that part",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "shown": (
+        "cut the part where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(DECIDED))
+def test_the_turn_is_decided_on_the_ops_as_the_model_wrote_them(
+    case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#2211 review F1: the second cut, at the source seconds of "later", was moved and then
-    refused, and the model was told why code's moved op fails, an op it never wrote. Every
-    request of the turn is now byte for byte what it is with the repair switched off."""
-    ops = [
-        {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2},
-        {"op": "cut_range", "edit_from": 60.0, "edit_to": 60.6},
-    ]
-    sent = []
+    """#2211 review F1, G1-G3: the repair changes where a cut lands, never whether or which
+    proposal is shown. G1: "cut the first 10 seconds and ..." showed only the moved cut, which
+    the move put in the opening, where code builds its own for the cut as written. Every request
+    of the turn, the eval hook's keys and the proposal shown or offered are what they are with the
+    repair switched off; only a proposal of the model's shown at once has the words' times."""
+    msg, script, moved = DECIDED[case]
+    sent, heard, shown = [], [], []
     for off in (proposing.SEND_BACK_OFF, {*proposing.SEND_BACK_OFF, "repair_cut_source"}):
+        keys: list[str] = []
         monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
-        fake = FakeProvider(
+        monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops, k=keys: k.append(key))
+        fake = FakeProvider([*script, Reply("Done.")])
+        events = run(fake, msg, proj=_said_in_later()).view()["events"]
+        sent.append(json.dumps(fake.requests, sort_keys=True, default=str))
+        heard.append([key for key in keys if key != "repair_cut_source"])
+        props = [e for e in events if e["kind"] == "proposal"]
+        shown.append(
             [
-                call("find_words", query="keep going"),
-                call("find_words", query="later"),
-                call("propose_edit", summary="Cut both.", ops=ops),
-                Reply("Done."),
+                (p["summary"], [(r["source"], r["start"], r["end"]) for r in p["after"]])
+                for p in props
             ]
         )
-        run(fake, "cut keep going and later", proj=_said_in_later())
-        sent.append(json.dumps(fake.requests, sort_keys=True, default=str))
-    assert sent[0] == sent[1]
-    assert "proposal rejected" in sent[0] and "to cut at exactly these times" in sent[0]
+    assert sent[0] == sent[1] and heard[0] == heard[1]
+    if not moved:
+        assert shown[0] == shown[1]
+        return
+    (on, on_rows), (was, was_rows) = shown[0][-1], shown[1][-1]
+    assert len(shown[0]) == len(shown[1]) == 1 and "Cutpoint cut" not in was
+    assert was_rows == [(B, 0.0, 30.0), (A, 40.0, 56.8), (A, 58.2, 90.0)]
+    assert on_rows == [(B, 0.0, 30.0), (A, 40.0, 46.8), (A, 48.2, 90.0)]
+    assert on.startswith(
+        "Cut it. The assistant cut 46.8 to 48.2 s of the edit, but those are the words' times "
+        "in the source; Cutpoint cut 36.8 to 38.2 s, where the edit plays them."
+    )
 
 
 def test_a_suggestion_in_source_seconds_is_left_as_the_model_gave_it() -> None:

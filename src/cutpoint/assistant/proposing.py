@@ -144,10 +144,9 @@ class Proposing(Offers):
     # the export settings the reader's reading names, with those the regexes add; None with no
     # reading of them (no reader, no reading or a reply without settings): Turn._read_intent
     _read_settings: tuple[str, ...] | None = None
-    # the model's ops of the main proposal whose ranges _cut_source moved (None: none moved), and
-    # whether the move is off while propose_edit checks the model's ops as they are
-    _cut_from: list[Any] | None = None
-    _source_off = False
+    # while _moved judges the moved version of a proposal already decided on: the eval hook is
+    # not told of the checks it asks again (_fires, _repaired)
+    _quiet = False
 
     def _checked(self, ops: Any, asked: bool = True) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
@@ -157,26 +156,12 @@ class Proposing(Offers):
         :data:`PROPOSED` (the user may pick it); one that only set them is sent back once where
         the message asks an edit or other export settings (the ``export_only`` send-back; kept,
         offered if the turn ends without a proposal: :meth:`_offer_left_out`), else no change
-        (:meth:`_no_change`).
-
-        The main proposal's ranges in a hit's source seconds are moved (:meth:`_cut_source`)
-        only when the moved proposal applies; else the model's ops are checked as they are, so
-        the model is told only of the ops it wrote (``_cut_from``: the model's ops when moved)."""
+        (:meth:`_no_change`)."""
         mapped, problem = _real_ops(ops, self.table)
         if mapped is None:
             return None, problem
-        mapped = _model_snaps(mapped)  # the model's ops (a proposal's or a suggestion's)
-        if not asked:
-            return self._checked_mapped(mapped, asked)
-        self._cut_from = None
-        source_cut = None if self._source_off else self._cut_source(mapped)
-        if source_cut is not None:
-            checked, problem = self._checked_mapped(source_cut[1], asked)
-            if checked is not None:
-                self._cut_from = list(mapped)
-                checked[REPAIRED] = [*source_cut[2], *checked.get(REPAIRED, [])]
-                return checked, problem
-        return self._checked_mapped(mapped, asked)
+        # the model's ops (a proposal's or a suggestion's)
+        return self._checked_mapped(_model_snaps(mapped), asked)
 
     def _checked_mapped(self, mapped: Any, asked: bool) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` of ``mapped``, the model's ops with real ids."""
@@ -256,7 +241,7 @@ class Proposing(Offers):
         if checked is None:
             return None, problem
         for key in keys:
-            if SEND_BACK_SEEN is not None:
+            if SEND_BACK_SEEN is not None and not self._quiet:
                 SEND_BACK_SEEN(key, list(mapped))
         logger.info("assistant: code repaired the proposal's ops: %s", keys)
         checked[REPAIRED] = lines
@@ -608,7 +593,7 @@ class Proposing(Offers):
         edges are the source seconds of find_words hits that the edit plays at other times moved
         to those times (:meth:`_cut_source_range`), and the user's line on each; None when none
         is or the repair is switched off. Only the ops of the model's main proposal come here
-        (:meth:`_checked`; a suggestion has no line to say so): the ops code builds, and
+        (:meth:`_moved`; a suggestion has no line to say so): the ops code builds, and
         ``cutpoint sequence apply``, are in edit seconds and never read a hit's source time."""
         if (
             len(self._word_edges) <= self._earlier_words
@@ -780,13 +765,12 @@ class Proposing(Offers):
             return op
         return {k: v for k, v in op.items() if k not in given} | moved | {"exact": True}
 
-    @staticmethod
-    def _fires(key: str, main: dict[str, Any]) -> bool:
+    def _fires(self, key: str, main: dict[str, Any]) -> bool:
         """Whether the send-back ``key`` (:data:`SEND_BACKS`), whose other conditions hold, is on;
-        the eval hook is told when it is."""
+        the eval hook is told when it is (not while :meth:`_moved` asks again)."""
         if key in SEND_BACK_OFF:
             return False
-        if SEND_BACK_SEEN is not None:
+        if SEND_BACK_SEEN is not None and not self._quiet:
             SEND_BACK_SEEN(key, list(main["ops"]))
         return True
 
@@ -824,14 +808,9 @@ class Proposing(Offers):
             return self._rejected(
                 page, f"error: proposal rejected: {problem}. Fix the ops and propose again."
             )
-        main = proposed
-        # a moved range stands only when the proposal is shown at once: whatever would go back
-        # to the model is worked out from the model's own ops instead (_as_written)
-        moved, state = self._cut_from, self._propose_state()
+        main = proposed  # the model's ops as written decide the turn; _moved only below
         leave = main.get(LEAVE)  # the "leave it where it is" choice of a repaired add
         if (built := self._built_from_reading(main)) is not None:  # code's, the model's second
-            if moved is not None:
-                return self._as_written(args, state)
             return self._show_built(*built, main, answer)
         if PROPOSED in main and not main["ops"]:  # only set_output fields left out: no change
             return self._show_left_out(main, answer)
@@ -839,8 +818,6 @@ class Proposing(Offers):
         if wrong := self._length_gap(summary, main, lambda: self._other_lengths(main)):
             gap = f"{gap} {wrong}" if gap else wrong
         if back := self._send_back(summary, main, gap):
-            if moved is not None:
-                return self._as_written(args, state)
             note, page = back
             if main.get("notes"):  # the model learns that its edges were not used
                 plain = self._ignored_line(main.get("ignored") or 0)
@@ -864,11 +841,10 @@ class Proposing(Offers):
         if (
             over and self._length_backs < MAX_LENGTH_BACKS and self._fires("fit_to", main)
         ):  # over the length asked: fit_to
-            if moved is not None:
-                return self._as_written(args, state)
             self._length_backs += 1
             return self._rejected(self._over_line(main["length"]), self._fit_note(main["length"]))
         full = main.pop(PROPOSED, None)  # the model's, with the settings left out of it
+        said = summary
         summary, main = self._finished(summary, main, changed)
         if (
             unanswered
@@ -879,12 +855,13 @@ class Proposing(Offers):
             and "answer" not in self._sent_back
             and self._fires("answer", main)
         ):
-            if moved is not None:
-                return self._as_written(args, state)
             self._sent_back.add("answer")  # once a turn, after the length checks above
             self._unanswered = (summary, main, full)  # offered if the turn ends without one
             logger.info("assistant: proposal sent back for the answer to a question")
             return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
+        moved = None if swapped else self._moved(args.get("ops"), said, main, gap)
+        if moved is not None:  # the model's own proposal is shown: with the words' times
+            summary, main, full, leave = moved
         if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
             answer = ""  # answer describes the model's proposal, not the one shown
         own = self._cut_suggestion(main) or self._fit_suggestion(main)
@@ -905,36 +882,63 @@ class Proposing(Offers):
                 checked.pop(key, None)
             suggestions.append(self._numbered("s", label.strip()[:80], checked))
         self._unanswered = self._left_out_pending = None
-        if moved is not None and not swapped and SEND_BACK_SEEN is not None:
-            SEND_BACK_SEEN("repair_cut_source", moved)
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         if answer:  # the answer to a question asked with the edit: a reply line above it, not
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
 
-    def _propose_state(self) -> tuple[set[str], int, int]:
-        """What checking a proposal changes of the turn: the send-backs asked, the length
-        send-backs and the proposals kept to offer (:meth:`_as_written` puts them back)."""
-        return set(self._sent_back), self._length_backs, len(self._candidates)
-
-    def _as_written(
-        self, args: dict[str, Any], state: tuple[set[str], int, int]
-    ) -> tuple[str, bool]:
-        """``propose_edit`` of ``args`` with the model's ops as it wrote them, for a proposal
-        whose ranges :meth:`_cut_source` moved that would not be shown at once: the turn as
-        it was before (``state``, :meth:`_propose_state`), so the model is sent what it would
-        be sent with no move, never words on ops it did not write."""
-        sent, backs, kept = state
-        self._sent_back.clear()
-        self._sent_back.update(sent)
-        self._length_backs = backs
-        del self._candidates[kept:]
-        self._source_off = True
+    def _moved(
+        self, ops: Any, said: str, shown: dict[str, Any], gap: str | None
+    ) -> tuple[str, dict[str, Any], dict[str, Any] | None, tuple[str, list[Any]] | None] | None:
+        """``(summary, proposal, full, leave)`` to show in the place of ``shown``: the model's
+        proposal of ``ops`` (summary ``said``; ``gap``: what it claims that the ops do not do),
+        decided on as written and to be shown as it is, with its ranges moved to where the edit
+        plays the words (:meth:`_cut_source`). The repair changes only where a cut lands: None
+        (``shown`` stands) when nothing moves, the moved ops do not apply, or a check would take
+        the moved proposal another way: code's own (:meth:`_built_from_reading`), a send-back,
+        fit_to, a closer one sent back before, the summary's gap, code's fill or pace. The eval
+        hook is told only of the repair, once the moved proposal is the one shown."""
+        mapped = _real_ops(ops, self.table)[0]
+        if mapped is None or (cut := self._cut_source(_model_snaps(mapped))) is None:
+            return None
+        self._quiet = True  # the checks are asked again: not counted twice
         try:
-            return self._tool_propose_edit(args)
+            got = self._checked_mapped(cut[1], True)[0]
+            if got is None or not got["ops"]:  # the moved ops must apply
+                return None
+            moved_gap = summary_gap(said, got["diff"], got.get("color"), got.get("output"))
+            if wrong := self._length_gap(said, got, lambda: self._other_lengths(got)):
+                moved_gap = f"{moved_gap} {wrong}" if moved_gap else wrong
+            if (
+                bool(moved_gap) != bool(gap)
+                or self._built_from_reading(got) is not None
+                or self._backs(got, moved_gap)
+            ):
+                return None
+            target = self.intent.target_seconds
+            was = self._closest() if target and self._candidates else None
+            if was is not None and self._rank(was[1]) < self._rank(got):
+                return None
+            over = target and not self._as_is(got) and self._rank(got)[0]
+            if (
+                over
+                and not _fits(got["ops"])
+                and self._length_backs < MAX_LENGTH_BACKS
+                and self._fires("fit_to", got)
+            ):
+                return None
         finally:
-            self._source_off = False
+            self._quiet = False
+        got[REPAIRED] = [*cut[2], *got.get(REPAIRED, [])]
+        leave = got.get(LEAVE)
+        full = got.pop(PROPOSED, None)
+        summary, main = self._finished(said, got, bool(gap))
+        if _code_made(main) != _code_made(shown):  # the answer check sees the same
+            return None
+        if SEND_BACK_SEEN is not None:
+            SEND_BACK_SEEN("repair_cut_source", list(mapped))
+        return summary, main, full, leave
 
     def _clear_alone(self, ops: Any) -> bool:
         """The model's ``ops`` are removals only (they were refused with :data:`CLEAR_OFFERED`)
@@ -1345,12 +1349,28 @@ class Proposing(Offers):
         rules that out (:attr:`Check.offered`). A proposal that misses a part, a length or an
         amount the reading names in full is not sent back: code builds its own in its place
         (:meth:`_built_from_reading`)."""
+        fired = self._backs(main, gap)
+        for check, _ in fired:
+            if check.length:
+                self._length_backs += 1
+            self._sent_back.add(check.key)
+        if any(c.keeps for c, _ in fired) and all(c.offered for c, _ in fired):
+            self._candidates.append((summary, main, bool(gap)))
+        if not fired:
+            return None
+        return " ".join(b.note for _, b in fired), " ".join(b.page for _, b in fired)
+
+    def _backs(self, main: dict[str, Any], gap: str | None) -> list[tuple[Check, SendBack]]:
+        """The :data:`CHECKS` that send the proposal ``main`` back (``gap``: what its summary
+        claims that the ops do not do), with their notes, in their order, as
+        :meth:`_send_back` asks them; the turn's counts are left as they are."""
         proposal = Proposal(main, gap)
         fired: list[tuple[Check, SendBack]] = []
+        backs = self._length_backs
         for check in CHECKS:
             if check.key in self._sent_back:  # once a turn
                 continue
-            if check.length and self._length_backs >= MAX_LENGTH_BACKS:
+            if check.length and backs >= MAX_LENGTH_BACKS:
                 continue
             if check.needs is not None and all(c.key != check.needs for c, _ in fired):
                 continue
@@ -1358,14 +1378,9 @@ class Proposing(Offers):
             if back is None:
                 continue
             if check.length:
-                self._length_backs += 1
-            self._sent_back.add(check.key)
+                backs += 1
             fired.append((check, back))
-        if any(c.keeps for c, _ in fired) and all(c.offered for c, _ in fired):
-            self._candidates.append((summary, main, bool(gap)))
-        if not fired:
-            return None
-        return " ".join(b.note for _, b in fired), " ".join(b.page for _, b in fired)
+        return fired
 
     def _outside_edge(self, main: dict[str, Any]) -> bool:
         """Whether the proposal ``main`` has a ``shorten`` op and removes or shortens a clip
@@ -1603,6 +1618,11 @@ class Check:
     needs: str | None = None
     keeps: bool = False
     offered: bool = True
+
+
+def _code_made(main: dict[str, Any]) -> bool:
+    """Whether code filled, topped up or spread the finished proposal ``main``."""
+    return bool(main.get("auto") or main.get("pace"))
 
 
 def _snap_alone(ops: Any) -> bool:
