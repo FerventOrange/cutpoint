@@ -213,7 +213,8 @@ def _program(jump_s: float | None = None, stray: str = "", delay: int = 0) -> li
     far on (its sound first after the join, as in #2198). ``stray``: the picture whose time is
     out of place: ``"before"`` the last reference one before the join (as a demuxer stamps it,
     from the first picture after it), ``"after"`` the first one after it (100 s further on),
-    ``"damaged"`` one in the middle (1 h ahead)."""
+    ``"first"`` the first one of all (100 s on), ``"damaged"`` one in the middle (1 h ahead),
+    ``"late <s>"`` that one shown ``<s>`` seconds after it is decoded."""
     starts = [200_000] if jump_s is None else [200_000, 202_000 + round(jump_s * 1000)]
     order = [0] + [f for k in range(3, 49, 3) for f in (k, k - 2, k - 1)]  # decoding order
     parts = []
@@ -225,10 +226,14 @@ def _program(jump_s: float | None = None, stray: str = "", delay: int = 0) -> li
         parts[0][0][-3][1] = parts[1][0][0][0]  # (P48, then B46 and B47)
     if stray == "after":
         parts[1][0][0][1] += 100_000
+    if stray == "first":
+        parts[0][0][0][1] += 100_000
     if stray == "damaged":
         parts[0][0][20][1] += 3_600_000
+    if stray.startswith("late "):
+        parts[0][0][20][1] = parts[0][0][20][0] + round(float(stray[5:]) * 1000)
     return [SimpleNamespace(dts=d, pts=s, duration=n, time_base=Fraction(1, 1000), stream_index=i,
-                            stream=SimpleNamespace(type=("video", "audio")[i]))
+                            stream=SimpleNamespace(type=("video", "audio")[i]), size=0)
             for video, sound in parts
             for d, s, n, i in sorted(video + sound, key=lambda p: p[0])]  # fmt: skip
 
@@ -242,9 +247,12 @@ def _program(jump_s: float | None = None, stray: str = "", delay: int = 0) -> li
         (-100, "before", 0, (202, 102), None),  # (its start is the stray time, as before)
         (None, "", 667, None, 2.7),  # a long reorder (16 pictures at 24 fps)
         (None, "damaged", 0, None, 2),
+        (None, "first", 0, None, 2),
+        (None, "late 9.9", 0, None, 10.8),  # (its time counts, as before)
+        (None, "late 10.1", 0, None, 2),
     ],
     ids=["joined", "joined-stray-before", "joined-stray-after", "joined-back-stray-before",
-         "long-reorder", "damaged"],
+         "long-reorder", "damaged", "stray-first", "shown-9.9s-late", "shown-10.1s-late"],
 )  # fmt: skip
 def test_a_picture_stamped_far_from_where_it_is_decoded_hides_no_jump(
     jump_s, stray, delay, jump, plays_s
@@ -252,8 +260,10 @@ def test_a_picture_stamped_far_from_where_it_is_decoded_hides_no_jump(
     """#2198: the demuxer stamped the last reference picture before a jump ahead with a time
     from after it, so the picture seemed to play over the join, the sound's jump read as a
     pause the picture played through and the picture's as one the sound played through: no
-    jump. A time over 10 s after its own decoding time no longer counts for a stream's end."""
-    walker = timing.walk(SimpleNamespace(demux=lambda: iter(_program(jump_s, stray, delay))))
+    jump. A time over 10 s after its own decoding time no longer counts for a stream's end, in
+    the full pass and in the read of an MP4's first and last pictures alike."""
+    packets = _program(jump_s, stray, delay)
+    walker = timing.walk(SimpleNamespace(demux=lambda: iter(packets)))
     with pytest.raises(StopIteration) as done:
         while True:
             next(walker)
@@ -263,3 +273,8 @@ def test_a_picture_stamped_far_from_where_it_is_decoded_hides_no_jump(
     assert got == [[jump] if jump else []] * 2  # (the picture's, the sound's)
     if plays_s is not None:
         assert found.plays_s == pytest.approx(plays_s, abs=0.1)
+    if jump_s is None or jump_s > 0:  # (the read takes the latest end: the last part's here)
+        video = [p for p in packets if p.stream_index == 0]
+        ends = timing._Ends()
+        assert ends.read(iter(video), [p.dts for p in video], 0, len(video), 10**9)
+        assert ends.end == pytest.approx(found.streams[0].end)
