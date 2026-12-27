@@ -32,7 +32,7 @@ uv run pytest -m "not slow and not ffmpeg"   # quicker local run
 uv run pytest -n 0 path/to/test_file.py  # serial, needed for pdb
 uvx ruff@0.17.1 check src tests scripts
 uvx ruff@0.17.1 format --check src tests scripts
-uvx pyright@1.1.414 --pythonpath .venv/bin/python   # blocking in CI; after uv sync
+uvx pyright@1.1.414 --pythonpath .venv/bin/python   # blocking in CI; after uv sync; on Windows .venv/Scripts/python.exe
 npx --yes @biomejs/biome@2.6.9 lint src/cutpoint/web   # blocking in CI
 npm ci && npm test                       # when you change src/cutpoint/web/*.js (Node 22 or newer)
 uv run python scripts/changelog.py --check   # validates changelog.d/ fragments

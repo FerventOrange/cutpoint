@@ -22,12 +22,11 @@ limit is fixed.
 
 - The transcript goes to the dialogue reader as plain lines, so speech that sounds like an instruction to the model can change which talk stretches are marked funny or heated. Nothing else in the analysis is affected. (#1142)
 - A recording gets the same transcript on every fresh analysis only on the same machine with the same GPU driver and library versions, whatever else is analysed with it; another GPU, driver or faster-whisper/ctranslate2 version can give a different one, and so can, when Whisper runs on the CPU, another number of CPU threads (a different machine, or `OMP_NUM_THREADS`). The first fresh analysis after this fix can also differ once from a transcript cached before it. (#2081)
+- The overlay layer, which runs only with `cutpoint events <project> --layers overlay`, reads every keyframe of a long talk source, so it is slow where it finds nothing: 452 s on a 139-minute podcast (about 3.3 s per minute of footage). (#1775)
 
 ## Vision
 
 - Hosted Vision models are sent no fixed seed, so their ratings of the same moments can differ between runs. Ollama ratings repeat with the same model setup; use Ollama when you need repeatable ratings. (#1866)
-
-- The overlay layer, which runs only with `cutpoint events <project> --layers overlay`, reads every keyframe of a long talk source, so it is slow where it finds nothing: 452 s on a 139-minute podcast (about 3.3 s per minute of footage). (#1775)
 - Sound-event and visual results cached before Cutpoint 0.6.0 are not made again, so they lack two fixes: the sound events at the joins of a recovered (`--recover`) multi-part source, and the visual layer's second decode at 1 fps when a source's keyframes are more than 1.5 s apart after its first 12 s (those stretches score 0). Run `cutpoint events <project> --force audio visual` to make them again; voice results of that age are made again on their own. (#1228)
 
 ## AI Chat
@@ -118,8 +117,7 @@ limit is fixed.
 - One job runs at a time in the workspace, so an analysis is refused while a model downloads; start it again when the download ends. (#2165)
 - When the Whisper model is missing and the download fails because of a TLS or certificate problem (for example behind a proxy that inspects traffic), `analyze` says there is no connection to the model host, although the computer is online. `cutpoint -v analyze ...` also prints the underlying error, which names the certificate problem. (#2182)
 - `cutpoint capabilities --json` lists a missing Whisper model only for the default size, so an analysis with another `--model` size has no entry in `missing_models` when that model is not downloaded. (#2182)
-
-- On Linux, only an AMD graphics card decodes on the GPU (VAAPI), and only 8-bit H.264 sources: a 10-bit or HEVC source, or any source on an Intel card, is decoded on the CPU without a message, which is slower. (#883)
+- On Linux, an AMD graphics card decodes on the GPU (VAAPI) only 8-bit limited-range 4:2:0 H.264 sources; any other source (10-bit, HEVC, 4:2:2, full-range) is decoded on the CPU without a message, which is slower, and an Intel card has no GPU decode. NVIDIA cards are not affected. (#883)
 
 ## For contributors
 
