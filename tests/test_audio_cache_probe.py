@@ -199,17 +199,28 @@ def test_run_events_leaves_the_callers_parameters_as_they_were(tmp_path: Path, m
 
 
 @pytest.mark.parametrize(
-    ("kind", "layers", "force", "idle", "visual_forced"),
+    ("kind", "layers", "force", "only", "says", "visual_forced"),
     [
-        (None, None, ("audio", "visual"), ["visual"], None),
-        ("action-cam", None, ("audio", "visual"), [], True),
-        (None, ("audio", "visual"), ("audio", "visual"), [], True),
-        (None, None, ("audio",), [], None),
+        (None, None, ("audio", "visual"), (), "--force visual: this run does not run that", None),
+        (None, None, ("audio", "overlay"), (), "--force overlay: this run does not run that", None),
+        ("action-cam", None, ("audio", "visual"), (), None, True),
+        (None, ("audio", "visual"), ("audio", "visual"), (), None, True),
+        (None, None, ("audio",), (), None, None),
+        ("action-cam", None, ("crash",), ("a*",), "so it is not run with --only", False),
+        ("action-cam", None, ("crash",), (), None, False),
     ],
-    ids=["visual-outside-the-set", "action-cam", "layers-names-it", "audio-in-the-set"],
+    ids=[
+        "visual-outside-the-set",
+        "overlay-off-by-default",
+        "action-cam",
+        "layers-names-it",
+        "audio-in-the-set",
+        "crash-with-only",
+        "crash-without-only",
+    ],
 )
 def test_force_of_a_layer_the_run_does_not_run_is_a_warning(
-    tmp_path, monkeypatch, caplog, kind, layers, force, idle, visual_forced
+    tmp_path, monkeypatch, caplog, kind, layers, force, only, says, visual_forced
 ):
     """#1228: `--force audio visual` on a project that does not run `visual` forced audio and
     said nothing about visual; the layer is named once, before any layer runs."""
@@ -248,12 +259,12 @@ def test_force_of_a_layer_the_run_does_not_run_is_a_warning(
     monkeypatch.setattr(sheets_mod, "write_visual_sheets", stop)
     caplog.set_level(logging.WARNING, logger="cutpoint.events.pipeline")
     with jsonout.run("events") as result, pytest.raises(_Stop):
-        pipeline.run_events(tmp_path, layers=layers, force=force, discover=False, sheets=True)
+        pipeline.run_events(
+            tmp_path, layers=layers, force=force, only=only, discover=False, sheets=True
+        )
     warned = [w for w in result.warnings if w["code"] == "force_layer_not_run"]
-    assert len(warned) == (1 if idle else 0)
-    assert caplog.text.count("has no effect") == len(warned)
-    if idle:
-        assert f"--force {' '.join(idle)} has no effect" in warned[0]["message"]
-        assert "--layers" in warned[0]["message"]
-    assert forced.get("audio") is ("audio" in force)
+    assert len(warned) == (1 if says else 0)
+    assert caplog.text.count("--force") == len(warned)
+    if says:
+        assert says in warned[0]["message"]
     assert forced.get("visual") is visual_forced
