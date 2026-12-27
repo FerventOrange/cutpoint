@@ -756,7 +756,7 @@ def test_without_a_usable_record_the_preview_and_waveform_commands_are_the_ones_
     ts_vf = f"trim=start={trim},setpts='max(0,PTS-({clock})/TB)'," + _SCALE
     ts_mix = ["-filter_complex", _TS_GRAPH.replace("{clock}", clock), "-map", "[a]"]
     want_ts = [
-        *head(ts, ts_mix, vf=ts_vf, window=["-copyts", "-ss", "0.000"]),
+        *head(ts, ts_mix, vf=ts_vf, window=["-copyts"]),
         *_TAIL,
         "-t",
         "2.000",

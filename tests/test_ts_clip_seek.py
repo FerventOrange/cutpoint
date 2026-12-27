@@ -154,7 +154,8 @@ NONE = {"packets": []}
         ([FFmpegError("ffprobe timed out")], 30.0, 18.0, True),
         ([FFmpegError("ffprobe timed out")], 5.0, 0.0, True),
         ([NONE], 5.0, 0.0, True),  # read from the file's start: no wider read
-        ([NONE, NONE], 100.0, 40.0, True),
+        ([NONE, NONE, NONE], 100.0, 0.0, True),  # none up to the file's start (#2230)
+        ([NONE] * 5, 1000.0, 940.0, True),  # none within KEY_SCAN_MAX_S: 60 s before (#2230)
         ([NONE, {"packets": [{"pts_time": "51.5", "flags": "K_"}]}], 100.0, 48.0, False),
     ],
 )
