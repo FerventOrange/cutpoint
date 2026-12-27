@@ -1404,19 +1404,19 @@ def test_the_cap_refusal_says_the_direction_and_how_to_shorten() -> None:
     for edit, why in [
         (
             {"start_delta": -30},
-            "the start would move 30 s earlier (a longer clip); to shorten from the start give "
+            "the start would move 30 s earlier (outward); to shorten from the start give "
             "a later start or a positive start_delta, or use shorten; outward is at most +10 s "
             "per edge in a proposal (asked +30 s)",
         ),
         (
             {"start": 10},  # absolute, as a sequence apply file gives it
-            "the start would move 30 s earlier (a longer clip); to shorten from the start give "
+            "the start would move 30 s earlier (outward); to shorten from the start give "
             "a later start or a positive start_delta, or use shorten; outward is at most +10 s "
             "per edge in a proposal (asked +30 s)",
         ),
         (
             {"end_delta": 30},
-            "the end would move 30 s later (a longer clip); to shorten from the end give an "
+            "the end would move 30 s later (outward); to shorten from the end give an "
             "earlier end or a negative end_delta, or use shorten; outward is at most +10 s "
             "per edge in a proposal (asked +30 s)",
         ),

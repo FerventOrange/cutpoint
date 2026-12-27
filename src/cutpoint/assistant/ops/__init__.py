@@ -703,10 +703,10 @@ def _apply(
                                 grew = float(first[edge]) - row[edge] if row[edge] < was else 0.0
                             if grew > MAX_GROW_S + 1e-6:
                                 way = (
-                                    "earlier (a longer clip); to shorten from the start give a "
+                                    "earlier (outward); to shorten from the start give a "
                                     "later start or a positive start_delta"
                                     if edge == "start"
-                                    else "later (a longer clip); to shorten from the end give an "
+                                    else "later (outward); to shorten from the end give an "
                                     "earlier end or a negative end_delta"
                                 )
                                 raise OpsError(

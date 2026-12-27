@@ -298,7 +298,7 @@ def test_sequence_apply_refuses_a_start_moved_far_earlier_and_says_the_way_to_sh
     code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, items)])
     assert code == 1 and doc["error"]["code"] == "bad_args", doc
     message = doc["error"]["message"]
-    assert "op 1 (trim h002): the start would move 30 s earlier (a longer clip)" in message
+    assert "op 1 (trim h002): the start would move 30 s earlier (outward)" in message
     assert "give a later start or a positive start_delta, or use shorten" in message
     assert (project / "ui" / "review.json").read_bytes() == before
 
