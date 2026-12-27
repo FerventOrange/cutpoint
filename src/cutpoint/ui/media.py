@@ -43,6 +43,7 @@ from cutpoint.ffmpeg_utils import (
     mix_cut,
     mix_head,
     picture_seek,
+    placed_window,
     probe,
     timeline_read,
     track_starts,
@@ -155,6 +156,35 @@ def _ts_window(
     except (FFmpegError, OSError) as err:
         logger.debug("%s: range proxy read plainly: %s", real.name, err)
         return None
+
+
+# A video stream this much (s) or more after the file's first stream starts late: half a tick of
+# the 90 kHz clock, as ffmpeg_utils.ts_placed counts
+LATE_PICTURE_S = 5e-6
+
+
+def _late_picture(info: MediaInfo) -> bool:
+    """Whether ``info`` is of an MPEG-TS/PS whose video stream starts after its first stream:
+    read without that file's sound (beside the sound files), ffmpeg starts it at the video
+    (:func:`~cutpoint.ffmpeg_utils.picture_lead`), so a plain read put the picture early."""
+    return ts_clock(info) and info.vstart >= LATE_PICTURE_S
+
+
+def _files_picture(real: Path, dur: float) -> tuple[list[str], str] | None:
+    """The input options and the first picture filters of a proxy of ``real`` from its start,
+    ``dur`` s long, whose sound is read from the sound files: those of a clip's export from 0
+    (:func:`~cutpoint.ffmpeg_utils.placed_window`, by the file's own timestamps), so a late
+    video stream (:func:`_late_picture`) keeps its delay against the files, which start at the
+    file's start (:func:`~cutpoint.sound.span`). None: read plainly as before (another container,
+    whose read ffmpeg starts at the file's start, a video that starts first, or no probe)."""
+    try:
+        info = probe(real)
+    except (FFmpegError, OSError):
+        return None
+    if not _late_picture(info):
+        return None
+    window = placed_window(info, 0.0, dur)
+    return window.seek, window.video
 
 
 def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileSound | None:
@@ -275,6 +305,10 @@ def proxy_args(
             (start, head), place = window
     wavs: list[str] = []
     if sound:  # the picture keeps its placement; the files have the sound
+        if not lo:  # the whole file or a window from 0: the picture read from its start
+            picture = _files_picture(real, duration)
+            if picture is not None:
+                start, head = picture
         wavs, graph = _file_audio(sound, duration, 0.0, "", input_idx=1)
         audio = ["-filter_complex", graph, "-map", "[a]"]
     elif sound is not None:  # no sound in the range: no audio, as of a source without any
@@ -479,6 +513,9 @@ class Media:
         # keys of recordings whose sound files only a clip's export uses (packets that did not
         # decode): their proxies made before the previews used them have the recording's own sound
         self.clip_sounds: set[str] = set()
+        # keys of MPEG-TS/PS sources whose video starts late (_late_picture): their proxies from
+        # the start read beside the sound files before had the picture that much early
+        self.late_pictures: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -514,6 +551,7 @@ class Media:
             for marks in (
                 self.copy_reads,
                 self.clip_sounds,
+                self.late_pictures,
                 self.cut_mixes,
                 self.offset_tracks,
                 self.unread_starts,
@@ -584,6 +622,8 @@ class Media:
                 self.copy_reads.add(key)
             if _clip_sound_only(real, i, read):
                 self.clip_sounds.add(key)
+            if _late_picture(i):
+                self.late_pictures.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -611,7 +651,9 @@ class Media:
         whose proxies made before #1917 may lack its sound from there, and one for a recording
         read through its timeline copy, whose proxies made before they read the copy read the
         recording itself, and one whose sound files only a clip's export used before (packets of
-        a track did not decode: :func:`_clip_sound_only`). Never runs ffprobe."""
+        a track did not decode: :func:`_clip_sound_only`), and one for an MPEG-TS/PS whose video
+        starts late, whose proxies from its start read beside its sound files had the picture
+        early (:func:`_late_picture`). Never runs ffprobe."""
         if not key:
             return key
         return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
@@ -624,6 +666,7 @@ class Media:
         tag += "|tracks-end" if cut else ""
         tag += "|copy-read" if key in self.copy_reads else ""
         tag += "|clip-sound" if key in self.clip_sounds else ""
+        tag += "|picture-start" if key in self.late_pictures else ""
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
