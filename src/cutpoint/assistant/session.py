@@ -47,7 +47,7 @@ from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.prompting import Prompting, _earlier_reply, _without_folder, _without_names
-from cutpoint.assistant.proposing import Proposing, _answer_line
+from cutpoint.assistant.proposing import ANSWER_ASKED, Proposing, _answer_line
 from cutpoint.assistant.providers import (
     OllamaProvider,
     OutputCapError,
@@ -276,6 +276,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
+        # the last thing sent to the model is the answer send-back (ANSWER_ASKED): only a text
+        # right after it is the answer; after any other call, result or message it is not
+        self._asked_answer = False
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
         # (SPLICE_NUDGE)
@@ -623,6 +626,7 @@ class Turn(Prompting, ToolCalls, Proposing):
             if closing and not noted:
                 messages.append({"role": "user", "content": CLOSING_JSON if json_mode else CLOSING})
                 noted = True
+                self._asked_answer = False
             self._fit(messages, json_mode)
             if self._read_talk:  # done: the rule to call it goes
                 rules = messages[0]["content"].replace(best_talk.TURN_RULE, "")
@@ -639,6 +643,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages = self._messages(True)
                 base = len(messages)
                 noted = False
+                self._asked_answer = False
                 continue
             except OutputCapError as err:  # the context is not the problem: ask for less output
                 if capped:
@@ -670,6 +675,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 calls, text, problem = _from_json(reply.text)
                 if problem:
                     messages.append({"role": "user", "content": f"error: {problem}"})
+                    self._asked_answer = False
                     if closing:  # no answer in the closing round: once more, then the best
                         rounds, again = _once_more(rnd, again)
                     continue
@@ -677,6 +683,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages.append(reply.message)
                 calls, text = reply.tool_calls, reply.text.strip()
             if not calls:
+                # this reply's own text, before an earlier nudged one stands in for it: only it can
+                # answer the send-back
+                answer = text if self._asked_answer else ""
                 if self._nudged is not None and not text:
                     text = self._nudged  # the answer given again is empty: the first one stands
                 if not text and closing:  # once more, then the turn's best
@@ -691,12 +700,13 @@ class Turn(Prompting, ToolCalls, Proposing):
                     # never get it, and the reply after it is the answer); never a proposal's
                     # reply line: it may say no change is made (#1713)
                     self._nudged = text
+                    self._asked_answer = False
                     messages.append({"role": "user", "content": nudge})
                     continue
                 # the earlier proposal beats an answer in text; else a start over gets the
                 # clear, a short sequence the fill to review. Any card is code's: the text, which may contradict it ("I
                 # cannot reach it"), is not shown above it (#1713)
-                if not self._offered_end(messages, json_mode, text):
+                if not self._offered_end(messages, json_mode, answer):
                     self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
@@ -707,6 +717,8 @@ class Turn(Prompting, ToolCalls, Proposing):
                     result, final = NOT_RUN, False
                 else:
                     result, final = self._call(call)
+                # strict: a text after any other call (a read tool too) is not taken as the answer
+                self._asked_answer = result == ANSWER_ASKED
                 if final:
                     self._answer_round(messages, json_mode, calls[i:])
                     self._finish("done")

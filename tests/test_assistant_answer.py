@@ -552,24 +552,35 @@ def _text(text: str, json_mode: bool) -> Reply:
     return Reply(text, [], {"role": "assistant", "content": text})
 
 
+REJECTED = call("propose_edit", summary="Moved m99.", ops=[{"op": "move", "id": "m99", "to": 1}])
+NUDGED = _text("Now let me search for the jump first.", False)
+ASKED = "It jumps at 0:03."  # the answer round's reply
+
+
 @pytest.mark.parametrize(
-    ("json_mode", "text", "requests", "answer"),
+    ("json_mode", "before", "after", "text", "requests", "answer"),
     [
-        (False, "Yes, m2 jumps.", 2, "Yes, m2 jumps."),  # the model's text: no more requests
-        (True, "Yes, m2 jumps.", 2, "Yes, m2 jumps."),
-        (False, "None", 3, "It jumps at 0:03."),  # a placeholder: the answer round asks
+        (False, [], [], "Yes, m2 jumps.", 2, "Yes, m2 jumps."),  # the text: no more requests
+        (True, [], [], "Yes, m2 jumps.", 2, "Yes, m2 jumps."),
+        (False, [], [], "None", 3, ASKED),  # a placeholder: the answer round asks
+        # a text after a rejected proposal is about that one, not the answer: the round asks
+        (False, [], [REJECTED], "I can't move that clip.", 4, ASKED),
+        (False, [NUDGED], [], "", 4, ASKED),  # an empty reply: the nudged text is no answer
+        # strict: a text after a read tool is not taken as the answer either
+        (False, [], [call("find_moments", query="jump")], "Yes, m2 jumps.", 4, ASKED),
     ],
 )
 def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text(
-    json_mode: bool, text: str, requests: int, answer: str
+    json_mode: bool, before: list[Reply], after: list[Reply], text: str, requests: int, answer: str
 ) -> None:
     """Bug: a model sent back for the answer that then answered in text got the proposal shown
-    with no answer and no answer round. Its text is shown after the card, never above it
-    (#1713); with no usable text the answer round asks for it."""
+    with no answer and no answer round. Only its text right after the send-back is shown, after
+    the card, never above it (#1713); with no usable text the answer round asks for it."""
     propose = as_json if json_mode else call
-    script = [propose("propose_edit", summary=FLOW, ops=MOVE), _text(text, json_mode)]
+    proposed = propose("propose_edit", summary=FLOW, ops=MOVE)
+    script = [*before, proposed, *after, _text(text, json_mode), _text(ASKED, json_mode)]
     caps = Capabilities(False, True) if json_mode else Capabilities(True, False)
-    fake = FakeProvider([*script, _text("It jumps at 0:03.", json_mode)], caps)
+    fake = FakeProvider(script, caps)
     turn = run(fake, QUESTION)
     assert turn.status == "done", turn.error
     assert shown(turn) == [("proposal", FLOW), ("reply", answer)]
