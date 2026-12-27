@@ -33,7 +33,7 @@ limit is fixed.
 
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
 - For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
-- A clock time in a chat message ("the clip at 2:15") is read as a time of the edited video, for the line that tells the model which clip plays then as for the removal code offers; a time meant in the source recording is not understood. (#PR)
+- A clock time in a chat message ("the clip at 2:15") is read as a time of the edited video, for the line that tells the model which clip plays then as for the removal code offers; a time meant in the source recording is not understood. (#2216)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
 - When a `fit_to` comes short of the length asked, its result line can leave out the speech or event that kept a plain clip whole and name only exact clips or clips at their shortest. (#1886)
