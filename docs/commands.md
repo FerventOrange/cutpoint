@@ -346,6 +346,8 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   names only, numbered when two sources share a name (`clip.mp4 (2)`).
 - Watching a moment sends one image of 6 frames (9 for a clip over 12 s) with its transcript lines.
   An Ollama on this machine needs no consent for it.
+- That image costs about 1,500 image tokens on Claude, or about 750 when the model's context is
+  under 24,576 tokens and the image is sent at half size.
 - Any other provider gets frames only after "Allow for this project", saved as
   `assistant.frames_consent` (`frames-v1:<provider>@<host>`); remove the entry to take it back.
 - Neither the chat consent nor the Vision consent covers frames for the chat, and the chat consent
@@ -1015,6 +1017,8 @@ the process that holds it. A lock left by a killed run is taken over once its pr
   The other edge still adjusts.
 - An overlapping neighbour gives way to a sticky edge. `cutpoint ui` makes an edge sticky when you
   drag or roll it.
+- So an edge you dragged wins over one Cutpoint chose: the neighbouring clip gets shorter. A
+  warning appears only when the neighbour is left out or two dragged edges overlap.
 
 </details>
 
