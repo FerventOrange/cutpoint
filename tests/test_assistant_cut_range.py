@@ -1226,6 +1226,59 @@ def test_a_shorten_by_the_minutes_said_gets_code_s_shorten_of_the_seconds(
     assert event["suggestions"][0]["ops"] == [slip]
 
 
+def shortens(**op: Any) -> Callable[[list[dict[str, Any]]], Any]:
+    """A proposal of one shorten ``op``; ``"ids": [1]`` names clips by their edit position."""
+
+    def reply(messages: list[dict[str, Any]]) -> Any:
+        text = "\n".join(m["content"] for m in messages if isinstance(m.get("content"), str))
+        given = dict(op)
+        if "ids" in given:
+            given["ids"] = [
+                re.search(rf'"pos":\s*{n},\s*"id":\s*"(m\d+)"', text)[1] for n in given["ids"]
+            ]
+        return call("propose_edit", summary="Shortened", ops=[{"op": "shorten", **given}])
+
+    return reply
+
+
+@pytest.mark.parametrize(
+    ("text", "op", "line"),
+    [
+        (
+            "shorten the first clip to 6 seconds",
+            {"seconds": 6, "ids": [1]},
+            "Made the clip 6 s long as you asked (the assistant took 6 s off instead).",
+        ),
+        ("make the clips 6 s long", {"seconds": 6}, "Made each clip 6 s long as you asked"),
+        ("shorten the first clip by 6 seconds", {"seconds": 6, "ids": [1]}, None),  # a change
+        ("shorten the first clip to 6 seconds", {"seconds": 4, "ids": [1]}, None),  # another amount
+        ("shorten the first clip to 6 seconds", {"seconds": 6, "from": "end", "ids": [1]}, None),
+        ("shorten the first clip to 6 seconds", {"seconds": 6}, None),  # to would cut every clip
+        ("shorten the first clip to 6 s and the last by 6 s", {"seconds": 6, "ids": [1]}, None),
+    ],
+)
+def test_a_shorten_by_the_clip_length_asked_gets_code_s_shorten_to_it(
+    text: str, op: dict, line: str | None
+) -> None:
+    """ "shorten the first clip to 30 seconds" proposed as ``"seconds": 30``: code's shorten
+    ``to`` the length the English regexes read first, the model's proposal its second choice,
+    nothing sent back. Not for a change ("by 6 s"), another amount, a shorten off an edge, one
+    with no ids for one clip named, or the amount said twice: the model's proposal stands."""
+    fake = FakeProvider([shortens(**op)] * 2)
+    turn = run(fake, text)
+    assert len(fake.requests) == 1
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal", turn.view()["events"]
+    (shown,) = event["ops"]
+    if line is None:
+        assert shown["seconds"] == op["seconds"] and "to" not in shown
+        assert not event["summary"].startswith("Made")
+        return
+    assert shown["to"] == 6 and "seconds" not in shown
+    assert event["summary"].startswith(line), event["summary"]
+    assert event["suggestions"][0]["ops"][0]["seconds"] == 6
+
+
 # -- the property: no op puts a planned edge that is not exact inside speech, talk or an event ----
 
 LENGTH = 300.0

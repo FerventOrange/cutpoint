@@ -954,7 +954,10 @@ nothing goes back to the model. This covers a range kept ("keep only 2:00 to 3:0
 the range or a `shorten` off that end, in place of a `fit_to` of the whole edit, a `shorten` that
 changes clips outside the part, or a `cut_range` elsewhere; the assistant's other ops are kept), a
 length the `fit_to` missed by more than 15% (or outside the window asked), and a `shorten` given
-in the minutes you said ("cut 2 minutes" as `"seconds": 2`). A range kept wins over a length of
+in the minutes you said ("cut 2 minutes" as `"seconds": 2`), and a `shorten` that takes off the
+length you asked a clip to have ("shorten the first clip to 30 seconds" as `"seconds": 30` becomes
+`"to": 30`; only when the English reading has that clip length and the message says the number
+once). A range kept wins over a length of
 the same numbers ("keep only 2 to 3 minutes" read as both is the range). Time taken off besides
 or inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is not one op, so the
 assistant's proposal is shown as it is. An export setting the message did not ask to change is

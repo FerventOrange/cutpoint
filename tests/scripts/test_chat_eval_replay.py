@@ -305,6 +305,33 @@ def test_the_snap_cases_score_each_behaviour(
     fails). Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted
     lines is needed). On the mid_sentence sequence a snap that leaves its mid-sentence start
     fails; the plain snap passes, and so does one with edges "end", which the chat drops."""
+    _scored(work, home, monkeypatch, SNAP_BEHAVIOURS)
+
+
+# (case, the scripted model's ops, the checks that fail)
+SHORTEN_BEHAVIOURS = [
+    ("tk-news-shorten-first", [{"op": "shorten", "to": 30, "ids": ["h003"]}], set()),
+    # "to about 30 seconds" given as 30 s off: code makes it the clip's length
+    ("tk-news-shorten-first", [{"op": "shorten", "seconds": 30, "ids": ["h003"]}], set()),
+    # "by 2 seconds" is no clip's length: the model's shorten stands
+    ("sc-shorten-every-clip", [{"op": "shorten", "seconds": 2, "from": "each"}], set()),
+    ("sc-shorten-every-clip", [{"op": "shorten", "to": 2}], {"length_delta"}),
+]
+
+
+@pytest.mark.slow
+def test_a_shorten_to_a_clip_length_scores_as_asked(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shorten the model gives as the seconds off for "the first clip to about 30 seconds"
+    passes once code makes it the length read; a shorten of "every clip by 2 seconds" is
+    left as the model gave it (a ``to`` of 2 s there takes far too much and fails)."""
+    _scored(work, home, monkeypatch, SHORTEN_BEHAVIOURS)
+
+
+def _scored(work: Path, home: Path, monkeypatch: pytest.MonkeyPatch, behaviours: list[Any]) -> None:
+    """Each of ``behaviours`` (case, ops or a reply's text, the checks that fail) played
+    through the bench's own path with a scripted model: the checks that fail are those named."""
     fake = FakeProvider([])
     fake.local = False
     key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
@@ -320,7 +347,7 @@ def test_the_snap_cases_score_each_behaviour(
     runner = ce.Runner(fake, ce.Budget(), work)
     got = []
     with runner.session():
-        for cid, ops, _fails in SNAP_BEHAVIOURS:
+        for cid, ops, _fails in behaviours:
             case = CASES[cid]
             project = runner.project(case["fixture"])
             assert project is not None
@@ -336,7 +363,7 @@ def test_the_snap_cases_score_each_behaviour(
             fake.script = [step] * 4
             out = runner.run_case(case)
             got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
-    for (cid, ops, fails), failed in zip(SNAP_BEHAVIOURS, got, strict=True):
+    for (cid, ops, fails), failed in zip(behaviours, got, strict=True):
         assert failed == fails, (cid, ops, failed)
 
 
