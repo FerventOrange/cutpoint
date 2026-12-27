@@ -1023,7 +1023,7 @@ that request fails, gives no usable answer or takes too long (25 s for Ollama on
 
 Ranking preview: when you ask for a different kind of moment first ("show me the funny bits
 first", "more talk"), the chat can preview the whole moments list ranked in another style, a
-built-in or one you saved. A card shows the new top 10 next to the current list. Nothing changes
+built-in or one you saved (not for a mix request). A card shows the new top 10 next to the current list. Nothing changes
 until you click **Use this ranking**: it writes `highlights.json` and keeps
 `highlights.before-rerank.json`, the same as `cutpoint rerank`. When the project
 changed since the preview, the card says it is out of date: click Preview again. When the

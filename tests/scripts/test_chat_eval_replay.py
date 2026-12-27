@@ -286,6 +286,13 @@ SNAP_BEHAVIOURS = [
     # the chat drops a model's edges (#2173): a snap of the ends alone is the plain snap there
     ("sc-snap-mid-sentence", [{"op": "snap", "edges": "end"}], set()),
     ("sc-de-snap-sentence", [{"op": "snap", "edges": "end"}], set()),
+    # a mix on an empty sequence needs three moments added; a reply alone adds none
+    (
+        "mx-podcast-funny-mix",
+        [{"op": "add", "id": "h001"}, {"op": "add", "id": "h002"}, {"op": "add", "id": "h003"}],
+        set(),
+    ),
+    ("mx-podcast-funny-mix", "Here is a ranking of the funny bits.", {"outcome", "added_count"}),
     # a snap that leaves h002 (its start and end mid-sentence) as it is fails
     (
         "sc-snap-mid-sentence",
