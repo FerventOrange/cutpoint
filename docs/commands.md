@@ -1012,8 +1012,7 @@ minutes", "video de 1:30") is the model's to read. A question with no English ad
 counts only when your message has no English trim, cut or shorten word and no time set aside so
 (any one blocks it): "trim the first 5 minutes" takes time off and removes no clip, while a removal
 asked in another language, also at a time ("lösche den Clip bei 1:30"), lets a proposal remove
-clips. A message with one clock time (m:ss) and no other number is read as a time of the edited
-video, and the model is told which clip plays then. When
+clips. When
 that request fails, gives no usable answer or takes too long (25 s for Ollama on this machine,
 15 s for other models (hosted or another machine)), the English rules alone decide. Turn it off with
 [`assistant.read_intent`](configuration.md#assistant): `false`.

@@ -162,8 +162,9 @@ def _clock(seconds: float) -> str:
 
 
 def clock_rule(table: context.MomentTable, text: str) -> str:
-    """The late rule of a turn whose message has one clock and no other number (the gate of
-    :meth:`Offers._removal_at`): which row of the sequence plays at that time of the edit, as the
+    """The late rule of a turn whose message has one clock and no other number (looser than the
+    gate of :meth:`Offers._removal_at`, which also gives up when the message names a clip by number
+    or label): which row of the sequence plays at that time of the edit, as the
     table's ``at`` and ``len`` show it (:func:`amounts.row_at`, one clip past the 0.05 s of an
     edge); the time is read as the edit's. A time on an edge, past the end or in an empty
     sequence says so. Empty for any other message."""
