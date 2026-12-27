@@ -1221,6 +1221,10 @@ class Media:
         """
         real = remap_source(path)
         content, res = self._lookup(real)
+        if content is not None and content not in self.probed:
+            # the probe was not kept (info): the copy state changed under it. Look once more, under
+            # the key of the state now, so the stills in flight with the old key do not all fail
+            content, res = self._lookup(real)
         if res is None or content is None:
             return None
         at = min(at, FRAME_MAX_AT)  # a huge time (1e308) would overflow its centiseconds

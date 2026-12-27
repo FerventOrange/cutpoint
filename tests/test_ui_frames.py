@@ -339,6 +339,55 @@ def test_a_huge_still_time_of_a_source_of_unknown_length_is_cut_not_an_overflow(
     assert starts == [cs / 100]
 
 
+@pytest.mark.parametrize(
+    ("flips", "fails", "probes", "made"),
+    [
+        (1, False, 2, True),  # the copy appears while the first probe runs: the retry makes it
+        (2, False, 2, False),  # it changes again under the retry: None, no third probe
+        (0, True, 1, False),  # a probe failing for a real reason is not retried
+        (0, False, 1, True),  # a source without a copy: one probe, as before
+    ],
+    ids=["retried", "changes-twice", "failed-not-retried", "plain"],
+)
+def test_a_still_whose_probe_was_not_kept_looks_the_source_up_once_more(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flips: int,
+    fails: bool,
+    probes: int,
+    made: bool,
+) -> None:
+    """#2225: a probe not kept because the timeline copy appeared or went between the key and
+    the probe made the still None (a 404), so the three stills the page loads at once could all
+    fail and the source lose its filmstrip. The still looks the source up once more."""
+    source = write(tmp_path / "a.mkv", b"x" * 10)
+    project = tmp_path / "project"
+    project.mkdir()
+    state = {"copy": False, "probes": 0}
+
+    def probe(_path: Path):
+        state["probes"] += 1
+        if fails:
+            raise errors.FFmpegError("broken")
+        if state["probes"] <= flips:
+            state["copy"] = not state["copy"]  # the copy is made (or removed) during the probe
+        return media_info(source, duration=10.0, **SD)
+
+    patch_ui(monkeypatch, "probe", probe)
+    monkeypatch.setattr("cutpoint.ui.media.timeline_read", lambda _i: state["copy"])
+    monkeypatch.setattr(
+        "cutpoint.stage.timeline_copy", lambda _p: str(source) if state["copy"] else None
+    )
+    patch_ui(monkeypatch, "grab_images", lambda *_a, **_k: [b"\xff\xd8\xffjpeg"])
+    media = ui.Media()
+    still = media.frame(project, str(source), 0.5, 160)
+    assert state["probes"] == probes
+    if made:
+        assert still is not None and still.name == f"{media.key(source)}-50-160.jpg"
+    else:
+        assert still is None
+
+
 STILL_BT2020 = {"color_primaries": "bt2020", "color_space": "bt2020nc", "pix_fmt": "yuv420p10le"}
 
 TO_JPEG_709 = "colorspace=all=bt470bg:iall=bt709:range=pc:fast=1"
