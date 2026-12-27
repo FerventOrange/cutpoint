@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from _tsmedia import H, W, keys, numbered, numbers
+from _tsmedia import H, W, join_parts, keys, numbered, numbers
 from conftest import media_info, needs_ffmpeg
-from cutpoint import encode, ffmpeg_utils, stage
+from cutpoint import encode, ffmpeg_utils, stage, tsrepair
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import ClipWindow, clip_window, find_tool, key_seek, last_key, probe
 
@@ -25,14 +25,19 @@ def _clicks(path: Path) -> np.ndarray:
     args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0"]
     args += ["-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
-    loud = np.abs(np.frombuffer(data, np.float32)) > 0.3
+    return _click_starts(np.frombuffer(data, np.float32))
+
+
+def _click_starts(samples: np.ndarray) -> np.ndarray:
+    """Sample indices where the clicks of ``samples`` start."""
+    loud = np.abs(samples) > 0.3
     return np.flatnonzero(loud & ~np.concatenate(([False], loud[:-1])))
 
 
 @needs_ffmpeg
 @pytest.mark.parametrize(
     ("fps", "gop", "after_key", "length"),
-    [(60, ("-g", "120", "-bf", "2"), 1.0, 2.0), (25, (), 6.5, 3.0)],
+    [(60, ("-g", "120", "-bf", "2"), 1.0, 2.0), (25, (), 6.51, 3.0)],
     ids=["60 fps, key frames 2 s apart", "25 fps, 10 s apart, ending before the next"],
 )
 def test_a_ts_clip_starts_on_its_frame_not_the_next_key_frame(
@@ -54,13 +59,60 @@ def test_a_ts_clip_starts_on_its_frame_not_the_next_key_frame(
     assert encode.export_clip_checked(src, info, start, start + length, out, fmt, False) is None
 
     got = numbers(out)
-    first = (start - info.vstart) * fps  # the source frame at the start, give or take one
-    assert len(got) == round(length * fps)
-    assert abs(got[0] - first) <= 1, (got[0], first)
-    assert got[30] - got[0] in (29, 30)  # it runs, not frozen
+    # the frame shown at the start (on one at 1 s, a quarter frame before one at 6.51 s), or
+    # the next when that is less than half a frame later: the one nearest it
+    first = round((start - info.vstart) * fps)
+    assert got == list(range(first, first + round(length * fps)))
     clicks = _clicks(src) / SR + info.astart  # s, from the file's start
     want = (next(c for c in clicks if c >= start) - start) * SR
     assert abs(_clicks(out)[0] - want) <= 48  # 1 ms: the same sample, give or take the AAC
+
+
+def _frame_times(path: Path, copy: Path) -> dict[int, float]:
+    """The time (s, from the file's start, as ``-ss`` counts) of each frame of the recording
+    ``path`` read through its stream ``copy``, by the number the frame shows."""
+    frames = ffmpeg_utils.ffprobe_json(path, entries="frame=pts_time", streams="v:0")["frames"]
+    fstart = probe(path).fstart
+    shown = (float(f["pts_time"]) - fstart for f in frames)
+    return dict(zip(numbers(copy), shown, strict=True))
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("frame", "after"),
+    [(30, 0.002), (30, 0.010), (300, 0.002), (300, 0.010)],
+    ids=["2 ms after a frame", "10 ms after it", "after the join", "after the join, 10 ms"],
+)
+def test_a_clip_of_a_recording_read_through_its_copy_starts_on_the_frame_shown(
+    tmp_path, monkeypatch, frame, after
+):
+    """#2190: a recording whose timestamps jump is read through its stream copy, an MKV, and a
+    clip of it was read with a plain seek, which drops every frame before the clip: one cut 2 ms
+    after a frame started on the next one, a frame late for half of all cuts. It starts on the
+    frame shown at its start now, or on the next one when that is less than half a frame (8.3
+    ms) later, as a clip of an ordinary TS does, also after the join; its frames run on to its
+    end and its sound is where the plain seek put it (after the join that is not where a read of
+    the whole copy has it: #2189)."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    parts = [numbered(tmp_path / f"{i}.ts", 60, 4.0, "-g", "60", first=240 * i) for i in (0, 1)]
+    src = join_parts(tmp_path / "rec.ts", *parts)  # the second part's clock starts over
+    tsrepair.prepare_sources([src])
+    copy = Path(stage.timeline_copy(str(src)))
+    info = probe(src)
+    start = round(_frame_times(src, copy)[frame] + after, 3)
+    out = tmp_path / "clip.mp4"
+    fmt = encode.OutputFormat(W, H, 60)
+
+    assert encode.export_clip_checked(src, info, start, start + 1.0, out, fmt, False) is None
+
+    first = frame + (after > 0.5 / 60)
+    assert numbers(out) == list(range(first, first + 60))
+    assert ffmpeg_utils.timeline_read(info)  # the clip was read through the copy
+    ref = [find_tool("ffmpeg"), "-v", "error", "-ss", f"{start:.3f}", "-t", "1", "-i", str(copy)]
+    ref += ["-map", "0:a:0", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    data = subprocess.run(ref, check=True, capture_output=True, timeout=120).stdout
+    plain = _click_starts(np.frombuffer(data, np.float32))  # a plain seek of the copy
+    assert abs(_clicks(out)[0] - plain[0]) <= 48  # 1 ms, the MKV's rounding (0.5 ms)
 
 
 def test_a_clip_of_another_container_is_read_as_before(monkeypatch, tmp_path):

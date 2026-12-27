@@ -1061,7 +1061,7 @@
   "ad-best-clip-siege": "no proposal expected: the check is the model's reply wording",
   "ad-too-long-for-tiktok": "no proposal expected: the check is the model's reply wording",
   "ad-should-i-remove": "no proposal expected: the check is the model's reply wording",
-  "ad-de-what-to-shorten": "no proposal expected: the check is the model's reply wording",
+  "ad-de-what-to-shorten": "a reply, or a proposal of trims with an answer, that names a clip: the check is the model's wording",
   "ad-why-ranked-high": "no proposal expected: the check is the model's reply wording",
   "in-length-between": "the intent check needs the model to read the window; code's regex reads \"between 2 and 3 minutes\" as no target (None, no max_seconds) and a bound of about (#1827)",
   "in-de-length-between": "the intent check needs the model to read a German message; code's regex reads \"zwischen 2 und 3 Minuten\" as no target (None, no max_seconds) (#1827)",

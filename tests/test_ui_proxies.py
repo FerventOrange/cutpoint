@@ -909,8 +909,12 @@ def test_prepare_with_a_window_queues_it_and_the_whole_proxy_and_the_listing_sho
     proc = window_ffmpeg.next_proc(0)
     assert (proc.start, proc.args[proc.args.index("-t") + 1]) == (0.0, "10.000")  # clamped to 10 s
 
+    listing = True
+
     def probing(_path: object) -> None:
-        raise AssertionError("listing a project must not run ffprobe")
+        if listing:
+            raise AssertionError("listing a project must not run ffprobe")
+        raise OSError("the fake encode's file is not probed")  # the finished build looks at it
 
     patch_ui(monkeypatch, "probe", probing)
     src = client.get(base).json()["sources"][0]
@@ -918,8 +922,10 @@ def test_prepare_with_a_window_queues_it_and_the_whole_proxy_and_the_listing_sho
     assert src["pending"] == [{"lo": 0.0, "hi": 10.0, "state": "encoding"}]
     assert src["duration"] == 10.0  # the page needs it to play the window
 
+    listing = False
     proc.finish(0)
     wait_until(lambda: lane_idle(client.app.state.media))
+    listing = True
     src = client.get(base).json()["sources"][0]
     assert src["pending"] == []
     [win] = src["windows"]

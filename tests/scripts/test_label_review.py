@@ -311,9 +311,9 @@ def test_the_cut_argv_drops_global_tags_and_chapters(monkeypatch) -> None:
     ("code", "when", "stopping"),
     [
         (255, "before", True),  # the flag is already set
-        (255, "later", True),  # the main thread sets it a moment after the exit
+        (255, "later", True),  # the flag is set after the exit was read, while it waits for it
         (255, "never", False),  # a real failure
-        (1, "later", False),  # not Ctrl+Break's exit: no waiting, a failure
+        (1, "later", False),  # not Ctrl+Break's exit: no waiting, so a late stop changes nothing
     ],
 )
 def test_a_cut_ended_while_stopping_is_a_stop_not_a_failure(
@@ -321,23 +321,33 @@ def test_a_cut_ended_while_stopping_is_a_stop_not_a_failure(
 ) -> None:
     """Ctrl+Break reaches ffmpeg too (exit 255), maybe before the stop flag is set: with a stop
     requested that is "stopping"; without one (or with another exit code) "ffmpeg failed"."""
-    flag = threading.Event()
+
+    class Flag(threading.Event):
+        """The stop flag. "later" sets it inside the wait for it, which the cutter starts only
+        after it has read the exit code: the order does not depend on how fast a child runs."""
+
+        waited = False
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.waited = True
+            if when == "later":
+                self.set()
+            return super().wait(timeout)
+
+    flag = Flag()
     monkeypatch.setattr(lr, "_STOPPING", flag)
     monkeypatch.setattr(lr, "STOP_FLAG_WAIT_S", 0.5)
     if when == "before":
         flag.set()
-    elif when == "later":
-        threading.Timer(0.2, flag.set).start()
     cutter = lr.ChildCutter(
         lambda *_: [sys.executable, "-c", f"import sys; sys.stderr.write('x'); sys.exit({code})"]
     )
-    t0 = time.monotonic()
     with pytest.raises(lr.CutError) as err:
         cutter(Path("a.mp4"), 1.0, 2.0, Path("out.mp4"))
     assert ("stopping" in str(err.value)) is stopping
     assert (f"ffmpeg failed (exit {code})" in str(err.value)) is not stopping
     if code != 255:
-        assert time.monotonic() - t0 < 0.45 + 5  # no wait for the flag (child start only)
+        assert not flag.waited  # no wait for the flag: the late stop never got its chance
 
 
 def test_an_interrupt_sets_the_stop_flag_once(monkeypatch) -> None:

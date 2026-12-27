@@ -1304,16 +1304,24 @@ class TestFormatRate:
             assert self._args(clip, tmp_path, fps, monkeypatch) == self.ARGS_30
 
     @pytest.mark.parametrize(
-        ("fps", "text"),
-        [(Fraction(30000, 1001), "30000/1001"), (Fraction(60000, 1001), "60000/1001")],
+        ("fps", "text", "timescale"),
+        [
+            (Fraction(24000, 1001), "24000/1001", "24000"),
+            (Fraction(30000, 1001), "30000/1001", "90000"),
+            (Fraction(60000, 1001), "60000/1001", "60000"),
+        ],
     )
-    def test_a_fractional_rate_reaches_ffmpeg_exact(self, clip, tmp_path, monkeypatch, fps, text):
+    def test_a_fractional_rate_reaches_ffmpeg_exact(
+        self, clip, tmp_path, monkeypatch, fps, text, timescale
+    ):
         args = self._args(clip, tmp_path, fps, monkeypatch)
         assert (
             f"setpts=PTS-STARTPTS,fps={text}:round=down,scale="
             in args[args.index("-filter_complex") + 1]
         )
         want = [a.replace("fps=30:", f"fps={text}:") for a in self.ARGS_30]
+        # the clips' time scale (#2186 PR2): 90000 at 29.97, 60000 at 59.94
+        want[want.index("-video_track_timescale") + 1] = timescale
         assert args == want
         assert not any("29.97" in a or "59.94" in a for a in args)
 

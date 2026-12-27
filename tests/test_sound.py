@@ -14,7 +14,9 @@ import subprocess
 import threading
 import time
 import wave
+from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -24,7 +26,8 @@ from av.audio.plane import AudioPlane
 
 from _tsmedia import join_parts, make_recording, remux
 from conftest import StubTranscriber, ffmpeg_found
-from cutpoint import analyze, cache, folders, sound, timing, tsrepair
+from cutpoint import analyze, cache, clipresume, encode, folders, sound, timing, tsrepair
+from cutpoint.encode import OutputFormat
 from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.styles import get_style
 
@@ -158,9 +161,16 @@ def test_the_same_pass_writes_a_missing_timing_map(tmp_path, monkeypatch):
     assert [s.kind for s in found.streams] == ["video", "audio"]
 
 
-def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
+def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path, monkeypatch):
     """The files made before the copy are dropped with the copy's stale caches; then they are
-    made from the copy, on its clock; both reads span the 8 s the recording plays."""
+    made from the copy, on its clock; both reads span the 8 s the recording plays. Only the read
+    of the copy places the sound after its join (#2185): read as it is, the recording's jump is
+    no join the copy took out."""
+    given = []
+    real = sound._Writer.__init__
+    monkeypatch.setattr(
+        sound._Writer, "__init__", lambda w, *a, **k: given.append(k["joins"]) or real(w, *a, **k)
+    )
     a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
@@ -171,6 +181,7 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     (t,) = before.tracks  # read from the jumping timestamps, each part placed by its offset
     assert t.end - t.start == pytest.approx(8, abs=0.15)
     assert all(abs(s) < 0.1 for _, s in t.gaps)
+    assert given == [()] and timing.read(src).streams[1].jumps  # a jump, but not a copy's
 
     tsrepair.prepare_sources([src])
     assert not (_folder(src) / sound.SIDECAR).exists()
@@ -181,6 +192,285 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     (t,) = files.tracks
     assert t.end - t.start == pytest.approx(8, abs=0.15)
     assert all(abs(s) < 0.1 for _, s in t.gaps)  # the first part's last frame overlaps a little
+    assert len(given) == 2 and len(given[1]) == 1
+
+
+def test_a_stream_copy_read_without_a_timing_map_logs_that_its_joins_are_not_placed(
+    tmp_path, monkeypatch, caplog
+):
+    a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
+    b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
+    src = join_parts(tmp_path / "joined.ts", a, b)
+    tsrepair.prepare_sources([src])
+    (cache.source_dir(src, create=False) / timing.MAP_FILE).unlink()  # a copy made from a log
+    given = []
+    real = sound._Writer.__init__
+    monkeypatch.setattr(
+        sound._Writer, "__init__", lambda w, *a, **k: given.append(k["joins"]) or real(w, *a, **k)
+    )
+    caplog.set_level("DEBUG", logger="cutpoint.sound")
+
+    files = sound.ensure(src)
+
+    assert files is not None and files.read["timeline"] is True
+    assert given == [()]
+    assert "joined.ts: no timing map; the joins of its stream copy are not placed" in caplog.text
+
+
+RATE, SAMPLES = 48000, 1024  # of the frames given to a writer below
+
+
+def _run_frames(
+    *runs: tuple[int, int], jitter: dict[int, float] | None = None
+) -> list[av.AudioFrame]:
+    """Mono frames of :data:`SAMPLES` at :data:`RATE` with an MKV's millisecond timestamps: per
+    run ``(start, frames)`` (``start`` in ms) that many frames in a row, each sample holding
+    where it is due (its sample of the clock, plus 1, times 2**-20; exact in a float).
+    ``jitter``: ms added to the time of the frames of these numbers (from 0, over all runs)
+    before it is rounded, as a recorder's stamps can be off."""
+    out = []
+    for start, n in runs:
+        for k in range(n):
+            first = start * RATE // 1000 + k * SAMPLES  # the sample it is due at
+            due = (first + 1 + np.arange(SAMPLES)) * 2.0**-20
+            frame = av.AudioFrame.from_ndarray(due.astype(np.float32)[None, :], "flt", "mono")
+            frame.sample_rate = RATE
+            off = (jitter or {}).get(len(out), 0.0)
+            frame.pts, frame.time_base = round(first * 1000 / RATE + off), Fraction(1, 1000)
+            out.append(frame)
+    return out
+
+
+def _written(folder: Path, frames: list[av.AudioFrame], *, joins: tuple[tuple[float, float], ...]):
+    """The samples and the track a writer makes of ``frames`` (of a stream copy that took out
+    ``joins``: :func:`cutpoint.sound._joins`), each the frame its stand-in decoder gives for one
+    packet."""
+    codec = SimpleNamespace(name="aac", sample_rate=RATE, channels=1,
+                            layout=av.AudioLayout("mono"),
+                            decode=lambda packet: [packet.frame] if packet is not None else [])  # fmt: skip
+    writer = sound._Writer(0, SimpleNamespace(index=1, codec_context=codec), folder, joins=joins)
+    for f in frames:
+        writer.feed(SimpleNamespace(pts=f.pts, time_base=f.time_base, frame=f), 0.0)
+    writer.close()
+    track = writer.finish(0.0)
+    assert track.file is not None
+    return np.fromfile(track.file, "<f4", offset=sound._HEADER), track
+
+
+@pytest.mark.parametrize("early", [12, 30], ids=["under-a-frame", "over-a-frame"])
+def test_after_a_join_of_a_stream_copy_the_sound_is_on_its_timestamps(tmp_path, early):
+    """#2185: at a join of a recording read through its stream copy the sound's own gap was some
+    ms off the picture's, and the copy's timestamps say so; a frame was moved to its place only
+    when over 20 ms off, so less ran on into everything after the join: clips from the sound
+    files were up to 20 ms off the picture. The sound after each join is now on its timestamps
+    (late: silence of that length; early: that many samples dropped, also more than a frame),
+    the offset never carried on; the clips get no ``sound_gap`` for such a gap. A stamp off by
+    a few ms near a join (before it, or after it once it is placed) is no join: it runs on."""
+    # 640 ms each; the second resumes 7 ms late, the third ``early`` ms (a frame: 21.3) early
+    third = 1287 - early
+    frames = _run_frames((0, 30), (647, 30), (third, 30), jitter={28: 2.5, 33: 3})
+
+    data, track = _written(tmp_path, frames, joins=((0.64, 0.007), (1.287, -early / 1000)))
+
+    half_ms = RATE // 2000  # the stamps' rounding: a frame is placed on its stamp, to the sample
+    assert track.start_sample == 0
+    assert len(data) == pytest.approx((third + 640) * RATE // 1000, abs=half_ms)
+    sounding = np.flatnonzero(data)
+    assert len(data) - len(sounding) == 7 * RATE // 1000  # the silence added, all of it
+    due = np.rint(data[sounding] * 2.0**20) - 1
+    assert np.abs(sounding - due).max() <= half_ms  # every sample on its timestamp
+    (at, added), *dropped = [(round(t, 4), s) for t, s in track.gaps]
+    assert (at, round(added, 4)) == (0.64, 0.007)
+    assert {t for t, _ in dropped} == {1.287}
+    assert sum(s for _, s in dropped) == pytest.approx(-early / 1000, abs=0.0005)
+    end = len(data) / RATE
+    files = sound.SoundFiles(tmp_path, 0.0, end, (track,))
+    damaged, gaps = encode._troubles(sound.Clocked(files, 0.0), [0], 0.0, end)
+    assert (damaged, gaps) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("runs", "jitter", "joins"),
+    [
+        (((0, 30), (640, 31)), None, ((0.64, 0.0),)),  # a copy's continuous run at a join
+        (((0, 30), (647, 30), (1282, 30)), None, ()),  # another read: a few ms still runs on
+        # a copy whose recorder stamps its sound off, within a run (away from its join)
+        (((0, 400),), {k: (3, -3)[k // 4 % 2] for k in range(1, 400, 4)}, ((20.0, 0.0),)),
+        (((0, 200),), {50: 3}, ((20.0, 0.0),)),
+        (((0, 200),), {50: -3}, ((20.0, 0.0),)),
+        (((0, 200),), {k: (1.5, -1.5)[k % 2] for k in range(200)}, ((20.0, 0.0),)),
+        (((0, 200),), {k: (2, -2)[k % 2] for k in range(200)}, ((20.0, 0.0),)),
+        # a join with no break in the sound: a stamp off soon after it, or right at it
+        (((0, 30), (640, 30)), {35: 3}, ((0.64, 0.0),)),
+        (((0, 30), (640, 30)), {30: 3}, ((0.64, 0.0),)),
+    ],
+    ids=[
+        "copy-continuous",
+        "other-read-breaks",
+        "copy-jitter-3ms",
+        "copy-one-late",
+        "copy-one-early",
+        "copy-alternating-1.5ms",
+        "copy-alternating-2ms",
+        "copy-join-without-a-break",
+        "copy-join-without-a-break-stamp-off-at-it",
+    ],
+)
+def test_sound_runs_on_where_the_break_rule_does_not_apply(tmp_path, runs, jitter, joins):
+    """#2185: the timestamps of a continuous run (an MKV's, rounded to the millisecond, at a join
+    or jittering away from one), and those of a read other than a stream copy's, leave the frames
+    one after another as before: the file is the frames' samples in a row, nothing added or
+    dropped."""
+    frames = _run_frames(*runs, jitter=jitter)
+
+    data, track = _written(tmp_path, frames, joins=joins)
+
+    assert data.tobytes() == np.concatenate([f.to_ndarray()[0] for f in frames]).tobytes()
+    assert (track.gaps, track.gap_count) == ((), 0)
+
+
+JITTER = {
+    "every-4th-3ms": {k: (3, -3)[k // 4 % 2] for k in range(1, 60, 4)},
+    "one-late": {28: 3},
+    "one-early": {27: -3},
+    "alternating-1.5ms": {k: (1.5, -1.5)[k % 2] for k in range(60)},
+    "alternating-2ms": {k: (2, -2)[k % 2] for k in range(60)},
+}
+
+
+@pytest.mark.parametrize("jitter", JITTER.values(), ids=JITTER.keys())
+@pytest.mark.parametrize("gap", [7, -12], ids=["late", "early"])
+def test_at_a_join_in_jittering_stamps_only_the_frame_after_it_moves(tmp_path, gap, jitter):
+    """#2185: stamps of a copy that jitter before and after a join leave that join to the
+    frame after it, on its stamp; every other frame runs on."""
+    frames = _run_frames((0, 30), (640 + gap, 30), jitter=jitter)
+
+    data, track = _written(tmp_path, frames, joins=((0.64, gap / 1000),))
+
+    # the frame after the join as stamped, on the clock of the first one's stamp
+    moved = round((frames[30].pts - frames[0].pts - 640) * RATE / 1000)
+    samples = [f.to_ndarray()[0] for f in frames]
+    head, tail = np.concatenate(samples[:30]), np.concatenate(samples[30:])
+    expected = [head, np.zeros(moved, np.float32), tail] if moved > 0 else [head, tail[-moved:]]
+    assert data.tobytes() == np.concatenate(expected).tobytes()
+    start = frames[0].pts / 1000
+    assert [(round(t - start, 4), round(s * RATE)) for t, s in track.gaps] == [(0.64, moved)]
+
+
+def test_how_the_copy_moved_the_sound_at_a_join_carries_into_the_later_ones(tmp_path):
+    """#2185: the map foresees a break of 7 ms at the first join, but the copy moved this sound
+    by its own jump there (no break): its later stamps are 7 ms earlier than the map says, and
+    the second join is found and placed there."""
+    frames = _run_frames((0, 30), (640, 30), (1268, 30))  # the second join 12 ms early
+
+    data, track = _written(tmp_path, frames, joins=((0.64, 0.007), (1.287, -0.012)))
+
+    samples = np.concatenate([f.to_ndarray()[0] for f in frames])
+    drop = 12 * RATE // 1000
+    assert (
+        data.tobytes()
+        == np.concatenate([samples[: 60 * SAMPLES], samples[60 * SAMPLES + drop :]]).tobytes()
+    )
+    assert [(round(t, 4), round(s, 4)) for t, s in track.gaps] == [(1.28, -0.012)]
+
+
+def _map(*streams: tuple[str, float, tuple[tuple[float, float], ...]]) -> timing.TimingMap:
+    """A timing map of ``(kind, start, jumps as (before, after))`` streams; each ends at 1000."""
+    return timing.TimingMap(
+        tuple(
+            timing.StreamTiming(n, kind, start, 1000.0, tuple(timing.Jump(*j) for j in jumps))
+            for n, (kind, start, jumps) in enumerate(streams)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("known", "number", "joins"),
+    [
+        # two jumps ahead: the second on the clock less the first
+        (_map(("video", 0, ((10, 30), (50, 80))), ("audio", 0, ((9.985, 30), (49.99, 80.005)))),
+         0, ((9.985, 0.015), (29.99, 0.015))),
+        # a jump back: the clock starts again
+        (_map(("video", 0, ((100, 0),)), ("audio", 0, ((99.99, 0.004),))), 0, ((99.99, 0.014),)),
+        # a jump that returns
+        (_map(("video", 0, ((10, 1010), (1020, 20))),
+              ("audio", 0, ((10.005, 1010), (1020.004, 20)))),
+         0, ((10.005, -0.005), (20.004, -0.004))),
+        # a track that starts after a join (W5, F7): the join before it is not its own
+        (_map(("video", 0, ((10, 30), (50, 80))), ("audio", 0, ((9.99, 30), (50, 80))),
+              ("audio", 35, ((50.01, 80),))),
+         1, ((15.01, -0.01),)),
+        (_map(("video", 0, ((100, 200), (300, 400))), ("audio", 205, ((299.91, 400),))),
+         0, ((94.91, 0.09),)),
+        # the picture has a jump the sound lacks: no join there, but the copy took it out
+        (_map(("video", 0, ((10, 30), (50, 80))), ("audio", 0, ((50.01, 80),))),
+         0, ((30.01, -0.01),)),
+        # the sound has a jump the picture lacks (stamps that jump away and back): no join
+        (_map(("video", 0, ((10, 30),)), ("audio", 0, ((5, 505), (505.5, 5.5), (9.99, 30)))),
+         0, ((9.99, 0.01),)),
+        # two joins 0.29 s apart
+        (_map(("video", 0, ((10, 30), (30.29, 60))), ("audio", 0, ((10, 30.007), (30.3, 60)))),
+         0, ((10, 0.007), (10.3, -0.01))),
+        # no picture: the first sound that jumps stands for it; a track without jumps has none
+        (_map(("audio", 0, ((10, 30),)), ("audio", 0, ((10.01, 30),))), 1, ((10.01, -0.01),)),
+        (_map(("audio", 0, ((10, 30),)), ("audio", 0, ((10.01, 30),))), 0, ((10, 0.0),)),
+        (_map(("video", 0, ((10, 30),)), ("audio", 0, ())), 0, ()),
+        (None, 0, ()),
+    ],
+    ids=[
+        "two-ahead",
+        "back",
+        "returns",
+        "late-track",
+        "late-track-ahead",
+        "picture-only-jump",
+        "sound-only-jumps",
+        "joins-0.29s-apart",
+        "no-picture-second",
+        "no-picture-first",
+        "no-sound-jump",
+        "no-map",
+    ],
+)  # fmt: skip
+def test_the_joins_of_a_stream_copy_from_the_timing_map(known, number, joins):
+    """#2185: where each join is on a track's clock, from its first sample, with the break the
+    copy leaves in its sound there."""
+    found = sound._joins(known, number)
+    assert [p for j in found for p in j] == pytest.approx([p for j in joins for p in j], abs=1e-9)
+    assert len(found) == len(joins)
+
+
+def test_the_files_of_a_stream_copy_are_made_again_once_and_no_others(tmp_path, monkeypatch):
+    """#2185: files of a stream copy made before its sound after a join was placed are made
+    again once, and its interrupted clips are not taken over; another recording keeps both."""
+    a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
+    b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
+    src = join_parts(tmp_path / "joined.ts", a, b)
+    tsrepair.prepare_sources([src])
+    plain = make_recording(tmp_path / "plain.mkv", 4, [(0, None)])
+    files = sound.ensure(src)
+    assert files is not None and sound.ensure(plain) is not None
+    ((join, _),) = sound._joins(timing.read(src), 0)  # on the sound's clock, from its start
+    ((at, _),) = files.tracks[0].gaps  # where the sound after it was put on its place
+    assert join == pytest.approx(at - files.tracks[0].start, abs=0.002)
+    sidecar = _folder(src) / sound.SIDECAR
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert data["read"] == {"timeline": True, "size": data["read"]["size"], "joins": sound.JOINS}
+    assert "joins" not in json.loads((_folder(plain) / sound.SIDECAR).read_text("utf-8"))["read"]
+    old = {k: v for k, v in data["read"].items() if k != "joins"}
+    cache.save_json(sidecar, {**data, "read": old})  # as the version before made them
+    passes = []
+    monkeypatch.setattr(sound, "_pass", lambda *a, real=sound._pass: passes.append(1) or real(*a))
+
+    assert sound._load(src) == (None, "they were made by another version of Cutpoint")
+    assert sound.ensure(src) is not None
+    assert sound.ensure(src) is not None and sound.ensure(plain) is not None
+    assert len(passes) == 1
+    fmt = OutputFormat(1280, 720, 30)
+    keys = [clipresume.clip_key(s, 0, 2, fmt, False, None, 0.25, "", None) for s in (src, plain)]
+    monkeypatch.setattr(sound, "JOINS", sound.JOINS + 1)
+    again = [clipresume.clip_key(s, 0, 2, fmt, False, None, 0.25, "", None) for s in (src, plain)]
+    assert again[0] != keys[0] and again[1] == keys[1]
 
 
 def test_the_space_asked_for_is_the_played_length_not_the_jumped_clock(tmp_path, monkeypatch):

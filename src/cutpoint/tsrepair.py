@@ -38,8 +38,9 @@ from cutpoint.ffmpeg_utils import TS_CONTAINERS, MediaInfo, probe, run_progress
 
 logger = logging.getLogger(__name__)
 
-# 2: from the timing map, not ffmpeg's progress (#1908); 3: a clock that jumps and returns (#1978)
-VERSION = 3
+# 2: from the timing map, not ffmpeg's progress (#1908); 3: a clock that jumps and returns (#1978);
+# 4: a jump ahead with a picture before it stamped after it (#2198)
+VERSION = 4
 TIMELINE_FILE = "timeline.json"  # in the source's cache folder: the verdict
 COPY_FILE = "timeline.mkv"  # in the source's cache folder: the stream copy
 # Containers whose probed length libavformat takes from the first and last timestamp
@@ -100,11 +101,12 @@ class Verdict:
     def from_json(cls, data: Any) -> Verdict | None:
         """The verdict stored in ``data``. One of an older version counts only when it asked for
         a copy: projects have their times on that copy, while one that asked for none may be
-        wrong (#1908; version 2 missed a clock that jumps and returns, #1978)."""
+        wrong (#1908; version 2 missed a clock that jumps and returns, #1978; version 3 a jump
+        ahead with a picture before it stamped after it, #2198)."""
         if not isinstance(data, dict):
             return None
         version = data.get("version")
-        if version != VERSION and not (version in (1, 2) and data.get("remux") is True):
+        if version != VERSION and not (version in (1, 2, 3) and data.get("remux") is True):
             return None
         try:
             probed_s, read_s = float(data["probed_s"]), float(data["read_s"])

@@ -86,6 +86,7 @@ from cutpoint.encode import (
     _warn_unread,
     bt709_filter,
     edge_keyframes,
+    track_timescale,
     video_complete,
     warn_if_unread,
 )
@@ -742,6 +743,7 @@ def _ffmpeg_runs(
         name=name,
         files=files,
         hold=hold,
+        timescale=track_timescale(fmt.fps),
     )
 
 
@@ -791,6 +793,7 @@ class _Runs:
     prog: _Progress | None = None
     files: _FileSound | None = None
     hold: bool = False
+    timescale: int = 90000
 
     def stack_for(self, dec: HwDecoder | None) -> str:
         """The inputs joined for v360; VAAPI frames are downloaded first (CUDA and CPU ones
@@ -878,7 +881,7 @@ class _Runs:
             "-t",
             f"{self.dur:.3f}",
             "-video_track_timescale",
-            "90000",
+            str(self.timescale),
             *(["-metadata", f"comment={PEAK_TAG}"] if self.peaked else []),
             "-movflags",
             "+faststart",
