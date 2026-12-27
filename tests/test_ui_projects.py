@@ -587,6 +587,84 @@ def test_a_file_that_cannot_be_opened_is_not_damaged_and_is_read_again(
 
 
 @pytest.mark.parametrize(
+    "payload",
+    [
+        b"[" * 100_000,  # nested too deeply to parse: RecursionError
+        b'{"a": ' + b"1" * 5000 + b"}",  # past the int conversion limit: ValueError
+        '{"name": "T"}'.encode("utf-16"),  # not UTF-8 text
+        b'{"name": "T", "x": NaN, "y": [Infinity]}',  # accepted by json: an object, not damaged
+    ],
+    ids=["too-deep", "huge-int", "utf-16", "nan"],
+)
+@pytest.mark.parametrize("file", ["highlights.json", "ui/meta.json"])
+def test_a_file_that_cannot_be_parsed_marks_only_its_project_damaged(
+    client: TestClient, file: str, payload: bytes
+) -> None:
+    """A deeply nested ui/meta.json or highlights.json raised RecursionError out of the whole
+    project list; it marks its own project damaged, as any other file that was read and is invalid."""
+    good = ui.projects_dir() / "good"
+    write(good / "ui" / "meta.json", UI_META)
+    write(good / "highlights.json", json.dumps({"sources": []}))
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", UI_META)
+    write(p / "highlights.json", json.dumps({"sources": []}))
+    write(p / file, payload)
+    entries = {e["id"]: e for e in client.get("/api/projects").json()["projects"]}
+    assert set(entries) == {"good", "trip"} and "damaged" not in entries["good"]
+    if payload.startswith(b'{"name": "T", "x": NaN'):
+        assert "damaged" not in entries["trip"]
+    else:
+        assert entries["trip"]["damaged"]["files"] == [file]
+
+
+def test_a_damaged_verdict_for_a_nested_analysis_file_is_cached_until_it_changes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list does not parse a deeply nested highlights.json on every load."""
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", UI_META)
+    hl = write(p / "highlights.json", b"[" * 100_000)
+    real, reads = ui_projects._read_locked, []
+
+    def spy(file: Path) -> object:
+        if file == hl:
+            reads.append(file)
+        return real(file)
+
+    monkeypatch.setattr(ui_projects, "_read_locked", spy)
+    for _ in range(2):
+        (entry,) = client.get("/api/projects").json()["projects"]
+        assert entry["damaged"]["files"] == ["highlights.json"]
+    assert len(reads) == 1 and ui_projects._HIGHLIGHTS_CHECKED[hl][1] is True
+
+
+def test_the_other_readers_of_a_deeply_nested_analysis_or_meta_file_take_it_as_damaged(
+    home: Path,
+) -> None:
+    """The page's analysis read, its Undo view, the delete plan and a change to ui/meta.json
+    raised RecursionError for a file nested too deeply to parse."""
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from cutpoint import projectfiles  # noqa: PLC0415
+    from cutpoint.ui import files as ui_files  # noqa: PLC0415
+    from cutpoint.ui import ranking as ui_ranking  # noqa: PLC0415
+
+    deep = b"[" * 100_000
+    p = ui.projects_dir() / "trip"
+    write(p / "ui" / "meta.json", deep)
+    write(p / "highlights.json", deep)
+    assert ui_files.highlights_of(p, deep) is None
+    write(p / projectfiles.RERANK_BACKUP, b"{}")
+    assert ui_ranking.ranking_undo_view(p, {}, deep) is None
+    assert ui_projects.protected_sources(ui.projects_dir() / "other").unknown == [
+        "project trip: its ui/meta.json cannot be read"
+    ]
+    with pytest.raises(HTTPException) as err:
+        ui_projects.meta_to_change(p)
+    assert err.value.status_code == 409
+
+
+@pytest.mark.parametrize(
     ("meta", "held", "choices"),
     [
         (UI_META, True, ANALYZE_AGAIN),  # videos unknown for this load: not "none recorded"
