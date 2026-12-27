@@ -8,9 +8,11 @@ from __future__ import annotations
 import getpass
 import json
 import logging
+import re
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1614,6 +1616,58 @@ def test_the_chat_lists_the_project_files_and_the_page_gets_their_folders(
     assert json.dumps({"folder": str(p)}, separators=(",", ":")) in block
 
 
+def _leaks_name(name: str, text: str) -> bool:
+    """Whether ``name`` (a folder, user or host name) stands in ``text`` as a word or path
+    part: delimited by anything but a letter or digit, or by the text's ends. A short name
+    (a temp folder ``bt``) is not found inside an ordinary word ("subtitles"); the same rule
+    lets a user name ``al`` pass inside "also", which no path or name leak looks like."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text) is not None
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "leaks"),
+    [
+        ("bt", "the subtitles are ready", False),
+        ("bt", "H:/x/bt/clip.mp4", True),
+        ("bt", "the bt folder", True),
+        ("al", "it is also there", False),
+        ("al", '{"user":"al"}', True),
+        ("al", "x\nal", True),  # directly after a newline, a tab or a carriage return
+        ("al", "x\tal", True),
+        ("al", "x\ral", True),
+    ],
+)
+def test_the_name_matcher_finds_whole_names_only(name: str, text: str, leaks: bool) -> None:
+    assert _leaks_name(name, text) is leaks
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string key and value of a captured request, decoded (a newline is one character,
+    not the two of its JSON spelling); any other object by its ``str``. A string is also given
+    with every JSON escape in it as a space: a tool result is JSON text inside a string, where a
+    newline is still spelled out and its ``n`` would hide a name that follows it."""
+    if isinstance(value, str):
+        yield value
+        yield re.sub(r"\\+(?:u[0-9a-fA-F]{4}|[nrtbf])", " ", value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+    elif value is not None and not isinstance(value, (bool, int, float)):
+        yield str(value)
+
+
+def test_the_decoded_strings_show_a_name_after_a_newline() -> None:
+    plain = "\n".join(_strings({"messages": [{"content": "x\nal"}], "n": 1}))
+    assert _leaks_name("al", plain)
+    assert not _leaks_name("al", json.dumps("x\nal"))  # the dump hides it: why it is not used
+    nested = {"content": json.dumps({"note": "x\nal"})}  # a tool result: JSON text in a string
+    assert _leaks_name("al", "\n".join(_strings(nested)))
+
+
 def test_no_path_user_or_host_name_reaches_a_hosted_model(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
 ) -> None:
@@ -1656,12 +1710,21 @@ def test_no_path_user_or_host_name_reaches_a_hosted_model(
         assert json.dumps(f'"file":"clip.mp4 ({n})"')[1:-1] in sent, n
     assert "transcript.txt" in sent and "final.mp4" in sent and "clips/" in sent
     assert '"folder"' not in sent
-    secrets_ = {str(tmp_path), str(p), str(p.parent), getpass.getuser(), socket.gethostname()}
-    secrets_ |= set(TWIN_FOLDERS)
-    secrets_ |= {part for part in tmp_path.parts[1:] if part.lower() not in {"tmp", "temp"}}
-    for secret in secrets_:
+    paths = {str(tmp_path), str(p), str(p.parent), *TWIN_FOLDERS}  # long: found anywhere
+    names = {getpass.getuser(), socket.gethostname()}  # any length: always checked
+    # a folder of 1 to 3 letters (``--basetemp bt/s``) is also an ordinary word or "'s": only its
+    # full path above stands for it
+    names |= {
+        part
+        for part in tmp_path.parts[1:]
+        if part.lower() not in {"tmp", "temp"} and len(part) >= 4
+    }
+    for secret in paths:
         for spelling in {secret, json.dumps(secret)[1:-1]}:  # as is and JSON-escaped
             assert spelling not in sent, secret
+    plain = "\n".join(_strings(fake.requests))  # decoded: a name after a newline is found too
+    for name in names:
+        assert not _leaks_name(name, plain), name
 
 
 def test_an_earlier_reply_with_the_folder_reaches_only_a_model_on_this_machine(

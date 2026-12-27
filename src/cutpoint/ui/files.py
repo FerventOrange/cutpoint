@@ -34,7 +34,7 @@ def partly_deleted(p: Path) -> dict[str, Any] | None:
     operation from it."""
     try:
         meta = _load(p, META_FILE)  # None when a link takes it outside the folder
-    except (ValueError, RecursionError):  # a JSON nested too deep
+    except ValueError:
         return None
     mark = meta.get(MARKER_KEY) if isinstance(meta, dict) else None
     if mark is None:
@@ -93,10 +93,7 @@ def _inside(p: Path, name: str) -> bool:
 
 def _load(p: Path, name: str) -> Any | None:
     """The project file ``p / name`` as JSON; None (as if missing) when a link takes it outside."""
-    try:
-        return cache.load_json(p / name) if _inside(p, name) else None
-    except RecursionError:  # nested too deep to parse: as a file that is not valid JSON
-        return None
+    return cache.load_json(p / name) if _inside(p, name) else None
 
 
 def _highlights(p: Path) -> dict[str, Any] | None:
