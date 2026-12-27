@@ -291,8 +291,8 @@ command that `edit` runs gives it there too.
 <details>
 <summary>Stream copy of joined recordings</summary>
 
-- `timeline_remuxed`: the copy is `timeline.mkv`, kept until the cache is cleared.
-- `timeline_remux_failed`: less free space than 1.05 times the recording, or ffmpeg failed.
+- `timeline_remuxed`: the copy is `timeline.mpg` for an MPEG program stream (`timeline.ts` when its codecs need it), otherwise `timeline.mkv`; kept until the cache is cleared.
+- `timeline_remux_failed`: less free space than 1.05 times the recording, ffmpeg failed, or the copy came out wrong (it failed its check); the WARNING says which.
   `clips` and `events` stop instead for a source the analysis read through a copy.
 
 </details>
