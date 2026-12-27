@@ -222,8 +222,8 @@ feed region that read as [stream chat](#stream-chat-in-a-feed-region), which scr
 sighting or kill within 2 s, for at least 5 s when new menu text shows (at least 2 text lines
 that are no preset phrase, first read in that stretch or just before it, each on screen for at
 least half of it; one gameplay notice is not enough). Without new menu text the screen needs at
-least 10 s plus another menu frame (box, list or text screen) within 15 s, or must hold still
-for at least 45 s, so still gameplay (respawn and spectator waits, a preparation phase, scoped
+least 10 s plus another menu frame (box, list or text screen) within 15 s, however long it
+holds still, so still gameplay (respawn and spectator waits, a preparation phase, an idle player, scoped
 moments of about 6 s) keeps its banners. Feed sightings and kills first read before a menu are kept (icon and log kill lines lose their sightings on menu frames); those first read inside a menu
 are kept only when the feed changed: first read more than 2 s (`static_feed_guard_s`) after the menu or a
 screen inside it opened, and fewer than 3 rows (`text_together`) of that feed on the same frame (icon and

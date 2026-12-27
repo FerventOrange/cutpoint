@@ -178,7 +178,9 @@ class OcrParams:
 # HUD area covers, not of the frame (#1665); 16:9 footage gives the same events
 # 55: a big-text key on screen for most of its span or back at even gaps is no announcement
 # (:func:`~cutpoint.events.tracker.learn_announcements`, #1909)
-GENERIC_VERSION = 55
+# 56: a still screen without menu text needs a menu frame of another rule near it, however long
+# it holds still (#1875)
+GENERIC_VERSION = 56
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

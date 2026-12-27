@@ -417,10 +417,12 @@ def test_bare_static_screen_needs_menu_frames_near_it() -> None:
     assert menu_rules_mod.static_frames(records, set(), None, far) == set()
     before = [-menu_rules_mod.MENU.static_anchor_s]
     assert menu_rules_mod.static_frames(records, set(), None, before) == everything
-    # a very long still stretch needs none
-    n = int(menu_rules_mod.MENU.static_long_s * 3) + 3
-    long = _still_records([k / 3 for k in range(n)], [90.0] * n)
-    assert menu_rules_mod.static_frames(long, set()) == {f["id"] for f in long}
+    # #1875: idle gameplay held still for over 45 s; however long a bare part holds still, it
+    # needs menu frames near it
+    long = _still_records([k / 3 for k in range(600)], [90.0] * 600)  # 0-199.7 s
+    assert menu_rules_mod.static_frames(long, set()) == set()
+    late = [long[-1]["t"] + menu_rules_mod.MENU.static_anchor_s]
+    assert menu_rules_mod.static_frames(long, set(), None, late) == {f["id"] for f in long}
     assert set(menu_rules(records, feed_times=set(), text_spans=[])[0].values()) == {"none"}
 
 
