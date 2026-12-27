@@ -92,8 +92,10 @@ BREAK_S = 0.002
 # the track's own sound ends before its jump, the picture's jumps since its start taken out as
 # the copy takes them out. The two stamps are rounded to the ms; the copy's move differs from
 # the picture's jump by a ms or so, and how it differed at a join is taken from that join into
-# the later ones (:class:`_Writer`). Under half a frame of AAC, MP2 or AC-3 (1024 samples at
-# 48 kHz: 21.3 ms, the shortest), so one frame's end is near it
+# the later ones (:class:`_Writer`); a join no frame ended at carries nothing, so where the copy
+# moved the sound by its own jump the later ones are looked for that far off. Under half a frame
+# of AAC, MP2 or AC-3 (1024 samples at 48 kHz: 21.3 ms, the shortest), so one frame's end is near
+# it
 JOIN_AT_S = 0.005
 # How far apart (s) the end, and the size, of a sound's jump and the picture's may be to be one
 # join of the copy: they jump together, the sound and the picture of a part start and end
@@ -424,6 +426,11 @@ def _make(
                     if not _room(src, folder, sum(needs) + _reserve(seconds), then):
                         drop_folder = True
                         return None
+                    if read["timeline"] and known is None:
+                        logger.debug(
+                            "%s: no timing map; the joins of its stream copy are not placed",
+                            src.name,
+                        )
                     for n, stream in enumerate(media.streams.audio):
                         # the cap only when the length is known (a container's duration can be an
                         # estimate, as of an MPEG-TS)
