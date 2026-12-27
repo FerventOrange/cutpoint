@@ -195,6 +195,28 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path, monkeypatch):
     assert len(given) == 2 and len(given[1]) == 1
 
 
+def test_a_stream_copy_read_without_a_timing_map_logs_that_its_joins_are_not_placed(
+    tmp_path, monkeypatch, caplog
+):
+    a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
+    b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
+    src = join_parts(tmp_path / "joined.ts", a, b)
+    tsrepair.prepare_sources([src])
+    (cache.source_dir(src, create=False) / timing.MAP_FILE).unlink()  # a copy made from a log
+    given = []
+    real = sound._Writer.__init__
+    monkeypatch.setattr(
+        sound._Writer, "__init__", lambda w, *a, **k: given.append(k["joins"]) or real(w, *a, **k)
+    )
+    caplog.set_level("DEBUG", logger="cutpoint.sound")
+
+    files = sound.ensure(src)
+
+    assert files is not None and files.read["timeline"] is True
+    assert given == [()]
+    assert "joined.ts: no timing map; the joins of its stream copy are not placed" in caplog.text
+
+
 RATE, SAMPLES = 48000, 1024  # of the frames given to a writer below
 
 
