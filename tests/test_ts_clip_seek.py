@@ -25,7 +25,12 @@ def _clicks(path: Path) -> np.ndarray:
     args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0"]
     args += ["-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
     data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
-    loud = np.abs(np.frombuffer(data, np.float32)) > 0.3
+    return _click_starts(np.frombuffer(data, np.float32))
+
+
+def _click_starts(samples: np.ndarray) -> np.ndarray:
+    """Sample indices where the clicks of ``samples`` start."""
+    loud = np.abs(samples) > 0.3
     return np.flatnonzero(loud & ~np.concatenate(([False], loud[:-1])))
 
 
@@ -102,10 +107,12 @@ def test_a_clip_of_a_recording_read_through_its_copy_starts_on_the_frame_shown(
 
     first = frame + (after > 0.5 / 60)
     assert numbers(out) == list(range(first, first + 60))
-    plain = tmp_path / "plain.mp4"
-    monkeypatch.setattr(ffmpeg_utils, "timeline_read", lambda _info: False)  # the seek before
-    assert encode.export_clip_checked(src, info, start, start + 1.0, plain, fmt, False) is None
-    assert abs(_clicks(out)[0] - _clicks(plain)[0]) <= 48  # 1 ms, the MKV's rounding (0.5 ms)
+    assert ffmpeg_utils.timeline_read(info)  # the clip was read through the copy
+    ref = [find_tool("ffmpeg"), "-v", "error", "-ss", f"{start:.3f}", "-t", "1", "-i", str(copy)]
+    ref += ["-map", "0:a:0", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    data = subprocess.run(ref, check=True, capture_output=True, timeout=120).stdout
+    plain = _click_starts(np.frombuffer(data, np.float32))  # a plain seek of the copy
+    assert abs(_clicks(out)[0] - plain[0]) <= 48  # 1 ms, the MKV's rounding (0.5 ms)
 
 
 def test_a_clip_of_another_container_is_read_as_before(monkeypatch, tmp_path):

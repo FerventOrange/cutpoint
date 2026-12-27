@@ -1472,8 +1472,9 @@ def clip_window(
     digits: int = 3,
 ) -> ClipWindow:
     """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
-    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, which lands on
-    the frame asked for, but in an MPEG-TS/PS by the file's own timestamps when:
+    and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, which drops every
+    frame before ``start``, so the clip starts on the first one at or after it, but in an
+    MPEG-TS/PS (or its timeline copy) by the file's own timestamps when:
 
     - the picture is read: a seek there lands on any packet, and nothing is decoded up to the
       next key frame, which ``-fps_mode cfr`` then shows from the clip's start (#2091). The read
@@ -1483,8 +1484,11 @@ def clip_window(
 
     ``-copyts`` holds for every input of the command, and ffmpeg does not follow a jump of the
     timestamps with it: a recording whose timestamps jump is read from a copy (tsrepair). Its
-    picture is read so too: a plain seek drops every frame before the clip, so the clip started
-    on the first one at or after it, a frame late for half of all starts (#2190)."""
+    picture is read so too: a plain seek of it started the clip on the first frame at or after
+    ``start``, a frame late for half of all starts (#2190). The clip placed by the timestamps
+    starts on the frame shown at ``start`` and its frame count follows :func:`_placed`: a length
+    that is not a whole number of frames gives one frame more or less at the end than a plain
+    seek would, and at the recording's end the last frame is held once (``tpad``)."""
     if video and (ts_clock(info) or timeline_read(info)):
         return keyframe_window(info, start, dur, digits)
     if ts_placed(info, tracks, video):
