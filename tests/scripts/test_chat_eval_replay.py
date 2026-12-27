@@ -5,7 +5,8 @@ and the case's own checks decide. ``tests/fixtures/chat_eval/ideal_ops.json`` ho
 today for a known code reason (``xfail``, with the issue, and the ``fails`` checks) and the cases
 left out, each with its reason. An alternative may carry an ``answer`` string, sent with the ops.
 
-The intent reader is off: this gates code paths after the reading, not the schema reader.
+The intent reader is off: this gates code paths after the reading, not the schema reader
+(a test that needs the model's reading scripts it).
 
 The gate catches code regressions (a case that passed stops passing) and flips a known failure
 to XPASS when a fix lands: strict xfail then fails the run, so the entry is removed with the fix.
@@ -25,7 +26,7 @@ import pytest
 
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
-from cutpoint.assistant import context, providers
+from cutpoint.assistant import context, intent_reader, providers
 from cutpoint.assistant.providers import Reply
 from cutpoint.moments import moments_view
 from cutpoint.state import reset_state
@@ -299,6 +300,24 @@ SNAP_BEHAVIOURS = [
         [{"op": "snap", "ids": ["h003", "h008", "h001", "h007"]}],
         {"ends_at_sentence"},
     ),
+    # the words are at 46.82-48.22 s of h003, which the reordered edit plays at 101.75-103.15 s:
+    # a cut sent in the hit's source seconds is moved there by code (repair_cut_source), so it
+    # passes (cut_range_at 101.75 within 5 s, 1.4 s cut); a cut of other seconds still fails
+    (
+        "sc-cut-where-said-later-row",
+        [{"op": "cut_range", "edit_from": 46.82, "edit_to": 48.22}],
+        set(),
+    ),
+    (
+        "sc-cut-where-said-later-row",
+        [{"op": "cut_range", "edit_from": 10.0, "edit_to": 12.0}],
+        {"cut_range_at"},
+    ),
+    (
+        "sc-cut-where-said-later-row",
+        "Nothing to cut.",
+        {"outcome", "ops_required", "cut_range_at", "length_delta"},
+    ),
     # a clock in the message: the late rules name the row playing then; moving it to the start
     # passes; removing the first clip (h008 then plays first, but a clip is gone) or doing
     # nothing fails
@@ -306,6 +325,9 @@ SNAP_BEHAVIOURS = [
     ("in-start-with-2-15", [{"op": "remove", "id": "h003"}], {"removed_count"}),
     ("in-start-with-2-15", "That time is in the second clip.", {"outcome", "first"}),
 ]
+# the cases whose scripted model searches the words said first (find_words of what the message
+# quotes after "says"), as their tools_required asks
+SEARCHES_FIRST = {"sc-cut-where-said-later-row"}
 
 
 @pytest.mark.slow
@@ -318,6 +340,106 @@ def test_the_snap_cases_score_each_behaviour(
     fails). Code's line of why is a reply, so ``reply_match`` reads it (no check of the muted
     lines is needed). On the mid_sentence sequence a snap that leaves its mid-sentence start
     fails; the plain snap passes, and so does one with edges "end", which the chat drops."""
+    _scored(work, home, monkeypatch, SNAP_BEHAVIOURS)
+
+
+# (case, the scripted model's ops, the checks that fail)
+SHORTEN_BEHAVIOURS = [
+    ("tk-news-shorten-first", [{"op": "shorten", "to": 30, "ids": ["h003"]}], set()),
+    # "to about 30 seconds" given as 30 s off: code makes it the clip's length
+    ("tk-news-shorten-first", [{"op": "shorten", "seconds": 30, "ids": ["h003"]}], set()),
+    # "by 2 seconds" is no clip's length: the model's shorten stands
+    ("sc-shorten-every-clip", [{"op": "shorten", "seconds": 2, "from": "each"}], set()),
+    ("sc-shorten-every-clip", [{"op": "shorten", "to": 2}], {"length_delta"}),
+]
+
+
+@pytest.mark.slow
+def test_a_shorten_to_a_clip_length_scores_as_asked(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shorten the model gives as the seconds off for "the first clip to about 30 seconds"
+    passes once code makes it the length both readers read (the bench runs with the reader,
+    which read a clip length of 30 s in every recorded run); a shorten of "every clip by 2
+    seconds" is left as the model gave it (a ``to`` of 2 s there takes far too much and fails)."""
+    readings = {"tk-news-shorten-first": {"clip_seconds": 30}, "sc-shorten-every-clip": {}}
+    _scored(work, home, monkeypatch, SHORTEN_BEHAVIOURS, readings)
+
+
+def _scored(
+    work: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    behaviours: list[Any],
+    readings: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Each of ``behaviours`` (case, ops or a reply's text, the checks that fail) played
+    through the bench's own path with a scripted model: the checks that fail are those named.
+    ``readings``: the intent reader is on, its model reading a case's fields (the rest empty)."""
+    fake = FakeProvider([])
+    fake.local = False
+    key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
+    set_config(home, assistant={"consent": [key], "read_intent": False})
+    if readings is not None:  # the suite turns the reader off (conftest)
+        monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    tables: list[Any] = []
+    real_init = context.MomentTable.__init__
+
+    def spy(self: Any, *a: Any, **k: Any) -> None:
+        real_init(self, *a, **k)
+        tables.append(self)
+
+    monkeypatch.setattr(context.MomentTable, "__init__", spy)
+    runner = ce.Runner(fake, ce.Budget(), work)
+    got = []
+    with runner.session():
+        for cid, ops, _fails in behaviours:
+            case = CASES[cid]
+            project = runner.project(case["fixture"])
+            assert project is not None
+            view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
+            real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+            read = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, "edit": True}
+            read |= (readings or {}).get(cid, {})
+
+            def step(
+                messages: list[dict[str, Any]], ops: Any = ops, real: Any = real, read: Any = read
+            ):
+                if messages[0]["content"].startswith(intent_reader.PROMPT):
+                    return Reply(json.dumps(read), [], {})
+                if isinstance(ops, str):
+                    return Reply(ops, [], {"role": "assistant"})
+                resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
+                return call("propose_edit", summary="Done", ops=resolved)
+
+            search = (
+                [call("find_words", query=case["message"].split("says ", 1)[1])]
+                if cid in SEARCHES_FIRST
+                else []
+            )
+            fake.script = [*search, *[step] * 4]
+            out = runner.run_case(case)
+            got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
+    for (cid, ops, fails), failed in zip(behaviours, got, strict=True):
+        assert failed == fails, (cid, ops, failed)
+
+
+# (what the answer round says, the checks that fail): the model proposes the move twice with no
+# answer, so the chat asks once more for the answer alone
+ANSWER_ROUNDS = [
+    ("Yes, the sock roast is in your sequence, at position 6.", set()),
+    ("No, the sock roast isn't in this sequence.", {"reply_match", "reply_forbid"}),
+    ("", {"reply_match"}),
+]
+
+
+@pytest.mark.slow
+def test_the_answer_round_is_what_a_question_case_reads(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``qa-is-it-there-and-move`` with a model that proposes the move and never answers: the
+    answer round's sentence is the reply ``reply_match`` and ``reply_forbid`` read, and its request
+    is counted (3: the proposal, the send-back, the answer round). A wrong "no" and no answer fail."""
     fake = FakeProvider([])
     fake.local = False
     key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
@@ -331,26 +453,25 @@ def test_the_snap_cases_score_each_behaviour(
 
     monkeypatch.setattr(context.MomentTable, "__init__", spy)
     runner = ce.Runner(fake, ce.Budget(), work)
-    got = []
+    case = CASES["qa-is-it-there-and-move"]
     with runner.session():
-        for cid, ops, _fails in SNAP_BEHAVIOURS:
-            case = CASES[cid]
-            project = runner.project(case["fixture"])
-            assert project is not None
-            view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
-            real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+        project = runner.project(case["fixture"])
+        assert project is not None
+        view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
+        real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
 
-            def step(messages: list[dict[str, Any]], ops: Any = ops, real: Any = real):
-                if isinstance(ops, str):
-                    return Reply(ops, [], {"role": "assistant"})
-                resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
-                return call("propose_edit", summary="Done", ops=resolved)
+        def propose(messages: list[dict[str, Any]]) -> Reply:
+            ops = [{"op": "move", "id": "h015", "to": 0}]
+            resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
+            return call("propose_edit", summary="Move the sock roast to the start.", ops=resolved)
 
-            fake.script = [step] * 4
+        for said, fails in ANSWER_ROUNDS:
+            asked = Reply(said, [], {"role": "assistant", "content": said})
+            fake.script = [propose, propose, asked]
             out = runner.run_case(case)
-            got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
-    for (cid, ops, fails), failed in zip(SNAP_BEHAVIOURS, got, strict=True):
-        assert failed == fails, (cid, ops, failed)
+            assert out["requests"] == 3, said
+            failed = {k for k, v in ce.evaluate(case["expect"], out).items() if v}
+            assert failed == fails, (said, failed)
 
 
 def test_every_case_is_replayed_or_left_out_with_a_reason() -> None:

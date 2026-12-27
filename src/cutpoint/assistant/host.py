@@ -31,6 +31,7 @@ class TurnHost(Protocol):
     viewer: watch.Viewer | None
     found: list[dict[str, Any]]  # look_for's new moments
     _word_edges: list[tuple[str, float]]  # (source, s): both edges of each find_words hit
+    _earlier_words: int  # how many of _word_edges the earlier turns gave
     _found_words: bool
     _read_talk: bool  # best_talk was called in this turn
     _model_read: intent.Intent | None  # the reader's own reading (None: no reader or none)

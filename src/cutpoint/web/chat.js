@@ -279,11 +279,14 @@ function onChatEvent(ev) {
 
 /** What the live region says when a turn ends. */
 function turnNews(t) {
-  const last = [...t.events].reverse().find((e) => ['reply', 'proposal', 'ranking', 'error'].includes(e.kind));
+  const found = [...t.events].reverse().filter((e) => ['reply', 'proposal', 'ranking', 'error'].includes(e.kind));
+  // a reply after the proposal is the answer asked for once more: the proposal is still the news
+  const last = found[0]?.kind === 'reply' && found[1]?.kind === 'proposal' ? found[1] : found[0];
   if (t.status === 'cancelled') return 'Reply cancelled.';
   if (last?.kind === 'proposal') {
     const answer = t.events[t.events.indexOf(last) - 1]; // the reply line just before it (#1713)
-    return `${answer?.kind === 'reply' ? `${answer.text} ` : ''}Proposed: ${last.summary}. It is previewed in the Sequence tab.`;
+    const after = t.events[t.events.indexOf(last) + 1]; // the answer asked for once more, after it
+    return `${answer?.kind === 'reply' ? `${answer.text} ` : ''}Proposed: ${last.summary}. It is previewed in the Sequence tab.${after?.kind === 'reply' ? ` ${after.text}` : ''}`;
   }
   if (last?.kind === 'ranking') return `Previewed a ${styleTitle(last.style)} ranking. Use it or dismiss it from its card in the chat.`;
   if (last) return last.text;

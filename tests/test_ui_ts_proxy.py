@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import subprocess
 from fractions import Fraction
@@ -98,18 +99,23 @@ def test_a_proxy_of_another_container_has_the_arguments_it_always_had(
 )
 @pytest.mark.parametrize("streams", [1, 3])
 @pytest.mark.parametrize("window", [None, (19.0, 49.5)])
-def test_a_proxy_of_a_recording_read_through_its_copy_has_the_arguments_it_always_had(
+def test_a_proxy_of_a_recording_read_through_its_copy_reads_the_copy(
     fake_probe, monkeypatch, container, name, streams, window
 ):
-    """``probe`` is of the timeline copy, the proxy's ffmpeg reads the recording: whatever the
-    copy's container (a TS or PS one has a ``-copyts`` clock of its own), the window is the
-    plain read of the recording, never the one placed by the copy's timestamps."""
+    """``probe`` is of the timeline copy and the proxy's ffmpeg reads the copy too: a Matroska
+    one plainly, as always but from the copy; a range of a TS or PS one is placed by the copy's
+    own timestamps (``-copyts``), as a range of any MPEG-TS/PS is."""
     src, scans = fake_probe(container, name)
-    monkeypatch.setattr(stage, "timeline_copy", lambda _p: str(src.with_name("timeline.copy")))
+    copy = src.with_name("timeline.copy")
+    monkeypatch.setattr(stage, "timeline_copy", lambda _p: str(copy))
     lo, hi = window or (None, None)
     got = ui.proxy_args(src, Path("o.mp4"), streams, lo=lo, hi=hi)
-    assert got == _before(src, "o.mp4", streams, lo=lo, hi=hi)
-    assert not scans
+    assert got[got.index("-i") + 1] == str(copy)
+    if container == "matroska,webm" or window is None:
+        assert got == _before(copy, "o.mp4", streams, lo=lo, hi=hi)
+        assert not scans
+    else:
+        assert got[got.index("-i") - 3 : got.index("-i")] == ["-copyts", "-ss", "16.000"]
 
 
 def test_a_ts_range_proxy_places_picture_and_sound_by_the_files_timestamps(fake_probe):
@@ -216,8 +222,8 @@ def _streams(path: Path) -> tuple[set[str], float]:
 @needs_ffmpeg
 def test_a_range_proxy_of_a_recording_read_through_a_ts_copy_is_not_empty(tmp_path, monkeypatch):
     """A recording at 601 s whose clock jumps back is read through a stream copy that starts at
-    1.4 s, here an MPEG-TS one: the proxy's ffmpeg reads the recording, so a window placed by
-    the copy's clock (``-copyts``) was an MP4 with no streams, exit 0, kept as a ready window."""
+    1.4 s, here an MPEG-TS one: a window placed by the copy's clock (``-copyts``) and run on the
+    recording was an MP4 with no streams, exit 0, kept as a ready window. It reads the copy."""
     parts = [make_part(tmp_path, "a.ts", off=600.0), make_part(tmp_path, "b.ts", off=10.0)]
     src = join_parts(tmp_path / "rec.ts", *parts)
     tsrepair.prepare_sources([src])
@@ -235,12 +241,62 @@ def test_a_range_proxy_of_a_recording_read_through_a_ts_copy_is_not_empty(tmp_pa
 
     out = tmp_path / "window.mp4"
     args = ui.proxy_args(src, out, 1, lo=1.0, hi=3.0)
-    assert args == _before(src, out, 1, lo=1.0, hi=3.0)
+    assert args[args.index("-i") + 1] == str(copy)
     subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True, timeout=120)
 
     kinds, length = _streams(out)
     assert kinds == {"video", "audio"}
     assert length == pytest.approx(2.0, abs=0.3)
+
+
+@needs_ffmpeg
+def test_a_range_proxy_after_a_join_shows_the_picture_played_there(tmp_path):
+    """A joined MPEG-TS whose clock jumps back at 8 s is read through its timeline copy: a range
+    proxy from after the join reads the copy and starts on the frame played there, as stills
+    and exports do. (A real recording read itself there showed a picture 20 s off, or none;
+    this short synthetic one is read right either way.)"""
+    a = numbered(tmp_path / "a0.ts", 25, 8.0, "-g", "50")
+    shifted = [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(a), "-c", "copy"]
+    subprocess.run(
+        [*shifted, "-output_ts_offset", "600", str(tmp_path / "a.ts")], check=True, timeout=120
+    )
+    b = numbered(tmp_path / "b.ts", 25, 8.0, "-g", "50", first=1000)
+    src = join_parts(tmp_path / "rec.ts", tmp_path / "a.ts", b)
+    tsrepair.prepare_sources([src])
+    assert stage.timeline_copy(str(src))
+    out = tmp_path / "window.mp4"
+    args = ui.proxy_args(src, out, 1, lo=11.0, hi=14.0)
+    subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True, timeout=120)
+
+    got = numbers(out)
+    assert abs(got[0] - 1075) <= 2, got[:3]  # 3 s into the second part
+    assert abs(len(got) - 75) <= 1
+
+
+@pytest.mark.parametrize(
+    ("copy_read", "proxy", "envelope"),
+    [
+        (False, "0123456789abcdef", "0123456789abcdef-{v}.json"),
+        (True, None, "0123456789abcdef-{v}-c.json"),
+    ],
+    ids=["a recording read as it is", "a recording read through its copy"],
+)
+def test_only_the_previews_of_a_recording_read_through_its_copy_are_named_anew(
+    copy_read, proxy, envelope
+):
+    """Its proxies and waveform made before read the recording itself (wrong after a join):
+    they get names of their own, made once again; every other source keeps its names."""
+    media = ui.Media()
+    key = "0123456789abcdef"
+    media.probed[key] = (False, 10.0, 1, "")
+    if copy_read:
+        media.copy_reads.add(key)
+    named = media._proxy_key(key)
+    assert named == (proxy or hashlib.sha1(f"{key}||copy-read".encode()).hexdigest()[:16])
+    assert media._envelope_name(key, False, False, copy_read) == envelope.format(
+        v=ui.ENVELOPE_VERSION
+    )
+    media.shutdown()
 
 
 @needs_ffmpeg
