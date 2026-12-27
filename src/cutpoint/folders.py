@@ -256,7 +256,7 @@ def _read_record(folder: Path) -> dict[str, Any] | None:
     except FileNotFoundError:
         return None
     try:
-        rec = json.loads(raw.decode("utf-8-sig"))
+        rec = cache.loads(raw.decode("utf-8-sig"))
     except ValueError:
         return {}
     return rec if isinstance(rec, dict) else {}
@@ -1267,7 +1267,7 @@ def _read_lock(lock: Path) -> tuple[bytes, dict[str, Any] | None] | None:
 def _parse_lock(raw: bytes) -> dict[str, Any] | None:
     """The record in the lock content ``raw``, or None if it is empty or garbled."""
     try:
-        rec = json.loads(raw.decode("utf-8"))
+        rec = cache.loads(raw.decode("utf-8"))
     except ValueError:
         return None
     return rec if isinstance(rec, dict) and isinstance(rec.get("pid"), int) else None

@@ -302,6 +302,8 @@ sequence (Save keeps it), Preview marks the changes in the Sequence tab, Discard
 | Snap to words | A trim lands within 0.1 s of a `find_words` hit edge | The cut moved onto the word edge and made exact |
 | Cut at spoken words | The proposal's `cut_range` or `keep_range` carries the recording's times of words `find_words` found in the same message, and Cutpoint would show that proposal as it is | The range moved to where the edit plays the words; the summary says so |
 | Clip at a time | Your message names one clock time (m:ss) and no other number | The model is told which clip plays then in the edited video; nothing shows on the page |
+| Clip length | You ask for a clip to be N seconds long, the assistant proposes taking N seconds off it, and both the English patterns and the assistant's reading give that clip length | A `shorten` to N first ("as you asked"); the assistant's version as the second choice |
+| Answer after the proposal | You ask a question and an edit in one message, and the assistant still gives no answer after being asked once | The proposal first; then the assistant's answer in plain text if it gave one, else one more request for a one-sentence answer, shown after the proposal when the model gives one |
 
 The chat edits with the ops of [`sequence`](#sequence), with these limits:
 
