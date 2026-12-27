@@ -34,8 +34,10 @@ AD_TYPE = "ad"  # ``type`` of the text events of the ads reader
 MIN_AD_S = 10.0
 # A longer span is the model marking talk around a read, not one read (to re-measure).
 MAX_AD_S = 300.0
-# A span over this share of a piece's lines is the model calling the whole part an ad instead
-# of finding where one starts and stops; the overlap shows its edges in a neighbouring piece.
+# A reply marking this share of a full-length piece (its lines, in a piece at least this share
+# of dialogue.PIECE_S long) is taken as "everything is an ad", a model slip, and dropped. A
+# shorter piece (a short source, a short last piece) is not checked: a real read may fill it,
+# and no neighbouring piece would show the read's edges; MAX_AD_S still bounds its spans.
 AD_WHOLE_PIECE_SHARE = 0.9
 # Spans this close (seconds) are one read: split by the pieces' overlap or by one line between.
 AD_JOIN_GAP_S = 2.0
@@ -104,12 +106,16 @@ def parse_ads(reply: Any, lines: Sequence[Line], idx: Sequence[int]) -> tuple[li
     An entry is dropped (and counted) when it is not an object, its first or last line is not
     a line of the piece or the last comes before the first, its ``reason`` is empty (one cut
     to :data:`MAX_AD_REASON` characters is kept), it lasts under :data:`MIN_AD_S` or over
-    :data:`MAX_AD_S`, or it covers :data:`AD_WHOLE_PIECE_SHARE` of the piece's lines or more.
+    :data:`MAX_AD_S`, or it covers :data:`AD_WHOLE_PIECE_SHARE` of the lines of a full-length
+    piece or more (one at least that share of :data:`~cutpoint.events.dialogue.PIECE_S` long).
     A reply that is not ``{"ads": [...]}`` has none and counts as one dropped."""
     found = reply.get("ads") if isinstance(reply, dict) else None
     if not isinstance(found, list):
         return [], 1
     valid = set(idx)
+    full = bool(idx) and (
+        lines[idx[-1]][1] - lines[idx[0]][0] >= AD_WHOLE_PIECE_SHARE * dialogue.PIECE_S
+    )
     out: list[Span] = []
     dropped = 0
     for m in found:
@@ -125,7 +131,8 @@ def parse_ads(reply: Any, lines: Sequence[Line], idx: Sequence[int]) -> tuple[li
             continue
         start, end = lines[a][0], lines[b][1]
         inside = sum(a <= i <= b for i in idx)
-        if not MIN_AD_S <= end - start <= MAX_AD_S or inside >= AD_WHOLE_PIECE_SHARE * len(idx):
+        whole = full and inside >= AD_WHOLE_PIECE_SHARE * len(idx)
+        if not MIN_AD_S <= end - start <= MAX_AD_S or whole:
             dropped += 1
             continue
         out.append({"first_line": a, "last_line": b, "reason": reason, "start": start, "end": end})
@@ -226,8 +233,10 @@ class AdsRead:
     """What :func:`read_all` found: the events.json ``rows`` and the ``settings.ads`` counts."""
 
     rows: list[dict[str, Any]] = field(default_factory=list)
-    sources_read: int = 0
+    sources_read: int = 0  # sources with at least one piece read (or a whole cached reading)
     spans: int = 0
+    pieces_failed: int = 0  # pieces without a usable reply, over every source
+    unread: int = 0  # sources with speech none of whose pieces got a usable reply
 
 
 def read_all(
@@ -257,7 +266,11 @@ def read_all(
 
         read = read_source(Path(src), lines, backend, piece, context)
         out.rows += to_rows(src, read.stretches, backend.name, backend.model)
-        out.sources_read += 1
+        out.pieces_failed += read.failed
+        if read.pieces and read.failed >= read.pieces:
+            out.unread += 1
+        else:
+            out.sources_read += 1
         out.spans += len(read.stretches)
         logger.info(
             "%s: %d ad span(s) from %d piece(s) (%s)",

@@ -2500,15 +2500,22 @@ def _dialogue_backend(
         for step in wanted:
             logger.info("%s step skipped: %s", LABELS[step], choice.reason)
             steps.skip(step, choice.reason)
-        if "ads" in wanted:
-            message = (
+        if "ads" in wanted and choice.consent:  # the chat_consent_needed warning says the rest
+            _ads_not_checked(f"Ads were not checked: {choice.reason}")
+        elif "ads" in wanted:
+            _ads_not_checked(
                 f"The speech was not checked for ads or sponsor reads ({choice.reason}); "
                 "nothing is marked as an ad. Give a text model (the AI Chat model or a local "
                 "Ollama), or pass --skip ads"
             )
-            logger.warning("%s", message)
-            jsonout.warn("ads_not_checked", message)
     return choice.backend
+
+
+def _ads_not_checked(message: str) -> None:
+    """The run's one ``ads_not_checked`` warning: given where no backend was chosen, or by the
+    ads step when its model answered no piece of a source; a run has one or the other."""
+    logger.warning("%s", message)
+    jsonout.warn("ads_not_checked", message)
 
 
 def _dialogue_reader(
@@ -2559,7 +2566,8 @@ def _ads_reader(
 ) -> Callable[[], list[dict[str, Any]]]:
     """The ads step: reads the ``transcripts`` with ``backend`` (the dialogue reader's) and
     returns the ad rows of events.json. Records ``timings["ads_s"]``, appends to ``ran`` and
-    fills ``record`` (``settings.ads``: backend, model, sources read, spans) when it read.
+    fills ``record`` (``settings.ads``: backend, model, sources read, spans, pieces failed)
+    when it read; a source none of whose pieces the model answered gives ``ads_not_checked``.
     ``context``: the user's ``--context`` words, given to the prompt."""
     from cutpoint.events import ads  # noqa: PLC0415
 
@@ -2582,7 +2590,15 @@ def _ads_reader(
                 model=backend.model,
                 sources_read=found.sources_read,
                 spans=found.spans,
+                pieces_failed=found.pieces_failed,
             )
+            if found.unread:  # not checked, as without a model (a partly read source is read)
+                _ads_not_checked(
+                    "The speech was not checked for ads or sponsor reads (the text model "
+                    f"answered none of the pieces of {found.unread} source(s)); nothing is "
+                    "marked as an ad there. They are asked again on the next run, or pass "
+                    "--skip ads"
+                )
         timings["ads_s"] = round(time.perf_counter() - t0, 2)
         return rows
 

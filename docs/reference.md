@@ -131,7 +131,7 @@ command that `edit` runs gives it there too.
 | `vision_unavailable` | `analyze` | Vision rating was asked for but did not run, or stopped | Check the provider and model the message names |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision provider lacks the Vision consent. Nothing was sent | Allow vision in the Models tab of `cutpoint ui`, or add the key the message names to `vision_assistant.consent` |
 | `chat_consent_needed` | `analyze` (so `edit`) | The text model of the dialogue and ads steps (a hosted AI Chat model, or an Ollama on another machine) lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
-| `ads_not_checked` | `analyze` (so `edit`) | A source has speech but the `ads` step could not run: no usable text model or no consent. Nothing is marked as an ad. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), or pass `--skip ads` |
+| `ads_not_checked` | `analyze` (so `edit`) | A source has speech but its ads were not checked: no usable text model, no consent (one short sentence beside `chat_consent_needed`), or the model answered none of a source's pieces. Nothing is marked there. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
 | `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
@@ -747,7 +747,7 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `self_checks` | Findings of the self-check: `code`, `message`, `hint`. Absent when none. |
 | `feed_rediscovered` | Sources whose HUD was discovered again for a misplaced feed. Absent when none. |
 | `rerank_backup` | The backup of the last re-rank, which gives ids back. |
-| `ads` | The `ads` step's reading: `backend` (`hosted`, `local` or `remote`), `model`, `sources_read`, `spans` (ad rows found). Absent when the step did not read. Its time is `timings.ads_s`. |
+| `ads` | The `ads` step's reading: `backend` (`hosted`, `local` or `remote`), `model`, `sources_read` (sources with a piece read), `spans` (ad rows found), `pieces_failed` (pieces with no usable reply, asked again next run; 0 if none). Absent when the step did not read. Its time is `timings.ads_s`. |
 
 ### highlights.before-rerank.json
 

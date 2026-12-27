@@ -488,10 +488,12 @@ class Backend:
 
 @dataclass
 class Choice:
-    """The backend :func:`choose_backend` made, or the ``reason`` there is none."""
+    """The backend :func:`choose_backend` made, or the ``reason`` there is none (``consent``:
+    for want of a consent, given as the ``chat_consent_needed`` warning)."""
 
     backend: Backend | None = None
     reason: str = ""
+    consent: bool = False
 
 
 # the chat_consent_needed messages already given: once per run; emptied by reset_state
@@ -727,9 +729,12 @@ def choose_backend(
     if consent_missing:
         _warn_consent(consent_missing)
         if remote_host is not None:
-            return Choice(reason=f"the Ollama at {remote_host} needs your consent (Models tab)")
+            return Choice(
+                reason=f"the Ollama at {remote_host} needs your consent (Models tab)", consent=True
+            )
         return Choice(
-            reason="the hosted AI Chat model needs consent and no local text model answers"
+            reason="the hosted AI Chat model needs consent and no local text model answers",
+            consent=True,
         )
     return Choice(reason="no text model is available (AI Chat model or a local Ollama)")
 
@@ -867,11 +872,12 @@ def _cached_stretches(path: Path | None, task: Task | None = None) -> list[Stret
 
 
 def ask_many[T, R](
-    items: Sequence[T], fn: Callable[[T], R | None], workers: int
+    items: Sequence[T], fn: Callable[[T], R | None], workers: int, who: str = "Dialogue reader"
 ) -> Iterator[R | None]:
     """``fn(item)`` for every item on ``workers`` daemon threads, yielded in order as each is
-    ready. An error of ``fn`` is a None reply (logged). Daemon threads, so a Ctrl+C that
-    abandons the generator is not held up by requests still in flight."""
+    ready. An error of ``fn`` is a None reply (logged, named after the reader ``who``). Daemon
+    threads, so a Ctrl+C that abandons the generator is not held up by requests still in
+    flight."""
     results: dict[int, R | None] = {}
     cond = threading.Condition()
     todo = iter(enumerate(items))
@@ -889,7 +895,7 @@ def ask_many[T, R](
             try:
                 reply = fn(item)
             except Exception as err:  # noqa: BLE001 - one piece must not stop the others
-                logger.warning("Dialogue reader: request failed: %s", err)
+                logger.warning("%s: request failed: %s", who, err)
                 reply = None
             with cond:
                 results[i] = reply
@@ -966,7 +972,7 @@ def read_with(
 
     done0 = len(pieces) - len(todo)
     if backend.workers > 1 and len(todo) > 1:
-        replies = ask_many(todo, ask, backend.workers)
+        replies = ask_many(todo, ask, backend.workers, task.who)
         for done, (item, reply) in enumerate(zip(todo, replies, strict=True), done0 + 1):
             take(item, reply)
             if on_piece:

@@ -144,14 +144,46 @@ PIECE = list(range(40))
         (entry(2, 5, 7), False),
         (entry(2, 3), False),  # 10..19 s: under MIN_AD_S
         (entry(2, 4), True),  # 10..24 s
-        (entry(0, 36), False),  # 37 of 40 lines: the whole piece
-        (entry(0, 35), False),  # 36 of 40: exactly the share
-        (entry(0, 34), True),  # 35 of 40
     ],
 )
 def test_parse_ads_drops_and_counts_what_section_1_rejects(item, kept):
     got, dropped = ads.parse_ads({"ads": [item]}, LINES, PIECE)
     assert (len(got), dropped) == ((1, 0) if kept else (0, 1))
+
+
+# a full-length piece (0..474 s) with most of its lines early: 36 of 40 lines in 0..249 s
+FULL = talk_lines(36, step=7.0) + [(t, t + 4.0, "late") for t in (300.0, 360.0, 420.0, 470.0)]
+
+
+@pytest.mark.parametrize(
+    ("item", "kept"),
+    [
+        (entry(0, 36), False),  # 37 of 40 lines (0..304 s is also over MAX_AD_S)
+        (entry(0, 35), False),  # 36 of 40, exactly the share, in 249 s: the whole piece
+        (entry(0, 34), True),  # 35 of 40
+    ],
+)
+def test_a_full_length_piece_marked_whole_is_dropped(item, kept):
+    assert FULL[-1][1] - FULL[0][0] >= ads.AD_WHOLE_PIECE_SHARE * dialogue.PIECE_S
+    got, dropped = ads.parse_ads({"ads": [item]}, FULL, PIECE)
+    assert (len(got), dropped) == ((1, 0) if kept else (0, 1))
+
+
+def test_a_source_shorter_than_one_piece_may_be_an_ad_almost_whole():
+    """F2: 38 of the 40 lines (95%) of a 199 s source, under MAX_AD_S: kept."""
+    (span,), dropped = ads.parse_ads({"ads": [entry(0, 37)]}, LINES, PIECE)
+    assert dropped == 0 and (span["start"], span["end"]) == (0.0, 189.0)
+
+
+def test_an_ad_filling_a_short_last_piece_is_kept(tmp_path):
+    """F2, the review's case: 1000 s in pieces 0-480, 420-900, 840-1000 s; the ad on 845-999 s
+    is 31 of the last piece's 32 lines and 154 s long (under MAX_AD_S)."""
+    src = write(tmp_path / "a.mp4")
+    lines = talk_lines(200)  # 0..999 s
+    assert [lines[p[0]][0] for p in dialogue.split_pieces(lines)] == [0.0, 420.0, 840.0]
+    backend, _ = fake_backend(ad_answer(169, 199))
+    read = ads.read_source(src, lines, backend)
+    assert [(s["start"], s["end"]) for s in read.stretches] == [(845.0, 999.0)]
 
 
 def test_a_span_longer_than_the_maximum_is_dropped():
@@ -397,7 +429,7 @@ def test_every_style_with_speech_reads_ads_into_events_json_and_settings(
     assert (row["start"], row["end"], row["description"]) == (10.0, 34.0, "a paid read for Brand X")
     hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
     assert hl["settings"]["ads"] == {"backend": "local", "model": "m", "sources_read": 1,
-                                     "spans": 1}  # fmt: skip
+                                     "spans": 1, "pieces_failed": 0}  # fmt: skip
     assert "ads_s" in hl["timings"]
     states = {g["step"]: g["state"] for g in progress_lines(capsys)}
     assert states["ads"] == "done"
@@ -505,6 +537,68 @@ def test_one_consent_message_names_the_steps_it_skips(style, skip, want, says, h
     assert message.endswith(f"skipping {want}")
     assert f"before {says} whole transcripts" in message
     assert ("dialogue reader" in message) == (want == "the dialogue step")
+    # ads_not_checked is there too when ads were wanted, in one sentence of its own
+    unchecked = [w["message"] for w in res.warnings if w["code"] == "ads_not_checked"]
+    assert unchecked == ([] if want == "the dialogue step" else [CONSENT_UNCHECKED])
+
+
+CONSENT_UNCHECKED = (
+    "Ads were not checked: the hosted AI Chat model needs consent and no local text model answers"
+)
+
+
+# 1000 s of speech: pieces 0-480, 420-900 and 840-1000 s
+LONG_SPEECH = [{"start": i * 5.0, "end": i * 5.0 + 4, "text": f"line {i}"} for i in range(200)]
+
+
+def read_ads_step(answer) -> tuple[Any, dict[str, Any], list[str]]:
+    """The ads step on two sources of :data:`LONG_SPEECH` with a model answering ``answer``:
+    the ``--json`` run, ``settings.ads``, the prompts."""
+    backend, prompts = fake_backend(answer)
+    record: dict[str, Any] = {}
+    steps = progress.Run(progress.ANALYZE_STEPS, active=False)
+    spoken = {SRC: LONG_SPEECH, "other.mp4": LONG_SPEECH}
+    reader = analyze._ads_reader(backend, spoken, steps, {}, [], record)
+    with jsonout.run("analyze") as res:
+        reader()
+    return res, record, prompts
+
+
+def test_a_source_the_model_answered_in_no_piece_was_not_checked():
+    """F1: every piece of both sources failed: one ads_not_checked for the run, and neither
+    source counts as read."""
+    res, record, prompts = read_ads_step(lambda prompt: None)
+    assert len(prompts) == 6
+    assert record["sources_read"] == 0 and record["pieces_failed"] == 6 and record["spans"] == 0
+    assert [(w["code"], w["message"]) for w in res.warnings] == [
+        (
+            "ads_not_checked",
+            "The speech was not checked for ads or sponsor reads (the text model answered none of "
+            "the pieces of 2 source(s)); nothing is marked as an ad there. They are asked again "
+            "on the next run, or pass --skip ads",
+        )
+    ]
+
+
+def test_a_partly_failed_reading_is_checked_and_counts_its_failed_pieces():
+    def answer(prompt: str):
+        return None if "\n199 [" in prompt else {"ads": []}  # the last piece fails
+
+    res, record, _ = read_ads_step(answer)
+    assert record["sources_read"] == 2 and record["pieces_failed"] == 2
+    assert res.warnings == []
+
+
+def test_a_failed_ads_request_is_logged_as_the_ads_readers(tmp_path, caplog):
+    def ask(prompt: str):
+        raise RuntimeError("no route")
+
+    backend = dialogue.Backend("local", "m", "fake@h:m", ask, 2)
+    with caplog.at_level("WARNING", logger=dialogue.logger.name):
+        read = ads.read_source(write(tmp_path / "a.mp4"), talk_lines(200), backend)
+    assert read.failed == read.pieces == 3
+    failed = [r.getMessage() for r in caplog.records if "request failed" in r.getMessage()]
+    assert failed and all(m.startswith("Ads reader: ") for m in failed)
 
 
 def test_an_ads_model_that_does_not_fit_in_memory_skips_the_step_not_the_run():

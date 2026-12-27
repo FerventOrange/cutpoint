@@ -672,7 +672,8 @@ service or sponsor someone paid for, or their own merchandise, membership or cou
 an `ad` row of `events.json` (`AD` in `events.txt`); in this version it changes no score or moment.
 
 - Its readings are cached per source, so a re-analysis with the same transcript asks nothing.
-- Speech with no usable text model or consent gives one `ads_not_checked` warning per run.
+- Speech with no usable text model or consent, or a source none of whose pieces the model
+  answered, gives one `ads_not_checked` warning per run.
 - A later `--skip ads` run (or `events`) keeps the earlier ad rows of unchanged transcripts.
 
 ### Crash moments
