@@ -83,6 +83,7 @@ BUILT = (
     "built_shorten",
     "built_fit",
     "built_minutes",
+    "built_clip_to",
     "built_tighten",
     "built_remove_at",
 )
@@ -534,6 +535,7 @@ class Proposing(Offers):
             "built_shorten": lambda: self._fires("built_shorten", main),
             "built_fit": lambda: self._fires("built_fit", main),
             "built_minutes": lambda: self._fires("built_minutes", main),
+            "built_clip_to": lambda: self._fires("built_clip_to", main),
             "built_tighten": lambda: self._fires("built_tighten", main),
             "built_remove_at": lambda: self._fires("built_remove_at", main),
         }
