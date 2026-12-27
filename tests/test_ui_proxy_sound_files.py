@@ -169,7 +169,9 @@ def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, c
     n = probe(src).audio_streams
     if case == "timeline copy":
         copy = dataclasses.replace(clocked.files, read={**clocked.files.read, "timeline": True})
-        monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(copy, clocked.shift))
+        monkeypatch.setattr(
+            sound, "for_clips", lambda *_a, **_k: sound.Clocked(copy, clocked.shift)
+        )
         told = "timeline copy"
     else:
         n, told = n + 1, f"has {n} audio tracks, not {n + 1}"
@@ -198,7 +200,7 @@ def test_with_a_copy_read_only_files_made_from_it_are_used(tmp_path, monkeypatch
     monkeypatch.setattr(stage, "timeline_copy", lambda p: str(copy) if p == str(src) else None)
     made = {**clocked.files.read, "timeline": files_of == "copy"}
     files = dataclasses.replace(clocked.files, read=made)
-    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
+    monkeypatch.setattr(sound, "for_clips", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
     encodes = Encodes()
     media = _media(monkeypatch, encodes)
     proxy = project / "ui" / "proxy" / "k.mp4"
@@ -784,3 +786,113 @@ def test_without_a_usable_record_the_preview_and_waveform_commands_are_the_ones_
         "s16le",
         "pipe:1",
     ]
+
+
+# ---------------------------------------------------- a recording with packets that did not decode
+DAMAGE = "noise=amount='if(between(pts*tb\\,8\\,10)\\,2\\,0)'"  # every 2nd byte of 8-10 s
+
+
+def _ffmpeg(*args: str) -> None:
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", *args]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+
+
+def _damaged(tmp_path: Path, kind: str) -> Path:
+    """A 12 s recording whose sound files are made, in the kind that ``sound.for_clips`` takes
+    (``listed``: a few packets failed; ``left out``: of two tracks none of the second decodes)
+    or refuses (``unlisted``: more failed than the record lists; ``changed``: its sound changes
+    channels)."""
+    if kind == "changed":  # MPEG-TS segments joined as they are: stereo, mono, stereo
+        parts = []
+        for k, (seconds, channels, offset) in enumerate([(4, 2, 0), (2, 1, 4), (6, 2, 6)]):
+            part = tmp_path / f"{k}.ts"
+            args = ["-f", "lavfi", "-i", f"testsrc2=size=64x48:rate=25:duration={seconds}"]
+            args += ["-f", "lavfi", "-i", f"sine=440:d={seconds}", "-c:v", "libx264"]
+            args += ["-preset", "ultrafast", "-c:a", "aac", "-ar", str(RATE), "-ac", str(channels)]
+            _ffmpeg(*args, "-output_ts_offset", str(offset), "-f", "mpegts", str(part))
+            parts.append(part.read_bytes())
+        src = tmp_path / "changed.ts"
+        src.write_bytes(b"".join(parts))
+        return src
+    tracks = 2 if kind == "left out" else 1
+    args = ["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=12"]
+    tone = "0.1*sin(2*PI*440*t)|0.1*sin(2*PI*440*t)"  # stereo: a mono track kept a frame
+    args += ["-f", "lavfi", "-i", f"aevalsrc='{tone}':s={RATE}:d=12", "-map", "0:v"]
+    for _ in range(tracks):
+        args += ["-map", "1:a"]
+    base = tmp_path / "base.mkv"
+    _ffmpeg(*args, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(base))
+    src = tmp_path / "damaged.mkv"
+    which = "-bsf:a:1" if kind == "left out" else "-bsf:a:0"
+    bsf = "noise=amount=2" if kind == "left out" else DAMAGE
+    _ffmpeg("-i", str(base), "-map", "0", "-c", "copy", which, bsf, str(src))
+    return src
+
+
+def _prepared(tmp_path: Path, monkeypatch, kind: str) -> Path:
+    if kind == "unlisted":
+        monkeypatch.setattr(sound, "LISTED", 1)  # the record lists one of the failed packets
+    src = _damaged(tmp_path, "listed" if kind == "unlisted" else kind)
+    assert sound.ensure(src) is not None
+    assert sound.usable(src) is None  # the analysis reads it with ffmpeg
+    assert (sound.for_clips(src) is None) == (kind in ("unlisted", "changed"))
+    return src
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("window", [None, (6.0, 10.0)], ids=["whole", "window"])
+@pytest.mark.parametrize("kind", ["listed", "left out", "unlisted", "changed"])
+def test_a_preview_reads_the_sound_files_as_a_clips_export_does(
+    tmp_path, monkeypatch, kind, window
+):
+    """Packets that did not decode (as far as the record lists them): the files hold silence of
+    their length there, and a preview reads them as the export does; a track of which none
+    decodes is left out, the other one is mixed. More failed than the record lists, or a sound
+    that changed channels: ffmpeg's command before, to the argument."""
+    src = _prepared(tmp_path, monkeypatch, kind)
+    project = tmp_path / "p"
+    project.mkdir()
+    n = probe(src).audio_streams
+    encodes = Encodes()
+    media = _media(monkeypatch, encodes)
+    if window is None:
+        _whole(media, project, src)
+        before = ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", n)
+    else:
+        _window(media, project, src, *window)
+        name = "k.w600-1000.part.mp4"
+        before = ui_media.proxy_args(
+            src, project / "ui" / "proxy" / name, n, lo=window[0], hi=window[1]
+        )
+    [args] = encodes.calls
+    if kind in ("unlisted", "changed"):
+        assert args == before
+    else:
+        files = sound.for_clips(src).files.tracks
+        # the track the export mixes: a track of which none decodes has no file
+        assert [Path(w) for w in _wavs(args)] == [files[0].file]
+        assert (kind == "listed") == (len(files) == 1)
+
+
+@needs_ffmpeg
+def test_a_preview_of_a_recording_with_failed_packets_has_a_name_of_its_own(tmp_path, monkeypatch):
+    """The preview made before read the recording's own sound and has the key of a recording
+    without sound files; now it reads the files, so its key differs (one remade once), while
+    that of a recording whose files were usable already is the same as before."""
+    src = _damaged(tmp_path, "listed")
+    good = make_recording(tmp_path / "good.ts", 12, [(0.0, None)], rate=RATE, codec="aac")
+
+    def keys() -> tuple[str | None, str | None]:
+        media = ui.Media()
+        return tuple(media._proxy_key(media._lookup(p)[0]) for p in (src, good))  # type: ignore
+
+    monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
+    before = keys()  # the names a build without the change gives: no files are looked at
+    monkeypatch.delenv("CUTPOINT_SOUND_FILES")
+    assert keys() == before  # not analysed: nothing to read yet
+    for p in (src, good):
+        assert sound.ensure(p) is not None
+    assert sound.usable(src) is None and sound.usable(good) is not None
+    after = keys()
+    assert after[0] != before[0] and after[0] is not None
+    assert after[1] == before[1] is not None
