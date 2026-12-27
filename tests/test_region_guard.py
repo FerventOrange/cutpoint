@@ -119,7 +119,7 @@ def test_every_region_off_frame_skips_the_read(tmp_path, monkeypatch):
     off = _region("off", 1800, 0, 4, 100)
     monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
     monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset)
-    monkeypatch.setattr(HudPreset, "all_regions", lambda self: (off,))
+    monkeypatch.setattr(HudPreset, "all_regions", lambda self, picture=None: (off,))
     monkeypatch.setattr(
         killfeed,
         "probe",

@@ -176,9 +176,11 @@ class OcrParams:
 # 53: the rows of a feed region that read like chat are left out of the still-screen test (#1850)
 # 54: the static and text menu rules run by the share of the picture inside black bars that the
 # HUD area covers, not of the frame (#1665); 16:9 footage gives the same events
-# 55: a still screen without menu text needs a menu frame of another rule near it, however long
+# 55: a big-text key on screen for most of its span or back at even gaps is no announcement
+# (:func:`~cutpoint.events.tracker.learn_announcements`, #1909)
+# 56: a still screen without menu text needs a menu frame of another rule near it, however long
 # it holds still (#1875)
-GENERIC_VERSION = 55
+GENERIC_VERSION = 56
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 
@@ -778,6 +780,9 @@ def detect_ocr_events(
     # text-height limits follow the picture's scale (1 for 16:9 footage)
     pic = Picture.from_key(raw.key.get("picture"))
     text_scale = pic.scale
+    # the generic big-text region is read on the picture; the raw key above holds its
+    # rectangle for a picture that fills the reference, and the picture's own key
+    regions = preset.all_regions(pic) if preset else ()
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)

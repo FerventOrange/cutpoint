@@ -416,7 +416,7 @@ def _killfeed_read(tmp_path, monkeypatch, probed: SimpleNamespace, rot: int) -> 
     feed = Region("feed", 800, 300, 300, 300, "feed")
     monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
     monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset)
-    monkeypatch.setattr(regions.HudPreset, "all_regions", lambda self: (feed,))
+    monkeypatch.setattr(regions.HudPreset, "all_regions", lambda self, picture=None: (feed,))
     monkeypatch.setattr(killfeed, "probe", lambda _p: probed)
     monkeypatch.setattr("cutpoint.ffmpeg_utils.display_rotation", lambda _p: rot)
     real = killfeed._raw_store
