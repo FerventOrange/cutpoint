@@ -1067,13 +1067,15 @@ def _covered_by_discovery(
     return seen[0]
 
 
-def _notice_at(pic: Picture | None, x: int, h: int = 16) -> list[dict[str, Any]]:
+def _notice_at(
+    pic: Picture | None, x: int, h: int = 16, src: str = "rec.mp4"
+) -> list[dict[str, Any]]:
     """A 60 px wide, ``h`` px tall changing notice line whose centre is at reference x."""
     out = []
     for b in range(6):
         for k in range(3):
             text = f"Relay {'ABCDEF'[b]}{'mnopqr'[b]} reached"
-            f = text_frame("rec.mp4", b, k, [box(text, x - 30, 450, 60, h)])
+            f = text_frame(src, b, k, [box(text, x - 30, 450, 60, h)])
             out.append(f | ({"picture": pic.key()} if pic else {}))
     return out
 
@@ -1081,11 +1083,12 @@ def _notice_at(pic: Picture | None, x: int, h: int = 16) -> list[dict[str, Any]]
 @pytest.mark.parametrize("own", [False, True])
 def test_discovery_covers_what_the_reader_reads_on_the_picture(monkeypatch, own):
     """The big-text check discovery counts as covered is the one the reader places on the
-    frames' picture: text at the side of a tall picture, outside it, is a notice; inside it
-    is not (own: a preset's check comes from HudPreset.all_regions(), unplaced)."""
+    frame's picture: text at the side of a tall picture, outside it, is a notice; inside it
+    is not (own: a preset's check comes from HudPreset.all_regions(), unplaced; discovery
+    hands it on unplaced and notice_proposals places it per frame)."""
     covered = (bigtext_region(),) if own else None
     cover, side = _covered_by_discovery(monkeypatch, _notice_at(LETTERBOX, 700), covered)
-    assert bigtext_region(LETTERBOX) in cover and bigtext_region() not in cover
+    assert [(r.x, r.y, r.w, r.h) for r in cover if r.kind == "bigtext"] == [(300, 110, 1320, 700)]
     assert len(side) == 1  # centre 700: in the fixed rectangle, left of the placed one
     _, middle = _covered_by_discovery(monkeypatch, _notice_at(LETTERBOX, 960), covered)
     assert middle == []
@@ -1095,5 +1098,18 @@ def test_discovery_covers_what_the_reader_reads_on_the_picture(monkeypatch, own)
 def test_discovery_covers_a_16_9_source_as_before(monkeypatch, own):
     covered = (bigtext_region(),) if own else None
     cover, side = _covered_by_discovery(monkeypatch, _notice_at(None, 700, 40), covered)
-    assert bigtext_region() in cover and len(cover) == 1
+    assert [(r.x, r.y, r.w, r.h) for r in cover] == [(300, 110, 1320, 700)]
     assert side == []  # centre 700 is inside the fixed rectangle
+
+
+def test_a_16_9_source_among_letterboxed_ones_keeps_the_fixed_rectangle(monkeypatch):
+    """The reader places the check on each source's own picture: the 16:9 source's line (40 px,
+    centre 700, in the fixed rectangle, left of the one placed on the others) is read as big
+    text there, so it is no notice, though most frames are letterboxed."""
+    frames = [
+        *_notice_at(LETTERBOX, 960, src="a.mp4"),
+        *_notice_at(LETTERBOX, 960, src="b.mp4"),
+        *_notice_at(None, 700, 40, src="wide.mp4"),
+    ]
+    _, found = _covered_by_discovery(monkeypatch, frames, None)
+    assert found == []
