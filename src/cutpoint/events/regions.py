@@ -47,10 +47,13 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cutpoint import cache, paths, state
 from cutpoint.library import RESERVED_STEMS, case_clash_problem
+
+if TYPE_CHECKING:  # picture.py imports this module
+    from cutpoint.events.picture import Picture
 
 logger = logging.getLogger(__name__)
 
@@ -427,10 +430,11 @@ class HudPreset:
     events: tuple[dict[str, Any], ...] = ()
     source: str = ""
 
-    def all_regions(self) -> tuple[Region, ...]:
-        """Preset regions plus the generic big-text region when enabled."""
+    def all_regions(self, picture: Picture | None = None) -> tuple[Region, ...]:
+        """Preset regions plus the generic big-text region when enabled, placed on the
+        source's ``picture`` (:func:`bigtext_region`)."""
         if self.bigtext and not any(r.kind == "bigtext" for r in self.regions):
-            return (*self.regions, bigtext_region())
+            return (*self.regions, bigtext_region(picture))
         return self.regions
 
     def key(self) -> dict[str, Any]:
@@ -444,15 +448,28 @@ class HudPreset:
         }
 
 
-def bigtext_region() -> Region:
+def bigtext_region(picture: Picture | None = None) -> Region:
     """The generic big-banner check: screen centre, every 6th frame (0.5 fps at the
-    default 3 fps), tall text only, detected on a 0.35x downscale."""
+    default 3 fps), tall text only, detected on a 0.35x downscale.
+
+    The rectangle is given for a picture that fills the reference. With the ``picture`` of a
+    frame that is not 16:9 (:mod:`cutpoint.events.picture`) it covers the same part of that
+    picture, so it is not on the black bars around it: the inverse of how
+    :func:`cutpoint.events.game_fit._centre` takes a box into the picture. None, or a picture
+    that fills the reference (16:9), gives the rectangle as it is."""
+    x, y, w, h = 300, 110, 1320, 700
+    if picture is not None and (picture.x, picture.y, picture.w, picture.h) != (0, 0, REF_W, REF_H):
+        x0 = picture.x + round(x * picture.w / REF_W)
+        y0 = picture.y + round(y * picture.h / REF_H)
+        x1 = picture.x + round((x + w) * picture.w / REF_W)
+        y1 = picture.y + round((y + h) * picture.h / REF_H)
+        x, y, w, h = x0, y0, x1 - x0, y1 - y0
     return Region(
         "bigtext",
-        300,
-        110,
-        1320,
-        700,
+        x,
+        y,
+        w,
+        h,
         "bigtext",
         gate="det",
         every=6,
