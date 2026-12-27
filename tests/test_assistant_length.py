@@ -1394,6 +1394,39 @@ def test_a_trim_lengthens_an_edge_by_at_most_ten_seconds_per_proposal() -> None:
     assert trim({"end_delta": -5}).error is None  # shorter is free
 
 
+def test_the_cap_refusal_says_the_direction_and_how_to_shorten() -> None:
+    """The model read "at most +10 s per edge" as a size limit and retried a negative
+    start_delta, which still lengthened: the text names the way the edge moves."""
+
+    def trim(**edit: float) -> Any:
+        return ops.apply_ops(SEQ, [{"op": "trim", "id": "c2", **edit}], CANDS, durations())
+
+    for edit, why in [
+        (
+            {"start_delta": -30},
+            "the start would move 30 s earlier (a longer clip); to shorten from the start give "
+            "a later start or a positive start_delta, or use shorten; outward is at most +10 s "
+            "per edge in a proposal (asked +30 s)",
+        ),
+        (
+            {"start": 10},  # absolute, as a sequence apply file gives it
+            "the start would move 30 s earlier (a longer clip); to shorten from the start give "
+            "a later start or a positive start_delta, or use shorten; outward is at most +10 s "
+            "per edge in a proposal (asked +30 s)",
+        ),
+        (
+            {"end_delta": 30},
+            "the end would move 30 s later (a longer clip); to shorten from the end give an "
+            "earlier end or a negative end_delta, or use shorten; outward is at most +10 s "
+            "per edge in a proposal (asked +30 s)",
+        ),
+    ]:
+        error = trim(**edit).error
+        assert error is not None and error.endswith(why), (edit, error)
+        assert error.startswith("op 1 (trim "), error
+    assert trim(start_delta=5).error is None  # shortening from the start is accepted
+
+
 def test_an_add_edge_far_from_the_moment_is_ignored_and_the_rest_kept() -> None:
     def add(*extra: dict, **e: Any) -> Any:
         return ops.apply_ops(SEQ, [{"op": "add", "id": "c1", **e}, *extra], CANDS, durations())

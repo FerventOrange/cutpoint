@@ -702,9 +702,17 @@ def _apply(
                             else:
                                 grew = float(first[edge]) - row[edge] if row[edge] < was else 0.0
                             if grew > MAX_GROW_S + 1e-6:
+                                way = (
+                                    "earlier (a longer clip); to shorten from the start give a "
+                                    "later start or a positive start_delta"
+                                    if edge == "start"
+                                    else "later (a longer clip); to shorten from the end give an "
+                                    "earlier end or a negative end_delta"
+                                )
                                 raise OpsError(
-                                    f"{where}: {edge} may move outward by at most +{MAX_GROW_S:g} s "
-                                    f"per edge in a proposal (asked {grew:+g} s)"
+                                    f"{where}: the {edge} would move {grew:g} s {way}, or use "
+                                    f"shorten; outward is at most +{MAX_GROW_S:g} s per edge in a "
+                                    f"proposal (asked {grew:+g} s)"
                                 )
                         # an exact row ends where it was asked: a word splice is never snapped
                         if (

@@ -127,6 +127,13 @@ SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
 
 
+# the refusal of a model's own ops that remove every clip when only the model read a clear
+CLEAR_OFFERED = (
+    "these ops remove every clip; the app offers that clear for the user to confirm, "
+    "so propose no other change"
+)
+
+
 class Proposing(Offers):
     """The proposals of :class:`cutpoint.assistant.session.Turn` (it works on the turn's
     state): ``propose_edit`` and the proposals code offers."""
@@ -420,10 +427,7 @@ class Proposing(Offers):
             return None, "these ops leave the sequence as it is"
         if p.segments and not out.after and not (self.intent.clear or clears):
             if self.intent.clear_model:  # code offers it at the end of the turn (_offer_clear)
-                return None, (
-                    "these ops remove every clip; the app offers that clear for the user to "
-                    "confirm, so propose no other change"
-                )
+                return None, CLEAR_OFFERED
             return None, (
                 "these ops remove every clip, but the user did not ask to clear or start over; "
                 "keep the clips that stay and change only what was asked"
@@ -653,6 +657,12 @@ class Proposing(Offers):
             logger.info("assistant: the snap has nothing to move: %s", problem)
             self._emit({"kind": "reply", "text": snap_said(problem)})
             return "", True
+        if proposed is None and problem == CLEAR_OFFERED and self._clear_alone(args.get("ops")):
+            # the model's clear is what code offers: show code's now, not a send-back that
+            # invites an unrelated change
+            self._unanswered = self._left_out_pending = None
+            logger.info("assistant: the model's clear is replaced by code's clear offer")
+            return "", True
         if proposed is None:
             # the page's line leaves out an op's words to the model ("; tell the user, or give
             # a larger max_move"); the model gets the whole error
@@ -735,6 +745,17 @@ class Proposing(Offers):
             self._emit({"kind": "reply", "text": answer})  # checked for claims (#1713)
         self._emit({**event, "suggestions": suggestions})
         return "", True
+
+    def _clear_alone(self, ops: Any) -> bool:
+        """The model's ``ops`` are removals only (they were refused with :data:`CLEAR_OFFERED`)
+        and code's clear offer (:meth:`_offer_clear`) is shown in their place: True once it is
+        emitted; False for any other op beside them, after ``best_talk`` or when the offer does not
+        apply."""
+        mapped = _real_ops(ops, self.table)[0]
+        only = isinstance(mapped, list) and all(
+            isinstance(op, dict) and op.get("op") == "remove" for op in mapped
+        )
+        return bool(only and not self._read_talk and self._offer_clear())
 
     def _show_left_out(self, main: dict[str, Any], answer: str) -> tuple[str, bool]:
         """Show the proposal ``main`` whose ops were only set_output fields left out
