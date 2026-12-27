@@ -79,6 +79,17 @@ ANNOUNCE_LONG_SHARE = 0.2
 ANNOUNCE_MIN_GAP_S = 30.0
 ANNOUNCE_PART_S = 600.0
 ANNOUNCE_MIN_PARTS = 4
+# ... and not a mark that stays on screen (a channel logo whose reads drop out, #1909): its
+# appearances (from the first read to the last one's end) cover at most ANNOUNCE_MAX_SHARE of
+# the time from the key's first read to its last. A 5 s pop-up every 30 s (the densest the gap
+# gate lets through) covers 17%, and no key learned on the cached bench results covered more
+# than 8.5%; a mark read a quarter of the time or more is held, not popping up.
+ANNOUNCE_MAX_SHARE = 0.25
+# ... and not a mark that comes back on a timer (#1909): the median distance of the gaps
+# between its short appearances from their median gap is more than ANNOUNCE_REGULAR of that
+# median. A timer's gaps differ only by a read or two (a missed showing doubles one gap, which
+# a median ignores); gaps tied to play vary far more. 5% is half a minute on a 10-minute cycle.
+ANNOUNCE_REGULAR = 0.05
 ANNOUNCE_WORD_LETTERS = 4  # a word of 4 letters or more, any script (a letter's marks are in it)
 
 
@@ -690,13 +701,18 @@ def learn_announcements(
             else:
                 apps.append([e])
                 end = e["end"]
-        brief = [a for a in apps if max(x["end"] for x in a) - a[0]["t"] <= ANNOUNCE_LONG_S]
+        spans = [max(x["end"] for x in a) - a[0]["t"] for a in apps]
+        brief = [a for a, span in zip(apps, spans, strict=True) if span <= ANNOUNCE_LONG_S]
         starts = [a[0]["t"] for a in brief]
+        gaps = [b - a for a, b in pairwise(starts)]
+        gap = float(np.median(gaps)) if gaps else 0.0
         if (
             len(brief) < ANNOUNCE_MIN_N
             or len(apps) - len(brief) > ANNOUNCE_LONG_SHARE * len(apps)
-            or float(np.median([b - a for a, b in pairwise(starts)])) < ANNOUNCE_MIN_GAP_S
+            or gap < ANNOUNCE_MIN_GAP_S
             or len({int(t // ANNOUNCE_PART_S) for t in starts}) < ANNOUNCE_MIN_PARTS
+            or sum(spans) > ANNOUNCE_MAX_SHARE * (end - apps[0][0]["t"])
+            or float(np.median([abs(g - gap) for g in gaps])) <= ANNOUNCE_REGULAR * gap
         ):
             continue
         shown[key] = [a[0] for a in brief]
