@@ -113,13 +113,23 @@ FRAME_EVICT_SHARE = 0.05
 PROXY_PROGRESS_LINE = re.compile(r"([a-z0-9_]+)= *(\S*)")  # bitrate= 4.1kbits/s
 
 
+def _read_file(real: Path) -> Path:
+    """The file the previews and the waveform of ``real`` read: its timeline copy when it is
+    read through one (:mod:`cutpoint.tsrepair`), as ``probe``, the stills and the exports do, so
+    their times are the playing times also after a join (in the recording itself a read from
+    after a join started that far off, or past what ffmpeg took for its end: no picture); else
+    ``real``."""
+    copy = stage.timeline_copy(str(real))
+    return Path(copy) if copy else real
+
+
 def _ts_window(
     real: Path, lo: float, dur: float, tracks: Sequence[int]
 ) -> tuple[tuple[list[str], str], str] | None:
     """How a range proxy of an MPEG-TS/PS ``real`` reads ``dur`` s from ``lo``, or None for any
-    other container, a recording read through its timeline copy (``probe`` is of the copy, whose
-    clock is not the recording's, which ffmpeg reads here) or a file that cannot be probed
-    (DEBUG: the plain read as before):
+    other container (a Matroska timeline copy too) or a file that cannot be probed (DEBUG: the
+    plain read as before). An MPEG-TS/PS timeline copy is read so: ``probe`` and ffmpeg both
+    read the copy (:func:`_read_file`):
     ``((input options, filters of the picture), filters of each audio track)``, both placed by
     the file's own timestamps (``-copyts``) so that the first frame is the one at ``lo``, not the
     next key frame (#2091).
@@ -131,7 +141,7 @@ def _ts_window(
     decoded (2.6 s instead of 0.76 s measured on a 1080p60 file)."""
     try:
         info = probe(real)
-        if not ts_clock(info) or timeline_read(info):
+        if not ts_clock(info):
             return None
         return picture_seek(real, lo), clip_window(info, lo, dur, tracks).audio
     except (FFmpegError, OSError) as err:
@@ -143,11 +153,11 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
     """The sound of a proxy of ``real`` from ``lo`` to ``hi`` (s) from the recording's sound
     files, the tracks its analysis mixes (:func:`~cutpoint.envelope.recorded_tracks`, every one
     of its ``audio_streams`` when it was not analysed) mixed as from the recording; None when it
-    is read from the recording: the files are off, not made (a preview makes none) or not to be
-    used (:func:`~cutpoint.encode._file_sound`), or they were made from its timeline copy, whose
-    clock the recording read here may not have, or the recording now has another number of
-    tracks (re-muxed since; both DEBUG). Decided once per build, so that its
-    libx264 retry has the same sound."""
+    is read with the picture (:func:`_read_file`): the files are off, not made (a preview makes
+    none) or not to be used (:func:`~cutpoint.encode._file_sound`), or they were made from
+    another file than the one read here (its timeline copy or the recording itself), whose clock
+    may differ, or the recording now has another number of tracks (re-muxed since; both DEBUG).
+    Decided once per build, so that its libx264 retry has the same sound."""
     if not audio_streams or hi <= lo:
         return None
     try:
@@ -157,10 +167,10 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
     clocked = sound_files.usable(real, info)
     if clocked is None:
         return None
-    if clocked.files.read.get("timeline"):
+    if bool(clocked.files.read.get("timeline")) != timeline_read(info):
+        made = "its timeline copy" if clocked.files.read.get("timeline") else "the recording"
         logger.debug(
-            "%s: preview sound read from the recording: its sound files are of its timeline copy",
-            real.name,
+            "%s: preview sound read with the picture: its sound files are of %s", real.name, made
         )
         return None
     if info.audio_streams != audio_streams:  # re-muxed since the lookup: read as before
@@ -222,7 +232,8 @@ def proxy_args(
     ``-hwaccel cuda`` halved the CPU time but made the build two to three times slower on an RTX 3080.
     ``color``: the source's :func:`~cutpoint.encode.preview_filter` (HDR and BT.2020 become SDR
     Rec.709, tagged so; full-range BT.601 becomes TV range, its tags kept). ``lo``/``hi``: only
-    that part of the source, in seconds (a window proxy, whose 0 is ``lo``).
+    that part of the source, in seconds (a window proxy, whose 0 is ``lo``). A recording read
+    through its timeline copy is read from the copy (:func:`_read_file`).
     """
     tracks = audio_envelope.recorded_tracks(real, audio_streams)  # all but a known copy
     start = ["-ss", f"{lo:.3f}"] if lo is not None else []
@@ -257,7 +268,8 @@ def proxy_args(
         vf = encoder.chain(vf)
     length = ["-t", f"{hi - (lo or 0.0):.3f}"] if hi is not None else []
     return [
-        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(real), *wavs, "-map", "0:V:0",
+        "ffmpeg", "-y", "-nostdin", "-v", "error", *start, "-i", str(_read_file(real)), *wavs,
+        "-map", "0:V:0",
         *audio, "-vf", vf, *video,
         *(BT709_TAGS if color and color != TV_RANGE else []), *length,
         "-g", str(PROXY_GOP), "-fpsmax", str(PROXY_FPS_MAX),
@@ -420,6 +432,9 @@ class Media:
         # keys of sources whose proxies and envelope made before #1917 may lack the sound of the
         # first audio track after another one ended (mix_cut)
         self.cut_mixes: set[str] = set()
+        # keys of recordings read through their timeline copy: their proxies and waveform made
+        # before they read the copy read the recording itself, wrong after a join (_read_file)
+        self.copy_reads: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -484,6 +499,8 @@ class Media:
                 self.unread_starts.add(key)
             if mix_cut(i, starts=starts if complete else None):
                 self.cut_mixes.add(key)
+            if timeline_read(i):
+                self.copy_reads.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -499,7 +516,9 @@ class Media:
         BT.601), so a changed filter rebuilds its proxies while the others keep their names;
         also with a mark for a source whose audio tracks start apart, whose proxies made before
         #1724 lost a track's delay, and one for a source whose first track outlasts another,
-        whose proxies made before #1917 may lack its sound from there. Never runs ffprobe."""
+        whose proxies made before #1917 may lack its sound from there, and one for a recording
+        read through its timeline copy, whose proxies made before they read the copy read the
+        recording itself. Never runs ffprobe."""
         if not key:
             return key
         return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
@@ -510,6 +529,7 @@ class Media:
         res = self.probed.get(key)
         tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
         tag += "|tracks-end" if cut else ""
+        tag += "|copy-read" if key in self.copy_reads else ""
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]
@@ -1218,12 +1238,14 @@ class Media:
             self._drop_frames([*stale, *folder.glob("*.part")])
 
     @staticmethod
-    def _envelope_name(content: str, cut: bool, files: bool = False) -> str:
+    def _envelope_name(content: str, cut: bool, files: bool = False, copy: bool = False) -> str:
         """The file name of the envelope of the source with key ``content``; ``cut``: it is one
         of ``cut_mixes``, so an envelope of the usual name made before #1917 is not used;
         ``files``: made from its sound files (``-s``), so one made before from the recording
-        is made again once."""
-        return f"{content}-{ENVELOPE_VERSION}{'-end' if cut else ''}{'-s' if files else ''}.json"
+        is made again once; ``copy``: one of ``copy_reads`` (``-c``), whose envelope made before
+        read the recording itself."""
+        marks = f"{'-end' if cut else ''}{'-s' if files else ''}{'-c' if copy else ''}"
+        return f"{content}-{ENVELOPE_VERSION}{marks}.json"
 
     def envelope(self, project: Path, path: str) -> dict[str, Any] | None:
         """The audio envelope of ``path``: ``{"step": seconds per value, "peaks": [0-1, ...]}``,
@@ -1249,12 +1271,12 @@ class Media:
             return None
         if res[2] == 0:
             return {"step": audio_envelope.BASE_S, "peaks": []}
-        cut = content in self.cut_mixes
-        made = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut, True)}")
+        cut, copy = content in self.cut_mixes, content in self.copy_reads
+        made = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut, True, copy)}")
         hit = cache.load_json(made)
         if isinstance(hit, dict) and isinstance(hit.get("peaks"), list):
             return hit
-        out = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut)}")
+        out = _own(project, f"{UI_DIR}/envelope/{self._envelope_name(content, cut, False, copy)}")
         files = audio_envelope.usable_files(real, res[2]) is not None
         if not files:
             hit = cache.load_json(out)
@@ -1328,12 +1350,11 @@ class Media:
             args = audio_envelope.files_args(str(real), tracks)
         else:
             # an MPEG-TS/PS reads its video too, to keep a delay of the audio (#1064); judged by
-            # the file ffmpeg reads here, the recording itself, not the timeline copy probe()
-            # would see
-            with stage.unrepaired():
-                ts = ts_clock(probe(real))
+            # the file ffmpeg reads here, the timeline copy when there is one (_read_file)
+            read = _read_file(real)
+            ts = ts_clock(probe(read))
             picks = audio_envelope.recorded_tracks(real, tracks)
-            args = audio_envelope.ffmpeg_args(str(real), tracks, video=ts, picks=picks)
+            args = audio_envelope.ffmpeg_args(str(read), tracks, video=ts, picks=picks)
         with self.lock:  # as in ``_encode``: shutdown sees the process, or none starts
             if self.closing:
                 raise FFmpegError("the server is shutting down")
@@ -1383,11 +1404,12 @@ class Media:
         if not folder.is_dir() or not _inside(project, f"{UI_DIR}/envelope"):
             return
         keep = {
-            self._envelope_name(key, cut, files)
+            self._envelope_name(key, cut, files, copy)
             for path in paths
             if (key := self.key(remap_source(path)))
             for cut in (False, True)  # not probed yet, so which one it uses is not known
             for files in (False, True)  # nor whether its sound files are used
+            for copy in (False, True)  # nor whether it is read through a timeline copy
         }
         for f in folder.glob("*.json"):
             if f.name not in keep:
