@@ -587,6 +587,8 @@ ASKED = "It jumps at 0:03."  # the answer round's reply
             ASKED,
         ),
         (True, [], [Reply("{not json")], "Yes, m2 jumps.", 4, ASKED),  # an error was sent back
+        # an empty JSON reply is bad JSON: never the empty-answer case, the error is sent back
+        (True, [], [Reply("")], "Yes, m2 jumps.", 4, ASKED),
     ],
 )
 def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text(
@@ -605,6 +607,34 @@ def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text(
     assert shown(turn) == [("proposal", FLOW), ("reply", answer)]
     assert len(fake.requests) == requests
     assert turn.record()["reply"] == f"Proposed: {FLOW} (changes: 1 moved)\n{answer}"
+
+
+EMPTY = Reply("", [], {"role": "assistant", "content": ""})
+
+
+def test_an_empty_reply_after_the_send_back_still_shows_the_proposal() -> None:
+    """Bug: a model sent back for the answer that then replied with nothing (no call, no text)
+    failed the turn with an empty-answer error, and its valid proposal was never shown."""
+    fake = FakeProvider([PROPOSE, EMPTY, _text(ASKED, False)])
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW), ("reply", ASKED)]  # the answer round's reply
+    assert len(fake.requests) == 3  # the proposal, the empty reply, the answer round
+
+
+def test_an_empty_reply_with_no_proposal_held_is_still_an_error() -> None:
+    turn = run(FakeProvider([EMPTY]), QUESTION)
+    assert turn.status == "failed" and "empty answer" in (turn.error or "")
+
+
+def test_an_empty_reply_in_the_closing_round_with_a_proposal_held_is_asked_once_more() -> None:
+    """Not the new case: the closing round asks once more, then the held proposal is shown."""
+    script = [call("find_moments", query=f"jump {i}") for i in range(session.MAX_ROUNDS - 2)]
+    fake = FakeProvider([*script, PROPOSE, EMPTY, EMPTY, _text(ASKED, False)])
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW), ("reply", ASKED)]
+    assert len(fake.requests) == session.MAX_ROUNDS + 2
 
 
 def test_a_text_after_the_tools_were_rebuilt_is_not_the_answer_to_the_send_back() -> None:
