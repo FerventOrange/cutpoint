@@ -235,6 +235,28 @@ def preflight(layers: tuple[str, ...]) -> None:
     _require_model_files(layers)
 
 
+def _warn_force_not_run(layers: tuple[str, ...], force: tuple[str, ...], only: bool) -> None:
+    """One ``force_layer_not_run`` warning for the forced layers this run does not run: the ones
+    outside ``layers``, and ``crash`` with ``only`` (it ranks all sources: see ``crash_run``)."""
+    idle = tuple(dict.fromkeys(x for x in force if x not in layers))
+    notes = []
+    if idle:
+        one = len(idle) == 1
+        notes.append(
+            f"--force {' '.join(idle)}: this run does not run "
+            f"{'that layer' if one else 'those layers'}"
+            f" (it runs {' '.join(layers)}), so {'it is' if one else 'they are'} not run again;"
+            f" add {'it' if one else 'them'} with --layers"
+        )
+    if only and "crash" in force and "crash" in layers:
+        notes.append(
+            "--force crash: the crash layer ranks all sources, so it is not run with --only;"
+            " run without --only"
+        )
+    if notes:
+        jsonout.log_warn("force_layer_not_run", "; ".join(notes), logger=logger)
+
+
 def run_events(
     project: Path,
     *,
@@ -343,6 +365,8 @@ def run_events(
     is_cam = project_kind(hl) == ACTION_CAM
     if layers is None:
         layers = ACTION_CAM_LAYERS if is_cam else DEFAULT_LAYERS
+    # --force only ignores the cache of a layer that runs: a layer left out is not added (#1228)
+    _warn_force_not_run(layers, force, bool(only))
     if cached_ocr is None:
         cached_ocr = not is_cam
     preflight(layers)
