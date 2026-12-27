@@ -42,9 +42,9 @@ def _bump(monkeypatch) -> None:
 
 
 def test_replay_equals_the_live_read(tmp_path: Path, monkeypatch) -> None:
-    # the 12 s still menu has no other menu frame near it: it counts as long enough alone
-    long_s = menu_rules.MENU.static_bare_min_s
-    menu = replace(menu_rules.MENU, static_long_s=long_s)
+    # the 12 s still menu has no other menu frame near it and its tabs are read as one line:
+    # with one line of menu text enough, it is a static menu (stillness alone is none, #1875)
+    menu = replace(menu_rules.MENU, static_text_lines=1)
     monkeypatch.setattr(menu_rules, "MENU", menu)
     monkeypatch.setattr(ocr_read, "MENU", menu)
     engine = _Engine()

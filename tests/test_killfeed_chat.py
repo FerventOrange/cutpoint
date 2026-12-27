@@ -942,9 +942,10 @@ def _still_run(
     hud: Region,
     items: Callable[[int], list[tuple[Any, str, float]]],
     thumb: Callable[[int], np.ndarray],
+    hud_items: Callable[[int], list[tuple[Any, str, float]]] | None = None,
 ) -> dict[str, Any]:
-    """The stats of a discovered preset's pass: ``feed`` reads ``items(second)`` and the HUD area
-    looks like ``thumb(second)``."""
+    """The stats of a discovered preset's pass: ``feed`` reads ``items(second)``, the HUD area
+    looks like ``thumb(second)`` and ``hud`` reads ``hud_items(second)`` (else only detects)."""
     data = {"game": "tilefall", "source": "discovered", "regions": []}
     (path := tmp_path / "tilefall.json").write_text(json.dumps(data), encoding="utf-8")
     stats: dict[str, Any] = {}
@@ -957,7 +958,8 @@ def _still_run(
         stats,
     )
     for n in range(ICON_SEC):
-        regions = {feed.name: {"g": "read", "items": items(n)}, "hud": {"g": "det", "boxes": []}}
+        hud = {"g": "read", "items": hud_items(n)} if hud_items else {"g": "det", "boxes": []}
+        regions = {feed.name: {"g": "read", "items": items(n)}, "hud": hud}
         interp.add(FrameRec(n=n, t=n / FPS, thumb=thumb(n), regions=regions))
     interp.finish()
     return stats
@@ -982,7 +984,15 @@ def test_a_menu_that_holds_still_behind_stream_chat_is_menu_time(tmp_path: Path)
         out[:7, :7] = rng.integers(256, size=(7, 7, 1))
         return out
 
-    stats = _still_run(tmp_path, CHAT_BOX, FULL_HUD, lambda n: _chat_rows(n, 380), thumb)
+    def menu_lines(n: int) -> list[tuple[Any, str, float]]:
+        # a still screen needs menu evidence since #1875 (here its text); this test is about
+        # the chat cells being left out of the stillness measure
+        lines = ("Choose a map", "Start the next round")
+        return [(_box(600 + 40 * i), s, 0.95) for i, s in enumerate(lines)] if n in STILL else []
+
+    stats = _still_run(
+        tmp_path, CHAT_BOX, FULL_HUD, lambda n: _chat_rows(n, 380), thumb, menu_lines
+    )
     assert stats["feed_regions"]["chat_box"]["label"] == "chat"
     assert stats["static_frames"] == stats["menu_frames"] == len(STILL)
     assert stats["menu_spans"] == [[300.0, 360.0]]

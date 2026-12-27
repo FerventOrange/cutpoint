@@ -75,8 +75,10 @@ class MenuParams:
     # rule (``cover``, ``jump``, ``list``, ``text``); a still part with menu text is no evidence
     # (a preparation phase after a still text screen would follow it). Menus come in runs (lobby,
     # garage, matchmaking), so a garage next to its menu screens stays, an isolated still stretch
-    # in gameplay does not. A bare part that holds still for static_long_s needs none: the longest
-    # still gameplay measured was 37.7 s (a preparation phase), a garage menu held 55.7 s.
+    # in gameplay does not, however long it holds still (#1875): idle gameplay (a player standing
+    # still, a waiting screen in play) held still for over 45 s, longer than the longest still
+    # gameplay measured before (37.7 s) and close to a garage menu (55.7 s), so no length tells
+    # them apart.
     static_thumb: tuple[int, int] = (32, 18)
     static_max_diff: float = 3.0
     static_min_s: float = 5.0
@@ -87,7 +89,6 @@ class MenuParams:
     static_min_area: float = 0.25
     static_text_lines: int = 2
     static_text_share: float = 0.5
-    static_long_s: float = 45.0
 
     # Text screens (rule "text"): lobbies, character select, map screens and result screens rarely
     # hold still (animated backgrounds, cursors, countdowns end their still runs within seconds) and
@@ -316,7 +317,7 @@ def static_frames(
     :attr:`MenuParams.static_min_s` when it shows new menu text (``text_spans``), else
     :attr:`MenuParams.static_bare_min_s` and a time of ``anchor_times`` (frames another menu rule
     flagged) within :attr:`MenuParams.static_anchor_s`. Without ``anchor_times`` a bare part has none,
-    unless it lasts :attr:`MenuParams.static_long_s`."""
+    however long it lasts (#1875)."""
     out: set[Any] = set()
     bare: list[list[dict[str, Any]]] = []
     anchors = sorted(anchor_times or [])
@@ -330,7 +331,7 @@ def static_frames(
     for part in bare:
         i = bisect.bisect_left(anchors, part[0]["t"] - MENU.static_anchor_s)
         near = i < len(anchors) and anchors[i] <= part[-1]["t"] + MENU.static_anchor_s
-        if near or part[-1]["t"] - part[0]["t"] >= MENU.static_long_s:
+        if near:
             out.update(p["id"] for p in part)
     return out
 
@@ -558,7 +559,6 @@ def menu_rules(
         "static_bare_s": MENU.static_bare_min_s if feed_times is not None else float("inf"),
         "static_diff": MENU.static_max_diff,
         "static_anchor_s": MENU.static_anchor_s if feed_times is not None else float("inf"),
-        "static_long_s": MENU.static_long_s if feed_times is not None else float("inf"),
         "text_lines": MENU.text_lines if on else float("inf"),
     }
     return rules, info
@@ -630,7 +630,7 @@ def _log_menu_frames(
     static = (
         "off"
         if info["static_s"] == float("inf")
-        else f">= {info['static_s']:.1f}s with menu text, >= {info['static_bare_s']:.1f}s within {info['static_anchor_s']:.0f}s of menus or >= {info['static_long_s']:.0f}s without"
+        else f">= {info['static_s']:.1f}s with menu text, >= {info['static_bare_s']:.1f}s within {info['static_anchor_s']:.0f}s of menus"
     )
     for f in frames:
         rule, n = rules[f["id"]], seen.get(f["t"], 0)
