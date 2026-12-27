@@ -462,6 +462,21 @@ def test_a_repaired_ts_whose_wav_is_older_than_its_copy_is_made_again(monkeypatc
     assert not (cdir / analyze.CLOCK_FILE).exists()
 
 
+@pytest.mark.parametrize("older", [True, False], ids=["copy older", "copy newer"])
+def test_a_ps_read_through_a_program_stream_copy_is_made_again(monkeypatch, tmp_path, older):
+    """#2197: a joined PS's copy is a program stream now (its probe says ``mpeg``): an old WAV
+    made before CLOCK_VERSION 2, from the PS itself or from a copy, is made again whatever its
+    age against the copy, as one of any PS (the safe side: a WAV is extracted once more)."""
+    cdir = tmp_path / "cdir"
+    _copy_made(monkeypatch, tmp_path, cdir, older=older)
+    copy = {**DELAYED_TS, "container": "mpeg"}
+
+    analyze._audio_clock(Path("a.mpg"), media_info(Path("a.mpg"), 25.0, **copy), 0.0, cdir)
+
+    assert not (cdir / "audio16k.wav").exists()
+    assert not (cdir / analyze.CLOCK_FILE).exists()
+
+
 def test_a_ts_extracted_now_keeps_the_delay_and_is_kept(media, tmp_path):
     src = media["delayed_ts"]
     cdir = tmp_path / "cdir"
