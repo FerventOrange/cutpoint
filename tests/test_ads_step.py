@@ -10,6 +10,8 @@ import copy
 import json
 import os
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +21,7 @@ from analyze_steps_helpers import progress_lines
 from conftest import NO_TEXT_MODEL, set_config, warning_codes, write
 from cutpoint import analyze, cache, jsonout, progress
 from cutpoint.events import ads, dialogue, report, scoring
+from cutpoint.events.common import load_transcript_lines, pending_highlights
 from cutpoint.events.eventtypes import DEFAULT_EVENT_TYPES
 from cutpoint.styles import get_style
 from event_candidates_helpers import SRC, STYLE, events_of, feed, grid, highlights, own
@@ -574,8 +577,8 @@ def test_a_source_the_model_answered_in_no_piece_was_not_checked():
         (
             "ads_not_checked",
             "The speech was not checked for ads or sponsor reads (the text model answered none of "
-            "the pieces of 2 source(s)); nothing is marked as an ad there. They are asked again "
-            "on the next run, or pass --skip ads",
+            "the pieces of 2 source(s)); their earlier ad marks, if any, are kept. They are asked "
+            "again on the next run, or pass --skip ads",
         )
     ]
 
@@ -587,6 +590,110 @@ def test_a_partly_failed_reading_is_checked_and_counts_its_failed_pieces():
     res, record, _ = read_ads_step(answer)
     assert record["sources_read"] == 2 and record["pieces_failed"] == 2
     assert res.warnings == []
+
+
+def two_sources(tmp_path) -> tuple[Path, str, str]:
+    """A project whose events.json has the ad rows an earlier run marked in sources a and b,
+    read from the transcript :data:`TWO_SAID`."""
+    a, b = str(write(tmp_path / "a.mp4")), str(write(tmp_path / "b.mp4"))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    earlier = [ad_row(10, 50, a, "an earlier read in a"), ad_row(20, 60, b, "an earlier read in b")]
+    report.write_outputs(proj, [a, b], earlier, [], lines_of(proj, TWO_SAID), {}, {}, {})
+    return proj, a, b
+
+
+TWO_SAID = (
+    "[a.mp4 00:00:12.0-00:00:15.0] hello there\n[b.mp4 00:00:22.0-00:00:25.0] and hello again\n"
+)
+
+
+def lines_of(proj: Path, text: str) -> list[dict[str, Any]]:
+    with pending_highlights(proj, {}, text):
+        lines = load_transcript_lines(proj)
+    assert len(lines) == 2
+    return lines
+
+
+def reasons(proj: Path) -> list[str]:
+    doc = json.loads((proj / "events.json").read_text(encoding="utf-8"))
+    return sorted(e["description"] for e in doc["events"] if report.is_ad(e))
+
+
+def unread_b(a: str, b: str):
+    """This run: a read again (a new read), b read in no piece."""
+    return lambda: ads.AdRows([ad_row(30, 70, a, "a new read in a")], unread=[b])
+
+
+@pytest.mark.parametrize(
+    ("now", "kept"),
+    [
+        (TWO_SAID, ["a new read in a", "an earlier read in b"]),
+        # b's transcript changed since: its earlier rows would be stale
+        (TWO_SAID.replace("and hello again", "something else"), ["a new read in a"]),
+    ],
+    ids=["same-transcript", "b-changed"],
+)
+def test_an_unread_source_keeps_its_earlier_ad_rows_alone(tmp_path, now, kept):
+    """G1, the lite path (the ads step alone): b's earlier rows are not lost."""
+    proj, a, b = two_sources(tmp_path)
+    steps = progress.Run(progress.ANALYZE_STEPS, active=False)
+    hl = {"sources": [{"path": a}, {"path": b}]}
+    analyze._ads_alone(proj, hl, now, steps, unread_b(a, b), [a, b])
+    assert reasons(proj) == kept
+
+
+@pytest.mark.parametrize(
+    ("now", "kept"),
+    [
+        (TWO_SAID, ["a new read in a", "an earlier read in b"]),
+        (TWO_SAID.replace("and hello again", "something else"), ["a new read in a"]),
+    ],
+    ids=["same-transcript", "b-changed"],
+)
+def test_an_unread_source_keeps_its_earlier_ad_rows_in_the_events_run(
+    tmp_path, monkeypatch, now, kept
+):
+    """G1, the events path (``run_events`` writes events.json)."""
+    from cutpoint.events import pipeline  # noqa: PLC0415
+    from events_fakes import stub_run_events  # noqa: PLC0415
+
+    proj, a, b = two_sources(tmp_path)
+    srcs = [SimpleNamespace(path=Path(p), name=Path(p).name, duration=100.0) for p in (a, b)]
+    stub_run_events(monkeypatch, srcs)
+    lines = lines_of(proj, now)
+    monkeypatch.setattr(pipeline, "load_transcript_lines", lambda project: lines)
+    pipeline.run_events(proj, layers=(), ads=unread_b(a, b))
+    assert reasons(proj) == kept
+
+
+def test_a_model_failing_on_one_source_loses_none_of_its_earlier_marks(tmp_path):
+    """G1 end to end: the step's own reader; the model reads a and fails on every piece of b
+    (the cache missed: no reading of b in it)."""
+    proj, a, b = two_sources(tmp_path)
+
+    def speech(word: str) -> list[dict[str, Any]]:
+        return [{"start": i * 5.0, "end": i * 5.0 + 4, "text": f"{word} {i}"} for i in range(20)]
+
+    def answer(prompt: str):
+        return {"ads": [entry(2, 6, "a new read in a")]} if "alpha" in prompt else None
+
+    backend, _ = fake_backend(answer)
+    steps = progress.Run(progress.ANALYZE_STEPS, active=False)
+    reader = analyze._ads_reader(backend, {a: speech("alpha"), b: speech("beta")}, steps, {}, [],
+                                 {})  # fmt: skip
+    hl = {"sources": [{"path": a}, {"path": b}]}
+    with jsonout.run("analyze") as res:
+        analyze._ads_alone(proj, hl, TWO_SAID, steps, reader, [a, b])
+    assert reasons(proj) == ["a new read in a", "an earlier read in b"]
+    (message,) = [w["message"] for w in res.warnings if w["code"] == "ads_not_checked"]
+    assert "the pieces of 1 source(s)" in message
+
+
+def test_every_piece_failed_says_the_earlier_marks_are_kept():
+    res, _, _ = read_ads_step(lambda prompt: None)
+    (message,) = [w["message"] for w in res.warnings]
+    assert "of 2 source(s)); their earlier ad marks, if any, are kept" in message
 
 
 def test_a_failed_ads_request_is_logged_as_the_ads_readers(tmp_path, caplog):

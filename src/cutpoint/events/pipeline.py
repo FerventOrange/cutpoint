@@ -33,7 +33,7 @@ from cutpoint.config import source_fingerprint
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
-from cutpoint.events.ads import AD_TYPE
+from cutpoint.events.ads import AD_TYPE, unread_of
 from cutpoint.events.audio_events import (
     AudioParams,
     PannsDetector,
@@ -451,7 +451,10 @@ def run_events(
         talk = kept_dialogue(project, [str(s.path) for s in sources], transcript)
     if ads is not None:
         with run.stage("ads"):
-            talk = talk + ads()
+            found = ads()
+        # the sources it could not read keep their earlier rows, as with --skip ads
+        unread = unread_of(found)
+        talk = talk + found + (kept_text(project, unread, transcript, AD_TYPE) if unread else [])
     else:  # as the dialogue events
         talk = talk + kept_text(project, [str(s.path) for s in sources], transcript, AD_TYPE)
     with run.stage("write"):

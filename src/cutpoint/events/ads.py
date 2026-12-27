@@ -236,7 +236,23 @@ class AdsRead:
     sources_read: int = 0  # sources with at least one piece read (or a whole cached reading)
     spans: int = 0
     pieces_failed: int = 0  # pieces without a usable reply, over every source
-    unread: int = 0  # sources with speech none of whose pieces got a usable reply
+    # the sources with speech none of whose pieces got a usable reply: their earlier rows stay
+    unread: list[str] = field(default_factory=list)
+
+
+class AdRows(list):  # a list the writers take as is, with what was not read
+    """The ad rows of one run of the ads step, and ``unread``: the sources it could not read
+    (:attr:`AdsRead.unread`), whose earlier ad rows the writers keep
+    (:func:`cutpoint.events.report.kept_text`, as for ``--skip ads``)."""
+
+    def __init__(self, rows: Sequence[dict[str, Any]] = (), unread: Sequence[str] = ()) -> None:
+        super().__init__(rows)
+        self.unread = list(unread)
+
+
+def unread_of(rows: Sequence[dict[str, Any]]) -> list[str]:
+    """The sources a run of the ads step could not read (none for a plain list)."""
+    return list(getattr(rows, "unread", []))
 
 
 def read_all(
@@ -268,7 +284,7 @@ def read_all(
         out.rows += to_rows(src, read.stretches, backend.name, backend.model)
         out.pieces_failed += read.failed
         if read.pieces and read.failed >= read.pieces:
-            out.unread += 1
+            out.unread.append(src)
         else:
             out.sources_read += 1
         out.spans += len(read.stretches)

@@ -2574,7 +2574,7 @@ def _ads_reader(
     def read() -> list[dict[str, Any]]:
         ran.append(True)
         t0 = time.perf_counter()
-        rows: list[dict[str, Any]] = []
+        rows = ads.AdRows(unread=list(transcripts))  # nothing read: the earlier rows stay
         try:
             found = ads.read_all(
                 transcripts, backend, lambda pct, name: steps.update(pct, name), context=context
@@ -2584,7 +2584,7 @@ def _ads_reader(
             logger.warning("%s", message)
             jsonout.warn("step_failed", message)
         else:
-            rows = found.rows
+            rows = ads.AdRows(found.rows, found.unread)
             record.update(
                 backend=backend.name,
                 model=backend.model,
@@ -2595,9 +2595,9 @@ def _ads_reader(
             if found.unread:  # not checked, as without a model (a partly read source is read)
                 _ads_not_checked(
                     "The speech was not checked for ads or sponsor reads (the text model "
-                    f"answered none of the pieces of {found.unread} source(s)); nothing is "
-                    "marked as an ad there. They are asked again on the next run, or pass "
-                    "--skip ads"
+                    f"answered none of the pieces of {len(found.unread)} source(s)); their "
+                    "earlier ad marks, if any, are kept. They are asked again on the next run, "
+                    "or pass --skip ads"
                 )
         timings["ads_s"] = round(time.perf_counter() - t0, 2)
         return rows
@@ -2653,13 +2653,18 @@ def _ads_alone(
     sources: list[str],
 ) -> None:
     """The ``ads`` step when the event layers did not run it: as :func:`_dialogue_alone`, its
-    rows replace the earlier ad rows of events.json (made if there is none) and events.txt."""
+    rows replace the earlier ad rows of events.json (made if there is none) and events.txt,
+    but for the sources it could not read (:func:`cutpoint.events.ads.unread_of`): their
+    earlier rows stay by the rules of ``--skip ads`` (:func:`~cutpoint.events.report.kept_text`)."""
     from cutpoint.events import ads, report  # noqa: PLC0415
-    from cutpoint.events.common import pending_highlights  # noqa: PLC0415
+    from cutpoint.events.common import load_transcript_lines, pending_highlights  # noqa: PLC0415
 
     with _StepHook(steps)("ads"):
         found = reader()
         with pending_highlights(project, hl, transcript):
+            if unread := ads.unread_of(found):  # not read now: their earlier rows stay
+                lines = load_transcript_lines(project)
+                found = found + report.kept_text(project, unread, lines, ads.AD_TYPE)
             report.replace_text(project, found, list(dict.fromkeys(sources)), ads.AD_TYPE)
 
 
