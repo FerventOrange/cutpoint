@@ -234,6 +234,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             }
             for i, t in enumerate(earlier)
         ]
+        # how many of the edges are the earlier turns' (the rest are this turn's find_words)
+        self._earlier_words = len(self._word_edges)
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
         # earlier turns the last request did not show the model (window or room), for the page
         self.earlier_left_out = 0

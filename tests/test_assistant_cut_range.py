@@ -9,6 +9,7 @@ functions.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -993,6 +994,176 @@ def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
     assert prop["kind"] == "proposal", turn.view()["events"]
     assert prop["ops"][0]["exact"] is True
     assert (prop["after"][0]["start"], prop["after"][0]["exact"]) == (39.8, True)
+
+
+# A reordered edit as news_commentary's: B first (edit 0-30), then A 40-90 (edit 30-80), so
+# the source second 46.8 of A plays at 36.8 s of the edit
+LATER = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 40.0, "end": 90.0, "label": "a"},
+]
+# A 0-30 (edit 0-30), B 0-30, then A 40-70 (edit 60-90)
+APART = [
+    {"id": "r1", "source": A, "start": 0.0, "end": 30.0, "label": "a"},
+    {"id": "r2", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r3", "source": A, "start": 40.0, "end": 70.0, "label": "a"},
+]
+GO = [(A, 46.8), (A, 48.2)]  # a hit the reordered edit plays at 36.8-38.2 s
+LATE = [(A, 60.0), (A, 60.6)]  # and one at 50.0-50.6 s
+SAME = [(B, 10.0), (B, 10.5)]  # B plays where it is in the source
+EARLY = [(A, 5.0), (A, 5.6)]  # APART plays this one at 5.0 s, and GO at 66.8-68.2 s
+# in LATER, a hit at 46.8-48.2 s of the edit: A at 56.8-58.2 s, where the source seconds of GO
+# also lie in the edit
+ALSO = [(A, 56.8), (A, 58.2)]
+INSIDE = [(A, 55.0), (A, 60.0)]  # and one at 45-50 s, which holds 46.8-48.2 s but no edge of it
+
+
+def source_cut(
+    rows: list[dict[str, Any]],
+    hits: list[tuple[str, float]],
+    earlier: int = 0,
+    **edges_: Any,
+) -> tuple[dict[str, Any], str] | None:
+    op = {"op": edges_.pop("op", "cut_range"), **edges_}
+    turn = SimpleNamespace(_word_edges=hits, _earlier_words=earlier)
+    return proposing.Proposing._cut_source_range(turn, op, rows, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("rows", "hits", "given", "want"),
+    [
+        (LATER, GO, (46.8, 48.2), (36.8, 38.2)),  # both edges in source seconds
+        (LATER, GO, (36.8, 48.2), (36.8, 38.2)),  # the start is right, the end is the source's
+        (LATER, GO, (46.8, 38.2), (36.8, 38.2)),  # the other way round
+        (LATER, GO + LATE, (46.8, 60.6), (36.8, 50.6)),  # the start of one hit, the end of next
+        (LATER, GO, (36.8, 38.2), None),  # already the edit's seconds
+        (LATER, SAME, (10.0, 10.5), None),  # in order, the two are the same
+        (LATER, GO, (70.0, 71.0), None),  # no hit's edge
+        (LATER, GO, (0.0, 48.2), None),  # the edit's start is no hit's edge
+        (APART, EARLY + GO, (5.0, 48.2), None),  # 63 s for words that are 43 s apart
+        (LATER, GO + ALSO, (46.8, 48.2), None),  # as edit seconds, it is other found words
+        (LATER, GO + INSIDE, (46.8, 48.2), None),  # as edit seconds, it is in other found words
+    ],
+    ids=[
+        "both",
+        "start-right",
+        "end-right",
+        "two-hits",
+        "right",
+        "in-order",
+        "no-hit",
+        "from-0",
+        "long",
+        "ambiguous-edges",
+        "ambiguous-inside",
+    ],
+)
+def test_a_range_given_in_the_source_seconds_of_hits_is_moved_to_the_edit_seconds(
+    rows: list[dict[str, Any]],
+    hits: list[tuple[str, float]],
+    given: tuple[float, float],
+    want: tuple[float, float] | None,
+) -> None:
+    """The model passes a find_words hit's start and end where the edit's seconds are asked:
+    in a reordered edit that cuts other words. Each edge that is a hit's source time and plays
+    at another time moves to it, exact; a range that is not wholly at hits, would be longer
+    than the words, or is also a range of other found words in edit seconds, is left as given."""
+    got = source_cut(rows, hits, edit_from=given[0], edit_to=given[1])
+    if want is None:
+        assert got is None
+        return
+    assert got is not None
+    assert (got[0]["edit_from"], got[0]["edit_to"], got[0]["exact"]) == (*want, True)
+    assert source_cut(rows, hits, **got[0]) is None  # a second pass changes nothing
+
+
+def test_the_hits_of_an_earlier_message_do_not_move_a_range() -> None:
+    """Only a find_words call of this turn lets code read a range as the words' source seconds."""
+    assert source_cut(LATER, GO, edit_from=46.8, edit_to=48.2) is not None
+    assert source_cut(LATER, GO, earlier=2, edit_from=46.8, edit_to=48.2) is None
+
+
+def test_a_keep_range_in_source_seconds_is_moved_and_the_line_says_what_changed() -> None:
+    got = source_cut(LATER, GO, op="keep_range", start=46.8, end=48.2)
+    assert got is not None
+    assert got[0] == {"op": "keep_range", "edit_from": 36.8, "edit_to": 38.2, "exact": True}
+    assert got[1] == (
+        "The assistant kept 46.8 to 48.2 s of the edit, but those are the words' times in the "
+        "source; Cutpoint kept 36.8 to 38.2 s, where the edit plays them."
+    )
+
+
+def _said_in_later() -> Any:
+    said = {
+        A: [
+            _word("keep", 46.8, 47.4),
+            _word("going", 47.5, 48.2),
+            _word("never", 56.8, 57.4),
+            _word("mind", 57.5, 58.2),
+        ]
+    }
+    p = project(LATER)
+    p.words = said.get
+    return p
+
+
+def test_a_cut_at_the_source_seconds_of_words_cuts_those_words_and_the_summary_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model sends the hit's start and end as the edit's seconds, in an edit where the words
+    play 10 s earlier: 46.8-48.2 s of the edit is other words of the same clip. The cut removes the
+    words found, and the proposal says what code changed."""
+    keys: list[str] = []
+    monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops: keys.append(key))
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    fake = FakeProvider(
+        [
+            call("find_words", query="keep going"),
+            call("propose_edit", summary="Cut it.", ops=[cut]),
+            Reply("Done."),
+        ]
+    )
+    turn = run(fake, "cut the part where she says keep going", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert [(r["source"], r["start"], r["end"]) for r in prop["after"]] == [
+        (B, 0.0, 30.0),
+        (A, 40.0, 46.8),
+        (A, 48.2, 90.0),
+    ]
+    assert keys == ["repair_cut_source"] and len(fake.requests) == 2  # no send-back
+    assert prop["summary"].startswith(
+        "Cut it. The assistant cut 46.8 to 48.2 s of the edit, but those are the words' times in "
+        "the source; Cutpoint cut 36.8 to 38.2 s, where the edit plays them."
+    )
+
+
+def test_a_cut_is_left_alone_when_the_turn_searched_no_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a find_words call in the turn the same op is the model's own seconds."""
+    keys: list[str] = []
+    monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops: keys.append(key))
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    fake = FakeProvider([call("propose_edit", summary="Cut it.", ops=[cut]), Reply("Done.")])
+    turn = run(fake, "cut from 46.8 to 48.2", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    assert "repair_cut_source" not in keys
+    assert "Cutpoint cut" not in prop.get("summary", "")
+
+
+# What the model is sent, as origin/main's code (ceb6e570) builds it: the sha256 of the first
+# request and of the second, which holds the find_words result, as sorted-key JSON
+MODEL_SENT = "9f64d1049b690b2a6922b4658f970a62436ede574c329e4f9af786d1f3de9edf"
+
+
+def test_what_the_model_is_sent_is_what_it_was_before_the_cut_repair() -> None:
+    """The cut repair is code only: the system text, the rules, the tool definitions and a
+    find_words result are byte for byte what origin/main sent."""
+    fake = FakeProvider([call("find_words", query="the big"), Reply("ok")])
+    run(fake, "cut the part where she says the big", proj=spoken_project())
+    sent = json.dumps(fake.requests[:2], sort_keys=True, default=str).encode()
+    assert hashlib.sha256(sent).hexdigest() == MODEL_SENT
 
 
 @needs_ffmpeg

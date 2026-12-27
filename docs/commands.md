@@ -942,7 +942,10 @@ end it goes last. Several such adds go in time order, and adds into the same gap
 the assistant gave them. An `add` at a position below 0 adds the clip last; a `remove` of a clip that is
 not in the sequence is left out; an `add` of a clip already there becomes a `move` to its position, with "Leave m3 where
 it is" (the proposal without that move) as a suggestion under it, or is left out without a
-position or at the position it has. Anything else, such as a position in words, an `add` of a
+position or at the position it has. A `cut_range` or `keep_range` whose edges are the source
+seconds of `find_words` hits of the same message, where the edit plays those words at other
+times, goes to the times the edit plays them, and the proposal says so; it is left as it is when
+those seconds, read as the edit's, are also at found words. Anything else, such as a position in words, an `add` of a
 clip already there with times of its own, a `shorten` from each clip of more than the whole edit,
 or a proposal with nothing left after the repair, is sent back as before.
 

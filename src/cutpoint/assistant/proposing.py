@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from cutpoint.assistant import context, intent, pacing
-from cutpoint.assistant.amounts import FIT_SLACK_S, WORD_EDGE_S, edit_map, tolerance
+from cutpoint.assistant.amounts import FIT_SLACK_S, WORD_EDGE_S, edit_map, edit_time, tolerance
 from cutpoint.assistant.edges import Timing, length
 from cutpoint.assistant.offers import (
     AS_PROPOSED,
@@ -102,10 +102,12 @@ LONGER_PAGE = "The proposal made the edit longer; asked again."
 # add or add_range whose at is a fraction goes in at that time of the edit, as the sequence block
 # gives each row's at in edit seconds (_at_time); one below 0 is added last; a remove of a
 # clip not in the sequence is left out; an add of a clip already there, with no times, is a move
-# to its at (left out without one, or at the place it has). A shorten "from each" of more than the
+# to its at (left out without one, or at the place it has). A cut_range or keep_range whose edges
+# are the source seconds of find_words hits of this turn that the edit plays at other times is
+# moved to the times the edit plays them (_cut_source). A shorten "from each" of more than the
 # whole edit is sent back: no field of the reading tells time off each clip from time off the
 # whole edit. The key of each, for the eval hook below
-REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present")
+REPAIRS = ("repair_add_at", "repair_remove", "repair_add_present", "repair_cut_source")
 # The error of one op from apply_ops: "op 2 (add m4): already in the sequence; use move or trim"
 _OP_ERROR = re.compile(r"op (\d+) \((add_range|add|remove)\b[^)]*\): (.+)", re.S)
 # A snap op's error when it has nothing to move (ops.sentences._snap: "...; tell the user")
@@ -149,6 +151,10 @@ class Proposing(Offers):
         if mapped is None:
             return None, problem
         mapped = _model_snaps(mapped)  # the model's ops (a proposal's or a suggestion's)
+        asked_ops = mapped
+        source_cut = self._cut_source(mapped)
+        if source_cut is not None:
+            mapped = source_cut[1]
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
@@ -171,6 +177,11 @@ class Proposing(Offers):
             self._noted(full)
             return {**self._no_change(), LEFT_OUT: left, PROPOSED: full}, ""
         checked, problem = self._repaired(mapped) if asked else self._checked_real(mapped)
+        if source_cut is not None and checked is not None:
+            if SEND_BACK_SEEN is not None:
+                SEND_BACK_SEEN(source_cut[0], list(asked_ops))
+            if asked:
+                checked[REPAIRED] = [*source_cut[2], *checked.get(REPAIRED, [])]
         if left and checked is None:  # the model learns why its set_output went
             problem = f"{problem} ({_left_out_note(left)})"
         elif left and checked is not None:
@@ -574,6 +585,119 @@ class Proposing(Offers):
                     op |= {edge: near, "exact": True}
             out.append(op)
         return out
+
+    def _cut_source(self, ops: Any) -> tuple[str, list[Any], list[str]] | None:
+        """``(key, ops, lines)``: the model's ``ops`` with each cut_range and keep_range whose
+        edges are the source seconds of find_words hits that the edit plays at other times moved
+        to those times (:meth:`_cut_source_range`), and the user's line on each; None when none
+        is or the repair is switched off. Only the model's ops come here (:meth:`_checked`: a
+        proposal's or a suggestion's): the ops code builds, and ``cutpoint sequence apply``, are
+        in edit seconds and never read a hit's source time."""
+        if (
+            len(self._word_edges) <= self._earlier_words
+            or not isinstance(ops, list)
+            or "repair_cut_source" in SEND_BACK_OFF
+        ):
+            return None
+        p = self.project
+        blocked = self._unsure - self._viewed
+        moments = [*p.candidates, *(c for c in self.found if c["id"] not in blocked)]
+        snap = p.edges.phrase_end if p.edges is not None else None
+        planner = self._planner_for(ops)
+        out: list[Any] = []
+        lines: list[str] = []
+        for op in ops:
+            if (
+                isinstance(op, dict)
+                and op.get("op") in ("cut_range", "keep_range")
+                and op.get("exact") is not False
+            ):
+                rows = rows_after(p.segments, out, moments, p.durations, snap, planner)
+                if (got := self._cut_source_range(op, rows, planner)) is not None:
+                    op, line = got
+                    lines.append(line)
+            out.append(op)
+        return ("repair_cut_source", out, lines) if lines else None
+
+    def _cut_source_range(
+        self, op: dict[str, Any], rows: list[dict[str, Any]] | None, planner: Any
+    ) -> tuple[dict[str, Any], str] | None:
+        """``(op, line)``: the range ``op`` on ``rows`` with each edge that is the source start
+        (``edit_from``) or end (``edit_to``) of a find_words hit moved to where the edit plays
+        that edge (the hit's start and end in edit seconds), and ``"exact": true``; None when it
+        is not such a range. A small model passes the hit's ``start`` and ``end`` where the
+        edit's seconds are asked, which in a reordered edit cuts other words. Only the hits of
+        this turn count (``_word_edges`` past ``_earlier_words``), and only those the edit plays.
+
+        It moves a range only when all of these hold, else it leaves it to the checks:
+        - neither edge is the edit's own start or end;
+        - an edge within :data:`WORD_EDGE_S` of a hit's edge in edit seconds is right as it is
+          (a hit's edit time is the nearest one); an edge not that close to such an edge, but
+          that close to one of a hit the edit plays elsewhere, is left as it is, whatever the
+          other edge is;
+        - every other edge is within :data:`WORD_EDGE_S` of the source start (or end) of a hit
+          the edit plays more than that earlier or later, and at least one is so;
+        - both ends are hits of one source, in increasing order, and the range is not longer than
+          from the first hit's start to the last hit's end plus :data:`WORD_EDGE_S`;
+        - the two numbers, read as edit seconds, hold no found words: no other hit the edit plays
+          (not one of the two) lies, more than :data:`WORD_EDGE_S` of it, within them."""
+        if not rows:
+            return None
+        edges = planner.plan(rows) if planner is not None else None
+        total = edit_map(rows, edges)[-1][1]
+        near = WORD_EDGE_S + 1e-6
+        mine = self._word_edges[self._earlier_words :]
+        pairs = zip(mine[0::2], mine[1::2], strict=False)
+        hits = []  # (source, start, end, edit start, edit end) of each hit the edit plays
+        for (src, s), (_, e) in dict.fromkeys(pairs):
+            a, b = edit_time(rows, edges, src, s), _edit_end(rows, edges, src, s, e)
+            if a is not None and b is not None:
+                hits.append((src, s, e, a, b))
+        names: list[str] = []
+        given: list[float] = []
+        chosen: list[tuple[tuple[str, float, float, float, float], float]] = []
+        moved = 0
+        for n, (key, aliases) in enumerate(
+            (("edit_from", ("from", "start")), ("edit_to", ("to", "end")))
+        ):
+            name = next((k for k in (key, *aliases) if op.get(k) is not None), key)
+            x = _num(op.get(name))
+            if x is None or x <= 1e-6 or x >= total - 1e-6:
+                return None
+            names.append(name)
+            given.append(x)
+            right = min(hits, key=lambda h: abs(h[3 + n] - x), default=None)  # in edit seconds
+            if right is not None and abs(right[3 + n] - x) <= near:
+                chosen.append((right, x))
+            elif any(abs(h[i] - x) <= near for h in hits for i in (3, 4)):
+                return None
+            else:  # in source seconds, where the edit plays it at another time
+                at = [
+                    h for h in hits if abs(h[1 + n] - x) <= near and abs(h[3 + n] - h[1 + n]) > near
+                ]
+                if not at:
+                    return None
+                best = min(at, key=lambda h: abs(h[1 + n] - x))
+                chosen.append((best, round(best[3 + n], 3)))
+                moved += 1
+        (first, start), (last, end) = chosen
+        if not moved or end <= start + 1e-6 or first[0] != last[0]:
+            return None
+        if end - start > last[2] - first[1] + near:  # longer than the words: never this range
+            return None
+        low, high = sorted(given)
+        for h in hits:  # the numbers as edit seconds would cut other found words
+            if h not in (first, last) and h[3] < high - near and h[4] > low + near:
+                return None
+        fixed = {k: v for k, v in op.items() if k not in names}
+        fixed |= {"edit_from": start, "edit_to": end, "exact": True}
+        verb = "kept" if op["op"] == "keep_range" else "cut"
+        line = (
+            f"The assistant {verb} {given[0]:g} to {given[1]:g} s of the edit, but those are the "
+            f"words' times in the source; Cutpoint {verb} {start:g} to {end:g} s, where the edit "
+            "plays them."
+        )
+        return fixed, line
 
     def _range_at_words(
         self, op: dict[str, Any], rows: list[dict[str, Any]] | None, planner: Any
@@ -1619,6 +1743,35 @@ def _removed(main: dict[str, Any]) -> set[str]:
     return {
         row["id"] for row in main["diff"] if "removed" in row["changes"] and not row.get("auto")
     }
+
+
+def _edit_end(
+    rows: list[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    source: str,
+    start: float,
+    end: float,
+) -> float | None:
+    """Edit seconds of the end ``end`` of a hit that starts at ``start``: in the row
+    :func:`amounts.edit_time` finds ``start`` in when that row plays up to ``end`` (a row's own
+    end counts: its ``edit_to``), else in the row right after it when that one goes on from it
+    (same source, planned from within :data:`ops.EDGE_S` of where it ends) and plays ``end``;
+    None otherwise (a hit the edit does not play in one go)."""
+    spans = edit_map(rows, edges)
+    for n, (r, (e0, e1)) in enumerate(zip(rows, spans, strict=True)):
+        s = (edges or {}).get(r["id"], (r["start"], r["end"]))[0]
+        if r.get("source") != source or not s <= start < s + (e1 - e0):
+            continue
+        if end <= s + (e1 - e0) + 1e-6:
+            return e0 + end - s
+        if n + 1 == len(rows) or rows[n + 1].get("source") != source:
+            return None
+        (f0, f1), nxt = spans[n + 1], rows[n + 1]
+        ns = (edges or {}).get(nxt["id"], (nxt["start"], nxt["end"]))[0]
+        if abs(ns - (s + e1 - e0)) <= EDGE_S and ns <= end <= ns + (f1 - f0) + 1e-6:
+            return f0 + end - ns
+        return None
+    return None
 
 
 def _cut_times(
