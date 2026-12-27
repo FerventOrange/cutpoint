@@ -161,9 +161,16 @@ def test_the_same_pass_writes_a_missing_timing_map(tmp_path, monkeypatch):
     assert [s.kind for s in found.streams] == ["video", "audio"]
 
 
-def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
+def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path, monkeypatch):
     """The files made before the copy are dropped with the copy's stale caches; then they are
-    made from the copy, on its clock; both reads span the 8 s the recording plays."""
+    made from the copy, on its clock; both reads span the 8 s the recording plays. Only the read
+    of the copy places the sound after its join (#2185): read as it is, the recording's jump is
+    no join the copy took out."""
+    given = []
+    real = sound._Writer.__init__
+    monkeypatch.setattr(
+        sound._Writer, "__init__", lambda w, *a, **k: given.append(k["joins"]) or real(w, *a, **k)
+    )
     a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
@@ -174,6 +181,7 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     (t,) = before.tracks  # read from the jumping timestamps, each part placed by its offset
     assert t.end - t.start == pytest.approx(8, abs=0.15)
     assert all(abs(s) < 0.1 for _, s in t.gaps)
+    assert given == [()] and timing.read(src).streams[1].jumps  # a jump, but not a copy's
 
     tsrepair.prepare_sources([src])
     assert not (_folder(src) / sound.SIDECAR).exists()
@@ -184,15 +192,20 @@ def test_a_joined_recording_is_read_from_its_stream_copy(tmp_path):
     (t,) = files.tracks
     assert t.end - t.start == pytest.approx(8, abs=0.15)
     assert all(abs(s) < 0.1 for _, s in t.gaps)  # the first part's last frame overlaps a little
+    assert len(given) == 2 and len(given[1]) == 1
 
 
 RATE, SAMPLES = 48000, 1024  # of the frames given to a writer below
 
 
-def _run_frames(*runs: tuple[int, int]) -> list[av.AudioFrame]:
+def _run_frames(
+    *runs: tuple[int, int], jitter: dict[int, float] | None = None
+) -> list[av.AudioFrame]:
     """Mono frames of :data:`SAMPLES` at :data:`RATE` with an MKV's millisecond timestamps: per
     run ``(start, frames)`` (``start`` in ms) that many frames in a row, each sample holding
-    where it is due (its sample of the clock, plus 1, times 2**-20; exact in a float)."""
+    where it is due (its sample of the clock, plus 1, times 2**-20; exact in a float).
+    ``jitter``: ms added to the time of the frames of these numbers (from 0, over all runs)
+    before it is rounded, as a recorder's stamps can be off."""
     out = []
     for start, n in runs:
         for k in range(n):
@@ -200,14 +213,15 @@ def _run_frames(*runs: tuple[int, int]) -> list[av.AudioFrame]:
             due = (first + 1 + np.arange(SAMPLES)) * 2.0**-20
             frame = av.AudioFrame.from_ndarray(due.astype(np.float32)[None, :], "flt", "mono")
             frame.sample_rate = RATE
-            frame.pts, frame.time_base = round(first * 1000 / RATE), Fraction(1, 1000)
+            off = (jitter or {}).get(len(out), 0.0)
+            frame.pts, frame.time_base = round(first * 1000 / RATE + off), Fraction(1, 1000)
             out.append(frame)
     return out
 
 
-def _written(folder: Path, frames: list[av.AudioFrame], *, joins: bool):
-    """The samples and the track a writer (of a stream copy when ``joins``) makes of ``frames``,
-    each the frame its stand-in decoder gives for one packet."""
+def _written(folder: Path, frames: list[av.AudioFrame], *, joins: tuple[float, ...]):
+    """The samples and the track a writer makes of ``frames`` (of a stream copy that took out
+    ``joins``, s), each the frame its stand-in decoder gives for one packet."""
     codec = SimpleNamespace(name="aac", sample_rate=RATE, channels=1,
                             layout=av.AudioLayout("mono"),
                             decode=lambda packet: [packet.frame] if packet is not None else [])  # fmt: skip
@@ -220,43 +234,65 @@ def _written(folder: Path, frames: list[av.AudioFrame], *, joins: bool):
     return np.fromfile(track.file, "<f4", offset=sound._HEADER), track
 
 
-def test_after_a_join_of_a_stream_copy_the_sound_is_on_its_timestamps(tmp_path):
+@pytest.mark.parametrize("early", [12, 30], ids=["under-a-frame", "over-a-frame"])
+def test_after_a_join_of_a_stream_copy_the_sound_is_on_its_timestamps(tmp_path, early):
     """#2185: at a join of a recording read through its stream copy the sound's own gap was some
     ms off the picture's, and the copy's timestamps say so; a frame was moved to its place only
     when over 20 ms off, so less ran on into everything after the join: clips from the sound
-    files were up to 20 ms off the picture. The sound after each break is now on its timestamps
-    (late: silence of that length; early: that many samples dropped), the offset never carried
-    on; the clips get no ``sound_gap`` for such a gap."""
-    # 640 ms each; the second resumes 7 ms late, the third 5 ms early
-    frames = _run_frames((0, 30), (647, 30), (1282, 30))
+    files were up to 20 ms off the picture. The sound after each join is now on its timestamps
+    (late: silence of that length; early: that many samples dropped, also more than a frame),
+    the offset never carried on; the clips get no ``sound_gap`` for such a gap."""
+    # 640 ms each; the second resumes 7 ms late, the third ``early`` ms (a frame: 21.3) early
+    third = 1287 - early
+    frames = _run_frames((0, 30), (647, 30), (third, 30))
 
-    data, track = _written(tmp_path, frames, joins=True)
+    data, track = _written(tmp_path, frames, joins=(0.64, 1.287))
 
+    half_ms = RATE // 2000  # the stamps' rounding: a frame is placed on its stamp, to the sample
     assert track.start_sample == 0
-    assert len(data) == (1282 + 640) * RATE // 1000
+    assert len(data) == pytest.approx((third + 640) * RATE // 1000, abs=half_ms)
     sounding = np.flatnonzero(data)
     assert len(data) - len(sounding) == 7 * RATE // 1000  # the silence added, all of it
     due = np.rint(data[sounding] * 2.0**20) - 1
-    assert np.abs(sounding - due).max() <= 1  # every sample within a sample of its timestamp
-    assert [(round(t, 4), round(s, 4)) for t, s in track.gaps] == [(0.64, 0.007), (1.287, -0.005)]
-    files = sound.SoundFiles(tmp_path, 0.0, 1.922, (track,))
-    damaged, gaps = encode._troubles(sound.Clocked(files, 0.0), [0], 0.0, 1.922)
+    assert np.abs(sounding - due).max() <= half_ms  # every sample on its timestamp
+    (at, added), *dropped = [(round(t, 4), s) for t, s in track.gaps]
+    assert (at, round(added, 4)) == (0.64, 0.007)
+    assert {t for t, _ in dropped} == {1.287}
+    assert sum(s for _, s in dropped) == pytest.approx(-early / 1000, abs=0.0005)
+    end = len(data) / RATE
+    files = sound.SoundFiles(tmp_path, 0.0, end, (track,))
+    damaged, gaps = encode._troubles(sound.Clocked(files, 0.0), [0], 0.0, end)
     assert (damaged, gaps) == ((), ())
 
 
 @pytest.mark.parametrize(
-    ("runs", "joins"),
+    ("runs", "jitter", "joins"),
     [
-        (((0, 30), (640, 31)), True),  # a stream copy's continuous run: ms timestamps only
-        (((0, 30), (647, 30), (1282, 30)), False),  # another read: a few ms still runs on
+        (((0, 30), (640, 31)), None, (0.64,)),  # a copy's continuous run at a join: ms stamps
+        (((0, 30), (647, 30), (1282, 30)), None, ()),  # another read: a few ms still runs on
+        # a copy whose recorder stamps its sound off, within a run (away from its join)
+        (((0, 400),), {k: (3, -3)[k // 4 % 2] for k in range(1, 400, 4)}, (20.0,)),
+        (((0, 200),), {50: 3}, (20.0,)),
+        (((0, 200),), {50: -3}, (20.0,)),
+        (((0, 200),), {k: (1.5, -1.5)[k % 2] for k in range(200)}, (20.0,)),
+        (((0, 200),), {k: (2, -2)[k % 2] for k in range(200)}, (20.0,)),
     ],
-    ids=["copy-continuous", "other-read-breaks"],
+    ids=[
+        "copy-continuous",
+        "other-read-breaks",
+        "copy-jitter-3ms",
+        "copy-one-late",
+        "copy-one-early",
+        "copy-alternating-1.5ms",
+        "copy-alternating-2ms",
+    ],
 )
-def test_sound_runs_on_where_the_break_rule_does_not_apply(tmp_path, runs, joins):
-    """#2185: the timestamps of a continuous run (an MKV's, rounded to the millisecond), and
-    those of a read other than a stream copy's, leave the frames one after another as before:
-    the file is the frames' samples in a row, nothing added or dropped."""
-    frames = _run_frames(*runs)
+def test_sound_runs_on_where_the_break_rule_does_not_apply(tmp_path, runs, jitter, joins):
+    """#2185: the timestamps of a continuous run (an MKV's, rounded to the millisecond, at a join
+    or jittering away from one), and those of a read other than a stream copy's, leave the frames
+    one after another as before: the file is the frames' samples in a row, nothing added or
+    dropped."""
+    frames = _run_frames(*runs, jitter=jitter)
 
     data, track = _written(tmp_path, frames, joins=joins)
 
@@ -272,7 +308,11 @@ def test_the_files_of_a_stream_copy_are_made_again_once_and_no_others(tmp_path, 
     src = join_parts(tmp_path / "joined.ts", a, b)
     tsrepair.prepare_sources([src])
     plain = make_recording(tmp_path / "plain.mkv", 4, [(0, None)])
-    assert sound.ensure(src) is not None and sound.ensure(plain) is not None
+    files = sound.ensure(src)
+    assert files is not None and sound.ensure(plain) is not None
+    (join,) = sound._joins(timing.read(src), 0)  # on the sound's clock, from its first sample
+    ((at, _),) = files.tracks[0].gaps  # where the sound after it was put on its place
+    assert join == pytest.approx(at - files.tracks[0].start, abs=0.002)
     sidecar = _folder(src) / sound.SIDECAR
     data = json.loads(sidecar.read_text(encoding="utf-8"))
     assert data["read"] == {"timeline": True, "size": data["read"]["size"], "joins": sound.JOINS}
@@ -282,7 +322,7 @@ def test_the_files_of_a_stream_copy_are_made_again_once_and_no_others(tmp_path, 
     passes = []
     monkeypatch.setattr(sound, "_pass", lambda *a, real=sound._pass: passes.append(1) or real(*a))
 
-    assert sound._load(src) == (None, "they were made by an earlier version of Cutpoint")
+    assert sound._load(src) == (None, "they were made by another version of Cutpoint")
     assert sound.ensure(src) is not None
     assert sound.ensure(src) is not None and sound.ensure(plain) is not None
     assert len(passes) == 1

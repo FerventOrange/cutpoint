@@ -21,8 +21,8 @@ late has no leading silence: its first sample is at ``start_sample`` (in the sid
 track has no sound (a pause, or packets that could not be decoded) the file has silence; a frame
 more than :data:`HARD_S` off its place is moved there (silence added, or samples dropped), less
 runs on, as ffmpeg's ``aresample=async=1:min_hard_comp=0.02`` does (``AUDIO_CLOCK``). Read from
-a stream copy, the first frame after a break in the packet times (:data:`BREAK_S`: a join whose
-jump the copy took out) is moved to its place whatever the offset (#2185). A track
+a stream copy, the first frame after a join whose jump the copy took out (:data:`BREAK_S`) is
+moved to its place whatever the offset (#2185). A track
 without packets, or none that decode, gets no file; the sidecar says why. So does a track that
 would write more than the space asked for (``too_long``, a placement bug: never written past it).
 
@@ -76,19 +76,26 @@ VERSION = 2
 FOLDER = "sound"  # in the source's cache folder (offset 0)
 SIDECAR = "sound.json"
 HARD_S = 0.02  # a frame this far off its place is moved there (AUDIO_CLOCK's min_hard_comp)
-# Read from a stream copy (:mod:`cutpoint.tsrepair`), a frame whose timestamp is more than this
-# (s) from where the frame before it ends by its own timestamp (its time plus its samples) is the
-# first after a break in the packet times, a join whose jump the copy took out: it is moved to
-# its place however little it is off (#2185). Each frame is measured from the one before, not
-# from where the file is, so the drift a run of frames builds up still runs on as above. Within
-# a run a frame is at most 1 ms off the end of the one before: the copy (Matroska) rounds each
-# timestamp to the millisecond, from the MPEG-TS/PS's 90 kHz ones; far below HARD_S. A frame
-# after a packet that did not decode is off by that frame's length: its silence is put in to the
-# sample. Not used for other reads, so their files stay as they were: their timestamps can be
-# off by more within a run (a recorder that stamps the sound as it comes)
+# Read from a stream copy (:mod:`cutpoint.tsrepair`), a frame near a join the copy took out
+# (:data:`JOIN_NEAR_S`) whose timestamp is more than this (s) from where the frame before it ends
+# by its own timestamp (its time plus its samples) is the first after the join: it is moved to its
+# place however little it is off, once per join (#2185); a drop longer than the frame goes on
+# into the next ones until the sound is on its place. Elsewhere, and in other reads, a frame runs
+# on unless it is HARD_S off, as before: a recorder that stamps its sound as it comes can jitter
+# by more than this within a run, and the copy keeps its timestamps (a lost packet too, as
+# before). Above the copy's own rounding: Matroska rounds each timestamp to the millisecond, so
+# two frames in a row are at most 1 ms off each other's end there
 BREAK_S = 0.002
+# How near (s) a join, on the sound's clock, the first frame after it is looked for. The join's
+# place comes from the timing map of the recording (:func:`_joins`): where the sound before it
+# ends, the picture's jumps before it taken out as the copy takes them out; the copy's own move
+# can differ from those by a ms or so, the sound's own gap from the picture's by some ms, and a
+# frame is up to about 40 ms long. Where only the picture's end is known (its decoding times, a
+# few frames ahead of its shown ones with B-frames: 0.2 s in a test's), more. Far from a join,
+# a jitter of the timestamps runs on
+JOIN_NEAR_S = 0.5
 # ``"joins"`` in the ``read`` of a stream copy's files (:func:`_read_file`): version 1 places
-# the first sound after a break (:data:`BREAK_S`, #2185). Files of a copy without it are made
+# the first sound after a join (:data:`BREAK_S`, #2185). Files of a copy with another one are made
 # again once (:func:`load`), and their analysis WAV (:func:`joins_before`); the files of other
 # recordings, whose sound did not change, are kept
 JOINS = 1
@@ -268,8 +275,8 @@ def _read_file(src: Path) -> tuple[Path, dict[str, Any]]:
 
 def joins_before(old: Any, read: dict[str, Any]) -> bool:
     """Whether ``old`` (the ``read`` of a sidecar or of the analysis WAV's record) is ``read``
-    (of the files now) as files of a stream copy made before :data:`JOINS` read it: the same
-    copy, its sound after a join placed as before (#2185)."""
+    (of the files now) as files of a stream copy made with another :data:`JOINS` read it: the
+    same copy, its sound after a join placed otherwise (#2185)."""
     return (
         isinstance(old, dict)
         and old.get("joins") != read.get("joins")
@@ -301,7 +308,7 @@ def _load(src: Path) -> tuple[SoundFiles | None, str | None]:
     except OSError:
         return None, None
     if joins_before(found.read, read):
-        return None, "they were made by an earlier version of Cutpoint"
+        return None, "they were made by another version of Cutpoint"
     if found.read != read:
         return None, "they were made from another copy of the recording"
     for t in found.tracks:
@@ -415,9 +422,8 @@ def _make(
                         # the cap only when the length is known (a container's duration can be an
                         # estimate, as of an MPEG-TS)
                         cap = needs[n] if known is not None and seconds > 0 else None
-                        writers[stream.index] = _Writer(
-                            n, stream, folder, cap, joins=read["timeline"]
-                        )
+                        joins = _joins(known, n) if read["timeline"] else ()
+                        writers[stream.index] = _Writer(n, stream, folder, cap, joins=joins)
                     pictures = _skip_pictures(src, path, media)
                     try:
                         found = _pass(src, path, media, writers, progress)
@@ -455,6 +461,29 @@ def _make(
             old.unlink()
     cache.save_json(folder / SIDECAR, files.to_json())
     return files
+
+
+def _joins(known: timing.TimingMap | None, number: int) -> tuple[float, ...]:
+    """Where the joins a stream copy took out are on the clock of its audio track ``number``,
+    from the first sample of that track (s), from the timing map ``known`` of the recording: the
+    end of the track's sound before each jump, less the jumps of the picture before it (the copy
+    takes the picture's out); the picture's own ends when the two do not jump as often (its
+    decoding times, a few frames off its shown ones), the sound's own jumps without a picture
+    that jumps. None without the map."""
+    if known is None:
+        return ()
+    sounds = [s for s in known.streams if s.kind == "audio"]
+    if number >= len(sounds):
+        return ()
+    own = sounds[number]
+    pictures = [s.jumps for s in known.streams if s.kind == "video" and s.jumps]
+    moves = pictures[0] if pictures else own.jumps
+    ends = own.jumps if len(own.jumps) == len(moves) else moves
+    out, moved = [], 0.0
+    for end, move in zip(ends, moves, strict=True):
+        out.append(end.before - moved - own.start)
+        moved += move.size
+    return tuple(out)
 
 
 def _skip_pictures(src: Path, path: Path, media: Any) -> dict[int, timing.StreamTiming] | None:
@@ -626,8 +655,9 @@ def _pass(
 class _Writer:
     """Decodes one audio track and writes its samples, in place, to a temp WAV; at most ``cap``
     bytes of them (None: no limit): a track that would write more stops there, flagged
-    :data:`TOO_LONG`, and gets no file. ``joins``: read from a stream copy, the first frame
-    after a break in the packet times is put on its place (:data:`BREAK_S`)."""
+    :data:`TOO_LONG`, and gets no file. ``joins``: read from a stream copy, where the joins it
+    took out are (:func:`_joins`): the first frame after each is put on its place
+    (:data:`BREAK_S`); the gaps then list the samples dropped of each frame."""
 
     def __init__(
         self,
@@ -636,11 +666,12 @@ class _Writer:
         folder: Path,
         cap: int | None = None,
         *,
-        joins: bool = False,
+        joins: Sequence[float] = (),
     ):
         self.cap = cap
-        self.joins = joins
+        self.joins = list(joins)  # those not placed yet, from the track's first sample (s)
         self.due: float | None = None  # where the last frame placed ends by its own timestamp
+        self.carry = False  # a drop at a join is longer than its frame: the next one is placed
         self.too_long = False
         self.number = number
         self.index = stream.index
@@ -757,14 +788,20 @@ class _Writer:
         due, self.due = self.due, None if at is None else at + frame.samples / frame.sample_rate
         if at is not None:
             off = at - self._here()
-            # after a break, on its place to the sample (a smaller offset rounds to none)
-            exact = self.joins and due is not None and abs(at - due) > BREAK_S
+            # after a join, on its place to the sample (a smaller offset rounds to none)
+            exact, self.carry = self.carry, False
+            if not exact and due is not None and abs(at - due) > BREAK_S:
+                near = [j for j in self.joins if abs(at - (self.first or 0.0) - j) <= JOIN_NEAR_S]
+                if near:
+                    self.joins.remove(near[0])  # once per join
+                    exact = True
             if off > HARD_S or (exact and round(off * self.rate) > 0):
                 self._gap(off)
                 self._silence(round(off * self.rate))
             elif off < -HARD_S or (exact and round(-off * self.rate) > 0):
                 drop = round(-off * self.rate)
-                self._gap(-drop / self.rate)
+                self._gap(-(min(drop, len(data)) if exact else drop) / self.rate)
+                self.carry = exact and drop > len(data)  # at a join: on into the next frame
                 data = data[drop:]
         self._write(data)
 

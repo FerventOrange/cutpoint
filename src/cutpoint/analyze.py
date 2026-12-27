@@ -535,7 +535,7 @@ def _audio_clock(
     made from them is removed with every cache made from it and the read-error record, so it is
     made again once from them (#1978), unless making it from them failed before
     (``sound_failed``); one made from the files of a stream copy before
-    :data:`cutpoint.sound.JOINS` goes alone, with its record and read-error record (#2185).
+    :data:`cutpoint.sound.JOINS` goes alone, with its read-error record and then its record (#2185).
     Without, a WAV made from sound files is kept as it is (the switch is off, or they cannot be
     read now): it is on the clock. The rest is of the WAVs of ffmpeg.
 
@@ -573,8 +573,10 @@ def _audio_clock(
             ):
                 # of the files before the sound after a join was put on its place (#2185): the
                 # WAV only, its transcript and the rest made from it are kept (a few ms apart)
-                why = "was made from sound files placed by an earlier version"
-                _purge_audio(src, cdir, why, (READ_ERRORS_FILE,), (CLOCK_FILE, "audio16k.wav"))
+                why = "was made from sound files placed by another version"
+                # the record last: while the WAV cannot go, the next call comes here again
+                if _purge_audio(src, cdir, why, (READ_ERRORS_FILE,), ("audio16k.wav",)):
+                    (cdir / CLOCK_FILE).unlink(missing_ok=True)
                 return
             why = "was not made from the sound files"
             if (
@@ -699,7 +701,7 @@ def _mix_cached(cdir: Path, wav: Path, tr: Any) -> bool:
     from the sound files of this :data:`cutpoint.sound.VERSION` and
     :data:`~cutpoint.sound.MIX_VERSION`, or as they failed: then they are not made again
     (#1978). Pruned by a cache cap, the source is read with ffmpeg meanwhile, without decoding
-    it all again. Not for files of a stream copy made before :data:`cutpoint.sound.JOINS`: they
+    it all again. Not for files of a stream copy of another :data:`cutpoint.sound.JOINS`: they
     are made again once, and the WAV from them (#2185)."""
     record = cache.load_json(cdir / CLOCK_FILE)
     of_files = isinstance(record, dict) and (
