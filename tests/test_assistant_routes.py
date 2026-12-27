@@ -1642,9 +1642,12 @@ def test_the_name_matcher_finds_whole_names_only(name: str, text: str, leaks: bo
 
 def _strings(value: object) -> Iterator[str]:
     """Every string key and value of a captured request, decoded (a newline is one character,
-    not the two of its JSON spelling); any other object by its ``str``."""
+    not the two of its JSON spelling); any other object by its ``str``. A string is also given
+    with every JSON escape in it as a space: a tool result is JSON text inside a string, where a
+    newline is still spelled out and its ``n`` would hide a name that follows it."""
     if isinstance(value, str):
         yield value
+        yield re.sub(r"\\+(?:u[0-9a-fA-F]{4}|[nrtbf])", " ", value)
     elif isinstance(value, dict):
         for k, v in value.items():
             yield from _strings(k)
@@ -1660,6 +1663,8 @@ def test_the_decoded_strings_show_a_name_after_a_newline() -> None:
     plain = "\n".join(_strings({"messages": [{"content": "x\nal"}], "n": 1}))
     assert _leaks_name("al", plain)
     assert not _leaks_name("al", json.dumps("x\nal"))  # the dump hides it: why it is not used
+    nested = {"content": json.dumps({"note": "x\nal"})}  # a tool result: JSON text in a string
+    assert _leaks_name("al", "\n".join(_strings(nested)))
 
 
 def test_no_path_user_or_host_name_reaches_a_hosted_model(
