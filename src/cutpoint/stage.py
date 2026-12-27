@@ -406,14 +406,14 @@ def _timeline_unlisted(path: str) -> tuple[str, int] | None:
     """``(timeline copy, its size)`` of a source the timeline index lacks (two runs wrote the
     index at once and one entry was lost), from the ``copy_size`` its own cache folder records
     with the copy (the folder is keyed by the source's size and mtime); the copy is the first
-    name of :data:`cutpoint.tsrepair.COPY_KINDS` there (:func:`cutpoint.tsrepair.find_copy`)."""
+    name of :data:`cutpoint.tsrepair.COPY_KINDS` there of that size
+    (:func:`cutpoint.tsrepair.find_copy`)."""
     from cutpoint.tsrepair import find_copy  # noqa: PLC0415 - tsrepair imports this module
 
     try:
         cdir = cache.source_dir(Path(path), create=False)
         size = (cache.load_json(cdir / "timeline.json") or {}).get("copy_size")
-        copy = find_copy(cdir)
-        if not isinstance(size, int) or copy is None or copy.stat().st_size != size:
+        if not isinstance(size, int) or (copy := find_copy(cdir, size)) is None:
             return None
     except (OSError, AttributeError):
         return None
