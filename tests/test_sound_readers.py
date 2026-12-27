@@ -493,19 +493,21 @@ def test_a_wav_of_a_stream_copys_files_before_joins_is_made_again_alone(
     assert analyze._mix_cached(cdir, wav, None)
     _old_wav(cdir, {**made, "read": old})
     (cdir / "transcript-small.json").write_text("{}", encoding="utf-8")
+    cache.save_json(cdir / analyze.READ_ERRORS_FILE, {"errors": 0})
     assert not analyze._mix_cached(cdir, wav, None)  # so analyze makes the files first
 
     analyze._audio_clock(src, info, 0, cdir, (0,), analyze._mix_files(src, info, 0, (0,)))
 
     assert not wav.exists() and not (cdir / analyze.CLOCK_FILE).exists()
+    assert not (cdir / analyze.READ_ERRORS_FILE).exists()
     assert (cdir / "loudness.json").exists() and (cdir / "transcript-small.json").exists()
     assert "made from sound files placed by another version" in caplog.text
 
 
 def test_a_wav_of_a_stream_copys_old_files_that_cannot_go_keeps_its_caches(tmp_path, monkeypatch):
     """#2185 (review F3): when that WAV cannot be removed (open in another program), its record
-    stays, so the second check of the run does not take it for ffmpeg's and remove its
-    transcript and loudness with it."""
+    and its read-error record stay, so the second check of the run does not take it for
+    ffmpeg's and remove its transcript and loudness with it, and the run uses it as it was."""
     a = make_recording(tmp_path / "a.ts", 4, [(0, None)], off=100)
     b = make_recording(tmp_path / "b.ts", 4, [(0, None)], off=0)
     src = join_parts(tmp_path / "joined.ts", a, b)
@@ -518,6 +520,7 @@ def test_a_wav_of_a_stream_copys_old_files_that_cannot_go_keeps_its_caches(tmp_p
     made = {"version": analyze.CLOCK_VERSION, "sound": sound.VERSION, "mix": sound.MIX_VERSION}
     _old_wav(cdir, {**made, "read": old})
     (cdir / "transcript-small.json").write_text("{}", encoding="utf-8")
+    cache.save_json(cdir / analyze.READ_ERRORS_FILE, {"errors": 0})
     real = Path.unlink
 
     def locked(self, *args, **kwargs):
@@ -530,6 +533,7 @@ def test_a_wav_of_a_stream_copys_old_files_that_cannot_go_keeps_its_caches(tmp_p
         analyze._audio_clock(src, info, 0, cdir, (0,), analyze._mix_files(src, info, 0, (0,)))
 
     assert (cdir / "audio16k.wav").exists() and (cdir / analyze.CLOCK_FILE).exists()
+    assert (cdir / analyze.READ_ERRORS_FILE).exists()
     assert (cdir / "loudness.json").exists() and (cdir / "transcript-small.json").exists()
 
 

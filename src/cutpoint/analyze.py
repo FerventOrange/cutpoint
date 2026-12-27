@@ -535,7 +535,8 @@ def _audio_clock(
     made from them is removed with every cache made from it and the read-error record, so it is
     made again once from them (#1978), unless making it from them failed before
     (``sound_failed``); one made from the files of a stream copy before
-    :data:`cutpoint.sound.JOINS` goes alone, with its read-error record and then its record (#2185).
+    :data:`cutpoint.sound.JOINS` goes alone, its read-error record and its record once it is
+    gone (#2185).
     Without, a WAV made from sound files is kept as it is (the switch is off, or they cannot be
     read now): it is on the clock. The rest is of the WAVs of ffmpeg.
 
@@ -574,8 +575,10 @@ def _audio_clock(
                 # of the files before the sound after a join was put on its place (#2185): the
                 # WAV only, its transcript and the rest made from it are kept (a few ms apart)
                 why = "was made from sound files placed by another version"
-                # the record last: while the WAV cannot go, the next call comes here again
-                if _purge_audio(src, cdir, why, (READ_ERRORS_FILE,), ("audio16k.wav",)):
+                # the WAV first: while it cannot go, it keeps its read-error record and its
+                # record, and the next call comes here again
+                if _purge_audio(src, cdir, why, (), ("audio16k.wav",)):
+                    (cdir / READ_ERRORS_FILE).unlink(missing_ok=True)
                     (cdir / CLOCK_FILE).unlink(missing_ok=True)
                 return
             why = "was not made from the sound files"
