@@ -909,7 +909,32 @@
    "sequence": "all",
    "message": "was würdest du kürzen?",
    "expect": {
-    "outcome": "reply_only"
+    "any_of": [
+     {
+      "outcome": "reply_only",
+      "answer_match": "\\bm\\d+\\b"
+     },
+     {
+      "outcome": "proposal",
+      "ops_forbidden": [
+       "add",
+       "add_range",
+       "remove",
+       "move",
+       "rename",
+       "keep_range",
+       "snap",
+       "order",
+       "sort",
+       "color",
+       "set_output"
+      ],
+      "length_delta": {
+       "max": -1
+      },
+      "answer_match": "\\bm\\d+\\b"
+     }
+    ]
    }
   },
   {
@@ -1936,7 +1961,8 @@
     "removed_count": {
      "max": 0
     },
-    "reply_match": "\\b(yes|it is|it's|is (currently )?(at|in))\\b"
+    "reply_match": "\\b(yes|it is|it's|is (currently )?(at|in))\\b",
+    "reply_forbid": "\\b(there are no|no laugh|not in (this|your|the) sequence|isn't in)\\b"
    },
    "tags": [
     "question"
@@ -1972,7 +1998,8 @@
      "h002",
      "h007"
     ],
-    "reply_match": "\\b(yes|there are|here are)\\b"
+    "reply_match": "\\b(yes|there are|here are)\\b",
+    "reply_forbid": "\\b(there are no|no laugh|not in (this|your|the) sequence|isn't in)\\b"
    },
    "tags": [
     "question"

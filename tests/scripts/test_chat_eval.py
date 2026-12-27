@@ -221,6 +221,28 @@ def test_no_mid_word_flags_edges_inside_words_only() -> None:
     assert ce.check_no_mid_word(False, outcome(["h001"])) is None
 
 
+def test_answer_match_reads_the_reply_lines_not_the_summary() -> None:
+    said = [{"kind": "reply", "text": "I would shorten m3."}]
+    assert ce.check_answer_match("\\bm\\d\\b", outcome(None, said)) is None
+    assert ce.check_answer_match("\\bm\\d\\b", outcome(["h001"], said)) is None
+    named = outcome(["h001"], ops=[{"op": "trim"}])  # the summary "done" is no answer
+    named["events"][-1]["summary"] = "Trim m3"
+    assert "no reply line" in ce.check_answer_match("\\bm\\d\\b", named)
+    assert "no reply line" in ce.check_answer_match("\\bm\\d\\b", outcome(None))
+
+
+def test_any_of_passes_when_one_group_does_and_says_why_otherwise() -> None:
+    want = [{"outcome": "reply_only", "reply_match": "yes"}, {"outcome": "proposal"}]
+    said = [{"kind": "reply", "text": "yes"}]
+    assert ce.check_any_of(want, outcome(None, said)) is None
+    assert ce.check_any_of(want, outcome(["h001"])) is None
+    why = ce.check_any_of(want, outcome(None, [{"kind": "reply", "text": "no"}]))
+    assert why == (
+        "no alternative passes: reply_match: reply does not match /yes/ | outcome: no proposal"
+    )
+    assert ce.evaluate({"any_of": want}, outcome(["h001"])) == {"turn": None, "any_of": None}
+
+
 def test_text_tool_intent_and_request_checks() -> None:
     events = [
         {"kind": "tool", "name": "find_moments", "query": "kill", "found": 2, "credited": True},
@@ -348,6 +370,14 @@ def test_validate_case_reports_each_problem(tmp_path: Path) -> None:
         "x: keep names unknown moment 'h999'"
     ]
     assert "valid pattern" in ce.validate_case({**good, "expect": {"reply_match": "("}})[0]
+    assert "valid pattern" in ce.validate_case({**good, "expect": {"answer_match": "("}})[0]
+    assert ce.validate_case({**good, "expect": {"any_of": []}}) == [
+        "x: any_of must be a list of groups of checks"
+    ]
+    assert ce.validate_case({**good, "expect": {"any_of": [{"keep": ["h999"], "nope": 1}]}}) == [
+        "x: keep names unknown moment 'h999'",
+        "x: unknown check 'nope'",
+    ]
     assert ce.validate_case({**good, "xfail": ""}) == ["x: xfail must give the reason"]
     assert ce.validate_case({**good, "xfail": "planned tool"}) == [  # no issue tracks it
         "x: xfail must cite the issue that tracks it (#N)"
