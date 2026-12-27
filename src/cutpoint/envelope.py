@@ -30,6 +30,7 @@ from cutpoint.ffmpeg_utils import (
     PCM_MIX_CLOCK,
     clocked_mix,
     probe,
+    timeline_read,
     video_clock_args,
 )
 
@@ -76,11 +77,12 @@ def files_args(src: str, tracks: int) -> list[str]:
 
 
 def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
-    """The sound files of the recording ``src`` for its envelope, read as it is (the UI's
-    ffmpeg reads the recording itself, not its timeline copy); None when its sound is read with
-    ffmpeg: the files are off, not made or not to be used (:func:`cutpoint.sound.usable`), they
-    were made from its timeline copy, whose clock the recording may not have, or the recording
-    now has another number of audio tracks than ``tracks`` (re-muxed since; both DEBUG)."""
+    """The sound files of the recording ``src`` for its envelope, read as the UI's ffmpeg reads
+    it (its timeline copy when it has one); None when its sound is read with ffmpeg: the files
+    are off, not made or not to be used (:func:`cutpoint.sound.usable`), they were made from
+    another file than that one (its timeline copy or the recording itself), whose clock may
+    differ, or the recording now has another number of audio tracks than ``tracks`` (re-muxed
+    since; both DEBUG)."""
     try:
         info = probe(src)
     except (FFmpegError, OSError):
@@ -88,11 +90,9 @@ def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
     clocked = sound.usable(src, info)
     if clocked is None:
         return None
-    if clocked.files.read.get("timeline"):
-        logger.debug(
-            "%s: waveform read from the recording: its sound files are of its timeline copy",
-            src.name,
-        )
+    if bool(clocked.files.read.get("timeline")) != timeline_read(info):
+        made = "its timeline copy" if clocked.files.read.get("timeline") else "the recording"
+        logger.debug("%s: waveform read with ffmpeg: its sound files are of %s", src.name, made)
         return None
     if info.audio_streams != tracks:
         logger.debug(

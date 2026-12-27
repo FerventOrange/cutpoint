@@ -243,6 +243,17 @@ def test_a_letterboxed_source_is_keyed_with_its_picture_and_det_scales(tmp_path,
     assert got["det"]["notice"] == 1.0
 
 
+def test_a_letterboxed_read_of_the_big_text_region_at_fixed_coordinates_is_not_reused(
+    tmp_path, monkeypatch
+):
+    """#1949: a non-16:9 source's raw read made before the big-text region followed the picture
+    (geometry 2) is read again; a 16:9 source's key is the same as before (the test above)."""
+    got = _store(tmp_path, monkeypatch, LB_SIZE).key
+    before = got | {"geometry": 2}
+    assert got["geometry"] == 3
+    assert ocr_raw.RawStore(tmp_path, got).folder != ocr_raw.RawStore(tmp_path, before).folder
+
+
 def test_sizes_have_their_own_raw_reads(tmp_path, monkeypatch):
     stores = [
         _store(tmp_path, monkeypatch, size, name=f"{size[0]}.mp4")

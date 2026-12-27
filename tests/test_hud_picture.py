@@ -559,7 +559,12 @@ def _read_setup(tmp_path, monkeypatch, size: tuple[int, int], frames: int = 6) -
     preset = regions.preset_from_dict({"game": "g", "regions": []})
     monkeypatch.setattr(killfeed, "game_key_for_path", lambda *_a, **_k: "g")
     monkeypatch.setattr(killfeed, "load_preset", lambda *_a, **_k: preset)
-    monkeypatch.setattr(regions.HudPreset, "all_regions", lambda self: (BIG,))
+
+    def all_regions(self, picture=None):
+        seen.setdefault("regions_pictures", []).append(picture)  # the cache key asks for none
+        return (BIG,)
+
+    monkeypatch.setattr(regions.HudPreset, "all_regions", all_regions)
     monkeypatch.setattr(
         killfeed,
         "probe",
@@ -600,6 +605,43 @@ def test_the_read_scales_min_text_h_for_a_letterboxed_source(tmp_path, monkeypat
     assert seen["key"]["geometry"] == READ_GEOMETRY_VERSION
     assert _near(Picture(*seen["key"]["picture"]), LETTERBOX)
     assert _near(Picture(*seen["picture"]), LETTERBOX)
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720), (3840, 2160)])
+def test_the_big_text_region_of_16x9_footage_is_the_reference_one(size):
+    """#1949: a 16:9 frame (no bars) gets the very numbers it got before the region followed
+    the picture."""
+    want = Region("bigtext", 300, 110, 1320, 700, "bigtext", "det", 6, 36, 0.35)
+    pic = picture.frame_picture(*size)
+    assert pic == FULL
+    assert bigtext_region(pic) == bigtext_region() == want
+    preset = regions.preset_from_dict({"game": "g", "regions": []})
+    assert preset.all_regions(pic) == (want,)
+
+
+@pytest.mark.parametrize("pic", [LETTERBOX, PORTRAIT, picture.frame_picture(2560, 1080)])
+def test_the_big_text_region_of_a_picture_inside_bars_lies_on_it(pic):
+    """#1949: the generic big-text region was at fixed frame coordinates, on the bars or the
+    wrong part of the game when the picture is not the reference; it covers the same share of
+    the picture as on a 16:9 frame, wholly inside it."""
+    big, ref = bigtext_region(pic), bigtext_region()
+    assert (big.x, big.y, big.w, big.h) != (ref.x, ref.y, ref.w, ref.h)
+    assert pic.x <= big.x and big.x + big.w <= pic.x + pic.w
+    assert pic.y <= big.y and big.y + big.h <= pic.y + pic.h
+    got = ((big.x - pic.x) / pic.w, (big.y - pic.y) / pic.h, big.w / pic.w, big.h / pic.h)
+    want = (ref.x / 1920, ref.y / 1080, ref.w / 1920, ref.h / 1080)
+    assert got == pytest.approx(want, abs=0.002)
+    assert (big.every, big.min_text_h, big.det_scale) == (ref.every, ref.min_text_h, 0.35)
+
+
+def test_the_read_places_the_big_text_region_on_the_picture(tmp_path, monkeypatch):
+    """#1949: the OCR read asks for the regions with the picture it found (none: 16:9), and a
+    non-16:9 source's raw key carries a geometry version that older reads of the region at
+    fixed coordinates do not have."""
+    seen = _read_setup(tmp_path, monkeypatch, LB_SIZE)
+    assert any(p is not None and _near(p, LETTERBOX) for p in seen["regions_pictures"])
+    assert seen["key"]["geometry"] == 3
+    assert FULL in _read_setup(tmp_path, monkeypatch, (1920, 1080))["regions_pictures"]
 
 
 def test_the_read_of_16x9_footage_is_keyed_and_scaled_as_before(tmp_path, monkeypatch):

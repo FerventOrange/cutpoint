@@ -27,6 +27,7 @@ from conftest import needs_ffmpeg, write
 from cutpoint import sequence, sources
 from cutpoint.assistant import amounts, context, edges, intent, ops, prompting, proposing, session
 from cutpoint.assistant.amounts import WORD_EDGE_S
+from cutpoint.assistant.intent_reader import EMPTY, INTENT_VERSION, IntentReader
 from cutpoint.assistant.proposing import MAX_EDGE_LINES, MAX_SUMMARY, MIN_MODEL_TEXT, Proposing
 from cutpoint.assistant.providers import Reply
 from cutpoint.boundaries import EPS, FORWARD_INTO_PICK_S, Span, SpeechMap, SpeechSettings
@@ -1765,6 +1766,92 @@ def test_a_shorten_by_the_minutes_said_gets_code_s_shorten_of_the_seconds(
     assert event["ops"] == [built]
     assert event["summary"].startswith(line), event["summary"]
     assert event["suggestions"][0]["ops"] == [slip]
+
+
+def proposes(*given: dict[str, Any]) -> Callable[[list[dict[str, Any]]], Any]:
+    """A proposal of the ops ``given``; ``"ids": [1]`` names clips by their edit position."""
+
+    def reply(messages: list[dict[str, Any]]) -> Any:
+        text = "\n".join(m["content"] for m in messages if isinstance(m.get("content"), str))
+        out = []
+        for op in given:
+            op = dict(op)
+            if "ids" in op:
+                op["ids"] = [
+                    re.search(rf'"pos":\s*{n},\s*"id":\s*"(m\d+)"', text)[1] for n in op["ids"]
+                ]
+            out.append(op)
+        return call("propose_edit", summary="Shortened", ops=out)
+
+    return reply
+
+
+def reads(**fields: Any) -> IntentReader:
+    """An intent reader whose model reads ``fields`` in the message (the rest empty or null)."""
+    reply = {"v": INTENT_VERSION, **EMPTY, "edit": True, **fields}
+    return IntentReader(FakeProvider([Reply(json.dumps(reply), [], {})] * 2))
+
+
+TO6 = "shorten the first clip to 6 seconds"
+OFF6 = {"op": "shorten", "seconds": 6, "ids": [1]}
+
+
+@pytest.mark.parametrize(
+    ("text", "clip_seconds", "given", "rebuilt", "line"),
+    [
+        (TO6, 6, [OFF6], 0, "Made the clip 6 s long as you asked (the assistant took 6 s off"),
+        ("make the clips 6 s long", 6, [{"op": "shorten", "seconds": 6}], 0, "Made each clip 6 s"),
+        # #2214: with no reader, or a reading of no clip length, the regexes alone decide nothing
+        (TO6, None, [OFF6], None, None),
+        (TO6, "null", [OFF6], None, None),
+        ("shorten the first clip by about 6 s", None, [OFF6], None, None),
+        # the model's reading alone does not do: "by 6 seconds" is no clip's length
+        ("shorten the first clip by 6 seconds", 6, [OFF6], None, None),
+        (TO6, 6, [{**OFF6, "seconds": 4}], None, None),  # another amount
+        (TO6, 6, [{"op": "shorten", "seconds": 6}], None, None),  # to would cut every clip
+        ("shorten the first clip to 6 s and the last by 6 s", 6, [OFF6], None, None),
+        # a shorten off an edge is left as it is, beside the one rebuilt
+        (TO6, 6, [{**OFF6, "from": "end", "ids": [2]}, OFF6], 1, "Made the clip 6 s long"),
+        (TO6, 6, [OFF6, {"op": "fit_to", "seconds": 60}], None, None),
+        ("shorten the first clip at 0:10 to 6 seconds", 6, [OFF6], None, None),
+        # the 4 s clip: code's shorten to 6 s does not apply
+        ("shorten the second clip to 6 seconds", 6, [{**OFF6, "ids": [2]}], None, None),
+    ],
+)
+def test_a_shorten_by_the_clip_length_asked_gets_code_s_shorten_to_it(
+    text: str, clip_seconds: Any, given: list[dict], rebuilt: int | None, line: str | None
+) -> None:
+    """ "shorten the first clip to 30 seconds" proposed as ``"seconds": 30``: code's shorten
+    ``to`` that length first when the English regexes and the model's own reading both read it
+    (#2214: "by about 30 s" read by the regexes alone put a wrong ``to`` first), the model's
+    proposal its second choice, nothing sent back. With no reader, a reading of no clip length,
+    a change ("by 6 s"), another amount, no ids for one clip named, the amount said twice, a
+    fit_to, a clock or a clip already shorter, the model's proposal stands; a shorten off an
+    edge is left as it is."""
+    fake = FakeProvider([proposes(*given)] * 2)
+    if clip_seconds is None:
+        reader = None
+    else:
+        reader = reads(clip_seconds=None if clip_seconds == "null" else clip_seconds)
+    turn = session.Turn(fake, project(), text, reader=reader)
+    turn.start()
+    assert turn.done.wait(10)
+    assert len(fake.requests) == 1
+    event = turn.view()["events"][-1]
+    assert event["kind"] == "proposal", turn.view()["events"]
+    shown = event["ops"]
+    for n, (op, want) in enumerate(zip(shown, given, strict=True)):
+        if n == rebuilt:
+            assert op["to"] == 6 and "seconds" not in op, shown
+        else:
+            assert {k: v for k, v in op.items() if k != "ids"} == {
+                k: v for k, v in want.items() if k != "ids"
+            }, shown
+    if line is None:
+        assert not event["summary"].startswith("Made"), event["summary"]
+        return
+    assert event["summary"].startswith(line), event["summary"]
+    assert event["suggestions"][0]["ops"][rebuilt]["seconds"] == 6
 
 
 # -- the property: no op puts a planned edge that is not exact inside speech, talk or an event ----

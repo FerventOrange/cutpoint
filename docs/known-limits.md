@@ -75,6 +75,8 @@ limit is fixed.
 - The model's reading of a message gives up after 25 s on a local Ollama and 15 s elsewhere; the English rules then decide alone. (#2215)
 - A removal read in another language lets a proposal remove clips only when the message has no English trim, cut or shorten word; `look_for` takes a short English description. (#2215)
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
+- Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop starts that wait over, and a failure of it is only logged; a third press ends it before it knows the helper has stopped. The detached helper still stops CLIProxyAPI. (#2222)
+- A turn is saved to the chat history only when it ends: if Cutpoint stops while the assistant is asked for the answer after a proposal, that proposal is missing from the history. (#2204)
 
 ## Rerank
 
@@ -109,7 +111,6 @@ limit is fixed.
 - In such a recording the sound after a join can also be left as before 0.9.0 on a track whose first sound packet does not decode, and on a track's later joins after one of its joins was left. `cutpoint --verbose <command>` logs, only while the recording's sound files are made, the joins of the repaired stream copy that no sound frame ended at, and says when the copy has no timing map. (#2185)
 - If the first sound after a join is itself stamped a few ms wrong, it stays that many ms off the picture. (#2185)
 - A joined `.ts` or `.mpg` recording that already had its repaired stream copy before 0.9.0 keeps the timing map it had then, so the sound after a join that map missed (a picture just before the join stamped with a time from after it) stays up to 20 ms off until the recording's cache folder is removed. (#2198)
-- The preview of a joined `.ts` or `.mpg` recording that needed a repaired stream copy follows the recording's own clock, while its export follows the repaired copy's. Such a preview and its audio level under the filmstrip never use the sound files. (#2122)
 - If `cutpoint ui` cannot read where the audio tracks of a `.mkv`, `.ts` or `.mpg` with two or more audio tracks start (a WARNING says so), an earlier preview of it is not used: the preview is made again under another name, and the next run that reads the starts deletes the extra copy. It costs only time and disk space. (#1921)
 - A recording whose analysis wrote no record of its audio tracks (a span failed to decode, or a `.ts` was analysed from its timeline copy) has a preview and a waveform that mix every track, so a copied track still plays twice in them. (#2177)
 - A preview or waveform built while the analysis of its recording runs, before the record of its audio tracks is written, mixes every track and is then kept, as the name of a preview has no track set. (#2177)
@@ -182,6 +183,7 @@ limit is fixed.
 - When one lens file of a 360 recording is cut off and the clip's sound comes from that same file, the sound stops a frame after the picture without a fade-out. (#2157)
 - A lens file of a 360 recording that is valid but shorter than the other is reported as a read error at its end. (#2157)
 - A damaged stretch in the middle of a recording, where the file goes on afterwards, makes the picture stand still for about two seconds in a clip, flat or 360, without a warning: the errors ffmpeg's decoder reports there are not counted as read errors. (#2157)
+- `cutpoint 360 stitch` holds the lock of each stitched clip's output file while the SDK runs: a second run that reaches the same file does not wait, it stops with the folder-busy message. (#2222)
 
 ## Install and CI
 

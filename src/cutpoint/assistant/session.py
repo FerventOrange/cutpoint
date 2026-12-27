@@ -47,7 +47,7 @@ from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.prompting import Prompting, _earlier_reply, _without_folder, _without_names
-from cutpoint.assistant.proposing import Proposing
+from cutpoint.assistant.proposing import ANSWER_ASKED, Proposing, _answer_line
 from cutpoint.assistant.providers import (
     OllamaProvider,
     OutputCapError,
@@ -60,7 +60,7 @@ from cutpoint.assistant.providers import (
     TruncatedError,
     describe,
 )
-from cutpoint.assistant.toolcalls import FINAL_TOOL, ToolCalls
+from cutpoint.assistant.toolcalls import FINAL_TOOL, JSON_SCHEMA, ToolCalls
 from cutpoint.events.dialogue import Line
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,19 @@ CLOSING = (
 CLOSING_JSON = (
     f'{CLOSING} Reply with one JSON object: {{"tool": "reply", "text": "..."}}, or propose_edit.'
 )
+# The answer round: the proposal of a question asked with an edit is shown and the model gave no
+# answer after being asked for it; one request, in the conversation so far (the user's message,
+# the sequence and moments, the proposal's call and its result), asks only for the answer.
+# The user's message is repeated: a long turn has pushed it far back.
+ANSWER_ROUND = (
+    "Your proposal is shown to the user. Now answer the question in the user's message in one "
+    "sentence of plain text, from the sequence and moments you were given. Do not propose an "
+    'edit and do not call a tool. The user\'s message: "{text}"'
+)
+ANSWER_ROUND_JSON = (
+    f'{ANSWER_ROUND} Reply with one JSON object: {{"tool": "reply", "text": "..."}}.'
+)
+SHOWN = "The proposal is shown to the user."
 # A lookup asked for in the closing round: not run (the result each call needs)
 NOT_RUN = (
     "error: not run: no more lookups in this turn. Answer the user now in plain text with what "
@@ -263,6 +276,9 @@ class Turn(Prompting, ToolCalls, Proposing):
         # offered when the retries do not get there
         self._candidates: list[tuple[str, dict[str, Any], bool]] = []
         self._nudged: str | None = None  # the text-only reply that got the nudge (this turn's one)
+        # the last thing sent to the model is the answer send-back (ANSWER_ASKED): only a text
+        # right after it is the answer; after any other call, result or message it is not
+        self._asked_answer = False
         self._splice: str | None = None  # the add_range ops of a phrase said apart (_apart)
         # find_words found the words, this turn or an earlier one the model is shown
         # (SPLICE_NUDGE)
@@ -367,8 +383,11 @@ class Turn(Prompting, ToolCalls, Proposing):
         with self.lock:
             reply = self.error or ""
             said = ""  # a reply line just before a proposal: its answer (#1713)
+            proposed = False  # the last event was a proposal: a reply now is the answer round's
             for e in self.events:
-                if e["kind"] == "reply":  # one of best_talk's can come before the model's
+                if e["kind"] == "reply" and proposed:  # after the proposal: kept with it
+                    reply = f"{reply}\n{e['text']}"
+                elif e["kind"] == "reply":  # one of best_talk's can come before the model's
                     reply = said = f"{said}\n{e['text']}" if said else e["text"]
                 elif e["kind"] == "proposal":
                     # what the ops really change, so a later turn does not take the summary's word
@@ -384,12 +403,14 @@ class Turn(Prompting, ToolCalls, Proposing):
                         listed = f" ({'; '.join(extra)})" if extra else ""
                     else:
                         listed = f" (changes: {'; '.join([counts, *extra])})"
-                    proposed = f"Proposed: {e['summary']}{listed}"
-                    reply = f"{said}\n{proposed}" if said else proposed
+                    proposed_line = f"Proposed: {e['summary']}{listed}"
+                    reply = f"{said}\n{proposed_line}" if said else proposed_line
                     said = ""
+                    proposed = True
                 elif e["kind"] == "ranking":
                     reply = ranking.reply(e)
                     said = ""
+                    proposed = False
             out = {
                 "id": self.id,
                 "user": self.text,
@@ -527,17 +548,24 @@ class Turn(Prompting, ToolCalls, Proposing):
         json_mode: bool,
         closing: bool = False,
         lead: bool = False,
+        answer: bool = False,
     ) -> Reply:
-        """One reply; ``lead``: offered only ``best_talk``. A model that refuses the sheets sent
-        (:func:`watch.rejected_image`) is asked once more with them taken out, and is offered no
-        more this session."""
+        """One reply; ``lead``: offered only ``best_talk``; ``answer``: the answer round, which
+        takes only a ``reply`` (JSON mode; in tool mode the closing round's one tool is listed,
+        as providers want one next to the earlier calls, and a call to it is dropped). A model
+        that refuses the sheets sent (:func:`watch.rejected_image`) is asked once more with them
+        taken out, and is offered no more this session."""
 
         def once() -> Reply:
             tools = [best_talk.TOOL] if lead else self._tools(closing)
+            schema = self._schema(closing, lead) if json_mode else None
+            if answer and json_mode:
+                names = {**JSON_SCHEMA["properties"]["tool"], "enum": ["reply"]}
+                schema = {**JSON_SCHEMA, "properties": {**JSON_SCHEMA["properties"], "tool": names}}
             return self.provider.chat(
                 messages,
                 tools=None if json_mode else tools,
-                schema=self._schema(closing, lead) if json_mode else None,
+                schema=schema,
                 cancelled=lambda: self.status != "running",
             )
 
@@ -598,6 +626,7 @@ class Turn(Prompting, ToolCalls, Proposing):
             if closing and not noted:
                 messages.append({"role": "user", "content": CLOSING_JSON if json_mode else CLOSING})
                 noted = True
+                self._asked_answer = False
             self._fit(messages, json_mode)
             if self._read_talk:  # done: the rule to call it goes
                 rules = messages[0]["content"].replace(best_talk.TURN_RULE, "")
@@ -614,6 +643,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages = self._messages(True)
                 base = len(messages)
                 noted = False
+                self._asked_answer = False
                 continue
             except OutputCapError as err:  # the context is not the problem: ask for less output
                 if capped:
@@ -645,6 +675,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 calls, text, problem = _from_json(reply.text)
                 if problem:
                     messages.append({"role": "user", "content": f"error: {problem}"})
+                    self._asked_answer = False
                     if closing:  # no answer in the closing round: once more, then the best
                         rounds, again = _once_more(rnd, again)
                     continue
@@ -652,11 +683,20 @@ class Turn(Prompting, ToolCalls, Proposing):
                 messages.append(reply.message)
                 calls, text = reply.tool_calls, reply.text.strip()
             if not calls:
+                # this reply's own text, before an earlier nudged one stands in for it: only it can
+                # answer the send-back
+                answer = text if self._asked_answer else ""
                 if self._nudged is not None and not text:
                     text = self._nudged  # the answer given again is empty: the first one stands
                 if not text and closing:  # once more, then the turn's best
                     rounds, again = _once_more(rnd, again)
                     continue
+                if not text and self._unanswered is not None:
+                    # the proposal sent back for its answer is valid: shown as for a text reply,
+                    # with no text, so no nudge asks again for nothing
+                    self._offered_end(messages, json_mode)
+                    self._finish("done")
+                    return
                 if not text:
                     raise ProviderError(f"{self.provider.model} gave an empty answer")
                 # a nudge in the closing round would leave no answer
@@ -666,23 +706,27 @@ class Turn(Prompting, ToolCalls, Proposing):
                     # never get it, and the reply after it is the answer); never a proposal's
                     # reply line: it may say no change is made (#1713)
                     self._nudged = text
+                    self._asked_answer = False
                     messages.append({"role": "user", "content": nudge})
                     continue
                 # the earlier proposal beats an answer in text; else a start over gets the
                 # clear, a short sequence the fill to review. Any card is code's: the text, which may contradict it ("I
                 # cannot reach it"), is not shown above it (#1713)
-                if not self._offer_end():
+                if not self._offered_end(messages, json_mode, answer):
                     self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
             self._closing = closing
-            for call in calls:
+            for i, call in enumerate(calls):
                 if closing and call.name != FINAL_TOOL:
                     logger.info("assistant: %s in the closing round: not run", call.name)
                     result, final = NOT_RUN, False
                 else:
                     result, final = self._call(call)
+                # strict: a text after any other call (a read tool too) is not taken as the answer
+                self._asked_answer = result == ANSWER_ASKED
                 if final:
+                    self._answer_round(messages, json_mode, calls[i:])
                     self._finish("done")
                     return
                 result = context.cut_result(
@@ -702,7 +746,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 rounds, again = _once_more(rnd, again)
         if self.status != "running":
             return
-        if self._offer_end():  # the rounds ran out: better than none
+        if self._offered_end(messages, json_mode):  # the rounds ran out: better than none
             self._finish("done")
             return
         if last_cut is not None:
@@ -711,6 +755,67 @@ class Turn(Prompting, ToolCalls, Proposing):
         if not any(e["kind"] == "reply" for e in self.events):  # best_talk's says why already
             self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
         self._finish("done")
+
+    def _offered_end(self, messages: list[dict[str, Any]], json_mode: bool, text: str = "") -> bool:
+        """:meth:`_offer_end`; when what it shows is the proposal sent back for its answer
+        (:meth:`_offer_unanswered`), the model's last ``text`` of the turn is its answer, shown
+        after the card as the answer round's reply is (never above it, #1713); with no text or
+        only a placeholder, the answer round asks for it."""
+        held = self._unanswered is not None
+        if not self._offer_end():
+            return False
+        if held and self._unanswered is None:
+            if said := _answer_line(text):
+                self._emit({"kind": "reply", "text": said})
+            else:
+                self._answer_due = True
+                self._answer_round(messages, json_mode, [])
+        return True
+
+    def _answer_round(
+        self, messages: list[dict[str, Any]], json_mode: bool, pending: list[ToolCall]
+    ) -> None:
+        """The answer round: when the proposal just shown came without the answer to the user's
+        question after it was asked for once (:attr:`_answer_due`), one more request asks the
+        model for that answer alone (:data:`ANSWER_ROUND`; ``pending``: the calls of the last
+        reply still without a result). Its text is a reply event after the proposal. Never a
+        second request, and nothing else is changed: an empty reply, a call, an error or a cancel
+        leave the turn as it was."""
+        due, self._answer_due = self._answer_due, False
+        with self.lock:
+            proposed = bool(self.events) and self.events[-1]["kind"] == "proposal"
+        if not (due and proposed) or self.status != "running":
+            return
+        for call in pending:
+            if json_mode:
+                sent = {"role": "user", "content": f"{call.name} result:\n{SHOWN}"}
+            else:
+                sent = self.provider.tool_result(call, SHOWN)
+            messages.append(sent)
+        ask = (ANSWER_ROUND_JSON if json_mode else ANSWER_ROUND).replace("{text}", self.text)
+        messages.append({"role": "user", "content": ask})
+        logger.info("assistant: asking for the answer to a question, once")
+        try:
+            self._fit(messages, json_mode)
+            reply = self._ask(messages, json_mode, True, answer=True)
+            if self.status != "running":
+                return
+            if json_mode:
+                calls, said, problem = _from_json(reply.text)
+                said = "" if problem else said
+            else:
+                calls, said = reply.tool_calls, reply.text.strip()
+        except ProviderError as err:  # the proposal stands: the answer is a bonus, never an error
+            logger.info("assistant: no answer round: %s", errtext.error_text(err))
+            return
+        except Exception:  # a bug here must not fail a turn whose proposal is shown
+            logger.exception("assistant: the answer round failed")
+            return
+        said = _answer_line(said)  # a placeholder ("None", "N/A", "-") is no answer
+        if calls or not said:
+            logger.info("assistant: the answer round gave no text answer")
+            return
+        self._emit({"kind": "reply", "text": said})
 
     def _nudge(self, text: str) -> str | None:
         """The one nudge of a turn for its text-only reply ``text``, or None. Moments chosen in

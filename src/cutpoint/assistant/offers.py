@@ -199,6 +199,8 @@ class Offers(TurnHost):
           its nearer end) instead;
         - time taken off (:attr:`intent.Intent.cut_seconds`): a shorten whose seconds are the
           minutes said ("cut 2 minutes", ``"seconds": 2``) takes the seconds read;
+        - a clip's length (:attr:`intent.Intent.clip_seconds`): a shorten that takes that many
+          seconds off is made one to that length (:meth:`_clip_to`);
         - not the pauses (#1462, deliberate): a proposal of the model's stands beside a reading
           of pauses, with a tighten or any other edit; the model chose an edit, and a reading
           alone does not overrule it ("cut the bit where they say ..." read as pauses had its
@@ -243,6 +245,8 @@ class Offers(TurnHost):
         if built is None and (fitted := self._fitted(main, ops)) is not None:
             (key, line), built = fitted[0], self._checked_real(fitted[1])[0]
         if built is None and (fixed := self._minutes(ops)) is not None:
+            (key, line), built = fixed[0], self._checked_real(fixed[1])[0]
+        if built is None and (fixed := self._clip_to(ops)) is not None:
             (key, line), built = fixed[0], self._checked_real(fixed[1])[0]
         if built is None or built["ops"] == main["ops"] or not self._built_fires(key, main):
             return None
@@ -437,6 +441,51 @@ class Offers(TurnHost):
         line = f"Shortened by {cut:g} s as you asked (the assistant gave the minutes, {given:g})."
         return ("built_minutes", line), out
 
+    def _clip_to(
+        self, ops: list[dict[str, Any]]
+    ) -> tuple[tuple[str, str], list[dict[str, Any]]] | None:
+        """``((key, line), ops)`` of :meth:`_built_from_reading` for a clip's length: ``ops``
+        with each shorten that takes the :attr:`intent.Intent.clip_seconds` read off
+        (``"seconds": 30`` for "shorten the first clip to 30 s") made one ``to`` that length.
+        Both readers read that length: the model's own reading (:attr:`_model_read`; none with
+        no reader or a failed or cancelled reading, as in :meth:`_removal_at`) and the English
+        regexes (each alone misreads: the model's may put "30 s shorter" there, as no field reads
+        one clip's change; the regexes read "by about 30 s" or "don't make it 30 s long"). Also
+        only when nothing of the whole edit is read (a length, change, share, time off or range),
+        the message says that number once and has no clock, and the proposal has no fit_to; a
+        shorten with ``to`` or ``from`` is left as it is, and so is one with no ``ids`` when the
+        message names one clip (``to`` would shorten every clip). None when there is none.
+
+        Known limit: both readers can misread together; nothing tells which words the regexes
+        read the length from, and no list of words guards it."""
+        read, own, n = self.intent, self._model_read, self.intent.clip_seconds
+        if own is None or "clip_seconds" in own.unread or own.clip_seconds != n:
+            return None
+        if not n or intent.clip_seconds(self.text) != n or _fits(ops):
+            return None
+        lengths = (read.target_seconds, read.length_change, read.change_factor)
+        cuts = (read.cut_seconds, read.cut_range, read.keep_range)
+        if any(x is not None for x in (*lengths, *cuts)):
+            return None
+        clocks, numbers = intent.time_tokens(self.text)
+        if clocks or sum(x in (n, n / 60) for x in numbers) != 1:
+            return None
+        one = intent.names_one_clip(self.text)
+        out = []
+        ids: list[Any] | None = None
+        for op in ops:
+            seconds = _num(op.get("seconds")) if op.get("op") == "shorten" else None
+            bare = op.get("to") is None and op.get("from") is None and (op.get("ids") or not one)
+            if seconds is not None and abs(seconds - n) <= 1e-6 and bare:
+                ids = op.get("ids") or []
+                op = {k: v for k, v in op.items() if k != "seconds"} | {"to": n}
+            out.append(op)
+        if ids is None:
+            return None
+        who = "the clip" if len(ids) == 1 else "each clip"
+        line = f"Made {who} {n:g} s long as you asked (the assistant took {n:g} s off instead)."
+        return ("built_clip_to", line), out
+
     def _show_built(
         self, line: str, built: dict[str, Any], main: dict[str, Any], answer: str
     ) -> tuple[str, bool]:
@@ -502,8 +551,7 @@ class Offers(TurnHost):
             logger.info("assistant: the code's clear does not apply")
             return False
         self._noted(main)
-        what = "the clip" if len(ids) == 1 else f"all {len(ids)} clips"
-        summary = f"Remove {what} to start over (the assistant didn't propose an edit)."
+        summary = clear_line(len(ids))
         rebuilt = self._rebuilt(ids)
         event = {"kind": "proposal", **self._numbered("p", summary, main)}
         return self._emit({**event, "suggestions": [rebuilt] if rebuilt is not None else []})
@@ -656,6 +704,13 @@ def snap_said(problem: str) -> str:
     said = problem.split("; tell the user", 1)[0]
     said = said.split(": ", 1)[1] if said.startswith("op ") and ": " in said else said
     return f"No cut was moved: {said.rstrip('.')}."
+
+
+def clear_line(count: int, why: str = "the assistant didn't propose an edit") -> str:
+    """The summary of the clear of ``count`` clips (:meth:`Offers._offer_clear`); ``why`` is its
+    parenthesis, what makes it code's."""
+    what = "the clip" if count == 1 else f"all {count} clips"
+    return f"Remove {what} to start over ({why})."
 
 
 def _listed(fields: list[str]) -> str:
