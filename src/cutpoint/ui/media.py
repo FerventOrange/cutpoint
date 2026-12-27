@@ -527,7 +527,7 @@ class Media:
         try:
             i = probe(real)
             read = timeline_read(i)
-            if key != self._hash(real, real.stat(), read):
+            if key == self._hash(real, real.stat(), not read):  # the other copy state's name
                 return False
             ok = (
                 real.suffix.lower() in BROWSER_CONTAINERS
@@ -619,6 +619,8 @@ class Media:
         ``key``: the source's content key if known (see :meth:`_lookup`)."""
         real = remap_source(path)
         key, res = self._lookup(real, key)
+        if key is not None and key not in self.probed:
+            return "preparing", None  # its probe was not kept (info): ask again, not a failure
         if res is None or key is None:
             return "failed", None
         if res[0]:

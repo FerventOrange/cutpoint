@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 import shutil
 import struct
 import subprocess
@@ -23,7 +24,7 @@ import numpy as np
 import pytest
 
 from _tsmedia import make_recording
-from conftest import needs_ffmpeg
+from conftest import media_info, needs_ffmpeg
 from cutpoint import audio_tracks, cache, envelope, sound, stage, ui
 from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
 from cutpoint.ui import media as ui_media
@@ -358,6 +359,69 @@ def test_info_survives_a_forget_between_its_check_and_its_read():
     media = ui.Media()
     media.probed = Forgotten({"k": (False, 3.0, 1, "")})
     assert media.info(Path("a.ts"), "k") == (False, 3.0, 1, "")
+
+
+def _stubbed_probe(monkeypatch, src: Path, named: bool, read: bool) -> dict[str, bool]:
+    """ffprobe faked at the process boundary (a source that plays as is); ``named``: a timeline
+    copy is registered when a key is named, ``read``: the probe read it. Both can be changed."""
+    state = {"named": named, "read": read}
+    monkeypatch.setattr(ui_media, "probe", lambda p: media_info(Path(p), duration=10.0))
+    monkeypatch.setattr(ui_media, "timeline_read", lambda _i: state["read"])
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: "copy.ts" if state["named"] else None)
+    return state
+
+
+@pytest.mark.parametrize(
+    ("named", "read", "touch", "kept"),
+    [(False, False, True, True), (False, True, False, False), (True, False, False, False)],
+    ids=["mtime-changed", "copy-appeared", "copy-gone"],
+)
+def test_a_probe_is_refused_only_when_the_copy_state_alone_disagrees_with_its_key(
+    tmp_path, monkeypatch, named, read, touch, kept
+):
+    """A source with no copy whose file changes between its key and its probe (still being
+    copied or recorded, or a key kept for a moment) is served as before; only a probe that read
+    the copy otherwise than the key names is not kept."""
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x" * 100)
+    _stubbed_probe(monkeypatch, src, named, read)
+    media = ui.Media()
+    key = media.key(src)
+    assert key is not None
+    if touch:
+        os.utime(src, ns=(1_000_000_000, 1_000_000_000))
+    assert (media.info(src, key) is not None) is kept
+    assert (key in media.probed) is kept
+
+
+def test_a_probe_that_was_not_kept_is_asked_again_not_failed(tmp_path, monkeypatch):
+    """The status of a key whose probe was not kept is "preparing" (the routes answer 409, the
+    page asks again), never "failed"; the next request probes again and answers as usual."""
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x" * 100)
+    project = tmp_path / "p"
+    project.mkdir()
+    state = _stubbed_probe(monkeypatch, src, False, True)
+    media = ui.Media()
+    key = media.key(src)
+    assert media.status(project, str(src), key) == ("preparing", None)
+    assert key not in media.probed
+    state["read"] = False  # the copy state is stable again
+    assert media.status(project, str(src), key)[0] == "ready"
+    assert key in media.probed
+
+
+def test_the_envelope_of_a_probe_that_was_not_kept_is_pending(tmp_path, monkeypatch):
+    """The envelope of a key whose probe was not kept answers pending (the page asks again)."""
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x" * 100)
+    project = tmp_path / "p"
+    project.mkdir()
+    _stubbed_probe(monkeypatch, src, False, True)
+    media = ui.Media()
+    key = media.key(src)
+    assert media.envelope(project, str(src)) == {"pending": True}
+    assert key not in media.probed
 
 
 @needs_ffmpeg
