@@ -882,7 +882,7 @@ class _Held:
 
     def __init__(self) -> None:
         self.stdout, self.stderr = _Pipe(), _Pipe()
-        self.pid, self.returncode, self.kills = 1005, 0, 0
+        self.pid, self.returncode, self.kills, self.reads = 1005, 0, 0, 0
 
     def poll(self):
         return self.returncode
@@ -900,6 +900,9 @@ class _Held:
         return not self.kills
 
     def read(self, _pipe) -> bytes | None:
+        self.reads += 1
+        if self.reads > 2000 and not self.kills:  # three steps take a few dozen
+            raise AssertionError("a read ignored its deadline")
         return None if self.kills else b""
 
 
@@ -929,6 +932,65 @@ def test_a_run_whose_output_never_ends_is_still_judged(monkeypatch, kind):
     assert held.kills == 1
     assert results == [None, None, None, ("", "")]  # three steps, then the rest after the stop
     assert held.stdout.closed and held.stderr.closed
+
+
+def test_the_reader_pauses_briefly_after_bytes_and_longer_while_the_pipes_are_idle(monkeypatch):
+    """#2208 review W1: a pause after a look that took bytes holds a chatty child (blocked on a
+    full pipe) up only briefly: PIPE_MIN_S, then doubling up to PIPE_WAIT_S while the pipes stay
+    empty, back to PIPE_MIN_S once bytes come again, and never past the read's deadline (here
+    0.25 and 2 s, on a clock that only the pauses move)."""
+    monkeypatch.setattr(ffmpeg_utils, "PIPE_MIN_S", 0.25)
+    monkeypatch.setattr(ffmpeg_utils, "PIPE_WAIT_S", 2.0)
+    now, sleeps = [0.0], []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(ffmpeg_utils, "time", clock)
+    held = _Held()
+    out = iter([b"a", *[b""] * 5, b"b"])  # stdout's looks; stderr stays empty
+    reader = ffmpeg_utils._PipeReader(held, lambda p: next(out, b"") if p is held.stdout else b"")  # type: ignore[arg-type]
+    assert reader.read(10.0) is None
+    assert sleeps == [0.25, 0.5, 1.0, 2.0, 2.0, 0.25, 0.5, 1.0, 2.0, 0.5]
+    assert now[0] == 10.0
+
+
+class _Chatty(_Held):
+    """A child that got a Ctrl+C with its pipe full: it writes its last lines and exits by
+    itself once they have been read (its sixth read), not before; a kill notes whether it
+    still ran."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.returncode, self.killed_running = None, False
+
+    def read(self, _pipe) -> bytes | None:
+        self.reads += 1
+        if self.reads >= 6:
+            self.returncode = 255
+        return b"last line\n" if self.returncode is None else None
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed_running = self.killed_running or self.returncode is None
+        self.kills += 1
+
+
+def test_a_ctrl_c_reads_the_pipes_while_the_child_gets_its_grace(monkeypatch):
+    """#2208 review W2: on Windows, during the grace after a Ctrl+C, the pipes are read as
+    communicate's threads read them before, so a child that writes as it exits ends by itself
+    within the grace instead of being killed at its end."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", 30.0)
+    child = _Chatty()
+    reader = ffmpeg_utils._PipeReader(child, child.read)  # type: ignore[arg-type]
+    ffmpeg_utils._stop_watched(child, child, KeyboardInterrupt(), reader)  # type: ignore[arg-type]
+    assert child.returncode == 255 and not child.killed_running
 
 
 # bytes as an ffmpeg may write them, in two writes to each pipe: lines ended by \n and by \r\n,

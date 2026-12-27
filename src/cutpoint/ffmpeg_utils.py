@@ -691,7 +691,7 @@ def _watched(
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
         raise
     except BaseException as err:
-        _stop_watched(proc, tree, err)
+        _stop_watched(proc, tree, err, reader)
         _close_pipes(proc)  # not read to the end (Windows: the reader's close below)
         raise
     finally:
@@ -709,14 +709,24 @@ def _watched(
     return stdout, stderr
 
 
-def _stop_watched(proc: subprocess.Popen, tree: procs.ProcessTree, err: BaseException) -> None:
+def _stop_watched(
+    proc: subprocess.Popen,
+    tree: procs.ProcessTree,
+    err: BaseException,
+    reader: _PipeReader | None = None,
+) -> None:
     """Stop a watched child on ``err``: after a KeyboardInterrupt it gets
     :data:`~cutpoint.procs.INTERRUPT_GRACE_S` to exit (a second Ctrl+C ends the wait), then all
     of ``tree`` is killed (a wrapper's ffmpeg too) and waited for, at most :data:`KILL_WAIT_S`,
-    so that on Windows its part file is free before the caller removes it."""
+    so that on Windows its part file is free before the caller removes it. ``reader``
+    (Windows): its pipes are read during the grace, as ``communicate``'s threads did, so a
+    child that writes as it exits is not held up by a full pipe."""
     try:
         if isinstance(err, KeyboardInterrupt):
-            procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
+            if reader is None:
+                procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
+            else:
+                reader.wait(procs.INTERRUPT_GRACE_S)
     finally:
         _kill_tree(proc, tree)
 
@@ -862,7 +872,11 @@ def _kill_watched(
 # a communicate(timeout=POLL_S), whose reader threads read the pipes, came back only after 29 s,
 # and the loop judged neither a stall nor the time limit meanwhile. A read takes only what a
 # pipe holds, so none waits; the pauses between them are time.sleep, which Ctrl+C ends at once.
-PIPE_WAIT_S = 0.01  # the reader's pause when neither pipe held anything
+# A pipe's buffer (about 4 KB on Windows) holds up a chatty child between two looks: after a look
+# that took bytes, the next pause is PIPE_MIN_S, and each empty look after it doubles the pause,
+# up to PIPE_WAIT_S, which is what an idle child costs
+PIPE_MIN_S = 0.001
+PIPE_WAIT_S = 0.01
 
 
 def _pipe_reader(proc: subprocess.Popen) -> _PipeReader | None:
@@ -900,21 +914,37 @@ class _PipeReader:
         self._pipes = [cast(io.TextIOWrapper, proc.stdout), cast(io.TextIOWrapper, proc.stderr)]
         self._got = [bytearray(), bytearray()]
         self._open = [True, True]
+        self._pause = PIPE_MIN_S  # the next pause after an empty look (kept from read to read)
 
     def read(self, seconds: float) -> tuple[str, str] | None:
         """As ``communicate(timeout=seconds)``: ``(stdout, stderr)`` once ``proc`` has exited and
-        both pipes are at their end, else None after ``seconds``. The pipes are read every
-        :data:`PIPE_WAIT_S`, at once again while they hold more."""
+        both pipes are at their end, else None after ``seconds``."""
+        if self._drain(seconds, lambda: not any(self._open) and self._proc.poll() is not None):
+            return self._text(0), self._text(1)
+        return None
+
+    def wait(self, seconds: float) -> None:
+        """Wait up to ``seconds`` for ``proc`` to exit, reading its pipes meanwhile (a child
+        whose pipe is full cannot write its last lines, so it could not exit)."""
+        self._drain(seconds, lambda: self._proc.poll() is not None)
+
+    def _drain(self, seconds: float, done: Callable[[], bool]) -> bool:
+        """Read the pipes until ``done()`` (True) or for ``seconds`` (False): at once again after
+        a look that took bytes, else after a pause (:data:`PIPE_MIN_S` doubling up to
+        :data:`PIPE_WAIT_S`), never past the deadline."""
         deadline = time.monotonic() + seconds
         while True:
             came = self._take()
-            if not any(self._open) and self._proc.poll() is not None:
-                return self._text(0), self._text(1)
+            if done():
+                return True
             left = deadline - time.monotonic()
             if left <= 0:
-                return None
-            if not came:
-                time.sleep(min(PIPE_WAIT_S, left))
+                return False
+            if came:
+                self._pause = PIPE_MIN_S
+            else:
+                time.sleep(min(self._pause, left))
+                self._pause = min(self._pause * 2, PIPE_WAIT_S)
 
     def _take(self) -> bool:
         """One read of each open pipe; whether any bytes came."""
