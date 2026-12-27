@@ -859,7 +859,7 @@ class Proposing(Offers):
             self._unanswered = (summary, main, full)  # offered if the turn ends without one
             logger.info("assistant: proposal sent back for the answer to a question")
             return ANSWER_ASKED, False  # no page line: the model is asked, nobody is told
-        moved = None if swapped else self._moved(args.get("ops"), said, main, gap)
+        moved = None if swapped else self._moved(args.get("ops"), said, main, gap, (leave, full))
         if moved is not None:  # the model's own proposal is shown: with the words' times
             summary, main, full, leave = moved
         if main.get("auto") or main.get("pace"):  # filled, topped up or spread by code: the
@@ -889,16 +889,24 @@ class Proposing(Offers):
         return "", True
 
     def _moved(
-        self, ops: Any, said: str, shown: dict[str, Any], gap: str | None
+        self,
+        ops: Any,
+        said: str,
+        shown: dict[str, Any],
+        gap: str | None,
+        written: tuple[tuple[str, list[Any]] | None, dict[str, Any] | None],
     ) -> tuple[str, dict[str, Any], dict[str, Any] | None, tuple[str, list[Any]] | None] | None:
         """``(summary, proposal, full, leave)`` to show in the place of ``shown``: the model's
-        proposal of ``ops`` (summary ``said``; ``gap``: what it claims that the ops do not do),
-        decided on as written and to be shown as it is, with its ranges moved to where the edit
-        plays the words (:meth:`_cut_source`). The repair changes only where a cut lands: None
-        (``shown`` stands) when nothing moves, the moved ops do not apply, or a check would take
-        the moved proposal another way: code's own (:meth:`_built_from_reading`), a send-back,
-        fit_to, a closer one sent back before, the summary's gap, code's fill or pace. The eval
-        hook is told only of the repair, once the moved proposal is the one shown."""
+        proposal of ``ops`` (summary ``said``; ``gap``: what it claims that the ops do not do;
+        ``written``: ``shown``'s leave and full), decided on as written and to be shown as it
+        is, with its ranges moved to where the edit plays the words (:meth:`_cut_source`). The
+        repair changes only where a cut lands: None (``shown`` stands) when nothing moves, the
+        moved ops do not apply, or a check would take the moved proposal another way: code's
+        own (:meth:`_built_from_reading`), a send-back, fit_to, a closer one sent back before,
+        the summary's gap, code's fill or pace; or when the finished moved proposal would be
+        shown or offered otherwise than ``shown``: other fields, over or short of the length
+        asked where ``shown`` is not, or other suggestions (:meth:`_suggested`). The eval hook is
+        told only of the repair, once the moved proposal is the one shown."""
         mapped = _real_ops(ops, self.table)[0]
         if mapped is None or (cut := self._cut_source(_model_snaps(mapped))) is None:
             return None
@@ -934,11 +942,42 @@ class Proposing(Offers):
         leave = got.get(LEAVE)
         full = got.pop(PROPOSED, None)
         summary, main = self._finished(said, got, bool(gap))
-        if _code_made(main) != _code_made(shown):  # the answer check sees the same
+        if (
+            _code_made(main) != _code_made(shown)  # the answer check sees the same
+            or main.keys() != shown.keys()
+            or self._rank(main)[:2] != self._rank(shown)[:2]  # over or short of the length asked
+            or self._suggested(main, leave, full) != self._suggested(shown, *written)
+        ):
             return None
         if SEND_BACK_SEEN is not None:
             SEND_BACK_SEEN("repair_cut_source", list(mapped))
         return summary, main, full, leave
+
+    def _suggested(
+        self,
+        main: dict[str, Any],
+        leave: tuple[str, list[Any]] | None,
+        full: dict[str, Any] | None,
+    ) -> tuple[bool, str | None, str | None]:
+        """The suggestions the finished proposal ``main`` (with its ``leave`` and ``full``) is
+        shown with, by kind and in the order shown: :data:`AS_PROPOSED`, the leave one's label,
+        code's own ("cut" for Cut exactly, "fit" for Fit to). The model's own suggestions are
+        checked apart from ``main``, so they are left out. For :meth:`_moved`: nothing is
+        numbered or told to the eval hook."""
+        count = self._proposals
+        self._quiet = True
+        try:
+            own = (
+                "cut"
+                if self._cut_suggestion(main) is not None
+                else "fit"
+                if self._fit_suggestion(main) is not None
+                else None
+            )
+            left = self._leave_suggestion(leave)
+        finally:
+            self._proposals, self._quiet = count, False
+        return full is not None, left["summary"] if left is not None else None, own
 
     def _clear_alone(self, ops: Any) -> bool:
         """The model's ``ops`` are removals only (they were refused with :data:`CLEAR_OFFERED`)
