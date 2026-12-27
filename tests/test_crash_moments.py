@@ -464,6 +464,39 @@ def test_an_events_rerun_changes_nothing_the_second_time(home, tmp_path, monkeyp
     assert len(ids) == len(set(ids))
 
 
+def test_a_crash_rerun_marks_ad_time_as_reanalyze_does(home, tmp_path, monkeypatch):
+    """#1862: the crash moments' re-rank undoes the ad trims, marks them again and lists the
+    dropped moments after the scored ones, as a re-rank from the caches does; a forced crash
+    moment is only marked."""
+    proj, _ = _analyzed(tmp_path, monkeypatch)
+    src = str(tmp_path / "a.mp4")
+    rows = [
+        {"source": src, "start": a, "end": b, "kind": "text", "type": "ad", "confidence": None,
+         "label": "ad", "title": "", "description": "a paid read for Brand X"}
+        for a, b in ((0.0, 30.0), (45.0, 60.0))
+    ]  # fmt: skip
+    ev = {"sources": [src], "events": rows, "created": "t", "windows": []}
+    cache.save_json(proj / "events.json", ev)
+    # c1 goes, a forced c2 and a weak c3 come (so the file is written)
+    _set_crashes(proj, record("c2", 40.0, 0.7, src), record("c3", 58.0, 0.5, src))
+    keys = ("start", "end", "must_include", "ad_status", "ad_share", "ad_spans", "ad_trimmed_from")
+
+    def marks() -> list[dict[str, Any]]:
+        hl = json.loads((proj / "highlights.json").read_text(encoding="utf-8"))
+        return [{k: c.get(k) for k in keys} for c in hl["candidates"]]
+
+    assert crash_moments.rebuild_crash_moments(proj) is True
+    rebuilt = marks()
+    assert crash_moments.rebuild_crash_moments(proj) is False  # the same marks: not written
+    forced = [m for m in rebuilt if m["must_include"]]
+    assert forced and all(m["ad_status"] is None and m["ad_share"] for m in forced)
+    dropped = [i for i, m in enumerate(rebuilt) if m["ad_status"] == "dropped"]
+    assert dropped, rebuilt
+    assert dropped == list(range(len(rebuilt) - len(dropped), len(rebuilt)))
+    reanalyze.reanalyze(proj)
+    assert marks() == rebuilt
+
+
 def test_an_events_rerun_lists_equal_scores_in_tie_key_order(home, tmp_path, monkeypatch):
     proj, hl = _analyzed(tmp_path, monkeypatch)
     base = hl["candidates"][0]

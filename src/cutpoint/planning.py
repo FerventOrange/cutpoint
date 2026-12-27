@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from cutpoint import (
+    ad_mark,
     boundaries,
     cache,
     default_fit,
@@ -94,6 +95,10 @@ def select_moments(
     A reserved slot nobody qualifies for stays with its scored pick. ``ids`` may name pool
     moments.
 
+    A moment in an ad (``ad_status: "dropped"``, :func:`~cutpoint.ad_mark.is_ad_dropped`) is
+    left out of every automatic selection; ``ids`` may name it, and any moment is taken as it
+    is stored.
+
     Returns:
         ``(moments, style name)``: the chosen candidate dicts (ids order, else
         by score) and the analysis style (:func:`cutpoint.styles.style_name`: for a file
@@ -121,7 +126,10 @@ def select_moments(
             raise jsonout.ArgumentError(f"Unknown ids: {', '.join(missing)}")
         chosen = _without_overlaps([by_id[i] for i in ids])
     else:
-        ranked = sorted((c for c in cands if not pool_record.is_pool(c)), key=lambda c: -c["score"])
+        ranked = sorted(
+            (c for c in cands if not pool_record.is_pool(c) and not ad_mark.is_ad_dropped(c)),
+            key=lambda c: -c["score"],
+        )
         target = (data.get("settings") or {}).get("target_total")
         n = (
             top
@@ -151,6 +159,12 @@ def select_moments(
         chosen = [c for c in chosen if c in fitted]
     if not ids and pool:
         chosen = _reserve(project, chosen, pool, len(chosen) if max_total else picks, max_total)
+    if not chosen and not ids and any(ad_mark.is_ad_dropped(c) for c in cands):
+        raise ValueError(
+            "No moments selected: every moment of the ranking lies in an ad or sponsor read. "
+            "Name moments with --ids (they are listed, marked as ads), or run the analysis "
+            "again with --skip ads to rank without the check"
+        )
     if not chosen:
         raise ValueError("No moments selected")
     return chosen, style_name(data)

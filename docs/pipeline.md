@@ -14,7 +14,7 @@ flowchart TD
     SRC --> EDIT
     SRC --> ANA
 
-    subgraph ANALYZE["cutpoint analyze  (steps 1-7)"]
+    subgraph ANALYZE["cutpoint analyze  (steps 1-8)"]
         direction TB
         ANA["Find inputs"]
         DET["--style auto: detect the category (tags, telemetry, 24 frames, HUD text and vision check when unsure)"]

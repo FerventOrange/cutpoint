@@ -12,7 +12,7 @@ import math
 from dataclasses import replace
 from typing import Any
 
-from cutpoint import default_fit, pool_record
+from cutpoint import ad_mark, default_fit, pool_record
 from cutpoint.assistant import intent
 from cutpoint.assistant.amounts import WORD_EDGE_S, row_at, tolerance
 from cutpoint.assistant.edges import length
@@ -565,7 +565,11 @@ class Offers(TurnHost):
         if self.intent.dialogue:
             return None
         target = self.intent.target_seconds or self.project.target_total
-        moments = [c for c in self.project.candidates if not pool_record.is_pool(c)]
+        moments = [
+            c
+            for c in self.project.candidates
+            if not pool_record.is_pool(c) and not ad_mark.is_ad_dropped(c)
+        ]
         if not target or not moments:
             return None
         picks = default_fit.fit_target(moments, target)

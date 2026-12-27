@@ -28,14 +28,35 @@ def span_key(c: dict[str, Any]) -> tuple[str, float, float]:
     return (str(c["source"]), round(float(c["start"]), 2), round(float(c["end"]), 2))
 
 
+def _untrimmed_key(c: dict[str, Any]) -> tuple[str, float, float] | None:
+    """The :func:`span_key` of a candidate an ad trimmed, from its span before
+    (``ad_trimmed_from``, :mod:`cutpoint.events.ad_time`); None for any other."""
+    was = c.get("ad_trimmed_from")
+    try:
+        return span_key({"source": c["source"], "start": was["start"], "end": was["end"]})
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def earlier_id(ids: dict[tuple[str, float, float], str], c: dict[str, Any]) -> str | None:
+    """The id of ``ids`` (of :func:`earlier_ids`) the candidate ``c`` keeps: that of its span,
+    else of its span before an ad trimmed it, so a moment keeps its id when ads are found in it
+    and on every run after."""
+    was = ids.get(span_key(c))
+    if was is None and (key := _untrimmed_key(c)) is not None:
+        was = ids.get(key)
+    return was
+
+
 def _h_ids(hl: dict[str, Any]) -> tuple[dict[tuple[str, float, float], str], int]:
     """The ``h`` ids of the candidates of ``hl`` by :func:`span_key`, and the highest id it
-    ever gave (``settings.last_candidate_id``, at least its highest ``h`` id)."""
-    ids = {
-        span_key(c): str(c["id"])
-        for c in hl.get("candidates") or []
-        if re.fullmatch(r"h\d+", str(c.get("id", "")))
-    }
+    ever gave (``settings.last_candidate_id``, at least its highest ``h`` id). A candidate an
+    ad trimmed is found by its span before too (no other candidate's span comes second)."""
+    named = [c for c in hl.get("candidates") or [] if re.fullmatch(r"h\d+", str(c.get("id", "")))]
+    ids = {span_key(c): str(c["id"]) for c in named}
+    for c in named:
+        if (key := _untrimmed_key(c)) is not None:
+            ids.setdefault(key, str(c["id"]))
     last = (hl.get("settings") or {}).get("last_candidate_id")
     return ids, max([int(last or 0), *(int(i[1:]) for i in ids.values())])
 

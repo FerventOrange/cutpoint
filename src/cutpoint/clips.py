@@ -1787,7 +1787,37 @@ def _ordered_moments(
         )
         order = order or style.default_order
         ordered = order_moments(chosen, order)
+    _warn_ad_in_pick(project, ordered, selection)
     return ordered, order
+
+
+def _warn_ad_in_pick(project: Path, ordered: list[dict[str, Any]], selection: Selection) -> None:
+    """The run's one ``ad_in_pick`` WARNING for moments the user picked that lie in an ad or
+    sponsor read (#1862): ``--ids`` naming a moment the ads rule dropped or trimmed, or
+    ``--segments`` spans over the ad rows of events.json. Both are exported as they are; a
+    project's sequence is the user's and gets none."""
+    if selection.ids:
+        named = sorted(f"{m['id']} ({m['ad_status']})" for m in ordered if m.get("ad_status"))
+        what = "--ids names", "exported as stored"
+    elif selection.segments is not None and not isinstance(selection.segments, list):
+        from cutpoint.events.ad_time import source_ad_spans, span_ad_share  # noqa: PLC0415
+
+        ev = cache.load_json(project / EVENTS_JSON)
+        by_src = source_ad_spans(ev if isinstance(ev, dict) else {})
+        shares = [
+            span_ad_share(by_src, m["source"], float(m["start"]), float(m["end"])) if by_src else 0
+            for m in ordered
+        ]
+        named = [f"segment {i} ({s:.0%} ad)" for i, s in enumerate(shares, 1) if s > 0]
+        what = "--segments has", "not trimmed"
+    else:
+        return
+    if named:
+        message = (
+            f"{what[0]} {len(named)} moment(s) in an ad or sponsor read, {what[1]}: "
+            f"{', '.join(named)}"
+        )
+        jsonout.log_warn("ad_in_pick", message, [project], logger=logger)
 
 
 def _event_tails(
