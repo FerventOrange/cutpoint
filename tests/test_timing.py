@@ -204,3 +204,62 @@ def test_an_index_that_cannot_stand_for_the_packets_is_named(stream, why):
     found = timing._index_doubt(stream, 1000)
 
     assert why in found if why else found == ""
+
+
+def _program(jump_s: float | None = None, stray: str = "", delay: int = 0) -> list:
+    """The packets (time base 1 ms) of a recording that starts at 200 s: 2 s of sound (32 ms
+    packets) and of MPEG-2-like picture shown from 80 ms on (I0 P3 B1 B2 P6 B4 B5 ..., 40 ms
+    each, shown ``delay`` ms later still), then, with ``jump_s``, 2 s more with the clock that
+    far on (its sound first after the join, as in #2198). ``stray``: the picture whose time is
+    out of place: ``"before"`` the last reference one before the join (as a demuxer stamps it,
+    from the first picture after it), ``"after"`` the first one after it (100 s further on),
+    ``"damaged"`` one in the middle (1 h ahead)."""
+    starts = [200_000] if jump_s is None else [200_000, 202_000 + round(jump_s * 1000)]
+    order = [0] + [f for k in range(3, 49, 3) for f in (k, k - 2, k - 1)]  # decoding order
+    parts = []
+    for t0 in starts:
+        video = [[t0 + (i + 1) * 40, t0 + (f + 2) * 40 + delay, 40, 0] for i, f in enumerate(order)]
+        sound = [[t0 + i * 32, t0 + i * 32, 32, 1] for i in range(63)]
+        parts.append((video, sound))
+    if stray == "before":
+        parts[0][0][-3][1] = parts[1][0][0][0]  # (P48, then B46 and B47)
+    if stray == "after":
+        parts[1][0][0][1] += 100_000
+    if stray == "damaged":
+        parts[0][0][20][1] += 3_600_000
+    return [SimpleNamespace(dts=d, pts=s, duration=n, time_base=Fraction(1, 1000), stream_index=i,
+                            stream=SimpleNamespace(type=("video", "audio")[i]))
+            for video, sound in parts
+            for d, s, n, i in sorted(video + sound, key=lambda p: p[0])]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("jump_s", "stray", "delay", "jump", "plays_s"),
+    [
+        (100, "", 0, (202, 302), 4),
+        (100, "before", 0, (202, 302), 4),
+        (100, "after", 0, (202, 302), 4),
+        (-100, "before", 0, (202, 102), None),  # (its start is the stray time, as before)
+        (None, "", 667, None, 2.7),  # a long reorder (16 pictures at 24 fps)
+        (None, "damaged", 0, None, 2),
+    ],
+    ids=["joined", "joined-stray-before", "joined-stray-after", "joined-back-stray-before",
+         "long-reorder", "damaged"],
+)  # fmt: skip
+def test_a_picture_stamped_far_from_where_it_is_decoded_hides_no_jump(
+    jump_s, stray, delay, jump, plays_s
+):
+    """#2198: the demuxer stamped the last reference picture before a jump ahead with a time
+    from after it, so the picture seemed to play over the join, the sound's jump read as a
+    pause the picture played through and the picture's as one the sound played through: no
+    jump. A time over 10 s after its own decoding time no longer counts for a stream's end."""
+    walker = timing.walk(SimpleNamespace(demux=lambda: iter(_program(jump_s, stray, delay))))
+    with pytest.raises(StopIteration) as done:
+        while True:
+            next(walker)
+    found = done.value.value
+
+    got = [[(round(j.before), round(j.after)) for j in s.jumps] for s in found.streams]
+    assert got == [[jump] if jump else []] * 2  # (the picture's, the sound's)
+    if plays_s is not None:
+        assert found.plays_s == pytest.approx(plays_s, abs=0.1)
