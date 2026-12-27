@@ -247,6 +247,8 @@ class Turn(Prompting, ToolCalls, Proposing):
             }
             for i, t in enumerate(earlier)
         ]
+        # how many of the edges are the earlier turns' (the rest are this turn's find_words)
+        self._earlier_words = len(self._word_edges)
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
         # earlier turns the last request did not show the model (window or room), for the page
         self.earlier_left_out = 0
@@ -513,7 +515,8 @@ class Turn(Prompting, ToolCalls, Proposing):
 
         A message that gives a length, a change or a share of it (also one only the reader found) is not
         offered ``preview_ranking``, even with a ranking or style word: its tool, rules and
-        schema entry all follow :attr:`_styles` (#1371). Other edit asks keep it.
+        schema entry all follow :attr:`_styles` (#1371). So is a message the model read as a mix
+        (:attr:`intent.Intent.mix`): a re-ranked list builds none. Other edit asks keep it.
 
         ``best_talk`` is offered when the model read that the clips are chosen by what is said
         (#1870), and when there is no reading of that."""
@@ -526,7 +529,12 @@ class Turn(Prompting, ToolCalls, Proposing):
             if model is not None and "settings" not in model.unread:  # for _asked_output
                 named = set(model.settings or ()) | set(regex.settings or ())
                 self._read_settings = tuple(sorted(named))
-        if self.intent.target_seconds or self.intent.length_change or self.intent.change_factor:
+        if (
+            self.intent.target_seconds
+            or self.intent.length_change
+            or self.intent.change_factor
+            or self.intent.mix
+        ):
             self._styles = []
         if model is not None and model.by_talk is None and "by_talk" not in model.unread:
             self._talks = False

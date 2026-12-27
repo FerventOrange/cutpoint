@@ -1214,6 +1214,10 @@ def test_a_trash_call_of_several_paths_names_only_the_file_in_use(
     named only when it is the one path of the call still there; given in its 8.3 form (review
     of #2050: ``HIGHLI~1.JSO``) it is named by its long name."""
     p = make()
+    if moved == "all-but-one-short" and not any(
+        Path(short_name(str(f))).name != f.name for f in (p / "clips").iterdir()
+    ):  # decided here: a skip raised in the request's handler reaches the test as a failure
+        pytest.skip("this volume has no 8.3 names")
     calls: list[list[str]] = []
     real = projectdelete.send2trash.send2trash
 
@@ -1225,8 +1229,6 @@ def test_a_trash_call_of_several_paths_names_only_the_file_in_use(
         if moved == "all-but-one-short":
             given = [short_name(x) for x in paths]
             aliased = [x for x, s in zip(paths, given, strict=True) if Path(s).name != Path(x).name]
-            if not aliased:
-                pytest.skip("this volume has no 8.3 names")
             calls.append([aliased[0]])  # the one that stays
             real([x for x in paths if x != aliased[0]])
             raise PermissionError(None, "The process cannot access the file", given, 32)
@@ -2347,6 +2349,21 @@ def test_a_project_without_the_files_is_not_damaged() -> None:
 def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> None:
     p = make()
     write(p / file, "{")
+    assert ui_client.get("/api/projects/trip/delete-plan").json()["kept"] == []
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert not p.exists()
+
+
+def test_a_project_file_nested_too_deeply_does_not_stop_the_delete(
+    ui_client: TestClient,
+) -> None:
+    """Regression: ``ui/meta.json`` nested past the parser's depth raised RecursionError out of
+    the delete, so the project the list marks as damaged could not be deleted."""
+    p = make()
+    deep = "[" * 100_000 + "]" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(deep)  # the guard: this Python really cannot parse it
+    write(p / "ui" / "meta.json", deep)
     assert ui_client.get("/api/projects/trip/delete-plan").json()["kept"] == []
     assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
     assert not p.exists()

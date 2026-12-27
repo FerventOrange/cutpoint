@@ -92,6 +92,16 @@ def test_read_json_rejects_bad_utf8(tmp_path):
     assert str(err.value).endswith("; re-run it")
 
 
+def test_a_file_nested_too_deeply_reads_as_a_malformed_one(tmp_path):
+    # every reader shares this parse, so it is covered here once
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    assert cache.load_json(deep) is None
+    with pytest.raises(ValueError, match="is not valid JSON: nested too deeply") as err:
+        cache.read_json(deep, hint="; re-run it")
+    assert str(deep) in str(err.value) and str(err.value).endswith("; re-run it")
+
+
 def test_save_json_retries_permission_error_then_succeeds(tmp_path, monkeypatch, no_sleep):
     target = tmp_path / "d.json"
     real = os.replace

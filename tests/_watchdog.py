@@ -4,14 +4,16 @@ constants and the readings that mark a started child as alive."""
 
 from __future__ import annotations
 
+import faulthandler
 import logging
+import os
 import subprocess
 import sys
 import threading
 import time
 from collections import deque
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -132,6 +134,24 @@ def holder(stop: Path) -> str:
     )
 
 
+def read_in_steps(monkeypatch, size: int = 1 << 16) -> None:
+    """POSIX: watched runs read their output as on Windows (``ffmpeg_utils._PipeReader``,
+    #2208), with non-blocking reads of at most ``size`` bytes standing in for PeekNamedPipe
+    and ReadFile (b"" when the pipe holds nothing, None at its end)."""
+
+    def read(pipe) -> bytes | None:
+        fd = pipe.fileno()
+        os.set_blocking(fd, False)
+        try:
+            return os.read(fd, size) or None
+        except BlockingIOError:
+            return b""
+
+    monkeypatch.setattr(
+        ffmpeg_utils, "_pipe_reader", lambda proc: ffmpeg_utils._PipeReader(proc, read)
+    )
+
+
 def seen(monkeypatch, tmp_path: Path) -> Path:
     """Linux: the file returned is made once a reading of a tree lists more than one process
     (a stand-in's child is one of the tree: a stop of the tree reaches it), for a stand-in
@@ -153,13 +173,42 @@ def seen(monkeypatch, tmp_path: Path) -> Path:
 # A stall test that fails (a stop that never came, one too many) cannot say from the failure why
 # the watch loop did not judge a run: the tree gave no readings, it read as ended, the loop did
 # not step for a while (ffmpeg_utils.JUMP_S, and then the window does not count the gap and the
-# cap's clock counts JUMP_S of it), or the first communicate() returned before any step.
+# cap's clock counts JUMP_S of it), or the first read returned before any step.
 # Readings records, per run, what the loop was given and how long each of its calls took.
 
 HEAD_ROWS = 20  # per run: the first rows are kept, and
 TAIL_ROWS = 200  # the last ones (a run's start and the lead-up to its end)
 READINGS = pytest.StashKey["Readings"]()  # the test's recorder, for the hook below
 LOGGERS = ("cutpoint.ffmpeg_utils", "cutpoint.procs")  # whose DEBUG lines the report has
+# How a step of the loop reads the output: communicate(timeout=POLL_S), on Windows the reader
+# of #2208 (ffmpeg_utils._PipeReader); the rows of its calls are named so
+READ = "read" if sys.platform == "win32" else "comm"
+# A read or communicate still running this long after its own timeout has every thread's stack
+# dumped to stderr (#2208: where a call that does not come back sits), in the test's output
+DUMP_LATE_S = 3.0
+_DUMP = threading.Lock()  # faulthandler has one such timer a process: held by the call setting it
+
+
+@contextmanager
+def dump_if_late(timeout: float | None) -> Iterator[None]:
+    """Around one timed call: every thread's stack is dumped (not ended) once it runs
+    :data:`DUMP_LATE_S` past ``timeout``. Set only when no other call holds the timer (calls
+    in parallel threads), cancelled in the end; a timer that cannot be set is skipped."""
+    armed = timeout is not None and sys.__stderr__ is not None and _DUMP.acquire(blocking=False)
+    if armed:
+        try:  # fd 2: the test's captured stderr while it runs, valid after it too
+            faulthandler.dump_traceback_later(
+                timeout + DUMP_LATE_S, exit=False, file=sys.__stderr__
+            )
+        except (OSError, ValueError, RuntimeError):
+            _DUMP.release()
+            armed = False
+    try:
+        yield
+    finally:
+        if armed:
+            faulthandler.cancel_dump_traceback_later()
+            _DUMP.release()
 
 
 class _Run:
@@ -174,7 +223,7 @@ class _Run:
         self.rows = 0
         self.last = 0.0  # the monotonic time of the last row
         self.max_gap = 0.0
-        self.steps: list[float] = []  # when each communicate(timeout=POLL_S) timed out, in the loop
+        self.steps: list[float] = []  # when each read (READ) timed out
 
 
 class Summary(NamedTuple):
@@ -182,7 +231,7 @@ class Summary(NamedTuple):
     rule (a gap over ``JUMP_S`` is a jump: the window starts again and the cap's clock counts
     ``JUMP_S`` of the gap), not read from the loop."""
 
-    steps: int  # communicate() calls that timed out: one step of the loop each
+    steps: int  # reads (READ) that timed out: one step of the loop each
     jumps: int  # steps whose gap since the last (the loop's start for the first) was over JUMP_S
     elapsed: float  # the cap's clock at the end: the gaps, JUMP_S for each jump
 
@@ -190,8 +239,10 @@ class Summary(NamedTuple):
 class Readings:
     """Records, per watched run (numbered from 0 in the order the runs enter the watch loop):
     every ``sample`` and ``alive`` of its ``ProcessTree`` and every ``communicate`` of its
-    process: when, the gap since the run's previous row, how long the call took, and what came
-    back (an ``Activity``, None for a tree that cannot be read, a bool, or how the call ended).
+    process, or on Windows every read of its ``_PipeReader`` (with the bytes it took and the
+    pipes at their end): when, the gap since the run's previous row, how long the call took,
+    and what came back (an ``Activity``, None for a tree that cannot be read, a bool, or how
+    the call ended). Each read is under :func:`dump_if_late`; its row is added after it.
     The wrappers are on the run's own objects, outside whatever the tests patch on the classes
     (:func:`alive_from`, :func:`started`), so a row is what the loop got. Also keeps the DEBUG
     lines of :data:`LOGGERS`. Only a bounded number of rows per run is kept (:data:`HEAD_ROWS`
@@ -251,14 +302,15 @@ class Readings:
             self._spawned.append((proc, time.monotonic()))
             return proc
 
-        def watch_loop(proc, scope, timeout, tool, watch, tree):
+        def watch_loop(proc, scope, timeout, tool, watch, tree, reader=None):
             run = self._enter(proc)
             real_communicate = proc.communicate
 
             def communicate(*args, **kwargs):
                 began = time.perf_counter()
                 try:
-                    got = real_communicate(*args, **kwargs)
+                    with dump_if_late(kwargs.get("timeout")):
+                        got = real_communicate(*args, **kwargs)
                 except subprocess.TimeoutExpired:
                     self.add(proc, "comm", "timed out", took=time.perf_counter() - began)
                     run.steps.append(time.monotonic())
@@ -268,6 +320,31 @@ class Readings:
                     self.add(proc, "comm", outcome, took=time.perf_counter() - began)
                     raise
                 self.add(proc, "comm", "returned", took=time.perf_counter() - began)
+                return got
+
+            def read(seconds):
+                had = [len(b) for b in reader._got]
+                began = time.perf_counter()
+
+                def row(outcome: str) -> None:
+                    took = time.perf_counter() - began
+                    out, err = (len(b) - n for b, n in zip(reader._got, had, strict=True))
+                    names = ("out", "err")
+                    ended = [n for n, o in zip(names, reader._open, strict=True) if not o]
+                    what = f"{outcome}: +{out} B out, +{err} B err"
+                    if ended:
+                        what += f"; at the end: {', '.join(ended)}"
+                    self.add(proc, "read", what, took=took)
+
+                try:
+                    with dump_if_late(seconds):
+                        got = real_read(seconds)
+                except BaseException as err:
+                    row(f"raised {type(err).__name__}")
+                    raise
+                row("timed out" if got is None else "returned")
+                if got is None:
+                    run.steps.append(time.monotonic())
                 return got
 
             def alive():
@@ -283,6 +360,9 @@ class Readings:
                 self.add(proc, "sample", got, len(getattr(tree, "_last", ())), took=took)
                 return got
 
+            if reader is not None:
+                real_read = reader.read
+                reader.read = read
             try:  # a stand-in that takes no attributes is not recorded
                 proc.communicate = communicate
                 tree.sample = sample
@@ -290,7 +370,7 @@ class Readings:
             except AttributeError:
                 pass
             try:
-                got = loop(proc, scope, timeout, tool, watch, tree)
+                got = loop(proc, scope, timeout, tool, watch, tree, reader)
             except BaseException as err:
                 run.outcome = f"raised {type(err).__name__}"
                 raise
@@ -315,8 +395,8 @@ class Readings:
         self, proc: object, kind: str, value: object, count: int | None = None, took=None
     ) -> None:
         """One row of the run of ``proc``: ``kind`` ``sample`` (``value`` an Activity or None;
-        ``count``: the processes the tree lists, where it says), ``alive`` (a bool) or ``comm``
-        (how the call ended); ``took``: seconds the call took."""
+        ``count``: the processes the tree lists, where it says), ``alive`` (a bool), ``comm``
+        or ``read`` (how the call ended); ``took``: seconds the call took."""
         now = time.monotonic()
         with self._lock:
             run = next((r for r in self._runs.values() if r.proc is proc), None)
@@ -358,8 +438,8 @@ class Readings:
         at, gap, kind, value, count, took = row
         if kind == "alive":
             what = f"alive   {value}"
-        elif kind == "comm":
-            what = f"comm    {value}"
+        elif kind in ("comm", "read"):
+            what = f"{kind}    {value}"
         elif value is None:
             what = "sample  None"
         else:

@@ -652,10 +652,12 @@ class _Exits(_FakeChild):
 
 
 @pytest.mark.parametrize("left", [1, 0])
-def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, left):
+def test_a_normal_end_ends_what_the_child_left_and_closes_the_job(win, monkeypatch, left):
     """F3: at a watched run's normal end, a process the child left running in the job is ended
     there (one TerminateJobObject, no taskkill: the child has exited) and the job is closed,
-    unset first; with nothing left, the job is only closed, as before."""
+    unset first; with nothing left, the job is only closed, as before. The stand-in's output
+    is read by its ``communicate``, on Windows too (not by the pipe reader of #2208)."""
+    monkeypatch.setattr(ffmpeg_utils, "_pipe_reader", lambda _proc: None)
     fake = win(active=left)
     fake.child = _Exits()
     out = ffmpeg_utils._watched(fake.child, None, None, "ffmpeg", Watch("t", None, None))  # type: ignore[arg-type]

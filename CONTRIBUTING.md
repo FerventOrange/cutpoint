@@ -30,6 +30,8 @@ light setup, add `--extra events` when working on the events module only. See
 uv run --no-group full pytest
 uvx ruff@0.17.1 check src tests scripts
 uvx ruff@0.17.1 format --check src tests scripts
+uvx pyright@1.1.414 --pythonpath .venv/bin/python   # blocking in CI; after uv sync; on Windows .venv/Scripts/python.exe
+npx --yes @biomejs/biome@2.6.9 lint src/cutpoint/web   # blocking in CI
 ```
 
 `uv run --no-group full pytest` is the full suite in the same environment as CI, without
@@ -106,6 +108,7 @@ ffmpeg skip themselves when Cutpoint cannot find it (`CUTPOINT_FFMPEG`, the test
   this repository include `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
 - Keep a pull request to one topic. Describe what changed and how you checked it.
 - Update the docs in `docs/` when behaviour changes. Only document what the code does.
+- `docs/commands.md` and `docs/reference.md`: lines stay under 400 characters and table cells under 300 (`tests/test_docs_size.py`): new behaviour is a new table row or a short bullet under Details.
 - A user-facing change adds one fragment file to `changelog.d/`, never a line to `CHANGELOG.md`
   (two pull requests then never edit the same file). Name it `<issue or PR number>.<type>.md`
   with `<type>` one of `added`, `changed`, `fixed`, `removed` or `security`, for example

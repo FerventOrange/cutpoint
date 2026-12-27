@@ -17,20 +17,37 @@ limit is fixed.
 - When the vision model does not answer, the reminder that a HUD discovery was cut short says to check that it is running. It says the same when the real cause is a missing or rejected key of a hosted model, or a model without the abilities needed. (#2162)
 - A discovered HUD preset whose `source` was changed by hand so that it is no longer "discovered" keeps its cut-short mark and is never discovered again, although the reminder says it will be. (#2162)
 - After a reload, the workspace shows the cut-short reminder only in the warnings of the job that gave it, not from the saved `settings.discovery_cut_short`; a plain `rerank` copies that record without a warning. (#2162)
+- A game whose HUD is an opaque panel across most of the bottom of the picture (a Doom-style status bar, an RTS console) is taken for a news lower third, so `--style auto` can call it ambiguous. (#2215)
+- In Cutpoint lite the HUD text check is replaced by a screen-text cue without OCR, which makes a source ambiguous gameplay at most. With `--vision-detect-all` in lite, a sure gameplay source the answer calls no game becomes ambiguous gameplay (still `gaming`). (#2215)
 
 ## Talk
 
 - The transcript goes to the dialogue reader as plain lines, so speech that sounds like an instruction to the model can change which talk stretches are marked funny or heated. Nothing else in the analysis is affected. (#1142)
 - A recording gets the same transcript on every fresh analysis only on the same machine with the same GPU driver and library versions, whatever else is analysed with it; another GPU, driver or faster-whisper/ctranslate2 version can give a different one, and so can, when Whisper runs on the CPU, another number of CPU threads (a different machine, or `OMP_NUM_THREADS`). The first fresh analysis after this fix can also differ once from a transcript cached before it. (#2081)
+- The overlay layer, which runs only with `cutpoint events <project> --layers overlay`, reads every keyframe of a long talk source, so it is slow where it finds nothing: 452 s on a 139-minute podcast (about 3.3 s per minute of footage). (#1775)
+
+## Analysis
+
+- A candidate that a must-include crash replaced does not come back when that crash goes away in a later `events` run; analyze the project again for that. (#2215)
+- A crash found from another transcript than the one cached now makes no crash moment, with a WARNING, until the crash step runs again. (#2215)
+- Out of memory in the background HUD OCR stops `analyze` with `low_memory`; `CUTPOINT_ANALYZE_OVERLAP=0` turns that overlap off. (#2215)
 
 ## Vision
 
 - Hosted Vision models are sent no fixed seed, so their ratings of the same moments can differ between runs. Ollama ratings repeat with the same model setup; use Ollama when you need repeatable ratings. (#1866)
+- Sound-event and visual results cached before Cutpoint 0.6.0 are not made again, so they lack two fixes: the sound events at the joins of a recovered (`--recover`) multi-part source, and the visual layer's second decode at 1 fps when a source's keyframes are more than 1.5 s apart after its first 12 s (those stretches score 0). Run `cutpoint events <project> --force audio visual` to make them again; voice results of that age are made again on their own. (#1228)
+- With "Recognize footage with vision model" off, crash detection can still ask a vision model for its activity profile. (#2215)
+- When a frame read for the footage vision check fails (for example a network drive's timeout), the source stays unsure and is named in the `vision_check_missing` warning (`why_not` `no_frames`). (#2215)
+- A VLM description cached before the transcript-window rule is kept while no cached transcript of its source is newer than its cache file, else it is asked again. Descriptions cached without the fixed seed are asked again once. (#2215)
+- A failed request of the footage vision check ends the check for the rest of that detection; an unusable answer counts as no answer for that source only. (#2215)
+- An overlay layer failure gives a WARNING and a `step_failed` warning, and the run goes on with the earlier overlay events. (#2215)
+- A local vision server that is not Ollama (llama-server, LM Studio, other OpenAI-compatible servers) gets only the memory guard's RAM check and a `WARNING`. Cutpoint cannot unload it, so `--batch-size` does not free its memory either. (#2215)
 
 ## AI Chat
 
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
 - For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
+- A clock time in a chat message ("the clip at 2:15") is read as a time of the edited video, for the line that tells the model which clip plays then as for the removal code offers; a time meant in the source recording is not understood. (#2216)
 - An abbreviation that ends in a period ("Dr.", "e.g.") counts as a sentence end, for the `snap` op as for the ops that cut ranges. (#2164)
 - A transcript where only some words carry punctuation gets no pause fallback, so the `snap` op finds no sentence end inside a long stretch without punctuation. (#2164)
 - When a `fit_to` comes short of the length asked, its result line can leave out the speech or event that kept a plain clip whole and name only exact clips or clips at their shortest. (#1886)
@@ -43,6 +60,21 @@ limit is fixed.
 - In the chat's fallback mode (a model without tool calls, which answers in JSON), the assistant is not told about the `snap` op, so a request for cuts at sentence ends is likely to get trims at guessed times, which nothing corrects. (#2173)
 - When you ask for pauses to be removed and the assistant proposes nothing (or all its proposals were sent back), the chat proposes the pause removal itself. It decides that from its reading of your message, and on a message that is not English nothing double-checks that reading: one German request for cuts at sentence ends was read as a pause request in all 32 test runs with the local model, so when the assistant proposes nothing on such a message (about 1 turn in 32 in those runs) the chat offers a pause removal for it. You see the proposal before it is applied. (#2082)
 - When the assistant tries to add a moment it found by looking at frames without confirming it, the muted line the chat shows for the refused proposal ("Not accepted, asked again: … confirm it with view_moment first, or tell the user it is uncertain") is the instruction written for the model, not a sentence for you. (#681)
+- With `assistant.read_intent` off, or when the model's reading of a message fails, the model chooses its tools alone, and a small local model often searches the moments instead of using `best_talk`. (#2215)
+- Whisper's word times are not always exact, so a word placed with `add_range` or cut at with `find_words` can start or end a little early or late: trim the row if it does. (#2215)
+- `look_for` match bars are calibrated for CLIP ViT-L/14. A source whose frame index records another model is skipped, and the `look_for` result tells the model how many sources "have a frame index made with another CLIP model". (#2215)
+- A `best_talk` conversation over twice the length asked (or the project's target) is left out; when all are, a shorter whole one inside is looked for, and the reply names what was left out. (#2215)
+- `best_talk` leaves out a conversation with a clip in it that was cut at exact times, and the reply says how much plays twice when a clip in the sequence plays part of an added one. (#2215)
+- A `best_talk` part the model gave no usable answer for is named in the reply; Cancel keeps the parts already read for the next time. (#2215)
+- Repairs of the assistant's ops cover only simple slips (a fractional `at`, a negative position, a `remove` of a missing clip, an `add` of a clip already there). A position in words, an `add` of an existing clip with its own times or a `shorten` of more than the whole edit is sent back to the model. (#2215)
+- A weak or unconfirmed `look_for` window is never added before `view_moment` showed it; the chat lists it as "possible" with **Add to sequence**, and your click confirms it. (#2215)
+- `best_talk` is offered only when the footage has at least 5 minutes with 90 words or more; adverts are left out unless you ask for them. (#2215)
+- Requests such as "beauty shots" work without moment ids only when the project has the cues for them (action-cam telemetry, the `events` vision layer or visual-pool moments); "my kills" needs kills the kill feed credited to you. (#2215)
+- Watching moments is not offered to `gpt-3.5`, `o1-mini`, `o3-mini`, `grok-3`, `grok-code`, `grok-build` and `grok-2` models without `vision` or `image`, nor to Ollama models that do not list `vision`. A server that refuses the image is not offered it again until `cutpoint ui` restarts. (#2215)
+- A message can watch 1 moment with a context of 8192 tokens or less, 2 under 24576, else 4. (#2215)
+- The model's reading of a message gives up after 25 s on a local Ollama and 15 s elsewhere; the English rules then decide alone. (#2215)
+- A removal read in another language lets a proposal remove clips only when the message has no English trim, cut or shorten word; `look_for` takes a short English description. (#2215)
+- Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
 
 ## Rerank
 
@@ -52,6 +84,11 @@ limit is fixed.
 - When the HUD text reading finds no region inside a source's frame, a later `cutpoint events` run without the OCR layer makes `cutpoint rerank` ask for a new analysis although the reading ran. (#1918)
 - When crash detection skips a source whose inputs do not load (a warning says so), that source still counts as checked, and `cutpoint rerank` ranks it without crash moments. (#1918)
 - In a project whose `events.json` was written by Cutpoint 0.7.0 or earlier, a source file replaced later still counts as checked for crashes. Run `cutpoint events <project> --layers crash` after replacing a source. (#1918)
+- An `events.json` written before `settings.layers_ran` existed counts its `layers` only when its `sources` hold every source of the project. (#2215)
+
+## Styles
+
+- A project analyzed with a style that was then deleted logs an INFO line naming the built-in base; an older `highlights.json` without `style_base` needs a new analysis. (#2215)
 
 ## Sound and timing
 
@@ -64,14 +101,21 @@ limit is fixed.
 - A clip cut across a place where the recording's sound changes its channel layout (seen on a `.ts` joined from stereo and mono parts) gets more sound than it is long, with a silent stretch at the change as long as the clip ran before it: a 6 s clip whose sound changes 2 s in had 8 s of sound, 2 s of it silent, measured on ffmpeg 6.1 and 9, with the sound files on or off. A clip that does not cross a change is right. The analysis hears the same added silence at every change (a 30 s recording with two changes was heard as 60 s), so what it finds after the first change is not where it is in the recording. (#1978)
 - The sound files list at most 1000 gaps of an audio track; in a recording whose audio timestamps jitter so much that the list is full (about 5 minutes of such a recording), a clip from later in it gets no `sound_gap` warning for a hole in its sound. Its sound is still exported as the recording has it. (#1978)
 - A joined `.ts` or `.mpg` recording read through a repaired stream copy and analysed before 0.9.0 keeps its transcripts, loudness, sound events and voice data, which can be up to 20 ms off after a join, until it is analysed afresh; its analysis audio and clips are made again on their timestamps. (#2185)
-- In a joined `.ts` or `.mpg` recording read through a repaired stream copy, the sound after a join is left as before 0.9.0 (up to 20 ms off the picture) when the sound just before the join ends more than 5 ms from where the recording's timestamps put the join, a sound frame there does not decode, the sound and the picture do not jump by about the same amount at the same place (within 1 s), or the recording's timestamps could not be read. It is also left on a track whose first sound packet does not decode, and on the later joins of a track after a join of that track that was left. If the first sound after a join is itself stamped a few ms off, it is placed that far off. (#2185)
-- Run `cutpoint --verbose <command>` to see them: while the sound files of such a recording are made, the log names each join of the repaired stream copy that no sound frame ended at, and says when the copy has no timing map. (#2185)
-- The preview of a joined `.ts` or `.mpg` recording that needed a repaired stream copy reads the recording itself, so its picture and sound follow the recording's own clock, while its export follows the repaired copy's; such a preview, and its audio level under the filmstrip, never take their sound from the sound files.
+- In a joined `.ts` or `.mpg` recording read through a repaired stream copy, the sound after a join is left as before 0.9.0 (up to 20 ms off the picture) when the sound just before the join ends more than 5 ms from where the recording's timestamps put the join, a sound frame there does not decode, the sound and the picture do not jump by about the same amount at the same place (within 1 s), or the recording's timestamps could not be read. It is also left on a track whose first sound packet does not decode, and on the later joins of a track after a join of that track that was left. If the first sound after a join is itself stamped a few ms off, it is placed that far off. `cutpoint --verbose <command>` logs, while the sound files of such a recording are made, each join of the repaired stream copy that no sound frame ended at, and says when the copy has no timing map. (#2185)
+- A joined `.ts` or `.mpg` recording that already had its repaired stream copy before 0.9.0 keeps the timing map it had then, so the sound after a join that map missed (a picture just before the join stamped with a time from after it) is left as before 0.9.0 too, until the recording's cache folder is removed. (#2198)
+- The preview of a joined `.ts` or `.mpg` recording that needed a repaired stream copy reads the recording itself, so its picture and sound follow the recording's own clock, while its export follows the repaired copy's; such a preview, and its audio level under the filmstrip, never take their sound from the sound files. (#2122)
 - When `cutpoint ui` cannot read where the audio tracks of a `.mkv`, `.ts` or `.mpg` recording with two or more audio tracks start (a WARNING says so), an earlier preview of it is not used and the preview is made again under another name; the next run that reads the starts deletes the extra copy. It costs time and disk space only. (#1921)
 - A recording whose analysis wrote no record of its audio tracks (a span failed to decode, or a `.ts` was analysed from its timeline copy) has a preview and a waveform that mix every track, so a copied track still plays twice in them. (#2177)
 - A preview or waveform built while the analysis of its recording runs, before the record of its audio tracks is written, mixes every track and is then kept, as the name of a preview has no track set. (#2177)
 - A preview made before the analysis of its recording wrote the record of its audio tracks mixes every track, while a waveform made after it shows the analysis track set, so for one recording the sound you hear and the waveform under the filmstrip can differ. (#2177)
 - With `--compress-peaks`, the loudness that sets the compression of a clip of a recording whose sound files cannot be made or used is measured from the recording's own sound, as its export reads it (a 360 clip from its planned start, which its render moves up to the next whole frame: up to one frame later). A clip whose sound comes from the sound files is measured from them (a 360 clip over the span its render reads), at the rate of its tracks (a 44.1 kHz track is measured before the export resamples it to 48 kHz, within about 0.1 LU). Sound files removed by the cache limit after a clip was measured from them, but before its export, make that clip export the recording's own sound with the compression measured from the files. (#1978)
+- A preview proxy made by an earlier version keeps its sound and tracks; a preview never makes the sound files. (#2215)
+- In `cutpoint ui`, Play sequence skips a clip whose preview cannot be built. (#2215)
+- A clip of a recording without audio, or without sound in its range, gets a silent track as long as the clip, and the truncation check then looks at its video only. (#2215)
+- Reading the recording's own sound, a clip of a `.ts` or `.mpg` with several audio tracks is exported silent with `sound_unconfirmed` only when no audio packet of its tracks reaches into its range (1 s before to 10 s past it). When a packet does reach in, or the check fails, the export stops on ffmpeg 7 and later. (#2215)
+- A recording whose sound did not all decode is read from its sound files by a flat clip (a 360 clip reads the recording itself): the clip has silence where the sound is damaged, with a `sound_damaged` warning naming the tracks and where. (#2215)
+- `--loudnorm` can land below -14 LUFS on peaky material; a WARNING names the level when it is over 1 LU below. (#2215)
+- On a set whose peak-compression makeup gain reaches its cap, the result ends below `off`; on stereo the compressor acts about 2-3 dB later. (#2215)
 
 ## Clips and project folders
 
@@ -80,13 +124,13 @@ limit is fixed.
 - In a folder set to be case-sensitive on Windows, a copy of a recorded final with the same size and modification time, under a name that differs from it only in case, is taken for the recorded final and deleted with the project. (#2058)
 - A clip of a `.ts` or `.mpg` recording made with intra refresh (no full key frames, as some low-latency encoders write) whose refresh period is longer than 2 s can start with a still of its first whole frame, for up to that period, when it starts soon after a refresh began; a frame taken from it there can be that frame too. Seen only in generated test media. (#2091)
 - A preview window of a `.ts` or `.mpg` recording whose key frames are more than 12 s apart can start on a later picture when its key frames cannot be read; with key frames up to a minute apart, a window takes a little longer to build (about 2 s on a 1080p60 file). (#2091)
-- In a preview window of a 60 fps recording, the first four or so frames step through the picture at half speed before the preview runs at its 30 fps; the picture then sits about 50 ms behind the sound. Seen in the review of #2094; older than it.
+- In a preview window of a 60 fps recording, the first four or so frames step through the picture at half speed before the preview runs at its 30 fps; the picture then sits about 50 ms behind the sound. Seen in the review of #2094; older than it. (#2095)
 - The stall check of a clip export watches ffmpeg's CPU and disk activity, so an ffmpeg that hangs while it keeps the CPU busy is stopped only at the time limit (20 times the clip's length, at least 10 minutes). A wrapper script, shim or launcher used as ffmpeg (`CUTPOINT_FFMPEG`, a Chocolatey or Scoop shim) is watched and stopped together with everything it starts; a wrapper that keeps starting processes (a sleep loop, for example) hides a stall until the time limit, and one that starts ffmpeg in the background and ends at once is not watched at all. A process a wrapper leaves holding its output open keeps the run from ending until that process ends, the stall check stops it (when it shows no activity) or the time limit does; the time limit also ends such a run when the stall check could never see that process (it started just as the wrapper ended). On macOS that activity is not read yet: there only the time limit applies, and stopping reaches the processes ffmpeg's process still has as children (not those a wrapper that already ended left behind). The clip export, with the loudness measurements of `clips --compress-peaks`, and the runs of `assemble`, with its own measurements (the loudness of the final after each pass, `--compress-peaks`), are watched; the 360 render is not watched. (#2088)
-- Time the computer sleeps does not count toward the stall check, and counts at most 10 s per sleep toward the time limit. While the computer is so busy that Cutpoint cannot check ffmpeg for more than 10 s at a time, again and again, the stall check judges nothing: an ffmpeg that stalls then is stopped at the time limit, not after the stall window.
+- Time the computer sleeps does not count toward the stall check, and counts at most 10 s per sleep toward the time limit. While the computer is so busy that Cutpoint cannot check ffmpeg for more than 10 s at a time, again and again, the stall check judges nothing: an ffmpeg that stalls then is stopped at the time limit, not after the stall window. (#2174)
 - A hung ffmpeg or ffprobe that the run itself waits for is killed within a few seconds of Ctrl+C. During the frame grabs of analysis and the loudness measurements that plan an export, Ctrl+C kills their ffmpeg at once (a plan of a single clip: within a few seconds, as any run). (#2088, #2117)
 - Ctrl+C takes effect only once each ffmpeg running there has ended during the frame grabs of AI Chat's watching (they get no Ctrl+C), and during the frame grabs of analysis for an ffmpeg started through a wrapper script (only the wrapper is killed) or a grab that is held up outside ffmpeg, and during the loudness measurements that plan an export when `CUTPOINT_STALL_TIMEOUT=0` for an ffmpeg started through a wrapper script (only the wrapper is killed). (#2117)
 - Ctrl+C in the instant an ffmpeg or ffprobe is being started can still leave a process behind in one narrow case: inside the system call that creates it, before Cutpoint holds it. The window lasts a few instructions. (#2088)
-- An ffmpeg under the stall check (a clip export, an `assemble` encode, the loudness measurements that plan an export) and whatever it started end with Cutpoint on Windows, also when Cutpoint itself ends without stopping them (a crash, ended in Task Manager, its console window closed); with `CUTPOINT_STALL_TIMEOUT=0` this does not apply. On Linux and macOS a Cutpoint that is killed outright (`kill -9`, a crash) leaves them running until they finish (an ffmpeg 7 or later may end sooner, at its next message to Cutpoint). Ctrl+C and Stop in the browser workspace end them on every system.
+- An ffmpeg under the stall check (a clip export, an `assemble` encode, the loudness measurements that plan an export) and whatever it started end with Cutpoint on Windows, also when Cutpoint itself ends without stopping them (a crash, ended in Task Manager, its console window closed); with `CUTPOINT_STALL_TIMEOUT=0` this does not apply. On Linux and macOS a Cutpoint that is killed outright (`kill -9`, a crash) leaves them running until they finish (an ffmpeg 7 or later may end sooner, at its next message to Cutpoint). Ctrl+C and Stop in the browser workspace end them on every system. (#2139)
 - An `assemble` that is killed outright (the process ended by the system or a task manager; not Ctrl+C and not Stop in the browser workspace, which let it clean up) can leave hidden files beside the final whose names start with a dot and the final's name, such as `.final.part.mp4`, `.final.stage.mp4`, `.final.part.graph.txt` and `.final.part.concat.txt` (also with `.stage` for `.part`) and a `.final.part.fadecopy` folder. A later run writes under other names and does not remove them; you delete them by hand. Older than #2088.
 - On Windows, a run whose own lock file other runs were reading at the moment it finished may leave the lock behind with a WARNING; other runs see the folder as busy until that run's process has ended, then take it over; a lock left by a run on another computer stays until you delete the lock file. (#2138)
 - A `sound` value in an interrupted export's record that Cutpoint does not write (edited by hand, or from a newer version) is copied into `clips/manifest.json` unchecked, for a flat clip and for a 360 clip. (#2115)
@@ -97,6 +141,22 @@ limit is fixed.
 - When a damaged `ui/exports.json` was kept aside and the new record then cannot be written (a full disk), the earlier record stays aside until the next export, and Extend and Assemble ask for an export first. (#2168)
 - Two `cutpoint ui` servers on one projects folder can lose each other's entry in `ui/exports.json`; no file is lost. (#2168)
 - Save sequence writes over a `ui/review.json` that holds valid JSON which is not an object; Cutpoint itself never writes such a file. (#2168)
+- On Windows, a delete keeps a file at the path of a source that another project names through a drive share of another computer (`\\<computer>\D$\...`), as Cutpoint cannot tell whether that computer is this one: an unrelated file may stay, none goes. (#2215)
+- A delete counts a file replaced by one of the same size with its modification time set back as unchanged, and removes it. (#2215)
+- In `cutpoint ui`, a source whose filmstrip stills fail 3 times gets no filmstrip until the page reloads; the rail keeps its ticks. (#2215)
+- `cutpoint events` skips footage that is not reachable (offline drive, moved file) with a `footage_unreachable` warning, and fails before writing anything when none is reachable. A skipped source has no events in `events.json` and the action-cam re-rank is skipped: rerun once the footage is back. (#2215)
+- Clips exported before keyframes were forced at each end, AMF exports and clips added by hand use the keyframes they have, so a fade join re-encodes more of them; a join that would need over 60 % re-encoded re-encodes the whole video. (#2215)
+- In an `assemble` with mixed frame rates, the clips are joined at the first clip's rate (first by name), with a `mixed_frame_rates` warning; no clip is refused. (#2215)
+- An empty drive root or mount point is exported into directly with no resume folder, each clip under a temporary name until complete. A failed run there may keep the finished clips, with `export_workers` above 1 also clips after the failed one, some without `.srt`. (#2215)
+- A clips folder copied from another machine or exported with `clips --out` elsewhere gets its 360 path files under the clips folder's parent (`pano_paths\<out folder>`), never in the recorded project. (#2215)
+- Text output to a stdout whose encoding lacks a character (a redirected cp1252 console on Windows) shows it as an escape; `--json` output is always ASCII. (#2215)
+- A non-empty output folder that is a drive root, a mount point or a bind mount is refused by `clips --force` and `extend` before any export; use `--out` with a folder on that drive. (#2215)
+- A clip renamed during review is recognised by its size only when its exported name is gone and no other file or entry has that size. `extend` then drops it from `manifest.json`, so a later `extend` skips it while `assemble` still includes it. (#2215)
+- A `.srt` of yours under a new clip's subtitle name stays, and that clip gets no subtitles. (#2215)
+- The manifest's `source`, `read_from` and `lut` are read as recorded: a clips folder from someone else names files on your machine. (#2215)
+- Temporary clips (`assemble <project>`, `edit --no-keep-clips`) keep no resume folder. (#2215)
+- `assemble <project>` checks before the export that the project's drive holds the clips, the final and its working copy (estimated at 20 Mb/s, scaled by frame size and by frame rate above 30 fps) plus 1 GB. (#2215)
+- With `--transition fade --audio-transition cut` the `.fcpxml` has no audio crossfade and leaves the audio cut to the editor; on the OTIO audio track a clip without audio leaves a gap. (#2215)
 
 ## 360
 
@@ -116,6 +176,13 @@ limit is fixed.
 - One job runs at a time in the workspace, so an analysis is refused while a model downloads; start it again when the download ends. (#2165)
 - When the Whisper model is missing and the download fails because of a TLS or certificate problem (for example behind a proxy that inspects traffic), `analyze` says there is no connection to the model host, although the computer is online. `cutpoint -v analyze ...` also prints the underlying error, which names the certificate problem. (#2182)
 - `cutpoint capabilities --json` lists a missing Whisper model only for the default size, so an analysis with another `--model` size has no entry in `missing_models` when that model is not downloaded. (#2182)
+- On Linux, an AMD graphics card decodes on the GPU (VAAPI) only 8-bit limited-range 4:2:0 H.264 sources; any other source (10-bit, HEVC, 4:2:2, full-range) is decoded on the CPU without a message, which is slower, and an Intel card has no GPU decode. NVIDIA cards are not affected. (#883)
+- The memory guard reads free RAM on Linux and Windows only; elsewhere there is no check. (#2215)
+- The memory guard reads free VRAM for the first entry of `CUDA_VISIBLE_DEVICES` (an index in `nvidia-smi`'s numbering, or a GPU UUID), else GPU 0. When that entry is empty or starts with `-`, or names a GPU `nvidia-smi` does not list, the guard does not check VRAM; whether the models then run on the GPU is a separate matter ([ffmpeg-gpu](troubleshooting/ffmpeg-gpu.md)). (#2215)
+
+## Memory guard
+
+- With `memory_guard` `0`, Cutpoint never frees Ollama's models because memory is short: free memory must cover Ollama's model and the other models together. (#2215)
 
 ## For contributors
 

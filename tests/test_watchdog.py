@@ -20,7 +20,18 @@ from pathlib import Path
 import pytest
 
 import _watchdog
-from _watchdog import BUSY, LEAVES, WIDE_S, _counted, alive_from, holder, seen, started
+from _watchdog import (
+    BUSY,
+    LEAVES,
+    READ,
+    WIDE_S,
+    _counted,
+    alive_from,
+    holder,
+    read_in_steps,
+    seen,
+    started,
+)
 from conftest import media_info
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, procs
 from cutpoint.ffmpeg_utils import FFmpegStalled, Watch
@@ -91,32 +102,50 @@ def test_a_busy_ffmpeg_behind_an_idle_wrapper_is_not_stopped(spawned, tmp_path, 
     assert spawned[0].returncode == 0
 
 
+posix = pytest.mark.skipif(os.name == "nt", reason="POSIX: on Windows every watched run reads so")
+
+
 @pytest.mark.parametrize(
     "code",
-    [SLEEP, WAKEUPS, "wrapped", "orphaned"],
-    ids=["asleep", "tiny-wakeups", "wrapped", "orphaned"],
+    [SLEEP, WAKEUPS, "wrapped", "orphaned", pytest.param("orphaned-read-in-steps", marks=posix)],
+    ids=["asleep", "tiny-wakeups", "wrapped", "orphaned", "orphaned-read-in-steps"],
 )
-def test_a_child_without_signs_of_life_is_stopped_with_all_it_started(spawned, tmp_path, code):
+def test_a_child_without_signs_of_life_is_stopped_with_all_it_started(
+    spawned, tmp_path, monkeypatch, code
+):
     """``wrapped``: the asleep ffmpeg behind a wrapper; ``orphaned``: the wrapper ended and left
-    it running with the pipes. Afterwards nothing of the tree runs (#2088 F1: no orphan can go
-    on writing the part file beside the retry)."""
-    pids = tmp_path / "grandchild.pid"
-    if code == "wrapped":
-        args = ["-c", WRAP, pid_line(pids) + SLEEP]
-    elif code == "orphaned":
-        child = pid_line(pids) + SLEEP
-        args = ["-c", f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
-                "; import time; time.sleep(0.3)"]  # fmt: skip
-    else:
+    it running with the pipes (``read-in-steps``: read as on Windows, #2208). Afterwards nothing
+    of the tree runs (#2088 F1: no orphan can go on writing the part file beside the retry).
+    The asleep ffmpeg is judged only once it has written its pid (:func:`started`), the wrapper
+    of ``orphaned`` ends only then (on Linux also once a reading has listed it, :func:`seen`;
+    the Windows job has it from its start), and it ends only when the test says so: a run the
+    watchdog never judged cannot end as a success meanwhile."""
+    pids, stop = tmp_path / "grandchild.pid", tmp_path / "stop"
+    grandchild = code not in (SLEEP, WAKEUPS)
+    if not grandchild:
         args = ["-c", code]
+    else:
+        child = pid_line(pids) + started(monkeypatch, tmp_path) + holder(stop) + UNSTOPPED
+        args = ["-c", WRAP, child]
+        if code.startswith("orphaned"):
+            waits = [str(pids)]
+            if sys.platform.startswith("linux"):
+                waits.append(str(seen(monkeypatch, tmp_path)))
+            args = ["-c", LEAVES, child, "0", *waits]
+        if code == "orphaned-read-in-steps":
+            read_in_steps(monkeypatch)
     t0 = time.monotonic()
-    with pytest.raises(FFmpegStalled) as caught:
-        _run(*args, stall=1.0)
-    assert (caught.value.kind, caught.value.seconds, caught.value.final) == ("stall", 1.0, False)
-    assert spawned[0].poll() is not None  # dead and reaped before the error
-    if code in ("wrapped", "orphaned"):
-        assert dead(pids)
-    assert time.monotonic() - t0 < 15
+    try:
+        with pytest.raises(FFmpegStalled) as caught:
+            _run(*args, stall=1.0)
+        got = caught.value
+        assert (got.kind, got.seconds, got.final) == ("stall", 1.0, False)
+        assert spawned[0].poll() is not None  # dead and reaped before the error
+        if grandchild:
+            assert dead(pids)
+        assert time.monotonic() - t0 < 15
+    finally:
+        stop.touch()  # a holder the stop missed ends now (no pid read from a file is signalled)
 
 
 def test_a_busy_child_past_the_cap_is_stopped(spawned):
@@ -834,6 +863,159 @@ def test_a_watched_runs_tree_and_child_are_freed_without_the_cycle_collector(mon
     assert left == [False, False], "the child or its tree outlived the run"
 
 
+# -- a watched run's output read as on Windows (ffmpeg_utils._PipeReader, #2208) ----------------
+
+
+class _Pipe:
+    """A text-mode output pipe as ``_PipeReader`` takes it: its codec; whether it was closed."""
+
+    encoding, errors, closed = "utf-8", "replace", False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Held:
+    """#2208's shape: the watched child has exited and a process it left holds its pipes, idle
+    (the tree reads running, with no sign of life), until the tree is killed. One object is the
+    child, its tree and the pipes' read (b"": nothing yet; None: the end, once killed)."""
+
+    def __init__(self) -> None:
+        self.stdout, self.stderr = _Pipe(), _Pipe()
+        self.pid, self.returncode, self.kills, self.reads = 1005, 0, 0, 0
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def sample(self) -> procs.Activity:
+        return procs.Activity(1.0, 0, changed=False, running=True)
+
+    def kill(self) -> None:
+        self.kills += 1
+
+    def alive(self) -> bool:
+        return not self.kills
+
+    def read(self, _pipe) -> bytes | None:
+        self.reads += 1
+        if self.reads > 2000 and not self.kills:  # three steps take a few dozen
+            raise AssertionError("a read ignored its deadline")
+        return None if self.kills else b""
+
+
+@pytest.mark.parametrize("kind", ["stall", "cap"])
+def test_a_run_whose_output_never_ends_is_still_judged(monkeypatch, kind):
+    """#2208: on Windows a watched run's output was read by communicate(timeout=POLL_S), and one
+    such call came back only after 29 s, as the process the child had left holding its pipes
+    ended: neither the stall check nor the time limit ran meanwhile, and the run passed as a
+    success. Read as on Windows now, pipes that never end hold up no step: the idle tree is
+    stopped at the third step (one second apart on the loop's clock), by its 2.5 s window or
+    its 2.5 s cap, and the rest of the output is read once the stop has ended the holder."""
+    monkeypatch.setattr(ffmpeg_utils, "POLL_S", 0.01)
+    _late(monkeypatch, [0.0], then=1.0)
+    held = _Held()
+    reader = ffmpeg_utils._PipeReader(held, held.read)  # type: ignore[arg-type]
+    real, results = reader.read, []
+
+    def read(seconds):
+        results.append(real(seconds))
+        return results[-1]
+
+    reader.read = read
+    watch = Watch("t.mp4", 2.5 if kind == "cap" else None, 2.5 if kind == "stall" else None)
+    with pytest.raises(FFmpegStalled) as caught:
+        ffmpeg_utils._watch_loop(held, None, None, "ffmpeg", watch, held, reader)  # type: ignore[arg-type]
+    assert (caught.value.kind, caught.value.final) == (kind, False)
+    assert held.kills == 1
+    assert results == [None, None, None, ("", "")]  # three steps, then the rest after the stop
+    assert held.stdout.closed and held.stderr.closed
+
+
+def test_the_reader_pauses_briefly_after_bytes_and_longer_while_the_pipes_are_idle(monkeypatch):
+    """#2208 review W1: a pause after a look that took bytes holds a chatty child (blocked on a
+    full pipe) up only briefly: PIPE_MIN_S, then doubling up to PIPE_WAIT_S while the pipes stay
+    empty, back to PIPE_MIN_S once bytes come again, and never past the read's deadline (here
+    0.25 and 2 s, on a clock that only the pauses move)."""
+    monkeypatch.setattr(ffmpeg_utils, "PIPE_MIN_S", 0.25)
+    monkeypatch.setattr(ffmpeg_utils, "PIPE_WAIT_S", 2.0)
+    now, sleeps = [0.0], []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    clock = types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(ffmpeg_utils, "time", clock)
+    held = _Held()
+    out = iter([b"a", *[b""] * 5, b"b"])  # stdout's looks; stderr stays empty
+    reader = ffmpeg_utils._PipeReader(held, lambda p: next(out, b"") if p is held.stdout else b"")  # type: ignore[arg-type]
+    assert reader.read(10.0) is None
+    assert sleeps == [0.25, 0.5, 1.0, 2.0, 2.0, 0.25, 0.5, 1.0, 2.0, 0.5]
+    assert now[0] == 10.0
+
+
+class _Chatty(_Held):
+    """A child that got a Ctrl+C with its pipe full: it writes its last lines and exits by
+    itself once they have been read (its sixth read), not before; a kill notes whether it
+    still ran."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.returncode, self.killed_running = None, False
+
+    def read(self, _pipe) -> bytes | None:
+        self.reads += 1
+        if self.reads >= 6:
+            self.returncode = 255
+        return b"last line\n" if self.returncode is None else None
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed_running = self.killed_running or self.returncode is None
+        self.kills += 1
+
+
+def test_a_ctrl_c_reads_the_pipes_while_the_child_gets_its_grace(monkeypatch):
+    """#2208 review W2: on Windows, during the grace after a Ctrl+C, the pipes are read as
+    communicate's threads read them before, so a child that writes as it exits ends by itself
+    within the grace instead of being killed at its end."""
+    monkeypatch.setattr(procs, "INTERRUPT_GRACE_S", 30.0)
+    child = _Chatty()
+    reader = ffmpeg_utils._PipeReader(child, child.read)  # type: ignore[arg-type]
+    ffmpeg_utils._stop_watched(child, child, KeyboardInterrupt(), reader)  # type: ignore[arg-type]
+    assert child.returncode == 255 and not child.killed_running
+
+
+# bytes as an ffmpeg may write them, in two writes to each pipe: lines ended by \n and by \r\n,
+# a lone \r (a progress line), UTF-8 (é, €), a byte that is not UTF-8, a last line left open
+MIXED = (
+    "import os\n"
+    "os.write(1, b'one\\ntwo\\r\\nthr\\xc3'); os.write(2, b'e1\\r\\ne\\xe2\\x82')\n"
+    "os.write(1, b'\\xa9e\\rfour\\xff\\r'); os.write(2, b'\\xac2\\n\\r\\npartial')\n"
+)
+
+
+@pytest.mark.parametrize("reader", ["run", pytest.param("read-in-steps", marks=posix)])
+def test_a_watched_runs_output_is_the_text_an_unwatched_read_gives(spawned, monkeypatch, reader):
+    """#2208: the output a watched run reads as on Windows is decoded at its end as text-mode
+    pipes read it: the text ``subprocess.run(text=True)`` gives with run()'s encoding and
+    errors (``read-in-steps``: one byte a read, so every line end and character is split)."""
+    if reader == "read-in-steps":
+        read_in_steps(monkeypatch, size=1)
+    want = subprocess.run(
+        [sys.executable, "-c", MIXED], capture_output=True, text=True, encoding="utf-8",
+        errors="replace", check=True,
+    )  # fmt: skip
+    assert _run("-c", MIXED, stall=None) == want.stdout + want.stderr
+
+
 # -- the readings a failed stall test shows (_watchdog.Readings) ---------------------------------
 
 NAP = "import time; time.sleep(0.5)"  # about ten steps of the shrunk POLL_S, then it exits
@@ -843,7 +1025,12 @@ def _watched_nap() -> None:
     ffmpeg_utils.run(["python", "-c", NAP], watch=Watch("t.mp4", None, WIDE_S))
 
 
-def test_the_readings_of_a_run_have_its_gaps_and_samples(spawned, readings):
+@pytest.mark.parametrize("reader", ["run", pytest.param("read-in-steps", marks=posix)])
+def test_the_readings_of_a_run_have_its_gaps_and_samples(spawned, readings, monkeypatch, reader):
+    """``read-in-steps``: the rows of a read as on Windows (#2208) say what it took and which
+    pipes reached their end."""
+    if reader == "read-in-steps":
+        read_in_steps(monkeypatch)
     _watched_nap()
     rows = readings.rows(0)
     samples = [row for row in rows if row[2] == "sample"]
@@ -853,7 +1040,10 @@ def test_the_readings_of_a_run_have_its_gaps_and_samples(spawned, readings):
     assert rows[-1][2] == "alive"  # the end of the run asks whether the tree still runs
     report = readings.report()
     assert "run 0 (pid " in report and "sample  cpu=" in report and "gap" in report
-    assert "comm    timed out" in report and "took" in report and "alive   False" in report
+    kind = "read" if reader == "read-in-steps" else READ
+    assert f"{kind}    timed out" in report and "took" in report and "alive   False" in report
+    if kind == "read":
+        assert "read    returned: +0 B out, +0 B err; at the end: out, err" in report
     assert "spawn to the loop:" in report and "loop returned after" in report
     steps = readings.summary(0)
     assert steps.steps >= 3 and steps.jumps == 0 and 0 < steps.elapsed < 5.0
@@ -920,13 +1110,13 @@ def test_a_failed_test_carries_the_readings(readings):
 
 
 def test_a_run_that_returns_before_its_first_step_reports_no_step(spawned, readings, monkeypatch):
-    """The cap test's other way to see no stop: communicate() returns before it ever times out."""
+    """The cap test's other way to see no stop: the first read returns before it ever times out."""
     monkeypatch.setattr(ffmpeg_utils, "POLL_S", 30.0)
     ffmpeg_utils.run(["python", "-c", "pass"], watch=Watch("t.mp4", None, WIDE_S))
     assert readings.summary(0) == _watchdog.Summary(0, 0, 0.0)
     report = readings.report()
     assert "to its first step: none ran; steps 0, over JUMP_S 0" in report
-    assert "comm    returned" in report and "loop returned" in report
+    assert f"{READ}    returned" in report and "loop returned" in report
 
 
 def test_the_steps_over_jump_s_are_counted_and_add_jump_s_each_to_the_caps_clock(

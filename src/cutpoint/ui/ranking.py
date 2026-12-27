@@ -290,7 +290,7 @@ def ranking_undo_view(p: Path, meta: dict[str, Any], raw: bytes | None) -> dict[
         return got[1]
     try:
         hl = json.loads(raw.decode("utf-8-sig"))
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested too deep
         hl = None
     found = rerank.undo_target(p, hl) if isinstance(hl, dict) else None
     view = (

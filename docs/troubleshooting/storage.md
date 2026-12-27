@@ -53,6 +53,9 @@ Notes:
 - Action-cam telemetry reads only the metadata and GPMF chunks, but over slow storage staging
   still helps. Crash detection reads only the telemetry
   track and needs no staging.
+- `stage --clear` with inputs clears each input on its own; an input that no longer exists, also
+  through `source_remap`, clears the copies recorded under its path. An input with no copies gives
+  a warning, and the others are still cleared.
 
 ## Preview slow to start in `cutpoint ui`
 
@@ -86,6 +89,10 @@ output. Cutpoint checks for this.
   cleanly if it is still short, with a `read_error` record in `manifest.json`.
 - `events --avoid "GLOB@START-END"` keeps a range from ever being decoded.
 - On Windows a bad sector often shows up as `Error during demuxing: Permission denied`.
+- A truncated clip is re-encoded to end cleanly with `failure_time` set in its `read_error`
+  record; a resumed export encodes such a clip again.
+- A clip of full length is kept even when ffmpeg printed read errors; its `read_error` record
+  then has `failure_time` null and only the messages.
 
 Best fix: copy the file to a healthy disk (or let `cutpoint stage` do it) and point
 `source_remap` at the copy.
@@ -105,6 +112,32 @@ A smaller forward gap in the timestamps (under 10 s) needs no copy: the analysis
 waveform hold silence for it, so the audio stays as long as the video. An analysis audio made
 by an older version that left such a gap out (a false READ ERROR with no ffmpeg message, and a
 transcript a few seconds early after the gap) is extracted again once, with an INFO line.
+
+## Left-over folders
+
+- A file of yours that took the name of a new clip, its `.srt` or `manifest.json` during a run is
+  never replaced; it stops every later run that needs that name until you move or rename it.
+  After that, `extend` in place makes the clip again only if the stopped run had finished it,
+  else it is left out with `missing_clips`.
+- A lock from a run on another computer (a network folder) is not taken over: delete
+  `.<folder>.cutpoint-lock` by hand if no run is active. A take-over leaves a
+  `.<folder>.cutpoint-lock.*.takeover` file: delete it only when no run is active.
+
+## The cache keeps a folder
+
+- A folder counts as used when a run reads or writes it; older folders count from their last
+  write. On Windows a folder with an open file stays, and so does a folder that cannot be read in
+  full.
+- A source that is offline keeps every folder named after it (`--all` removes them).
+- With `--max-size`, a folder used a minute before a running run took its run lock stays. When
+  that keeps the cache over the cap, `cache_over_cap` names the oldest such lock file, which a
+  run on another computer may have left: delete it if no run is active.
+- The profile discovery cache (`activity`) and the 360 check cache (`pano_vl`) are not removed by
+  age; `--prune` removes only their files of an older prompt or format version (`stale` in
+  `--json`). The timeline index drops the entries of removed folders unless another run is
+  writing it.
+- A running `cutpoint ui` uses new staged copies, and a changed `stage_dir` or `source_remap`,
+  without a restart.
 
 ## Docker volume from the 0.2.0 image
 

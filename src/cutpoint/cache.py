@@ -306,7 +306,7 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
     leftovers: list[str] = []  # created files and temp files of the killed save
     if marked:
         try:
-            doc = json.loads(marker.read_text(encoding="utf-8"))
+            doc = loads(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             doc = None
 
@@ -484,14 +484,23 @@ def remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def loads(text: str) -> Any:
+    """``json.loads(text)``; a document nested past the parser's depth raises ValueError (as
+    a malformed one does), not RecursionError."""
+    try:
+        return json.loads(text)
+    except RecursionError as err:  # not a ValueError: only the parse itself is caught
+        raise ValueError("nested too deeply") from err
+
+
 def load_json(path: Path) -> Any | None:
     """Load JSON from ``path`` or return None if missing/corrupt (a UTF-8 BOM is allowed)."""
     try:
         found, data = _held_bytes(path)
         if found:
-            return None if data is None else json.loads(data.decode("utf-8-sig"))
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):  # ValueError: JSONDecodeError, UnicodeDecodeError
+            return None if data is None else loads(data.decode("utf-8-sig"))
+        return loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):  # ValueError: JSONDecodeError, UnicodeDecodeError, too deep
         return None
 
 
@@ -526,7 +535,7 @@ def read_json(path: Path, hint: str = "") -> Any:
         text = (
             data.decode("utf-8-sig") if data is not None else path.read_text(encoding="utf-8-sig")
         )
-        return json.loads(text)  # BOM: PowerShell 5.1 UTF8
+        return loads(text)  # BOM: PowerShell 5.1 UTF8
     except FileNotFoundError:
         raise
     except OSError as err:  # e.g. permission denied, a directory
@@ -536,7 +545,7 @@ def read_json(path: Path, hint: str = "") -> Any:
         raise ValueError(
             f"{path} is not valid JSON: not UTF-8 text (save it as UTF-8){hint}"
         ) from err
-    except ValueError as err:  # JSONDecodeError
+    except ValueError as err:  # JSONDecodeError, nested too deeply
         raise ValueError(f"{path} is not valid JSON: {err}{hint}") from err
 
 

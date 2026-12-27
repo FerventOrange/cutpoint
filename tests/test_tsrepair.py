@@ -134,11 +134,12 @@ def test_a_file_pyav_cannot_read_is_judged_by_the_jumps_ffmpeg_logs(
     assert not cached.exists()
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 @pytest.mark.parametrize("remux", [True, False])
 def test_an_older_verdict_counts_only_when_it_made_a_copy(media, scans, remux, version):
-    """#1908: on ffmpeg 7.1 the old check could miss a join, and version 2 a clock that jumps and
-    returns (#1978), so "no copy" is checked again; a copy stays, as the projects made from it
+    """#1908: on ffmpeg 7.1 the old check could miss a join, version 2 a clock that jumps and
+    returns (#1978) and version 3 a join hidden by a picture stamped after it (#2198), so "no
+    copy" is checked again; a copy stays, as the projects made from it
     have their times on it."""
     src = media["normal"] if remux else media["back"]
     old = {"version": version, "discontinuities": 1, "probed_s": 4.0, "read_s": 8.0}
@@ -607,6 +608,9 @@ def test_a_part_name_is_unique_per_remux(media, scans):
     assert len(names) == 1
     assert tsrepair._PART.fullmatch(names[0])
     assert names[0].startswith(f"timeline.{os.getpid()}.")
+    # every copy is Matroska so far: a change of kind edits these on purpose
+    assert names[0].endswith(".part.mkv")
+    assert scans.remuxes[0][-3:-1] == ["-f", "matroska"]
 
 
 def test_a_second_run_waits_for_the_copy_and_uses_it(media, scans, monkeypatch, tmp_path):
@@ -678,3 +682,123 @@ def test_register_writes_the_timeline_index_under_its_lock(home, tmp_path, monke
     tsrepair._register("k", copy, src.stat())
 
     assert set(json.loads(path.read_text(encoding="utf-8"))) == {"older", "k"}
+
+
+# --- kinds of copy -----------------------------------------------------------------------------
+
+
+def test_the_kinds_of_copy_and_the_ones_looked_for():
+    kinds = (tsrepair.MATROSKA, tsrepair.PROGRAM_STREAM, tsrepair.TRANSPORT_STREAM)
+    assert [(k.file, k.muxer, k.part_glob) for k in kinds] == [
+        ("timeline.mkv", "matroska", "timeline.*.part.mkv"),
+        ("timeline.mpg", "mpeg", "timeline.*.part.mpg"),
+        ("timeline.ts", "mpegts", "timeline.*.part.ts"),
+    ]
+    assert tsrepair.COPY_KINDS == (tsrepair.MATROSKA,)  # only the kind any copy is written as
+
+
+@pytest.mark.parametrize("name", ["rec.ts", "rec.mpg", "rec.vob", "rec.m2ts"])
+def test_a_new_copy_is_made_as_matroska_for_every_source(name):
+    assert tsrepair.copy_kind(Path(name)) is tsrepair.MATROSKA
+
+
+def _listed_in(cdir: Path, entry_file: str | None, src: Path) -> Path:
+    """The timeline index with an entry for ``src`` naming ``entry_file`` (below the cache
+    folder; None: no entry, as when it was lost) and the copy's size as ``copy_size``."""
+    index = cache.cache_root() / stage.TIMELINE_INDEX
+    other = {"file": "x/timeline.mkv", "size": 1, "mtime_ns": 1, "copy_size": 1}
+    data: dict = {"other": other}
+    if entry_file is not None:
+        st = src.stat()
+        size = (cache.cache_root() / entry_file).stat().st_size
+        data[stage.stage_key(src)] = {"file": entry_file, "size": st.st_size,
+                                      "mtime_ns": st.st_mtime_ns, "copy_size": size}  # fmt: skip
+    index.write_text(json.dumps(data), encoding="utf-8")
+    return index
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [None, "timeline.mkv", "timeline.json", "timeline.ts", "timeline.mpg", "../other/timeline.mkv"],
+)
+def test_only_the_matroska_copy_of_a_sources_own_folder_is_kept(scans, tmp_path, listed):
+    """The copy of the index entry (or, without one, of the source's own folder) counts only as
+    the Matroska ``timeline.mkv`` of that folder: an entry naming another file of it
+    (``timeline.ts``/``.mpg``: no copy is written as those yet) or another folder's copy is
+    listed again as the folder's ``timeline.mkv``, with no remux."""
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"src")
+    cdir = cache.source_dir(src)
+    copy = cdir / "timeline.mkv"
+    copy.write_bytes(b"")
+    verdict = tsrepair.Verdict(1, 4.0, 8.0, True, True)
+    (cdir / tsrepair.TIMELINE_FILE).write_text(
+        json.dumps({**verdict.to_json(), "copy_size": 0}), encoding="utf-8"
+    )
+    entry_file = None
+    if listed is not None:
+        target = (cdir / listed).resolve()
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"")
+        entry_file = target.relative_to(cache.cache_root().resolve()).as_posix()
+    index = _listed_in(cdir, entry_file, src)
+
+    if listed is None:
+        assert stage.timeline_copy(str(src)) == str(copy)  # from its own folder
+    else:
+        assert tsrepair._registered(stage.stage_key(src), cdir, src.stat()) == (
+            copy if listed == "timeline.mkv" else None
+        )
+    assert tsrepair.ensure_copy(src, verdict) == copy
+    assert not scans.remuxes
+    assert json.loads(index.read_text(encoding="utf-8"))[stage.stage_key(src)]["file"] == (
+        f"{cdir.name}/timeline.mkv"
+    )
+    assert stage.timeline_copy(str(src)) == str(copy)
+
+
+@pytest.mark.parametrize("stray", ["timeline.ts", "timeline.mpg"])
+def test_a_stray_copy_of_a_kind_not_written_yet_is_not_read(media, scans, tmp_path, stray):
+    """A ``timeline.ts``/``.mpg`` (no copy is written as those yet) is not the source's copy,
+    even with the size its folder records: the source is read itself and gets a Matroska copy;
+    the stray file stays (the reads so far were of a copy: nothing cut short to drop)."""
+    src = tmp_path / "rec.ts"
+    shutil.copyfile(media["back"], src)
+    verdict = tsrepair.check(src)
+    assert verdict is not None and verdict.remux
+    cdir = cache.source_dir(src)
+    (cdir / stray).write_bytes(b"")
+    stored = json.loads((cdir / tsrepair.TIMELINE_FILE).read_text(encoding="utf-8"))
+    (cdir / tsrepair.TIMELINE_FILE).write_text(
+        json.dumps({**stored, "copy_size": 0}), encoding="utf-8"
+    )
+    _listed_in(cdir, None, src)
+
+    assert stage.timeline_copy(str(src)) is None
+    assert tsrepair.ensure_copy(src, verdict) == cdir / "timeline.mkv"
+    assert len(scans.remuxes) == 1
+    assert (cdir / "timeline.mkv").stat().st_size > 0
+    assert (cdir / stray).exists()
+
+
+def test_only_the_matroska_parts_are_cleaned_and_kept(tmp_path):
+    """Of the parts of dead runs only ``.part.mkv`` ones are removed before a remux; a first copy
+    drops what the folder holds of kinds no copy is written as yet, like any other file."""
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"src")
+    cdir = cache.source_dir(src)
+    names = ["timeline.mkv", f"timeline.{os.getpid()}.0a1b2c3d.part.mkv",
+             "timeline.5000000000.0a1b2c3d.part.mkv", "timeline.ts", "timeline.mpg",
+             "timeline.5000000000.0a1b2c3d.part.ts", "timeline.5000000000.0a1b2c3d.part.mpg",
+             "scenes-v3.json"]  # fmt: skip
+    for name in names:
+        (cdir / name).write_bytes(b"x")
+
+    def left() -> list[str]:
+        return [n for n in names if (cdir / n).exists()]
+
+    tsrepair._clean_parts(cdir)
+    assert left() == [n for n in names if n != "timeline.5000000000.0a1b2c3d.part.mkv"]
+    tsrepair._drop_stale_caches(cdir)
+    assert left() == names[:2]
