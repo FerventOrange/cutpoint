@@ -18,6 +18,7 @@ import tarfile
 import threading
 import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,37 @@ def _read_pid(pid_file: Path) -> int:
 
     wait_until(written, timeout=30, what=f"the child writing its pid to {pid_file}")
     return int(pid_file.read_text())
+
+
+@contextlib.contextmanager
+def _pid_kept(pid: int) -> Iterator[None]:
+    """Keep the running process ``pid``'s id from going to another process while a test
+    watches it end: Windows gives an ended process's id away as soon as no handle to it is
+    open, so this holds one (:func:`procs.pid_alive` still sees the end by the exit code)."""
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        yield
+    finally:
+        if handle:
+            k32.CloseHandle(handle)
+
+
+def _wait_daemon_gone(pid: int) -> None:
+    """Wait (bounded) for the mock daemon ``pid`` to end after its supervisor stopped it. The
+    mock runs as ``sys.executable``, on Windows a venv redirector: the supervisor stops and
+    reaps the redirector, whose job then ends the interpreter that wrote ``pid``, a moment
+    later and with nothing to wait on (the real CLIProxyAPI binary is the direct child)."""
+    wait_until(lambda: not procs.pid_alive(pid), timeout=10, what=f"the mock daemon {pid} to end")
 
 
 def _install_child_runtime(tmp_path: Path) -> None:
@@ -1435,9 +1467,10 @@ def test_cli_proxy_interrupt_exit_130_and_child_cleanup(tmp_path: Path) -> None:
     )
     try:
         child_pid = _read_pid(pid_file)
-        parent.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-        assert parent.wait(timeout=10) == 130
-        assert not procs.pid_alive(child_pid)  # the daemon was reaped with it
+        with _pid_kept(child_pid):
+            parent.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            assert parent.wait(timeout=10) == 130
+            _wait_daemon_gone(child_pid)  # the daemon was stopped with it
     finally:
         if parent.poll() is None:
             parent.kill()
@@ -1483,14 +1516,16 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
     )
     parent = subprocess.Popen([sys.executable, "-c", bootstrap], env=env)
     try:
-        _read_pid(pid_file)
-        parent.kill()
-        parent.wait(timeout=10)
+        daemon_pid = _read_pid(pid_file)
+        with _pid_kept(daemon_pid):
+            parent.kill()
+            parent.wait(timeout=10)
 
-        deadline = time.monotonic() + 20
-        while auth.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not auth.exists()
+            deadline = time.monotonic() + 20
+            while auth.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not auth.exists()
+            _wait_daemon_gone(daemon_pid)  # it held the port
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
