@@ -1728,8 +1728,8 @@ KEY_SCAN_TIMEOUT_S = 10.0
 # PLACE_LEAD_S
 KEY_SCAN_WIDE_S = 60.0
 # How far (s) before a clip :func:`key_seek` looks at most (#2230): x264's 250 frames between key
-# frames down to under 1 fps. A recording without key frames this far apart (intra refresh with
-# no recovery points) is read from KEY_SCAN_WIDE_S before the clip, not decoded from its start
+# frames down to under 1 fps. When none is found, a clip within it of the file's start is read from
+# the file's start (at most this much decoded); a later one from KEY_SCAN_WIDE_S before the clip
 KEY_SCAN_MAX_S = 300.0
 # A frame is shown at most this long (s) after it is decoded (its pts after its dts)
 KEY_REORDER_S = 0.5

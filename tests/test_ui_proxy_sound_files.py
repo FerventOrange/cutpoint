@@ -728,8 +728,9 @@ def test_without_a_usable_record_the_preview_and_waveform_commands_are_the_ones_
     tmp_path, record
 ):
     """Never analysed, an unreadable record, one of another recording: the arguments are those of
-    origin/main (taken from running its ``proxy_args`` and ``ffmpeg_args`` on these files), for
-    the plain read, the TS window and the clocked mix of the waveform; so is one track."""
+    origin/main (taken from running its ``proxy_args`` and ``ffmpeg_args`` on these files; the TS
+    window without ``-ss 0.000`` since #2230), for the plain read, the TS window and the clocked
+    mix of the waveform; so is one track."""
     ts = make_recording(tmp_path / "a.ts", 12, [(0.0, None)] * 3, rate=16000)
     mkv = make_recording(tmp_path / "a.mkv", 12, [(0.0, None)] * 3, rate=16000)
     one = make_recording(tmp_path / "o.mkv", 12, [(0.0, None)], rate=16000)
