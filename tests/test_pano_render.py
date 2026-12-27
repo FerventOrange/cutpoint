@@ -1314,6 +1314,8 @@ class TestFormatRate:
             in args[args.index("-filter_complex") + 1]
         )
         want = [a.replace("fps=30:", f"fps={text}:") for a in self.ARGS_30]
+        # the clips' time scale (#2186 PR2): 90000 at 29.97, 60000 at 59.94
+        want[want.index("-video_track_timescale") + 1] = str(encode.track_timescale(fps))
         assert args == want
         assert not any("29.97" in a or "59.94" in a for a in args)
 

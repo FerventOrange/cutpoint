@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from functools import cache
 from pathlib import Path, PurePath
 from typing import Any, Protocol
@@ -963,13 +964,52 @@ def plan_set(
     return plan
 
 
+def rate_json(fps: int | Fraction) -> int | str:
+    """``fps`` as ffmpeg, manifest.json and the cache keys take it: the int when whole (30, as
+    before #2186), else ``"n/d"`` (``"30000/1001"``: a Fraction is not JSON, a float not exact).
+    """
+    rate = Fraction(fps)
+    return rate.numerator if rate.denominator == 1 else f"{rate.numerator}/{rate.denominator}"
+
+
+def read_rate(value: object) -> int | Fraction:
+    """The rate :func:`rate_json` wrote (an int, or ``"n/d"``): an int when whole.
+
+    Raises:
+        ValueError: If ``value`` is not a positive rate.
+    """
+    try:
+        rate = Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        raise ValueError(f"not a frame rate: {value!r}") from None
+    if rate <= 0:
+        raise ValueError(f"not a frame rate: {value!r}")
+    return rate.numerator if rate.denominator == 1 else rate
+
+
+def track_timescale(fps: int | Fraction) -> int:
+    """The video track time scale of a clip at ``fps``: 90000 when a frame is a whole number of
+    its ticks (24, 25, 30000/1001, 30, 50, 60, ...), else the rate's numerator (24000/1001 and
+    60000/1001: 1001 ticks a frame). Every frame is then one whole step after the one before,
+    and the clips of one export share one time base, as ``assemble --transition fade`` needs to
+    stream-copy them (#2186)."""
+    rate = Fraction(fps)
+    return 90000 if 90000 * rate.denominator % rate.numerator == 0 else rate.numerator
+
+
 @dataclass(frozen=True)
 class OutputFormat:
-    """Common format every exported clip is normalised to."""
+    """Common format every exported clip is normalised to. ``fps`` is a whole number or a
+    Fraction (30000/1001)."""
 
     width: int
     height: int
-    fps: int
+    fps: int | Fraction
+
+    @property
+    def rate(self) -> int | str:
+        """``fps`` as ffmpeg, manifest.json and the cache keys take it (:func:`rate_json`)."""
+        return rate_json(self.fps)
 
     def video_filter(self, vertical: bool, crop: Crop | None = None, color: str = "") -> str:
         """Filter chain producing exactly this format from any input.
@@ -993,7 +1033,7 @@ class OutputFormat:
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
             )
         color = f"{color}," if color else ""
-        return f"{pre}fps={self.fps},{geo},setsar=1,{color}format=yuv420p"
+        return f"{pre}fps={self.rate},{geo},setsar=1,{color}format=yuv420p"
 
 
 def choose_format(
@@ -1640,7 +1680,7 @@ def _encode(
         "-t",
         f"{dur:.3f}",
         "-video_track_timescale",
-        "90000",
+        str(track_timescale(fmt.fps)),
         *(["-metadata", f"comment={PEAK_TAG}"] if peaks else []),
         "-movflags",
         "+faststart",
