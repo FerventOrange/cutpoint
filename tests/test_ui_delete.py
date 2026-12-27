@@ -2352,6 +2352,21 @@ def test_a_damaged_project_can_be_deleted(ui_client: TestClient, file: str) -> N
     assert not p.exists()
 
 
+def test_a_project_file_nested_too_deeply_does_not_stop_the_delete(
+    ui_client: TestClient,
+) -> None:
+    """Regression: ``ui/meta.json`` nested past the parser's depth raised RecursionError out of
+    the delete, so the project the list marks as damaged could not be deleted."""
+    p = make()
+    deep = "[" * 100_000 + "]" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(deep)  # the guard: this Python really cannot parse it
+    write(p / "ui" / "meta.json", deep)
+    assert ui_client.get("/api/projects/trip/delete-plan").json()["kept"] == []
+    assert ui_client.request("DELETE", "/api/projects/trip").status_code == 200
+    assert not p.exists()
+
+
 @pytest.mark.parametrize(
     ("argv", "kept"),
     [
