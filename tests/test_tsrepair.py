@@ -12,14 +12,31 @@ import shutil
 import subprocess
 import threading
 from collections import namedtuple
+from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
 
 import av
+import numpy as np
 import pytest
 
-from _tsmedia import PART_S, join_parts, make_part
-from conftest import StubTranscriber, ffmpeg_found
-from cutpoint import analyze, cache, cli, clips, extend, jsonout, stage, timing, tsrepair, ui
+from _tsmedia import NUMBERED, PART_S, H, W, join_parts, make_part, numbers
+from conftest import StubTranscriber, ffmpeg_found, media_info
+from cutpoint import (
+    analyze,
+    cache,
+    cli,
+    clips,
+    encode,
+    extend,
+    ffmpeg_utils,
+    jsonout,
+    stage,
+    timing,
+    tsrepair,
+    ui,
+)
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool, probe
@@ -53,12 +70,15 @@ def media(tmp_path_factory) -> dict[str, Path]:
 
 class Scans:
     """Counts the reads of a timing map (``scans``) and the ffmpeg runs of tsrepair, and lets a
-    test make the next run fail."""
+    test make the next run fail (``fail``; only the remuxes as the muxers in ``failing`` when
+    that is set) or change what it wrote (``after``, given the copy)."""
 
     def __init__(self, monkeypatch) -> None:
         self.calls: list[list[str]] = []
         self.scans: list[Path] = []
         self.fail: BaseException | None = None
+        self.failing: tuple[str, ...] = ()
+        self.after = None
         self._real = tsrepair.run_progress
         scan = timing.scan
         monkeypatch.setattr(
@@ -68,15 +88,23 @@ class Scans:
 
     def __call__(self, args, total, label, *rest, **kw):
         self.calls.append(list(args))
-        if self.fail is not None:
+        if self.fail is not None and (not self.failing or args[-2] in self.failing):
             # as an ffmpeg killed halfway: a part of the output exists
-            Path(args[-1]).write_bytes(b"half") if args[-1].endswith(".part.mkv") else None
+            Path(args[-1]).write_bytes(b"half") if _is_part(args[-1]) else None
             raise self.fail
-        return self._real(args, total, label, *rest, **kw)
+        done = self._real(args, total, label, *rest, **kw)
+        if self.after is not None and _is_part(args[-1]):
+            self.after(Path(args[-1]))
+        return done
 
     @property
     def remuxes(self) -> list[list[str]]:
-        return [c for c in self.calls if c[-1].endswith(".part.mkv")]
+        return [c for c in self.calls if _is_part(c[-1])]
+
+
+def _is_part(arg: str) -> bool:
+    """Whether ``arg`` names a copy while it is written (of any kind)."""
+    return tsrepair._PART.fullmatch(Path(arg).name) is not None
 
 
 @pytest.fixture
@@ -89,8 +117,9 @@ def _copy_of(src: Path) -> Path:
 
 
 def _no_copy(src: Path) -> None:
-    assert not _copy_of(src).exists()
-    assert not list(cache.cache_root().glob("*/timeline.*part.mkv"))
+    cdir = cache.source_dir(src, create=False)
+    assert not [k for k in tsrepair.COPY_KINDS if (cdir / k.file).exists()]
+    assert not list(cache.cache_root().glob("*/timeline.*.part.*"))
     assert not (cache.cache_root() / stage.TIMELINE_INDEX).exists()
 
 
@@ -608,7 +637,7 @@ def test_a_part_name_is_unique_per_remux(media, scans):
     assert len(names) == 1
     assert tsrepair._PART.fullmatch(names[0])
     assert names[0].startswith(f"timeline.{os.getpid()}.")
-    # every copy is Matroska so far: a change of kind edits these on purpose
+    # an MPEG-TS's copy is still Matroska, with the same command (#2197 changed program streams)
     assert names[0].endswith(".part.mkv")
     assert scans.remuxes[0][-3:-1] == ["-f", "matroska"]
 
@@ -694,12 +723,30 @@ def test_the_kinds_of_copy_and_the_ones_looked_for():
         ("timeline.mpg", "mpeg", "timeline.*.part.mpg"),
         ("timeline.ts", "mpegts", "timeline.*.part.ts"),
     ]
-    assert tsrepair.COPY_KINDS == (tsrepair.MATROSKA,)  # only the kind any copy is written as
+    # every kind written is looked for, a Matroska copy made before first (kept, #2197)
+    assert kinds == tsrepair.COPY_KINDS
 
 
-@pytest.mark.parametrize("name", ["rec.ts", "rec.mpg", "rec.vob", "rec.m2ts"])
-def test_a_new_copy_is_made_as_matroska_for_every_source(name):
-    assert tsrepair.copy_kind(Path(name)) is tsrepair.MATROSKA
+@pytest.mark.parametrize(
+    ("container", "vcodec", "acodec", "audio", "kind"),
+    [
+        ("mpegts", "h264", "aac", 1, tsrepair.MATROSKA),
+        ("mpeg", "mpeg2video", "mp2", 1, tsrepair.PROGRAM_STREAM),
+        ("mpeg", "mpeg2video", None, 0, tsrepair.PROGRAM_STREAM),
+        ("mpeg", "mpeg2video", "aac", 1, tsrepair.TRANSPORT_STREAM),
+    ],
+    ids=["ts", "ps", "ps without sound", "ps with aac"],
+)
+def test_a_new_copy_is_made_in_the_kind_its_recording_can_be_held_in(
+    container, vcodec, acodec, audio, kind
+):
+    """#2197: a program stream's copy is one too, as the ``mpeg`` muxer takes its pictures
+    without a timestamp (Matroska refuses them); the ``mpeg`` muxer refuses AAC, so such a
+    recording gets an MPEG-TS copy. Any other recording's copy is still Matroska."""
+    info = media_info(Path("rec"), container=container, vcodec=vcodec, acodec=acodec,
+                      audio_streams=audio)  # fmt: skip
+
+    assert tsrepair.copy_kind(Path("rec"), info) is kind
 
 
 def _listed_in(cdir: Path, entry_file: str | None, src: Path) -> Path:
@@ -718,14 +765,21 @@ def _listed_in(cdir: Path, entry_file: str | None, src: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "listed",
-    [None, "timeline.mkv", "timeline.json", "timeline.ts", "timeline.mpg", "../other/timeline.mkv"],
+    ("listed", "kept"),
+    [
+        (None, "timeline.mkv"),
+        ("timeline.mkv", "timeline.mkv"),
+        ("timeline.mpg", "timeline.mpg"),
+        ("timeline.ts", "timeline.ts"),
+        ("timeline.json", "timeline.mkv"),
+        ("../other/timeline.mkv", "timeline.mkv"),
+    ],
 )
-def test_only_the_matroska_copy_of_a_sources_own_folder_is_kept(scans, tmp_path, listed):
+def test_only_a_copy_of_a_sources_own_folder_is_kept(scans, tmp_path, listed, kept):
     """The copy of the index entry (or, without one, of the source's own folder) counts only as
-    the Matroska ``timeline.mkv`` of that folder: an entry naming another file of it
-    (``timeline.ts``/``.mpg``: no copy is written as those yet) or another folder's copy is
-    listed again as the folder's ``timeline.mkv``, with no remux."""
+    a copy of a kind looked for (``timeline.mkv``, ``.mpg``, ``.ts``) in that folder: an entry
+    naming another file of it or another folder's copy is listed again as the folder's copy
+    (a Matroska one first, of the size its folder records), with no remux."""
     src = tmp_path / "rec.ts"
     src.write_bytes(b"src")
     cdir = cache.source_dir(src)
@@ -743,55 +797,62 @@ def test_only_the_matroska_copy_of_a_sources_own_folder_is_kept(scans, tmp_path,
             target.write_bytes(b"")
         entry_file = target.relative_to(cache.cache_root().resolve()).as_posix()
     index = _listed_in(cdir, entry_file, src)
+    want = cdir / kept
 
     if listed is None:
         assert stage.timeline_copy(str(src)) == str(copy)  # from its own folder
     else:
         assert tsrepair._registered(stage.stage_key(src), cdir, src.stat()) == (
-            copy if listed == "timeline.mkv" else None
+            want if listed == kept else None
         )
-    assert tsrepair.ensure_copy(src, verdict) == copy
+    assert tsrepair.ensure_copy(src, verdict) == want
     assert not scans.remuxes
     assert json.loads(index.read_text(encoding="utf-8"))[stage.stage_key(src)]["file"] == (
-        f"{cdir.name}/timeline.mkv"
+        f"{cdir.name}/{kept}"
     )
-    assert stage.timeline_copy(str(src)) == str(copy)
+    assert stage.timeline_copy(str(src)) == str(want)
 
 
-@pytest.mark.parametrize("stray", ["timeline.ts", "timeline.mpg"])
-def test_a_stray_copy_of_a_kind_not_written_yet_is_not_read(media, scans, tmp_path, stray):
-    """A ``timeline.ts``/``.mpg`` (no copy is written as those yet) is not the source's copy,
-    even with the size its folder records: the source is read itself and gets a Matroska copy;
-    the stray file stays (the reads so far were of a copy: nothing cut short to drop)."""
-    src = tmp_path / "rec.ts"
-    shutil.copyfile(media["back"], src)
+@pytest.mark.parametrize("stray", ["timeline.mkv", "timeline.ts"])
+def test_a_stray_copy_is_not_read_and_a_new_copy_replaces_it(media, scans, tmp_path, stray):
+    """#2197: a copy of a kind looked for that is not the one its folder records (another
+    size: an older copy, or a stray file) is not the source's copy, the Matroska copy looked for
+    first included: the source is read itself, and its new copy (a program stream's) removes it,
+    holding the copy's lock, while it is still there as the new one is written (else it would be
+    found before the new one)."""
+    src = tmp_path / "rec.mpg"
+    shutil.copyfile(media["ps"], src)
     verdict = tsrepair.check(src)
     assert verdict is not None and verdict.remux
     cdir = cache.source_dir(src)
-    (cdir / stray).write_bytes(b"")
+    (cdir / stray).write_bytes(b"old")
     stored = json.loads((cdir / tsrepair.TIMELINE_FILE).read_text(encoding="utf-8"))
     (cdir / tsrepair.TIMELINE_FILE).write_text(
-        json.dumps({**stored, "copy_size": 0}), encoding="utf-8"
+        json.dumps({**stored, "copy_size": 12345}), encoding="utf-8"
     )
     _listed_in(cdir, None, src)
+    seen: list[tuple[bool, bool]] = []
+    scans.after = lambda part: seen.append(
+        ((cdir / stray).exists(), (cdir / ".timeline.cutpoint-lock").exists())
+    )
 
     assert stage.timeline_copy(str(src)) is None
-    assert tsrepair.ensure_copy(src, verdict) == cdir / "timeline.mkv"
-    assert len(scans.remuxes) == 1
-    assert (cdir / "timeline.mkv").stat().st_size > 0
-    assert (cdir / stray).exists()
+    assert tsrepair.ensure_copy(src, verdict) == cdir / "timeline.mpg"
+
+    assert seen == [(True, True)]
+    assert not (cdir / stray).exists()
+    assert stage.timeline_copy(str(src)) == str(cdir / "timeline.mpg")
 
 
-def test_only_the_matroska_parts_are_cleaned_and_kept(tmp_path):
-    """Of the parts of dead runs only ``.part.mkv`` ones are removed before a remux; a first copy
-    drops what the folder holds of kinds no copy is written as yet, like any other file."""
+def test_the_parts_of_every_kind_are_cleaned_and_the_copies_kept(tmp_path):
+    """Of the parts of the kinds of copy only those of dead runs are removed before a remux; a
+    first copy drops the folder's other files, but no copy and no part of a live run."""
     src = tmp_path / "rec.ts"
     src.write_bytes(b"src")
     cdir = cache.source_dir(src)
-    names = ["timeline.mkv", f"timeline.{os.getpid()}.0a1b2c3d.part.mkv",
-             "timeline.5000000000.0a1b2c3d.part.mkv", "timeline.ts", "timeline.mpg",
-             "timeline.5000000000.0a1b2c3d.part.ts", "timeline.5000000000.0a1b2c3d.part.mpg",
-             "scenes-v3.json"]  # fmt: skip
+    live = [f"timeline.{os.getpid()}.0a1b2c3d.part.{k.ext}" for k in tsrepair.COPY_KINDS]
+    dead = [f"timeline.5000000000.0a1b2c3d.part.{k.ext}" for k in tsrepair.COPY_KINDS]
+    names = ["timeline.mkv", "timeline.ts", "timeline.mpg", *live, *dead, "scenes-v3.json"]
     for name in names:
         (cdir / name).write_bytes(b"x")
 
@@ -799,6 +860,226 @@ def test_only_the_matroska_parts_are_cleaned_and_kept(tmp_path):
         return [n for n in names if (cdir / n).exists()]
 
     tsrepair._clean_parts(cdir)
-    assert left() == [n for n in names if n != "timeline.5000000000.0a1b2c3d.part.mkv"]
+    assert left() == [n for n in names if n not in dead]
     tsrepair._drop_stale_caches(cdir)
-    assert left() == names[:2]
+    assert left() == names[:6]
+
+
+# --- program streams (#2197) -------------------------------------------------------------------
+
+PS_FPS = 25
+PS_FRAMES = 100  # per part (4 s)
+
+
+def _ps_part(d: Path, name: str, *, first: int, off: float, bframes: int) -> Path:
+    """A 4 s part of a program stream as a DVD holds it (MPEG-2 at 4 Mbit/s, MP2 sound) whose
+    frames show their number from ``first`` (:func:`_tsmedia.numbers`); ``off`` shifts its
+    timestamps. Its packs hold up to 8 kB, so pictures without a timestamp of their own are
+    many, B-frames or none (as the packs of a real recording at a higher rate)."""
+    out = d / name
+    args = [find_tool("ffmpeg"), "-v", "fatal", "-y", "-f", "lavfi", "-i",
+            f"color=gray:s=768x432:r={PS_FPS}:d={PART_S}", "-f", "lavfi", "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={PART_S}",
+            "-vf", NUMBERED.format(n=f"N+{first}"), "-c:v", "mpeg2video", "-b:v", "4M",
+            "-bf", str(bframes), "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "mp2",
+            "-packetsize", "8192", "-output_ts_offset", str(off), "-f", "mpeg", str(out)]  # fmt: skip
+    subprocess.run(args, check=True, timeout=120)
+    return out
+
+
+def _packets(path: Path, streams: str) -> list[dict]:
+    return ffmpeg_utils.ffprobe_json(path, entries="packet=pts", streams=streams)["packets"]
+
+
+def _sound_level(clip: Path) -> float:
+    """The peak of ``clip``'s sound (0-1)."""
+    args = [find_tool("ffmpeg"), "-v", "error", "-i", str(clip), "-map", "0:a:0", "-ac", "1",
+            "-f", "f32le", "-"]  # fmt: skip
+    data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
+    samples = np.frombuffer(data, np.float32)
+    return float(np.abs(samples).max()) if samples.size else 0.0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("bframes", [2, 0], ids=["B-frames", "no B-frames"])
+@pytest.mark.parametrize("ahead", [False, True], ids=["back", "ahead"])
+def test_a_joined_program_stream_gets_a_program_stream_copy(
+    scans, tmp_path, monkeypatch, bframes, ahead
+):
+    """#2197: the pictures of a program stream that start no packet of their own have no
+    timestamp, and the Matroska copy refused them, so a joined ``.mpg`` got no copy (on ffmpeg
+    6.1 and 9.0): its clips stopped at the probed length (a jump back) or froze (ahead). It gets
+    a copy as a program stream, which passes the check, plays as long as the recording with its
+    jump taken out, holds every packet, and gives clips across and after the join that run on."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    parts = [
+        _ps_part(tmp_path, f"{i}.mpg", first=PS_FRAMES * i, off=100.0 * i * ahead, bframes=bframes)
+        for i in (0, 1)
+    ]
+    src = join_parts(tmp_path / "rec.mpg", *parts)
+    assert any("pts" not in p for p in _packets(src, "v:0"))  # what Matroska refused
+
+    record = tsrepair.prepare_sources([src])
+
+    assert record[str(src)]["remuxed"] is True
+    copy = Path(stage.timeline_copy(str(src)))
+    assert copy == cache.source_dir(src) / "timeline.mpg"
+    verdict = tsrepair.check(src)
+    info = probe(src)  # of the copy
+    assert info.container == "mpeg"
+    cdir = cache.source_dir(src)
+    assert tsrepair.copy_fault(copy, verdict, info, cdir / timing.MAP_FILE) == ""
+    with av.open(str(copy)) as media:
+        walk = timing.walk(media)
+        while True:
+            try:
+                next(walk)
+            except StopIteration as done:
+                found = done.value
+                break
+    plays = max(s.end for s in found.streams) - min(s.start for s in found.streams)
+    assert plays == pytest.approx(verdict.read_s, abs=1 / PS_FPS)
+    # each part starts on a key frame: no muxer leaves a packet out
+    for streams in ("v:0", "a:0"):
+        assert len(_packets(copy, streams)) == len(_packets(src, streams))
+    fmt = encode.OutputFormat(W, H, PS_FPS)
+    for start in (3.0, 5.5):  # across the join (at 4 s), and after it
+        out = tmp_path / f"clip-{start}.mp4"
+        assert encode.export_clip_checked(src, info, start, start + 2.0, out, fmt, False) is None
+        first = round((start - info.vstart) * PS_FPS)
+        assert numbers(out) == list(range(first, first + 2 * PS_FPS))
+        assert _sound_level(out) > 0.1
+
+
+def test_a_program_stream_the_mpeg_muxer_cannot_write_gets_a_transport_stream_copy(
+    media, scans, monkeypatch
+):
+    """#2197: when the copy as a program stream fails (the ``mpeg`` muxer refuses AAC: "Nothing
+    was written into output file"; here its ffmpeg run fails), it is remuxed once as an MPEG-TS;
+    when that fails too, there is no copy, as before: a WARNING, and the recording is read as it
+    is. No part of either is left."""
+    result = jsonout.Result("test")
+    monkeypatch.setattr(jsonout, "_active", result)
+    src = media["ps"]
+    verdict = tsrepair.check(src)
+    scans.fail, scans.failing = FFmpegError("Nothing was written into output file"), ("mpeg",)
+
+    copy = tsrepair.ensure_copy(src, verdict)
+
+    assert copy == cache.source_dir(src) / "timeline.ts"
+    assert [c[-2] for c in scans.remuxes] == ["mpeg", "mpegts"]
+    assert probe(src).container == "mpegts"
+    assert not list(cache.source_dir(src).glob("timeline.*.part.*"))
+    assert not result.warnings
+
+    copy.unlink()
+    stage.reload_stage_index()
+    scans.calls.clear()
+    scans.failing = ("mpeg", "mpegts")
+    assert tsrepair.ensure_copy(src, verdict) is None
+    assert [c[-2] for c in scans.remuxes] == ["mpeg", "mpegts"]
+    assert [w["code"] for w in result.warnings] == ["timeline_remux_failed"]
+    assert stage.staged_path(str(src)) == str(src)
+    assert not list(cache.source_dir(src).glob("timeline.*.part.*"))
+    assert not (cache.source_dir(src) / "timeline.mpg").exists()
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["listed", "lost from the index"])
+def test_a_program_stream_keeps_its_matroska_copy(media, scans, tmp_path, lost):
+    """#2197: a program stream whose pictures all carried a timestamp got a Matroska copy before:
+    it is kept and read (no remux, nothing made again), also when the shared index lost it."""
+    src = tmp_path / "rec.mpg"
+    shutil.copyfile(media["ps"], src)
+    verdict = tsrepair.check(src)
+    cdir = cache.source_dir(src)
+    old = cdir / "timeline.mkv"
+    old.write_bytes(b"an older copy")
+    (cdir / tsrepair.TIMELINE_FILE).write_text(
+        json.dumps({**verdict.to_json(), "copy_size": old.stat().st_size}), encoding="utf-8"
+    )
+    _listed_in(cdir, None if lost else old.relative_to(cache.cache_root()).as_posix(), src)
+    stage.reload_stage_index()
+
+    assert tsrepair.ensure_copy(src, verdict) == old
+
+    assert not scans.calls
+    assert stage.timeline_copy(str(src)) == str(old)
+    assert not (cdir / "timeline.mpg").exists()
+
+
+def test_a_copy_that_fails_its_check_is_not_used(media, scans, monkeypatch):
+    """A copy whose timestamps still jump (here the copy written twice over, as a join) is
+    removed, warned of as a copy that could not be made, and the recording is read as it is."""
+    result = jsonout.Result("test")
+    monkeypatch.setattr(jsonout, "_active", result)
+    src = media["ps"]
+    scans.after = lambda part: part.write_bytes(part.read_bytes() * 2)
+
+    assert tsrepair.prepare_sources([src]) == {}
+
+    assert [w["code"] for w in result.warnings] == ["timeline_remux_failed"]
+    assert "the copy was wrong: its timestamps still jump" in result.warnings[0]["message"]
+    _no_copy(src)
+    assert stage.staged_path(str(src)) == str(src)
+
+
+class _Stream(NamedTuple):
+    type: str
+
+
+def _packet(kind: str, dts: float | None, pts: float | None, length: float):
+    """A packet as PyAV gives it, its times in ms."""
+    return SimpleNamespace(stream=_Stream(kind), stream_index=0 if kind == "video" else 1,
+                           dts=dts, pts=pts, time_base=Fraction(1, 1000), duration=length,
+                           size=1, pos=None)  # fmt: skip
+
+
+def _copy_packets(*, late_at: int | None = None, early_at: int | None = None, gap: float = 0.0,
+                  back: float = 0.0, seconds: int = 20) -> list:  # fmt: skip
+    """The packets of a ``seconds`` long copy at 25 fps with sound in 40 ms packets: picture
+    ``late_at`` shown 100 s after it is decoded, ``early_at`` before; from 10 s on the picture
+    is ``gap`` s later, the sound and picture ``back`` s earlier."""
+    out = []
+    for i in range(seconds * 25):
+        t = i * 40 - (back * 1000 if i >= 250 else 0)
+        v = t + (gap * 1000 if i >= 250 else 0)
+        shown = v + 100_000 if i == late_at else v - 40 if i == early_at else v
+        out += [_packet("video", v, shown, 40), _packet("audio", t, t, 40)]
+    return out
+
+
+@pytest.mark.parametrize(
+    ("packets", "fault"),
+    [
+        (_copy_packets(), ""),
+        (_copy_packets(gap=0.2), ""),
+        (_copy_packets(late_at=300), "a picture decoded at 12.000 s is shown at 112.000 s"),
+        (_copy_packets(early_at=300), "a picture decoded at 12.000 s is shown at 11.960 s"),
+        (_copy_packets(seconds=100), "it plays 100.000 s, the recording 20.000 s"),
+        (_copy_packets(back=5.0), "its timestamps still jump at 10.000 s"),
+    ],
+    ids=["right", "a gap within the slack", "shown late", "shown early", "80 s too long", "a jump"],
+)
+def test_the_check_of_a_copy_finds_a_wrong_time_or_length(packets, fault):
+    """#2197: a copy counts only when each picture with both timestamps is shown at most 0.5 s
+    after it is decoded (``-fflags +genpts`` stamped one 100 s late at a join ahead), its
+    timestamps no longer jump, and it plays no longer than the recording with its jumps taken
+    out, plus the slack (here 0.25 s)."""
+    media = SimpleNamespace(demux=lambda: iter(packets))
+
+    assert tsrepair.packets_fault(timing.walk(media), 20.0, 0.25) == fault
+
+
+def test_the_slack_of_a_copy_holds_the_gap_ffmpeg_leaves_at_each_join():
+    """ffmpeg moves every stream at a join by the jump of the first one there: the picture of a
+    real join jumped 98 ms less than its sound, so the copy plays that much longer; with no map
+    the slack is the joins and two frames."""
+    jumps = {"video": timing.Jump(31.0245, 191.6184), "audio": timing.Jump(30.8148, 191.3112)}
+    known = timing.TimingMap(
+        tuple(
+            timing.StreamTiming(i, k, 0.46, 222.0, (j,)) for i, (k, j) in enumerate(jumps.items())
+        )
+    )
+
+    assert tsrepair.copy_slack(known, 1, 30.0) == pytest.approx(0.1 + 0.0975, abs=1e-4)
+    assert tsrepair.copy_slack(None, 1, 30.0) == pytest.approx(0.1)

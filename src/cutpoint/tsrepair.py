@@ -8,10 +8,11 @@ analysis WAV and its transcript run on ffmpeg's clock, but the analysis would st
 probed length and a seek past a join would find nothing.
 
 Such a source gets a stream copy (video and audio, no re-encode) remuxed into its cache folder
-as ``timeline.mkv``, on ffmpeg's clock; :func:`cutpoint.stage.staged_path` then reads that copy
-instead of the recording (the analysis and the clips alike), while every project file keeps the
-original path. The jumps come from the recording's timing map (:mod:`cutpoint.timing`), read once
-from its packets. The verdict is cached per source as ``timeline.json``; the copies are listed in
+(:func:`copy_kind`: ``timeline.mpg`` for an MPEG-PS, ``timeline.mkv`` otherwise), on ffmpeg's
+clock, and checked before it counts (:func:`copy_fault`); :func:`cutpoint.stage.staged_path` then
+reads that copy instead of the recording (the analysis and the clips alike), while every project
+file keeps the original path. The jumps come from the recording's timing map
+(:mod:`cutpoint.timing`), read once from its packets. The verdict is cached per source as ``timeline.json``; the copies are listed in
 ``<cache>/timeline-index.json`` and kept until the cache is cleared.
 """
 
@@ -24,7 +25,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Generator, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
@@ -34,7 +35,7 @@ from typing import Any
 from cutpoint import cache, folders, jsonout, procs, sound, stage, state, timing
 from cutpoint.config import remap_source
 from cutpoint.errors import FFmpegError, FolderBusyError
-from cutpoint.ffmpeg_utils import TS_CONTAINERS, MediaInfo, probe, run_progress
+from cutpoint.ffmpeg_utils import KEY_REORDER_S, TS_CONTAINERS, MediaInfo, probe, run_progress
 
 logger = logging.getLogger(__name__)
 
@@ -61,14 +62,20 @@ class CopyKind:
         return f"timeline.*.part.{self.ext}"
 
 
-MATROSKA = CopyKind("mkv", "matroska")  # every copy made so far
-PROGRAM_STREAM = CopyKind("mpg", "mpeg")  # not written yet, so not looked for
-TRANSPORT_STREAM = CopyKind("ts", "mpegts")  # not written yet, so not looked for
+MATROSKA = CopyKind("mkv", "matroska")  # of a source that is no MPEG-PS, and every copy before
+PROGRAM_STREAM = CopyKind("mpg", "mpeg")  # of an MPEG-PS (#2197)
+TRANSPORT_STREAM = CopyKind("ts", "mpegts")  # of an MPEG-PS the ``mpeg`` muxer cannot hold
 # The kinds a copy in a cache folder is recognised as (found, kept, its parts cleaned), looked
-# for in this order. A kind is added here once a copy is written as it, after the Matroska
-# copies already made; until then a file of its name is treated as any other file of the folder
-COPY_KINDS = (MATROSKA,)
-COPY_FILE = MATROSKA.file  # in the source's cache folder: the stream copy made so far
+# for in this order: a Matroska copy made before a source got another kind is still found first
+# (it is kept, not made again); a new copy removes those of the other kinds (:func:`_make_copy`)
+COPY_KINDS = (MATROSKA, PROGRAM_STREAM, TRANSPORT_STREAM)
+COPY_FILE = MATROSKA.file  # in the source's cache folder: the stream copy of a source not MPEG-PS
+# The codecs the ``mpeg`` muxer writes (libavformat's mpegenc: it refuses any other sound, such as
+# AAC, and would write any other picture as MPEG video); a program stream with another one, or a
+# copy as it that fails, is copied as an MPEG-TS instead (:data:`_FALLBACK`)
+PS_VIDEO = ("mpeg1video", "mpeg2video", "h264")
+PS_AUDIO = ("mp1", "mp2", "mp3", "ac3", "dts", "pcm_dvd", "pcm_s16be", "mlp", "truehd")
+_FALLBACK = {PROGRAM_STREAM: TRANSPORT_STREAM}
 # Containers whose probed length libavformat takes from the first and last timestamp
 # (ffprobe's format_name, first name)
 CONTAINERS = TS_CONTAINERS
@@ -273,18 +280,32 @@ def _drop_stale_caches(cdir: Path) -> None:
         logger.debug("could not remove stale cache %s: %s", sound_dir, err)
 
 
-def copy_kind(src: Path) -> CopyKind:
+def copy_kind(src: Path, info: MediaInfo | None = None) -> CopyKind:
     """The kind a new stream copy of ``src`` is made as (a copy already made keeps its own,
-    :func:`find_copy`): Matroska for every source."""
-    return MATROSKA
+    :func:`find_copy`): an MPEG-PS (ffprobe's container ``mpeg``: ``.mpg``, ``.vob``) as a
+    program stream, whose muxer takes a picture without a timestamp, as Matroska's does not
+    (#2197); one with a codec that muxer cannot write (:data:`PS_VIDEO`, :data:`PS_AUDIO`; of the
+    sound only the first track's is probed) as an MPEG-TS. Any other source as Matroska.
+
+    ``info``: the probe of the recording itself; probed when None."""
+    if info is None:
+        with stage.unrepaired():
+            info = probe(remap_source(src))
+    if info.container.split(",")[0] != PROGRAM_STREAM.muxer:
+        return MATROSKA
+    if info.vcodec in PS_VIDEO and (not info.audio_streams or info.acodec in PS_AUDIO):
+        return PROGRAM_STREAM
+    return TRANSPORT_STREAM
 
 
-def find_copy(cdir: Path) -> Path | None:
+def find_copy(cdir: Path, size: int | None = None) -> Path | None:
     """The stream copy in the cache folder ``cdir``: the first file of :data:`COPY_KINDS` there
-    (a Matroska copy first), or None."""
+    (a Matroska copy first) of ``size`` bytes (any size when None), or None."""
     for kind in COPY_KINDS:
-        if (copy := cdir / kind.file).is_file():
-            return copy
+        copy = cdir / kind.file
+        with contextlib.suppress(OSError):
+            if copy.is_file() and (size is None or copy.stat().st_size == size):
+                return copy
     return None
 
 
@@ -339,12 +360,15 @@ def _make_copy(
     src: Path, verdict: Verdict, io: Path, st: os.stat_result, cdir: Path, key: str
 ) -> Path | None:
     """:func:`ensure_copy` holding the copy's lock: the copy another run made while this one
-    waited is used, else it is remuxed."""
+    waited is used, else it is remuxed (:func:`copy_kind`; a program stream whose copy fails is
+    remuxed once more as an MPEG-TS) and checked (:func:`copy_fault`). The new copy replaces any
+    of another kind in ``cdir``."""
     if (copy := _registered(key, cdir, st)) is not None:
         return copy
     stored = cache.load_json(cdir / TIMELINE_FILE) or {}
-    copy = find_copy(cdir)
-    if copy is not None and stored.get("copy_size") == copy.stat().st_size:
+    size = stored.get("copy_size")
+    copy = find_copy(cdir, size) if isinstance(size, int) else None
+    if copy is not None:
         _register(key, copy, st)  # the index lost it (another run wrote it meanwhile)
         return copy
     _clean_parts(cdir)
@@ -358,15 +382,36 @@ def _make_copy(
             key,
         )
         return None
-    kind = copy_kind(src)
-    copy = cdir / kind.file
-    part = cdir / f"timeline.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.{kind.ext}"
-    logger.info("%s: remuxing a stream copy (%s) into the cache", src.name, _size(st.st_size))
-    args = ["ffmpeg", "-nostdin", "-y", "-v", "warning", "-i", str(io), "-map", "0:V",
-            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", kind.muxer, str(part)]  # fmt: skip
     try:
         with stage.unrepaired():
-            run_progress(args, verdict.read_s, f"timeline remux {src.name}")
+            info = probe(io)
+    except FFmpegError as err:
+        _failed(src, verdict, f"ffprobe failed: {err}", key)
+        return None
+    kind = copy_kind(src, info)
+    logger.info("%s: remuxing a stream copy (%s) into the cache", src.name, _size(st.st_size))
+    part = _part(cdir, kind)
+    try:
+        while True:
+            try:
+                _remux(src, io, part, kind, verdict)
+                break
+            except FFmpegError as err:
+                if (fallback := _FALLBACK.get(kind)) is None:
+                    raise
+                with contextlib.suppress(OSError):  # still locked: a later run removes it
+                    part.unlink(missing_ok=True)
+                logger.info("%s: no %s stream copy (%s); remuxing it as %s", src.name,
+                            kind.muxer, err, fallback.muxer)  # fmt: skip
+                kind = fallback
+                part = _part(cdir, kind)
+        fault = copy_fault(part, verdict, info, cdir / timing.MAP_FILE)
+        if fault:
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
+            _failed(src, verdict, f"the copy was wrong: {fault}", key)
+            return None
+        copy = cdir / kind.file
         # os.replace, not Path.replace: tests patch cache.os.replace
         cache.retry_locked(partial(os.replace, part, copy), copy, "replace")
     except FFmpegError as err:
@@ -378,12 +423,108 @@ def _make_copy(
         with contextlib.suppress(OSError):  # still locked (Windows, right after Ctrl+C)
             part.unlink(missing_ok=True)
         raise
+    for other in COPY_KINDS:  # else a copy of a kind looked for first would still be read
+        if other is not kind:
+            try:
+                (cdir / other.file).unlink(missing_ok=True)
+            except OSError as err:  # open in another program: the index names the new one
+                logger.debug("could not remove %s: %s", cdir / other.file, err)
     if "copy_size" not in stored:  # the reads so far were of the recording, cut short
         _drop_stale_caches(cdir)
     size = copy.stat().st_size
     cache.save_json(cdir / TIMELINE_FILE, {**verdict.to_json(), "copy_size": size})
     _register(key, copy, st)
     return copy
+
+
+def _part(cdir: Path, kind: CopyKind) -> Path:
+    """A name in ``cdir`` for a copy as ``kind`` while it is written, of this run alone."""
+    return cdir / f"timeline.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.{kind.ext}"
+
+
+def _remux(src: Path, io: Path, part: Path, kind: CopyKind, verdict: Verdict) -> None:
+    """Remux the recording ``src`` (read at ``io``) into ``part`` as ``kind``, on ffmpeg's clock.
+    Not ``-fflags +genpts``: at a join ahead it stamps the last reference picture before it with
+    the time of a picture after it (#2197).
+
+    Raises:
+        FFmpegError: When ffmpeg fails (``part`` may be left)."""
+    args = ["ffmpeg", "-nostdin", "-y", "-v", "warning", "-i", str(io), "-map", "0:V",
+            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", kind.muxer, str(part)]  # fmt: skip
+    with stage.unrepaired():
+        run_progress(args, verdict.read_s, f"timeline remux {src.name}")
+
+
+def copy_fault(copy: Path, verdict: Verdict, info: MediaInfo, map_file: Path) -> str:
+    """Why the stream copy ``copy`` of a recording (its ``verdict``, its probe ``info`` and the
+    file of its timing map) is wrong, "" when it is not (:func:`packets_fault`, with
+    :func:`copy_slack`): one pass over its packets with PyAV, nothing decoded. Without the map
+    (the recording's packets could not be read) its length is not checked; a copy PyAV cannot
+    read is not checked at all (a WARNING), as before the check."""
+    import av  # noqa: PLC0415 - loads the ffmpeg libraries
+    from av.error import FFmpegError as AVError  # noqa: PLC0415
+
+    known = timing.TimingMap.from_json(cache.load_json(map_file))
+    plays = None if known is None else verdict.read_s
+    slack = copy_slack(known, verdict.discontinuities, float(info.fps))
+    try:
+        with av.open(str(copy)) as media:
+            return packets_fault(timing.walk(media), plays, slack)
+    except (AVError, OSError) as err:
+        logger.warning("%s: the stream copy could not be checked (%s); it is used", copy, err)
+        return ""
+
+
+def copy_slack(known: timing.TimingMap | None, joins: int, fps: float) -> float:
+    """How much longer (s) than the recording plays its stream copy may be: ``joins`` + 2
+    frames at ``fps``, and at each join how far the jumps of the streams of the timing map
+    ``known`` differ: ffmpeg moves every stream by the jump of the first one that reaches the
+    join, so another one keeps a gap that long there (98 ms in a real join)."""
+    slack = (joins + 2) / fps
+    jumping = [s.jumps for s in known.streams if s.jumps] if known is not None else []
+    for i in range(max(map(len, jumping), default=0)):
+        sizes = [js[i].size for js in jumping if i < len(js)]
+        slack += max(sizes) - min(sizes)
+    return slack
+
+
+def packets_fault(
+    packets: Generator[tuple[Any, float], None, timing.TimingMap],
+    plays: float | None,
+    slack: float,
+) -> str:
+    """Why the stream copy whose packets :func:`cutpoint.timing.walk` gives is wrong, or "":
+
+    - a picture with both timestamps is shown before it is decoded, or over
+      :data:`~cutpoint.ffmpeg_utils.KEY_REORDER_S` after (stamped with the time of another
+      picture, as ``-fflags +genpts`` stamps one at a join ahead);
+    - its timestamps still jump (:mod:`cutpoint.timing`);
+    - it plays (from its first time to its last, of every stream) more than ``slack`` (s)
+      longer than ``plays``, the recording with its jumps taken out (None: not checked). It may
+      be shorter: ffmpeg leaves out the pictures before the first key frame."""
+    while True:
+        try:
+            packet, _ = next(packets)
+        except StopIteration as done:
+            found: timing.TimingMap = done.value
+            break
+        if packet.stream.type != "video" or packet.pts is None or packet.dts is None:
+            continue
+        base = float(packet.time_base)
+        late = (packet.pts - packet.dts) * base
+        if not 0 <= late <= KEY_REORDER_S:
+            return (
+                f"a picture decoded at {packet.dts * base:.3f} s is shown at "
+                f"{packet.pts * base:.3f} s"
+            )
+    if jumped := next((s for s in found.streams if s.jumps), None):
+        return f"its timestamps still jump at {jumped.jumps[0].before:.3f} s"
+    if plays is None or not found.streams:
+        return ""
+    length = max(s.end for s in found.streams) - min(s.start for s in found.streams)
+    if length > plays + slack:
+        return f"it plays {length:.3f} s, the recording {plays:.3f} s"
+    return ""
 
 
 def _registered(key: str, cdir: Path, st: os.stat_result) -> Path | None:
