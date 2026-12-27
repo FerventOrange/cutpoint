@@ -43,6 +43,7 @@ from cutpoint.ffmpeg_utils import (
     mix_head,
     picture_seek,
     probe,
+    timeline_read,
     track_starts,
     ts_clock,
     video_encoder,
@@ -116,7 +117,9 @@ def _ts_window(
     real: Path, lo: float, dur: float, tracks: Sequence[int]
 ) -> tuple[tuple[list[str], str], str] | None:
     """How a range proxy of an MPEG-TS/PS ``real`` reads ``dur`` s from ``lo``, or None for any
-    other container, or when the file cannot be probed (DEBUG: the plain read as before):
+    other container, a recording read through its timeline copy (``probe`` is of the copy, whose
+    clock is not the recording's, which ffmpeg reads here) or a file that cannot be probed
+    (DEBUG: the plain read as before):
     ``((input options, filters of the picture), filters of each audio track)``, both placed by
     the file's own timestamps (``-copyts``) so that the first frame is the one at ``lo``, not the
     next key frame (#2091).
@@ -128,7 +131,7 @@ def _ts_window(
     decoded (2.6 s instead of 0.76 s measured on a 1080p60 file)."""
     try:
         info = probe(real)
-        if not ts_clock(info):
+        if not ts_clock(info) or timeline_read(info):
             return None
         return picture_seek(real, lo), clip_window(info, lo, dur, tracks).audio
     except (FFmpegError, OSError) as err:
@@ -172,6 +175,19 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
     return _file_sound(
         real, info, lo, hi, name, tracks=audio_envelope.recorded_tracks(real, info.audio_streams)
     )
+
+
+def _no_picture(file: Path) -> bool:
+    """Whether ``file``, an encode that exited 0, has no video stream (ffmpeg wrote an empty MP4):
+    a preview that shows nothing is not a ready one. A file ffprobe cannot read otherwise is
+    left to the caller as before."""
+    try:
+        probe(file)
+    except FFmpegError as err:
+        return "No video stream" in str(err)
+    except OSError:
+        return False
+    return False
 
 
 def _files_gone(name: str, real: Path) -> None:
@@ -707,6 +723,8 @@ class Media:
                 )  # fmt: skip
                 code, tail = encode(None)
                 self.gpu_failed = code == 0
+            if code == 0 and not self.closing and not win.cancelled and _no_picture(tmp):
+                code, tail = 1, "ffmpeg wrote no picture"
             if code == 0 and not self.closing and not win.cancelled:
                 _own(p, f"{name}.mp4")  # a link made during the encode
                 with self.lock:
@@ -979,6 +997,8 @@ class Media:
                 )
                 code, tail = encode(None)
                 self.gpu_failed = code == 0
+            if code == 0 and not self.closing and _no_picture(tmp):
+                code, tail = 1, "ffmpeg wrote no picture"
             if code == 0 and not self.closing:
                 _own(project, f"{UI_DIR}/proxy/{key}.mp4")  # a link made during the encode
                 tmp.replace(proxy)

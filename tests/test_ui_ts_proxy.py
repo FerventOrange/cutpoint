@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import subprocess
 from fractions import Fraction
@@ -11,9 +12,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from _tsmedia import keys, numbered, numbers
+from _tsmedia import join_parts, keys, make_part, numbered, numbers
 from conftest import media_info, needs_ffmpeg
-from cutpoint import ffmpeg_utils, ui
+from cutpoint import ffmpeg_utils, stage, tsrepair, ui
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool, probe
 from cutpoint.ui import media
@@ -87,6 +88,27 @@ def test_a_proxy_of_another_container_has_the_arguments_it_always_had(
     lo, hi = window or (None, None)
     got = ui.proxy_args(src, Path("o.mp4"), streams, encoder=encoder, color=color, lo=lo, hi=hi)
     assert got == _before(src, "o.mp4", streams, encoder=encoder, color=color, lo=lo, hi=hi)
+    assert not scans
+
+
+@pytest.mark.parametrize(
+    ("container", "name"),
+    [("matroska,webm", "rec.ts"), ("mpegts", "rec.ts"), ("mpeg", "rec.mpg")],
+    ids=["a Matroska copy", "an MPEG-TS copy", "an MPEG-PS copy"],
+)
+@pytest.mark.parametrize("streams", [1, 3])
+@pytest.mark.parametrize("window", [None, (19.0, 49.5)])
+def test_a_proxy_of_a_recording_read_through_its_copy_has_the_arguments_it_always_had(
+    fake_probe, monkeypatch, container, name, streams, window
+):
+    """``probe`` is of the timeline copy, the proxy's ffmpeg reads the recording: whatever the
+    copy's container (a TS or PS one has a ``-copyts`` clock of its own), the window is the
+    plain read of the recording, never the one placed by the copy's timestamps."""
+    src, scans = fake_probe(container, name)
+    monkeypatch.setattr(stage, "timeline_copy", lambda _p: str(src.with_name("timeline.copy")))
+    lo, hi = window or (None, None)
+    got = ui.proxy_args(src, Path("o.mp4"), streams, lo=lo, hi=hi)
+    assert got == _before(src, "o.mp4", streams, lo=lo, hi=hi)
     assert not scans
 
 
@@ -183,3 +205,62 @@ def test_a_ts_range_proxy_starts_on_the_frame_at_lo_with_its_sound_in_place(tmp_
     clicks = _clicks(src) / SR + info.astart  # s, from the file's start
     want = (next(c for c in clicks if c >= lo) - lo) * SR  # where a plain input seek puts it
     assert abs(_clicks(out)[0] - want) <= 48  # 1 ms
+
+
+def _streams(path: Path) -> tuple[set[str], float]:
+    """The kinds of streams of ``path`` and its length (s)."""
+    data = ffmpeg_utils.ffprobe_json(path, entries="stream=codec_type:format=duration")
+    return {s["codec_type"] for s in data["streams"]}, float(data["format"]["duration"])
+
+
+@needs_ffmpeg
+def test_a_range_proxy_of_a_recording_read_through_a_ts_copy_is_not_empty(tmp_path, monkeypatch):
+    """A recording at 601 s whose clock jumps back is read through a stream copy that starts at
+    1.4 s, here an MPEG-TS one: the proxy's ffmpeg reads the recording, so a window placed by
+    the copy's clock (``-copyts``) was an MP4 with no streams, exit 0, kept as a ready window."""
+    parts = [make_part(tmp_path, "a.ts", off=600.0), make_part(tmp_path, "b.ts", off=10.0)]
+    src = join_parts(tmp_path / "rec.ts", *parts)
+    tsrepair.prepare_sources([src])
+    kept = Path(stage.timeline_copy(str(src)) or "")
+    copy = tmp_path / "copy.ts"
+    remux = [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(kept), "-map", "0"]
+    subprocess.run([*remux, "-c", "copy", "-f", "mpegts", str(copy)], check=True, timeout=120)
+    info = dataclasses.replace(probe(copy), path=src)
+    with stage.unrepaired():
+        original = probe(src).fstart
+    assert ffmpeg_utils.ts_clock(info) and info.fstart < 10.0 < original  # 601 s against 1.5 s
+    monkeypatch.setattr(stage, "timeline_copy", lambda _p: str(copy))
+    monkeypatch.setattr(media, "probe", lambda _p: info)
+    assert ffmpeg_utils.timeline_read(info)
+
+    out = tmp_path / "window.mp4"
+    args = ui.proxy_args(src, out, 1, lo=1.0, hi=3.0)
+    assert args == _before(src, out, 1, lo=1.0, hi=3.0)
+    subprocess.run([find_tool("ffmpeg"), *args[1:]], check=True, timeout=120)
+
+    kinds, length = _streams(out)
+    assert kinds == {"video", "audio"}
+    assert length == pytest.approx(2.0, abs=0.3)
+
+
+@needs_ffmpeg
+def test_a_window_with_no_picture_is_a_failed_window_not_a_ready_one(tmp_path, monkeypatch):
+    """An ffmpeg that exits 0 with an MP4 holding no stream (a read past the end of the source
+    does) is reported as failed and not kept as the preview of that range."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = tmp_path / "src.mp4"
+    cmd = [find_tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=3:r=10"]
+    subprocess.run([*cmd, "-c:v", "libx264", str(src)], check=True, timeout=120)
+    project = tmp_path / "proj"
+    project.mkdir()
+    key = ui.Media.key(src) or ""
+    handler = ui.Media()
+    try:
+        handler._build_window(ui.ProxyWindow(project, src, key, 5000, 5200, 0, ""))
+    finally:
+        handler.shutdown()
+    folder = project / ui.UI_DIR / "proxy"
+    assert not list(folder.glob("*.mp4"))
+    assert handler.failed_windows(project, str(src), key) == [
+        (5000, 5200, "ffmpeg wrote no picture")
+    ]
