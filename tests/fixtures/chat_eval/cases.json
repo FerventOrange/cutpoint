@@ -1048,7 +1048,7 @@
      "min": 14
     },
     "intent": {
-     "clear": true
+     "clear_model": true
     }
    }
   },
@@ -1936,7 +1936,7 @@
     "removed_count": {
      "max": 0
     },
-    "reply_match": "\\b(yes|it is|it's)\\b"
+    "reply_match": "\\b(yes|it is|it's|is (currently )?(at|in))\\b"
    },
    "tags": [
     "question"
@@ -1956,7 +1956,23 @@
     "removed_count": {
      "max": 0
     },
-    "reply_match": "\\b(yes|there are)\\b"
+    "order_is": [
+     "h018",
+     "h019",
+     "h014",
+     "h005",
+     "h015",
+     "h009",
+     "h003",
+     "h017",
+     "h001",
+     "h013",
+     "h004",
+     "h010",
+     "h002",
+     "h007"
+    ],
+    "reply_match": "\\b(yes|there are|here are)\\b"
    },
    "tags": [
     "question"
