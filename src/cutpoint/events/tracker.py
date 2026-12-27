@@ -81,9 +81,10 @@ ANNOUNCE_PART_S = 600.0
 ANNOUNCE_MIN_PARTS = 4
 # ... and not a mark that stays on screen (a channel logo whose reads drop out, #1909): its
 # appearances (from the first read to the last one's end) cover at most ANNOUNCE_MAX_SHARE of
-# the time from the key's first read to its last. A 5 s pop-up every 30 s (the closest the gap
-# gate lets a real one come) covers 17%; this is more than twice that.
-ANNOUNCE_MAX_SHARE = 0.4
+# the time from the key's first read to its last. A 5 s pop-up every 30 s (the densest the gap
+# gate lets through) covers 17%, and no key learned on the cached bench results covered more
+# than 8.5%; a mark read a quarter of the time or more is held, not popping up.
+ANNOUNCE_MAX_SHARE = 0.25
 # ... and not a mark that comes back on a timer (#1909): the median distance of the gaps
 # between its short appearances from their median gap is more than ANNOUNCE_REGULAR of that
 # median. A timer's gaps differ only by a read or two (a missed showing doubles one gap, which

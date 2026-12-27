@@ -81,10 +81,13 @@ def test_a_recurring_notice_sized_prompt_is_not_learned() -> None:
 @pytest.mark.parametrize(
     "times",
     [
-        [60.0 + 100 * k for k in range(12)],  # 20 minutes: 2 stretches only
+        # uneven times, so only each case's own flaw rejects it (even gaps are a timer)
+        [60.0, 150, 270, 340, 470, 540, 660, 750, 880, 950, 1080, 1160],  # 2 stretches only
         EVERY_4_MIN[:9],  # 9 times
-        [60.0 + 20 * k for k in range(12)] + [700.0, 1300.0, 1900.0],  # median gap 20 s
+        # median gap 23 s
+        [60.0, 75, 99, 118, 140, 157, 181, 197, 222, 240, 259, 283, 700, 1300, 1900],
     ],
+    ids=["stretches", "count", "gap"],
 )
 def test_too_few_too_close_or_too_short_a_source_is_not_learned(times: list[float]) -> None:
     assert _flagged(learn_announcements([_line(t) for t in times])) == []
@@ -98,32 +101,43 @@ def test_a_line_that_stays_is_a_label_not_a_pop_up() -> None:
 TIMER = [120.0 + 300 * k + k % 3 * 0.5 for k in range(12) if k != 6]
 
 
-def _flickering_mark() -> list[dict[str, Any]]:
-    """Reads of a mark that stays on screen, lost for 10-19 s now and then: 20-28 s pieces."""
+def _pieces(text: str, lengths: tuple[float, ...], gaps: tuple[float, ...]) -> list[dict[str, Any]]:
+    """80 reads of ``text``, each lasting the next of ``lengths``, apart by the next of
+    ``gaps`` (from one's end to the next one's start)."""
     events: list[dict[str, Any]] = []
     t = 0.0
     for k in range(80):
-        length = (20.0, 24.0, 28.0, 22.0, 26.0)[k % 5]
-        events.append(_line(t, "CHANNELMARK", length=length))
-        t += length + (10.0, 19.0, 14.0, 12.0)[k % 4]
+        length = lengths[k % len(lengths)]
+        events.append(_line(t, text, length=length))
+        t += length + gaps[k % len(gaps)]
     return events
 
 
 @pytest.mark.parametrize(
     "events",
     [
-        _flickering_mark(),  # on screen for 64% of the time
+        # a mark on screen whose reads drop out: 20-28 s pieces, lost for 10-19 s (64%)
+        _pieces("CHANNELMARK", (20.0, 24.0, 28.0, 22.0, 26.0), (10.0, 19.0, 14.0, 12.0)),
+        # ... read less often: 12 s pieces, lost for 15-25 s (38%)
+        _pieces("CHANNELMARK", (12.0,), (15.0, 25.0, 19.0, 23.0, 17.0, 21.0)),
         # a 4 s mark every 300 s (one showing missed), give or take a read
         [_line(t, "CHANNELMARK", length=4.0) for t in TIMER],
     ],
-    ids=["stays", "timer"],
+    ids=["stays", "stays-less-read", "timer"],
 )
 def test_a_logo_whose_reads_flicker_or_that_returns_on_a_timer_is_not_learned(
     events: list[dict[str, Any]],
 ) -> None:
     """A channel logo passed every gate as short pop-ups and its returns counted as announcements
-    (#1909): text on screen most of the time, or back at even gaps, is no announcement."""
+    (#1909): text on screen much of the time, or back at even gaps, is no announcement."""
     assert _flagged(learn_announcements(events)) == []
+
+
+def test_a_pop_up_every_half_minute_or_so_is_still_learned() -> None:
+    """The densest pop-up the gap rule lets through (5 s, 30-45 s apart: 14% of the time) stays
+    an announcement under the on-screen share limit."""
+    events = _pieces("SIGNAL RELAYED", (5.0,), (26.0, 33.0, 25.0, 40.0, 29.0))
+    assert len(_flagged(learn_announcements(events))) == 80
 
 
 def test_feed_rows_banners_and_known_lines_are_never_learned() -> None:
