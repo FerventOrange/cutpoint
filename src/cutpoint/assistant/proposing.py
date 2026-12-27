@@ -132,6 +132,9 @@ class Proposing(Offers):
     state): ``propose_edit`` and the proposals code offers."""
 
     _start_seconds: float | None = None  # the sequence's length as the turn began (_now_seconds)
+    # a question's proposal that came without an answer after the answer was asked for: the
+    # turn's answer round follows its showing (Turn._answer_round)
+    _answer_due: bool = False
     # the export settings the reader's reading names, with those the regexes add; None with no
     # reading of them (no reader, no reading or a reply without settings): Turn._read_intent
     _read_settings: tuple[str, ...] | None = None
@@ -641,6 +644,7 @@ class Proposing(Offers):
         asked = self.intent.asks and "answer" in self._sent_back
         answer = _answer_line(args.get("answer"), asked)
         unanswered = not answer  # a question's answer is asked for once (below)
+        self._answer_due = unanswered and asked  # asked and still none: one answer round
         summary = args.get("summary")
         if not isinstance(summary, str) or not summary.strip():
             return "error: summary must be one sentence for the user", False

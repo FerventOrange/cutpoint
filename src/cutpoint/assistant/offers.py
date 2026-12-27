@@ -510,8 +510,7 @@ class Offers(TurnHost):
             logger.info("assistant: the code's clear does not apply")
             return False
         self._noted(main)
-        what = "the clip" if len(ids) == 1 else f"all {len(ids)} clips"
-        summary = f"Remove {what} to start over (the assistant didn't propose an edit)."
+        summary = clear_line(len(ids))
         rebuilt = self._rebuilt(ids)
         event = {"kind": "proposal", **self._numbered("p", summary, main)}
         return self._emit({**event, "suggestions": [rebuilt] if rebuilt is not None else []})
@@ -664,6 +663,13 @@ def snap_said(problem: str) -> str:
     said = problem.split("; tell the user", 1)[0]
     said = said.split(": ", 1)[1] if said.startswith("op ") and ": " in said else said
     return f"No cut was moved: {said.rstrip('.')}."
+
+
+def clear_line(count: int, why: str = "the assistant didn't propose an edit") -> str:
+    """The summary of the clear of ``count`` clips (:meth:`Offers._offer_clear`); ``why`` is its
+    parenthesis, what makes it code's."""
+    what = "the clip" if count == 1 else f"all {count} clips"
+    return f"Remove {what} to start over ({why})."
 
 
 def _listed(fields: list[str]) -> str:

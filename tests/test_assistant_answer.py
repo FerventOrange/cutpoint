@@ -28,7 +28,7 @@ from assistant_helpers import (
     run,
     tool_use,
 )
-from cutpoint.assistant import intent, ops, session
+from cutpoint.assistant import intent, ops, providers, session
 from cutpoint.assistant.proposing import MAX_SUMMARY
 from cutpoint.assistant.providers import AnthropicProvider, Capabilities, Reply, ToolCall
 
@@ -505,8 +505,8 @@ def test_a_second_empty_answer_is_accepted_without_a_line() -> None:
     fake = FakeProvider([call("propose_edit", summary=FLOW, answer="  ", ops=MOVE)] * 3)
     turn = run(fake, QUESTION)
     assert turn.status == "done", turn.error
-    assert len(fake.requests) == 2  # one send-back, then accepted
-    assert shown(turn) == [("proposal", FLOW)]
+    assert len(fake.requests) == 3  # one send-back, then accepted, then the answer round
+    assert shown(turn) == [("proposal", FLOW)]  # the model's third call (a tool call) is dropped
 
 
 def test_a_non_question_without_an_answer_is_not_sent_back() -> None:
@@ -536,7 +536,7 @@ def test_the_answer_is_not_asked_in_the_round_of_a_length_send_back() -> None:
 def test_a_question_followed_by_an_edit_is_sent_back() -> None:
     fake = FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE)] * 2)
     run(fake, ASK)
-    assert len(fake.requests) == 2
+    assert len(fake.requests) == 3  # the send-back, then the answer round
 
 
 @pytest.mark.parametrize("text", ["can you trim the intro?", "add the laugh, ok?"])
@@ -588,3 +588,86 @@ def test_a_placeholder_answer_on_a_question_is_sent_back_once_then_shown() -> No
 def test_a_short_real_answer_is_not_a_placeholder() -> None:
     turn = run(FakeProvider([call("propose_edit", summary=FLOW, answer="No.", ops=MOVE)]), QUESTION)
     assert shown(turn) == [("reply", "No."), ("proposal", FLOW)]
+
+
+# -- the answer round: one more request when the answer is still missing ---------------------------
+
+PROPOSE = call("propose_edit", summary=FLOW, ops=MOVE)
+SAID = Reply("Yes, m2 jumps.", [], {"role": "assistant", "content": "Yes, m2 jumps."})
+
+
+def _raises(messages: Any) -> Reply:
+    raise providers.ProviderError("the model stopped")
+
+
+def test_the_answer_round_asks_once_for_the_answer_alone_and_shows_it_after_the_proposal() -> None:
+    fake = FakeProvider([PROPOSE, PROPOSE, SAID])
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 3  # the model's two proposals, then the answer round
+    assert shown(turn) == [("proposal", FLOW), ("reply", "Yes, m2 jumps.")]
+    last = fake.requests[2]
+    assert [t["function"]["name"] for t in last["tools"]] == ["propose_edit"]
+    ask = last["messages"][-1]["content"]
+    assert QUESTION in ask and "one sentence" in ask
+    assert last["messages"][-2]["role"] == "tool"  # the proposal's call has its result
+    assert turn.record()["reply"] == f"Proposed: {FLOW} (changes: 1 moved)\nYes, m2 jumps."
+
+
+def test_the_answer_round_in_json_mode_takes_only_a_reply() -> None:
+    fake = FakeProvider(
+        [
+            as_json("propose_edit", summary=FLOW, ops=MOVE),
+            as_json("propose_edit", summary=FLOW, ops=MOVE),
+            Reply(json.dumps({"tool": "reply", "text": "Yes, m2 jumps."})),
+        ],
+        Capabilities(False, True),
+    )
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert shown(turn) == [("proposal", FLOW), ("reply", "Yes, m2 jumps.")]
+    assert fake.requests[2]["schema"]["properties"]["tool"]["enum"] == ["reply"]
+    assert fake.requests[2]["tools"] is None
+
+
+ROUND = {
+    "empty": Reply("", [], {"role": "assistant", "content": ""}),
+    "a tool call": call("find_moments", query="jump"),
+    "an error": _raises,
+}
+
+
+@pytest.mark.parametrize("what", list(ROUND))
+def test_an_answer_round_without_a_text_answer_ends_the_turn_as_before(what: str) -> None:
+    fake = FakeProvider([PROPOSE, PROPOSE, ROUND[what], SAID])
+    turn = run(fake, QUESTION)
+    assert turn.status == "done", turn.error
+    assert len(fake.requests) == 3  # never asked again
+    assert shown(turn) == [("proposal", FLOW)]
+
+
+def test_an_answer_round_never_runs_with_an_answer_or_without_a_question() -> None:
+    for script, text, wanted in (
+        ([call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE), SAID], QUESTION, 1),
+        ([PROPOSE, call("propose_edit", summary=FLOW, answer=ANSWER, ops=MOVE), SAID], QUESTION, 2),
+        ([PROPOSE, SAID], EDIT, 1),
+    ):
+        fake = FakeProvider(script)
+        run(fake, text)
+        assert len(fake.requests) == wanted, text
+
+
+def test_cancelling_during_the_answer_round_leaves_the_proposal_shown() -> None:
+    held: list[session.Turn] = []
+
+    def cancel(messages: Any) -> Reply:
+        held[0].cancel()
+        return SAID
+
+    turn = session.Turn(FakeProvider([PROPOSE, PROPOSE, cancel]), project(), QUESTION)
+    held.append(turn)
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "cancelled"
+    assert shown(turn) == [("proposal", FLOW)]
+    assert turn.proposal(turn.events[-1]["id"]) is not None  # still usable

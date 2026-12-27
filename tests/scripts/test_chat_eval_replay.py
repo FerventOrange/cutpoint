@@ -340,6 +340,56 @@ def test_the_snap_cases_score_each_behaviour(
         assert failed == fails, (cid, ops, failed)
 
 
+# (what the answer round says, the checks that fail): the model proposes the move twice with no
+# answer, so the chat asks once more for the answer alone
+ANSWER_ROUNDS = [
+    ("Yes, the sock roast is in your sequence, at position 6.", set()),
+    ("No, the sock roast isn't in this sequence.", {"reply_match", "reply_forbid"}),
+    ("", {"reply_match"}),
+]
+
+
+@pytest.mark.slow
+def test_the_answer_round_is_what_a_question_case_reads(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``qa-is-it-there-and-move`` with a model that proposes the move and never answers: the
+    answer round's sentence is the reply ``reply_match`` and ``reply_forbid`` read, and its request
+    is counted (3: the proposal, the send-back, the answer round). A wrong "no" and no answer fail."""
+    fake = FakeProvider([])
+    fake.local = False
+    key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
+    set_config(home, assistant={"consent": [key], "read_intent": False})
+    tables: list[Any] = []
+    real_init = context.MomentTable.__init__
+
+    def spy(self: Any, *a: Any, **k: Any) -> None:
+        real_init(self, *a, **k)
+        tables.append(self)
+
+    monkeypatch.setattr(context.MomentTable, "__init__", spy)
+    runner = ce.Runner(fake, ce.Budget(), work)
+    case = CASES["qa-is-it-there-and-move"]
+    with runner.session():
+        project = runner.project(case["fixture"])
+        assert project is not None
+        view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
+        real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+
+        def propose(messages: list[dict[str, Any]]) -> Reply:
+            ops = [{"op": "move", "id": "h015", "to": 0}]
+            resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
+            return call("propose_edit", summary="Move the sock roast to the start.", ops=resolved)
+
+        for said, fails in ANSWER_ROUNDS:
+            asked = Reply(said, [], {"role": "assistant", "content": said})
+            fake.script = [propose, propose, asked]
+            out = runner.run_case(case)
+            assert out["requests"] == 3, said
+            failed = {k for k, v in ce.evaluate(case["expect"], out).items() if v}
+            assert failed == fails, (said, failed)
+
+
 def test_every_case_is_replayed_or_left_out_with_a_reason() -> None:
     cases, excluded = set(IDEAL["cases"]), set(IDEAL["excluded"])
     assert not cases & excluded
