@@ -180,7 +180,8 @@ def test_with_a_copy_read_only_files_made_from_it_are_used(
 def test_a_decode_started_after_the_copy_changed_is_not_stored(tmp_path, project, monkeypatch):
     """The envelope is named when asked for but reads the file chosen when its decode starts: a
     decode that starts after a timeline copy was registered (asked for without) runs nothing and
-    writes nothing; the failure is kept for the next call, which names it anew."""
+    writes nothing and forgets the key's probe (no error is kept, so the next call is not
+    refused): the next call probes and names it anew."""
     src = tmp_path / "a.mkv"
     src.write_bytes(b"x")
     monkeypatch.setattr(stage, "timeline_copy", lambda p: str(tmp_path / "timeline.mkv"))
@@ -194,7 +195,42 @@ def test_a_decode_started_after_the_copy_changed_is_not_stored(tmp_path, project
     finally:
         media.shutdown()
     assert not spawns.calls and not out.exists()
-    assert "changed" in media.envelope_errors["k"]
+    assert "k" not in media.envelope_errors
+
+
+def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(
+    tmp_path, project, monkeypatch
+):
+    """A key named without a timeline copy whose probe read one (the copy was registered between
+    the two, then gone) has its waveform decode refused; the refusal forgets the probe, so the
+    next request probes it again and decodes, instead of being refused for good."""
+    src = tmp_path / "a.mkv"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: None)
+    media = ui.Media()
+    writes: list[Path] = []
+    monkeypatch.setattr(media, "_write_envelope", lambda _p, _r, _t, out, **_k: writes.append(out))
+    probes: list[str] = []
+
+    def probe_again(_real, key):
+        probes.append(key)
+        media.probed[key] = (False, 3.0, 2, "")
+
+    monkeypatch.setattr(media, "_probe", probe_again)
+    content = media.key(src)
+    assert content is not None
+    media.probed[content] = (False, 3.0, 2, "")
+    media.copy_reads.add(content)  # what the probe did when the copy was registered
+    try:
+        assert media.envelope(project, str(src)) == {"pending": True}
+        wait_until(lambda: not media.envelopes_running, PROC_WAIT_S, "the envelope decode to end")
+        assert not writes and content not in media.probed
+        assert content not in media.copy_reads and content not in media.envelope_errors
+        assert media.envelope(project, str(src)) == {"pending": True}
+        wait_until(lambda: not media.envelopes_running, PROC_WAIT_S, "the envelope decode to end")
+    finally:
+        media.shutdown()
+    assert probes == [content] and len(writes) == 1
 
 
 def _child_and_ffmpeg(src: Path, tracks: int) -> tuple[bytes, bytes]:

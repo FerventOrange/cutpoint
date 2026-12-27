@@ -465,8 +465,33 @@ class Media:
             st = real.stat()
         except OSError:
             return None
-        copy = "|timeline" if stage.timeline_copy(str(real)) else ""
-        return hashlib.sha1(f"{real}|{st.st_size}|{st.st_mtime_ns}{copy}".encode()).hexdigest()[:16]
+        return Media._hash(real, st, bool(stage.timeline_copy(str(real))))
+
+    @staticmethod
+    def _hash(real: Path, st: os.stat_result, copy: bool) -> str:
+        tag = "|timeline" if copy else ""
+        return hashlib.sha1(f"{real}|{st.st_size}|{st.st_mtime_ns}{tag}".encode()).hexdigest()[:16]
+
+    def _forget(self, key: str) -> None:
+        """Forget what was probed for content key ``key``, so its next request probes it again.
+        A build or decode that finds the timeline copy changed since the key was named calls it:
+        the key's ``copy_reads`` mark was set by a probe that read the other file than the
+        key's name says, which would refuse every later request of the key for good. No lock:
+        the probe takes none for these."""
+        self.probed.pop(key, None)
+        self.still_color.pop(key, None)
+        for marks in (self.copy_reads, self.cut_mixes, self.offset_tracks, self.unread_starts):
+            marks.discard(key)
+
+    def _forget_read(self, real: Path) -> None:
+        """:meth:`_forget` for ``real`` named with and without a timeline copy: a build knows its
+        proxy key, not the content key it was named from."""
+        try:
+            st = real.stat()
+        except OSError:
+            return
+        for copy in (False, True):
+            self._forget(self._hash(real, st, copy))
 
     def info(self, real: Path, key: str) -> tuple[bool, float, int, str] | None:
         """``(browser plays it as is, duration, audio tracks, colour filter of its proxy)``, or
@@ -739,6 +764,7 @@ class Media:
             gpu = self._gpu_encoder()
             if _copy_changed(win.real, win.copy):  # the next request names it anew
                 logger.info("window proxy of %s not built: its timeline copy changed", what)
+                self._forget_read(win.real)
                 return
             lo, hi = win.lo / 100, win.hi / 100
             files = _proxy_sound(win.real, win.audio_streams, lo, hi)
@@ -1017,6 +1043,7 @@ class Media:
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             if _copy_changed(real, copy):  # failed, not stored: the next request names it anew
                 logger.warning("proxy of %s not built: its timeline copy changed", real.name)
+                self._forget_read(real)
                 return
             gpu = self._gpu_encoder()
             track = ((project, key), duration)  # the page shows how far the whole proxy got
@@ -1345,7 +1372,8 @@ class Media:
         ``fallback``: ``out`` is made from the sound files, and when they were removed meanwhile
         (the cache limit) the recording is decoded into ``fallback`` instead, once. ``copy``: the
         source is one of ``copy_reads`` (``out`` is named for it); a decode that finds that
-        changed fails (kept for the next call, which names it anew)."""
+        changed writes nothing and forgets the key's probe (no error is kept): the next call
+        probes and names it anew."""
         try:
             with self.lock:
                 asked = self.envelope_asked.get(content, 0.0)
@@ -1353,8 +1381,10 @@ class Media:
                 return
             hit = cache.load_json(out)
             if not (isinstance(hit, dict) and isinstance(hit.get("peaks"), list)):
-                if _copy_changed(real, copy):
-                    raise FFmpegError("the timeline copy of the recording changed; ask again")
+                if _copy_changed(real, copy):  # no error kept: the next request is not refused
+                    logger.info("envelope of %s not made: its timeline copy changed", real.name)
+                    self._forget(content)
+                    return
                 if fallback is None:
                     self._write_envelope(project, real, tracks, out)
                 elif not self._write_envelope(project, real, tracks, out, files=True):

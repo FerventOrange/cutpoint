@@ -233,6 +233,49 @@ def test_a_build_started_after_the_copy_changed_is_not_stored(tmp_path, monkeypa
     assert not list(folder.glob("*.mp4"))
 
 
+@pytest.mark.parametrize("kind", ["whole", "window"])
+def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(tmp_path, monkeypatch, kind):
+    """A key is named without a timeline copy but its probe read one (the copy was registered
+    between the two, then gone): its mark says the copy, the copy is none, so the build is
+    refused; the refusal forgets the probe, and the next request probes it again and builds,
+    instead of being refused for good."""
+    src = tmp_path / "a.ts"
+    src.write_bytes(b"x")
+    project = tmp_path / "p"
+    project.mkdir()
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: None)
+    monkeypatch.setattr(ui_media, "_no_picture", lambda _f: False)
+    encodes = Encodes()
+    media = _media(monkeypatch, encodes)
+    probes: list[str] = []
+
+    def probe_again(_real, key):
+        probes.append(key)
+        media.probed[key] = (False, 3.0, 1, "")
+
+    monkeypatch.setattr(media, "_probe", probe_again)
+    content = media.key(src)
+    assert content is not None
+    media.probed[content] = (False, 3.0, 1, "")
+    media.copy_reads.add(content)  # what the probe did when the copy was registered
+    folder = project / "ui" / "proxy"
+
+    def request() -> None:
+        media.info(src, content)
+        copy = content in media.copy_reads
+        if kind == "whole":
+            media._build(project, src, folder / "k.mp4", "k", 1, "", 3.0, copy)
+        else:
+            media._build_window(ui_media.ProxyWindow(project, src, "k", 0, 300, 1, "", copy))
+
+    request()
+    assert not encodes.calls and not list(folder.glob("*.mp4"))
+    assert content not in media.probed and content not in media.copy_reads
+    request()
+    assert probes == [content]
+    assert len(encodes.calls) == 1 and list(folder.glob("*.mp4"))
+
+
 @needs_ffmpeg
 def test_a_track_whose_file_names_no_speakers_keeps_the_preview_as_before(
     tmp_path, monkeypatch, caplog
