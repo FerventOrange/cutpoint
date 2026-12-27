@@ -293,8 +293,6 @@ def _read_there(d: Path, name: str, locks: _LockWait, wait: bool = True) -> dict
         if not _inside(d, name):
             raise FileNotFoundError
         data = locks.read(file, wait)
-    except RecursionError as err:  # nested too deep to parse: read, and not valid
-        raise ValueError(f"{file} is nested too deeply") from err
     except FileNotFoundError as err:
         if os.path.lexists(file):
             raise ValueError(f"{file} is a link that cannot be used") from err
@@ -1101,8 +1099,6 @@ def _exports_there(p: Path) -> tuple[list[dict[str, Any]], bool] | str:
         return [], False
     except OSError as err:  # still locked
         return err.strerror or str(err)
-    except RecursionError:  # nested too deep
-        return [], True
     except ValueError as err:
         if isinstance(err.__cause__, NotADirectoryError):  # a file named ui: the write refuses
             return [], False
