@@ -75,7 +75,7 @@ limit is fixed.
 - The model's reading of a message gives up after 25 s on a local Ollama and 15 s elsewhere; the English rules then decide alone. (#2215)
 - A removal read in another language lets a proposal remove clips only when the message has no English trim, cut or shorten word; `look_for` takes a short English description. (#2215)
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
-- Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop can end it before it knows the helper has stopped; a failure of that wait is only logged. The detached helper still stops CLIProxyAPI. (#PR)
+- Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop can end it before it knows the helper has stopped; a failure of that wait is only logged. The detached helper still stops CLIProxyAPI. (#2222)
 
 ## Rerank
 
@@ -169,7 +169,7 @@ limit is fixed.
 - When one lens file of a 360 recording is cut off and the clip's sound comes from that same file, the sound stops a frame after the picture without a fade-out. (#2157)
 - A lens file of a 360 recording that is valid but shorter than the other is reported as a read error at its end. (#2157)
 - A damaged stretch in the middle of a recording, where the file goes on afterwards, makes the picture stand still for about two seconds in a clip, flat or 360, without a warning: the errors ffmpeg's decoder reports there are not counted as read errors. (#2157)
-- `cutpoint 360 stitch` holds the lock of each stitched clip's output file while the SDK runs: a second run that reaches the same file does not wait, it stops with the folder-busy message. (#PR)
+- `cutpoint 360 stitch` holds the lock of each stitched clip's output file while the SDK runs: a second run that reaches the same file does not wait, it stops with the folder-busy message. (#2222)
 
 ## Install and CI
 
