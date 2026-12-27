@@ -13,8 +13,9 @@ to edit video, read the user guide instead: run `cutpoint guide`, or open
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, commits, changelog fragments, releasing. It
   is the source for everything below.
 - [docs/architecture.md](docs/architecture.md): pipeline and what each module does.
-- [docs/commands.md](docs/commands.md): every command and option, and the `--json` result
-  envelope with the table of `warnings` codes ([json-output](docs/commands.md#json-output)).
+- [docs/commands.md](docs/commands.md): every command and option.
+- [docs/reference.md](docs/reference.md): the `--json` result envelope and the table of
+  `warnings` codes ([json-output](docs/reference.md#json-output)).
 - [src/cutpoint/guide.md](src/cutpoint/guide.md): the CLI user guide for agents that run
   Cutpoint. It ships in the wheel and is what `cutpoint guide` prints.
 - [src/cutpoint/skill/SKILL.md](src/cutpoint/skill/SKILL.md): the Claude Code skill, the short
@@ -68,7 +69,7 @@ Line length is 100 (ruff settings are in `pyproject.toml`). Each test has a 300 
 - Mark tests `slow`, `ffmpeg`, `hardware` or `script` as CONTRIBUTING.md describes.
 - When a command, option or rule in the guide changes, update `SKILL.md` too
   (`tests/test_skill.py` checks that the commands and options it names exist).
-- A new `warnings` code gets a row in the table in docs/commands.md#json-output. Update the docs
+- A new `warnings` code gets a row in the table in docs/reference.md#warning-codes. Update the docs
   in `docs/` when behaviour changes, and document only what the code does.
 - Branch from `main`. Commit format: `<type>/<scope> : <description>` (types: `feat`, `fix`,
   `docs`, `chore`, `refactor`, `test`). One topic per pull request.

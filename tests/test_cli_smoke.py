@@ -197,7 +197,7 @@ def test_guide_prints_the_packaged_user_guide(capsysbinary):
     root = Path(__file__).resolve().parents[1]
     assert out == (root / "src" / "cutpoint" / "guide.md").read_bytes()
     assert out.startswith(b"# Cutpoint for AI agents")
-    assert b"docs/commands.md#json-output" in out  # the warnings table, not a restated list
+    assert b"docs/reference.md#warning-codes" in out  # the warnings table, not a restated list
     assert b"kept_clips" not in out
 
 

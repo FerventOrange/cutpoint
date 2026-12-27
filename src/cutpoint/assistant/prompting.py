@@ -13,9 +13,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from cutpoint.assistant import best_talk, context, errtext, lookfor, ranking, watch, words
+from cutpoint.assistant import amounts, best_talk, context, errtext, lookfor, ranking, watch, words
 from cutpoint.assistant.host import TurnHost
-from cutpoint.assistant.intent import BETWEEN, Intent, fits
+from cutpoint.assistant.intent import BETWEEN, Intent, fits, time_tokens
 from cutpoint.assistant.providers import is_consent_exempt
 from cutpoint.assistant.toolcalls import (
     _JSON_TOOLS,
@@ -157,6 +157,40 @@ def rename_rule(read: Intent) -> str:
     return RENAME_RULE if read.renames and not read.advice else ""
 
 
+def _clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d} ({seconds:g} s)"
+
+
+def clock_rule(table: context.MomentTable, text: str) -> str:
+    """The late rule of a turn whose message has one clock and no other number (looser than the
+    gate of :meth:`Offers._removal_at`, which also gives up when the message names a clip by number
+    or label): which row of the sequence plays at that time of the edit, as the
+    table's ``at`` and ``len`` show it (:func:`amounts.row_at`, one clip past the 0.05 s of an
+    edge); the time is read as the edit's. A time on an edge, past the end or in an empty
+    sequence says so. Empty for any other message."""
+    clocks, numbers = time_tokens(text)
+    if len(clocks) != 1 or numbers:
+        return ""
+    when, t = _clock(clocks[0]), clocks[0]
+    rows = table.segments
+    spans = amounts.edit_map(rows, table.planned)
+    if not rows:
+        return f"\nThe edit has no clips, so none plays at {when}."
+    total = spans[-1][1]
+    if t >= total - 0.05:
+        return f"\n{when} is past the end of the edit ({total:.1f} s long)."
+    i = amounts.row_at(rows, table.planned, t)
+    if i is None:
+        near = [k for k, (a, z) in enumerate(spans) if a - 0.05 <= t <= z + 0.05]
+        named = " and ".join(f"{table.name(rows[k]['id'])} (position {k + 1})" for k in near)
+        return f"\n{when} of the edit falls on the edge of {named}."
+    a, z = spans[i]
+    return (
+        f"\nAt {when} of the edit plays {table.name(rows[i]['id'])} "
+        f"(position {i + 1}, {a:.1f}-{z:.1f} s of the edit)."
+    )
+
+
 def cut_rule(read: Intent) -> str:
     """The late rule for the intent ``read`` of a turn that asks to cut a part of the video, every
     pause, take the pauses out or time off and no advice (a part named, then a length to cut,
@@ -262,6 +296,7 @@ class Prompting(TurnHost):
         fit = fit_rule(self.intent, context.sequence_length(self.table))
         after += (fit or cut_rule(self.intent)) + output_rule(self.intent)
         after += color_rule(self.intent) + rename_rule(self.intent)
+        after += clock_rule(self.table, self.text)
         if self._leads():
             after += best_talk.TURN_RULE
 

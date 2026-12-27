@@ -9,6 +9,7 @@ functions.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -24,7 +25,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, A, B, FakeProvider, call, durations, project, run
 from conftest import needs_ffmpeg, write
 from cutpoint import sequence, sources
-from cutpoint.assistant import amounts, context, edges, ops, prompting, proposing, session
+from cutpoint.assistant import amounts, context, edges, intent, ops, prompting, proposing, session
 from cutpoint.assistant.amounts import WORD_EDGE_S
 from cutpoint.assistant.intent_reader import EMPTY, INTENT_VERSION, IntentReader
 from cutpoint.assistant.proposing import MAX_EDGE_LINES, MAX_SUMMARY, MIN_MODEL_TEXT, Proposing
@@ -994,6 +995,546 @@ def test_the_edit_s_own_start_is_no_edge_and_the_other_edge_decides() -> None:
     assert prop["kind"] == "proposal", turn.view()["events"]
     assert prop["ops"][0]["exact"] is True
     assert (prop["after"][0]["start"], prop["after"][0]["exact"]) == (39.8, True)
+
+
+# A reordered edit as news_commentary's: B first (edit 0-30), then A 40-90 (edit 30-80), so
+# the source second 46.8 of A plays at 36.8 s of the edit
+LATER = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 40.0, "end": 90.0, "label": "a"},
+]
+# A 0-30 (edit 0-30), B 0-30, then A 40-70 (edit 60-90)
+APART = [
+    {"id": "r1", "source": A, "start": 0.0, "end": 30.0, "label": "a"},
+    {"id": "r2", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r3", "source": A, "start": 40.0, "end": 70.0, "label": "a"},
+]
+GO = [(A, 46.8), (A, 48.2)]  # a hit the reordered edit plays at 36.8-38.2 s
+LATE = [(A, 60.0), (A, 60.6)]  # and one at 50.0-50.6 s
+SAME = [(B, 10.0), (B, 10.5)]  # B plays where it is in the source
+EARLY = [(A, 5.0), (A, 5.6)]  # APART plays this one at 5.0 s, and GO at 66.8-68.2 s
+# in LATER, a hit at 46.8-48.2 s of the edit: A at 56.8-58.2 s, where the source seconds of GO
+# also lie in the edit
+ALSO = [(A, 56.8), (A, 58.2)]
+INSIDE = [(A, 55.0), (A, 60.0)]  # and one at 45-50 s, which holds 46.8-48.2 s but no edge of it
+BEFORE = [(A, 55.0), (A, 56.8)]  # and one at 45-46.8 s, which ends where 46.8-48.2 s starts
+# B 0-30, then A 40-50 and A 44-60: GO plays at 36.8-38.2 s and again at 52.8-54.2 s
+TWICE = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 40.0, "end": 50.0, "label": "a"},
+    {"id": "r3", "source": A, "start": 44.0, "end": 60.0, "label": "a"},
+]
+# A 20-25 (edit 0-5), then A 5-40 (edit 5-40), which plays A 22-23 at 22-23 s of the edit
+ECHO = [
+    {"id": "r1", "source": A, "start": 20.0, "end": 25.0, "label": "a"},
+    {"id": "r2", "source": A, "start": 5.0, "end": 40.0, "label": "a"},
+]
+# B 0-30, then A 10-70 (edit 30-90): FIRST plays at 35-36 s, SECOND at 70-71 s
+OFFSET = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 10.0, "end": 70.0, "label": "a"},
+]
+FIRST = [(A, 15.0), (A, 16.0)]
+SECOND = [(A, 50.0), (A, 51.0)]
+
+
+def source_cut(
+    rows: list[dict[str, Any]],
+    hits: list[tuple[str, float]],
+    earlier: int = 0,
+    **edges_: Any,
+) -> tuple[dict[str, Any], str] | None:
+    op = {"op": edges_.pop("op", "cut_range"), **edges_}
+    turn = SimpleNamespace(_word_edges=hits, _earlier_words=earlier)
+    return proposing.Proposing._cut_source_range(turn, op, rows, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("rows", "hits", "given", "want"),
+    [
+        (LATER, GO, (46.8, 48.2), (36.8, 38.2)),  # both edges in source seconds
+        (LATER, GO, (36.8, 48.2), (36.8, 38.2)),  # the start is right, the end is the source's
+        (LATER, GO, (46.8, 38.2), (36.8, 38.2)),  # the other way round
+        (LATER, GO + LATE, (46.8, 60.6), (36.8, 50.6)),  # the start of one hit, the end of next
+        (LATER, GO, (36.8, 38.2), None),  # already the edit's seconds
+        (LATER, SAME, (10.0, 10.5), None),  # in order, the two are the same
+        (LATER, GO, (70.0, 71.0), None),  # no hit's edge
+        (LATER, GO, (0.0, 48.2), None),  # the edit's start is no hit's edge
+        (APART, EARLY + GO, (5.0, 48.2), None),  # 63 s for words that are 43 s apart
+        (LATER, GO + ALSO, (46.8, 48.2), None),  # as edit seconds, it is other found words
+        (LATER, GO + INSIDE, (46.8, 48.2), None),  # as edit seconds, it is in other found words
+        (LATER, GO + BEFORE, (46.8, 48.2), None),  # as edit seconds, it starts where words end
+        (TWICE, GO, (46.8, 48.2), None),  # the words play twice: which one is not certain
+        (ECHO, [(A, 22.0), (A, 23.0)], (22.0, 23.0), None),  # the second play's edit seconds
+        (OFFSET, FIRST, (15.0, 36.0), (35.0, 36.0)),  # one edge moved, the other one's own
+        (OFFSET, FIRST + SECOND, (35.0, 51.0), None),  # one edge kept, one moved: two hits
+    ],
+    ids=[
+        "both",
+        "start-right",
+        "end-right",
+        "two-hits",
+        "right",
+        "in-order",
+        "no-hit",
+        "from-0",
+        "long",
+        "ambiguous-edges",
+        "ambiguous-inside",
+        "ambiguous-before",
+        "plays-twice",
+        "second-play",
+        "one-edge",
+        "one-edge-two-hits",
+    ],
+)
+def test_a_range_given_in_the_source_seconds_of_hits_is_moved_to_the_edit_seconds(
+    rows: list[dict[str, Any]],
+    hits: list[tuple[str, float]],
+    given: tuple[float, float],
+    want: tuple[float, float] | None,
+) -> None:
+    """The model passes a find_words hit's start and end where the edit's seconds are asked:
+    in a reordered edit that cuts other words. Each edge that is a hit's source time and plays
+    at another time moves to it, exact; a range that is not wholly at hits, would be longer
+    than the words, or is also a range of other found words in edit seconds, is left as given."""
+    got = source_cut(rows, hits, edit_from=given[0], edit_to=given[1])
+    if want is None:
+        assert got is None
+        return
+    assert got is not None
+    assert (got[0]["edit_from"], got[0]["edit_to"], got[0]["exact"]) == (*want, True)
+    assert source_cut(rows, hits, **got[0]) is None  # a second pass changes nothing
+
+
+def test_the_hits_of_an_earlier_message_do_not_move_a_range() -> None:
+    """Only a find_words call of this turn lets code read a range as the words' source seconds."""
+    assert source_cut(LATER, GO, edit_from=46.8, edit_to=48.2) is not None
+    assert source_cut(LATER, GO, earlier=2, edit_from=46.8, edit_to=48.2) is None
+    # #2211 review F2: words an earlier message found at 46.8-48.2 s of the edit make the
+    # range right as it is, though this turn found words at those source seconds
+    assert source_cut(LATER, ALSO + GO, earlier=2, edit_from=46.8, edit_to=48.2) is None
+
+
+def test_a_keep_range_in_source_seconds_is_moved_and_the_line_says_what_changed() -> None:
+    got = source_cut(LATER, GO, op="keep_range", start=46.8, end=48.2)
+    assert got is not None
+    assert got[0] == {"op": "keep_range", "edit_from": 36.8, "edit_to": 38.2, "exact": True}
+    assert got[1] == (
+        "The assistant kept 46.8 to 48.2 s of the edit, but those are the words' times in the "
+        "source; Cutpoint kept 36.8 to 38.2 s, where the edit plays them."
+    )
+    # #2211 review F5: with one edge moved, the line names only that one
+    got = source_cut(OFFSET, FIRST, edit_from=15.0, edit_to=36.0)
+    assert got is not None
+    assert got[1] == (
+        "The assistant's start 15 s is the words' time in the source; Cutpoint cut 35 to 36 s, "
+        "where the edit plays them."
+    )
+
+
+def _said_in_later() -> Any:
+    said = {
+        A: [
+            _word("keep", 46.8, 47.4),
+            _word("going", 47.5, 48.2),
+            _word("never", 56.8, 57.4),
+            _word("mind", 57.5, 58.2),
+            _word("later", 60.0, 60.6),
+        ]
+    }
+    p = project(LATER)
+    p.words = said.get
+    return p
+
+
+GO_CUT = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}  # GO's source seconds
+GO_FIND = call("find_words", query="keep going")
+GO_EDIT = {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2}  # ... and its edit seconds
+SECOND_CUT = {"op": "cut_range", "edit_from": 29.0, "edit_to": 31.0}
+
+
+def _offer(event: dict[str, Any]) -> tuple[str, list[tuple[str, float, float]], list[Any]]:
+    """A proposal as the page shows it: its line, its rows and its suggestions'."""
+
+    def rows(p: dict[str, Any]) -> list[tuple[str, float, float]]:
+        return [(r["source"], r["start"], r["end"]) for r in p.get("after") or []]
+
+    offers = [(s["summary"], rows(s)) for s in event.get("suggestions") or []]
+    return event["summary"], rows(event), offers
+
+
+# message, the model's calls, whether the model's own proposal is shown at the end
+DECIDED = {
+    "refused": (  # F1: the move of the second cut is refused; the ops as written are too
+        "cut keep going and later",
+        [
+            GO_FIND,
+            call("find_words", query="later"),
+            call(
+                "propose_edit",
+                summary="Cut both.",
+                ops=[
+                    {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2},
+                    {"op": "cut_range", "edit_from": 60.0, "edit_to": 60.6},
+                ],
+            ),
+        ],
+        False,
+    ),
+    "built": (  # G1: the cut as written misses the opening's 10 s: code's own is shown
+        "cut the first 10 seconds and where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "built-if-moved": (  # moved, the cut would miss the closing 10 s: shown as written
+        "cut the last 10 seconds and where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "sent-back-kept": (  # sent back short of the length and kept; shown over a farther retry
+        "cut the part where she says keep going and make it 120 seconds",
+        [
+            GO_FIND,
+            call("propose_edit", summary="Cut it.", ops=[GO_CUT]),
+            call(
+                "propose_edit",
+                summary="Cut it.",
+                ops=[{"op": "cut_range", "edit_from": 10.0, "edit_to": 20.0}],
+            ),
+        ],
+        False,
+    ),
+    "answer-offered": (  # sent back for the answer; offered as it was when none comes
+        "why does she say keep going? cut that part",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        False,
+    ),
+    "over-if-moved": (  # H1: fit_to's send-backs spent, moved it would be over the 77 s asked
+        "take some off where she says keep going too, at most 77 seconds",
+        [
+            GO_FIND,
+            *[call("propose_edit", summary="Cut it.", ops=[GO_CUT])] * 3,
+            call("propose_edit", summary="Cut it.", ops=[GO_CUT, SECOND_CUT]),
+        ],
+        False,
+    ),
+    "moved-refused": (  # H2: once moved, the edit's own seconds would cut the same words again
+        "cut the part where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT, GO_EDIT])],
+        False,
+    ),
+    "shown": (
+        "cut the part where she says keep going",
+        [GO_FIND, call("propose_edit", summary="Cut it.", ops=[GO_CUT])],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(DECIDED))
+def test_the_turn_is_decided_on_the_ops_as_the_model_wrote_them(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2211 review F1, G1-G3: the repair changes where a cut lands, never whether or which
+    proposal is shown. G1: "cut the first 10 seconds and ..." showed only the moved cut, which
+    the move put in the opening, where code builds its own for the cut as written. Every request
+    of the turn, the eval hook's keys and the proposal shown or offered are what they are with the
+    repair switched off; only a proposal of the model's shown at once has the words' times. H1:
+    with fit_to's send-backs spent, the moved cut was shown over the 77 s asked, with a "Fit to
+    77 s" the cut as written does not get. H2: a move whose ops no longer apply is not shown."""
+    msg, script, moved = DECIDED[case]
+    sent, heard, shown = [], [], []
+    for off in (proposing.SEND_BACK_OFF, {*proposing.SEND_BACK_OFF, "repair_cut_source"}):
+        keys: list[str] = []
+        monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+        monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops, k=keys: k.append(key))
+        fake = FakeProvider([*script, Reply("Done.")])
+        events = run(fake, msg, proj=_said_in_later()).view()["events"]
+        sent.append(json.dumps(fake.requests, sort_keys=True, default=str))
+        heard.append([key for key in keys if key != "repair_cut_source"])
+        shown.append([_offer(e) for e in events if e["kind"] == "proposal"])
+    assert sent[0] == sent[1] and heard[0] == heard[1]
+    if not moved:
+        assert shown[0] == shown[1]
+        return
+    (on, on_rows, on_offers), (was, was_rows, was_offers) = shown[0][-1], shown[1][-1]
+    assert len(shown[0]) == len(shown[1]) == 1 and "Cutpoint cut" not in was
+    assert on_offers == was_offers == []
+    assert was_rows == [(B, 0.0, 30.0), (A, 40.0, 56.8), (A, 58.2, 90.0)]
+    assert on_rows == [(B, 0.0, 30.0), (A, 40.0, 46.8), (A, 48.2, 90.0)]
+    assert on.startswith(
+        "Cut it. The assistant cut 46.8 to 48.2 s of the edit, but those are the words' times "
+        "in the source; Cutpoint cut 36.8 to 38.2 s, where the edit plays them."
+    )
+
+
+def _cuts(*ops: dict[str, Any], **kw: Any) -> Any:
+    return call("propose_edit", summary=kw.pop("summary", "Cut it."), ops=list(ops), **kw)
+
+
+_LATER = call("find_words", query="later")
+_REMOVES = ({"op": "remove", "id": "r1"}, {"op": "remove", "id": "r2"})
+_MIX = intent.Intent(edit=True, mix=True)
+_CLEAR = intent.Intent(edit=True, remove=True, clear_model=True)
+_TWO = (GO_CUT, SECOND_CUT)
+# the cycle-3 review's turn shapes (#2211): message, the model's calls, the reading (None: read)
+SHAPES = {
+    "fit60": ("cut where she says keep going and make it 60 seconds", [_cuts(GO_CUT)] * 3, None),
+    "fit78": ("cut where she says keep going and make it 78 seconds", [_cuts(GO_CUT)] * 2, None),
+    "fit79": ("cut where she says keep going and make it 79 seconds", [_cuts(GO_CUT)], None),
+    "fit60-closer": (
+        "cut where she says keep going and make it 60 seconds",
+        [_cuts(GO_CUT), _cuts(GO_CUT, {"op": "cut_range", "edit_from": 2.0, "edit_to": 20.0})],
+        None,
+    ),
+    "q-answered": (
+        "is later in here? and cut where she says keep going",
+        [_LATER, _cuts(GO_CUT, answer="Yes, at 50 s.")],
+        None,
+    ),
+    "q-then-answer": (
+        "is later in here? and cut where she says keep going",
+        [_LATER, _cuts(GO_CUT), _cuts(GO_CUT, answer="Yes.")],
+        None,
+    ),
+    "q-never": (
+        "is later in here? and cut where she says keep going",
+        [_LATER, _cuts(GO_CUT), _cuts(GO_CUT)],
+        None,
+    ),
+    "q-answered-edit-times": (
+        "is later in here? and cut where she says keep going",
+        [_LATER, _cuts(GO_CUT), _cuts(GO_EDIT, answer="Yes.")],
+        None,
+    ),
+    "mix": ("make a mix and cut where she says keep going", [_cuts(GO_CUT)], _MIX),
+    "mix60": (
+        "make a 60 s mix and cut where she says keep going",
+        [_cuts(GO_CUT)] * 2,
+        intent.Intent(edit=True, mix=True, target_seconds=60.0),
+    ),
+    "mix-ranking": (
+        "make a mix and cut where she says keep going",
+        [call("preview_ranking", style="funny"), _cuts(GO_CUT)],
+        _MIX,
+    ),
+    "clear-with-cut": (
+        "start over and cut where she says keep going",
+        [_cuts(GO_CUT, *_REMOVES), _cuts(GO_CUT)],
+        _CLEAR,
+    ),
+    "clear-alone-then-cut": (
+        "start over and cut where she says keep going",
+        [_cuts(*_REMOVES), _cuts(GO_CUT)],
+        _CLEAR,
+    ),
+    "cut-then-clear": (
+        "start over and cut where she says keep going",
+        [_cuts(GO_CUT), _cuts(*_REMOVES)],
+        _CLEAR,
+    ),
+    "two-cuts": (
+        "cut where she says keep going and the dull bit",
+        [_cuts(GO_CUT, {"op": "cut_range", "edit_from": 10.0, "edit_to": 20.0})],
+        None,
+    ),
+    "keep": (
+        "keep only where she says keep going",
+        [_cuts({"op": "keep_range", "edit_from": 46.8, "edit_to": 48.2})],
+        None,
+    ),
+    "cut-seconds-trims": (
+        "cut 10 seconds including where she says keep going",
+        [_cuts(GO_CUT, {"op": "trim", "id": "r1", "start": 5.0})],
+        None,
+    ),
+    "cut-seconds-two": ("take 10 seconds off, where she says keep going too", [_cuts(*_TWO)], None),
+    "cut-seconds-edit-times": (
+        "take 10 seconds off, where she says keep going too",
+        [_cuts(GO_EDIT, SECOND_CUT)],
+        None,
+    ),
+    "overlap": (
+        "cut where she says keep going",
+        [_cuts(GO_CUT, {"op": "cut_range", "edit_from": 36.0, "edit_to": 39.0})],
+        None,
+    ),
+    "both-versions": ("cut where she says keep going", [_cuts(GO_CUT, GO_EDIT)], None),
+    "cut-then-remove": ("cut where she says keep going", [_cuts(GO_CUT, _REMOVES[0])], None),
+    "trim-into": (
+        "cut where she says keep going",
+        [_cuts({"op": "trim", "id": "r2", "start": 47.0}, GO_CUT)],
+        None,
+    ),
+    "longer": ("cut where she says keep going, make it longer", [_cuts(GO_CUT)] * 2, None),
+    "ending": ("cut the ending where she says keep going", [_cuts(GO_CUT)] * 2, None),
+    "opening": ("cut the opening where she says keep going", [_cuts(GO_CUT)] * 2, None),
+    "dialogue": (
+        "cut where she says keep going but keep the dialogue whole",
+        [_cuts(GO_CUT)] * 2,
+        None,
+    ),
+    "at-most-77": (
+        "take some off where she says keep going too, at most 77 seconds",
+        [_cuts(*_TWO)] * 3,
+        None,
+    ),
+    "at-least-77": (
+        "take some off where she says keep going too, at least 77 seconds",
+        [_cuts(*_TWO)] * 3,
+        None,
+    ),
+    "make-77": (
+        "take some off where she says keep going too, make it 77 seconds",
+        [_cuts(*_TWO)] * 3,
+        None,
+    ),
+    "make-76": (
+        "take some off where she says keep going too, make it 76 seconds",
+        [_cuts(*_TWO)] * 3,
+        None,
+    ),
+    "at-most-77-backs-spent": (
+        "take some off where she says keep going too, at most 77 seconds",
+        [*[_cuts(GO_CUT)] * 3, _cuts(*_TWO)],
+        None,
+    ),
+    "make-75-backs-spent": (
+        "take some off where she says keep going too, make it 75 seconds",
+        [*[_cuts(GO_CUT)] * 3, _cuts(*_TWO)],
+        None,
+    ),
+}
+
+
+class _Reads:
+    """A reader that reads every message as ``reading``."""
+
+    def __init__(self, reading: intent.Intent) -> None:
+        self.reading = reading
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent:
+        return self.reading
+
+
+@pytest.mark.parametrize("case", list(SHAPES))
+def test_the_repair_on_or_off_sends_shows_and_offers_the_same(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2211 review H1: the repair may change only where a cut lands, so a turn's every request,
+    the eval hook's keys, the replies and refusals and each proposal with its suggestions are
+    what they are with the repair off; a moved proposal differs only in its times and line, its
+    suggestions only in their times."""
+    msg, script, reading = SHAPES[case]
+    sent, heard, seen = [], [], []
+    for off in (proposing.SEND_BACK_OFF, {*proposing.SEND_BACK_OFF, "repair_cut_source"}):
+        keys: list[str] = []
+        monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+        monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops, k=keys: k.append(key))
+        fake = FakeProvider([GO_FIND, *script, Reply("Done."), Reply("Done.")])
+        kw = {"reader": _Reads(reading)} if reading is not None else {}
+        turn = session.Turn(fake, _said_in_later(), msg, **kw)
+        turn.start()
+        assert turn.done.wait(10)
+        sent.append(json.dumps(fake.requests, sort_keys=True, default=str))
+        heard.append([key for key in keys if key != "repair_cut_source"])
+        seen.append(
+            [
+                (e["kind"], _offer(e) if e["kind"] == "proposal" else e.get("text") or "")
+                for e in turn.view()["events"]
+                if e["kind"] in ("proposal", "rejected", "reply")
+            ]
+        )
+    assert sent[0] == sent[1] and heard[0] == heard[1]
+    assert [kind for kind, _ in seen[0]] == [kind for kind, _ in seen[1]]
+    for (kind, on), (_, was) in zip(seen[0], seen[1], strict=True):
+        if kind != "proposal" or "where the edit plays them" not in on[0]:
+            assert on == was
+        else:  # moved: the same suggestions, by label
+            assert [s.split(".")[0] for s, _ in on[2]] == [s.split(".")[0] for s, _ in was[2]]
+
+
+def test_a_suggestion_in_source_seconds_is_left_as_the_model_gave_it() -> None:
+    """#2211 review F6: a suggestion has no line to say what code moved, so its cut at the
+    words' source seconds cuts those seconds of the edit, as the model gave them."""
+    right = {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2, "exact": True}
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    given = [{"label": "Cut the words", "ops": [cut]}]
+    fake = FakeProvider(
+        [
+            call("find_words", query="keep going"),
+            call("propose_edit", summary="Cut it.", ops=[right], suggestions=given),
+            Reply("Done."),
+        ]
+    )
+    turn = run(fake, "cut the part where she says keep going", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    sug = next(s for s in prop["suggestions"] if s["summary"] == "Cut the words")
+    assert [(r["source"], r["start"], r["end"]) for r in sug["after"]] == [
+        (B, 0.0, 30.0),
+        (A, 40.0, 56.8),
+        (A, 58.2, 90.0),
+    ]
+
+
+def test_a_cut_at_the_source_seconds_of_words_cuts_those_words_and_the_summary_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model sends the hit's start and end as the edit's seconds, in an edit where the words
+    play 10 s earlier: 46.8-48.2 s of the edit is other words of the same clip. The cut removes the
+    words found, and the proposal says what code changed."""
+    keys: list[str] = []
+    monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops: keys.append(key))
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    fake = FakeProvider(
+        [
+            call("find_words", query="keep going"),
+            call("propose_edit", summary="Cut it.", ops=[cut]),
+            Reply("Done."),
+        ]
+    )
+    turn = run(fake, "cut the part where she says keep going", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    assert prop["kind"] == "proposal", turn.view()["events"]
+    assert [(r["source"], r["start"], r["end"]) for r in prop["after"]] == [
+        (B, 0.0, 30.0),
+        (A, 40.0, 46.8),
+        (A, 48.2, 90.0),
+    ]
+    assert keys == ["repair_cut_source"] and len(fake.requests) == 2  # no send-back
+    assert prop["summary"].startswith(
+        "Cut it. The assistant cut 46.8 to 48.2 s of the edit, but those are the words' times in "
+        "the source; Cutpoint cut 36.8 to 38.2 s, where the edit plays them."
+    )
+
+
+def test_a_cut_is_left_alone_when_the_turn_searched_no_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a find_words call in the turn the same op is the model's own seconds."""
+    keys: list[str] = []
+    monkeypatch.setattr(proposing, "SEND_BACK_SEEN", lambda key, _ops: keys.append(key))
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    fake = FakeProvider([call("propose_edit", summary="Cut it.", ops=[cut]), Reply("Done.")])
+    turn = run(fake, "cut from 46.8 to 48.2", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    assert "repair_cut_source" not in keys
+    assert "Cutpoint cut" not in prop.get("summary", "")
+
+
+# What the model is sent, as origin/main's code (ceb6e570) builds it: the sha256 of the first
+# request and of the second, which holds the find_words result, as sorted-key JSON
+MODEL_SENT = "9f64d1049b690b2a6922b4658f970a62436ede574c329e4f9af786d1f3de9edf"
+
+
+def test_what_the_model_is_sent_is_what_it_was_before_the_cut_repair() -> None:
+    """The cut repair is code only: the system text, the rules, the tool definitions and a
+    find_words result are byte for byte what origin/main sent."""
+    fake = FakeProvider([call("find_words", query="the big"), Reply("ok")])
+    run(fake, "cut the part where she says the big", proj=spoken_project())
+    sent = json.dumps(fake.requests[:2], sort_keys=True, default=str).encode()
+    assert hashlib.sha256(sent).hexdigest() == MODEL_SENT
 
 
 @needs_ffmpeg

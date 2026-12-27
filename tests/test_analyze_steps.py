@@ -1600,6 +1600,16 @@ def test_another_holds_heal_also_restores_what_the_killed_save_held(tmp_path):
     assert tree(tmp_path) == {"a.json": b"old a"}
 
 
+@pytest.mark.parametrize("marker", ["{", "[" * 100_000 + "]" * 100_000], ids=["garbled", "deep"])
+def test_a_marker_nested_too_deeply_is_an_unreadable_one(tmp_path, marker):
+    """It leaves the hold's own names: the backup of one goes back over its file."""
+    write(tmp_path / cache.SAVING, marker.encode())
+    write(tmp_path / "a.json.0123abcd.bak", b"old a")
+    with cache.hold_outputs(tmp_path, ["a.json"]):
+        pass
+    assert tree(tmp_path) == {"a.json": b"old a"}
+
+
 @pytest.mark.parametrize(
     "listed", ['["../outside", "/abs", "C:\\\\x", "../outside/y.json", 5, ""]', '"abc"', "{}"]
 )

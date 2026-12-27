@@ -108,6 +108,7 @@ ffmpeg skip themselves when Cutpoint cannot find it (`CUTPOINT_FFMPEG`, the test
   this repository include `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
 - Keep a pull request to one topic. Describe what changed and how you checked it.
 - Update the docs in `docs/` when behaviour changes. Only document what the code does.
+- `docs/commands.md` and `docs/reference.md`: lines stay under 400 characters and table cells under 300 (`tests/test_docs_size.py`): new behaviour is a new table row or a short bullet under Details.
 - A user-facing change adds one fragment file to `changelog.d/`, never a line to `CHANGELOG.md`
   (two pull requests then never edit the same file). Name it `<issue or PR number>.<type>.md`
   with `<type>` one of `added`, `changed`, `fixed`, `removed` or `security`, for example
