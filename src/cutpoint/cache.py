@@ -306,7 +306,7 @@ def _heal_backups(folder: Path, names: Collection[str]) -> None:
     leftovers: list[str] = []  # created files and temp files of the killed save
     if marked:
         try:
-            doc = json.loads(marker.read_text(encoding="utf-8"))
+            doc = loads(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             doc = None
 
@@ -484,7 +484,7 @@ def remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-def _loads(text: str) -> Any:
+def loads(text: str) -> Any:
     """``json.loads(text)``; a document nested past the parser's depth raises ValueError (as
     a malformed one does), not RecursionError."""
     try:
@@ -498,8 +498,8 @@ def load_json(path: Path) -> Any | None:
     try:
         found, data = _held_bytes(path)
         if found:
-            return None if data is None else _loads(data.decode("utf-8-sig"))
-        return _loads(path.read_text(encoding="utf-8-sig"))
+            return None if data is None else loads(data.decode("utf-8-sig"))
+        return loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):  # ValueError: JSONDecodeError, UnicodeDecodeError, too deep
         return None
 
@@ -535,7 +535,7 @@ def read_json(path: Path, hint: str = "") -> Any:
         text = (
             data.decode("utf-8-sig") if data is not None else path.read_text(encoding="utf-8-sig")
         )
-        return _loads(text)  # BOM: PowerShell 5.1 UTF8
+        return loads(text)  # BOM: PowerShell 5.1 UTF8
     except FileNotFoundError:
         raise
     except OSError as err:  # e.g. permission denied, a directory
