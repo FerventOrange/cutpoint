@@ -343,6 +343,16 @@ def run_events(
     is_cam = project_kind(hl) == ACTION_CAM
     if layers is None:
         layers = ACTION_CAM_LAYERS if is_cam else DEFAULT_LAYERS
+    # --force only ignores the cache of a layer that runs: a layer left out is not added (#1228)
+    idle = tuple(dict.fromkeys(x for x in force if x not in layers))
+    if idle:
+        jsonout.log_warn(
+            "force_layer_not_run",
+            f"--force {' '.join(idle)} has no effect: this run does not run "
+            f"{'that layer' if len(idle) == 1 else 'those layers'} (it runs "
+            f"{' '.join(layers)}); add {'it' if len(idle) == 1 else 'them'} with --layers",
+            logger=logger,
+        )
     if cached_ocr is None:
         cached_ocr = not is_cam
     preflight(layers)

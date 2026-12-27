@@ -196,3 +196,64 @@ def test_run_events_leaves_the_callers_parameters_as_they_were(tmp_path: Path, m
         )
     assert (repr(ocr), repr(vlm)) == before
     assert ocr.project is None and vlm.model == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "layers", "force", "idle", "visual_forced"),
+    [
+        (None, None, ("audio", "visual"), ["visual"], None),
+        ("action-cam", None, ("audio", "visual"), [], True),
+        (None, ("audio", "visual"), ("audio", "visual"), [], True),
+        (None, None, ("audio",), [], None),
+    ],
+    ids=["visual-outside-the-set", "action-cam", "layers-names-it", "audio-in-the-set"],
+)
+def test_force_of_a_layer_the_run_does_not_run_is_a_warning(
+    tmp_path, monkeypatch, caplog, kind, layers, force, idle, visual_forced
+):
+    """#1228: `--force audio visual` on a project that does not run `visual` forced audio and
+    said nothing about visual; the layer is named once, before any layer runs."""
+    from cutpoint.events import sheets as sheets_mod  # noqa: PLC0415
+    from cutpoint.events import visual  # noqa: PLC0415
+
+    src = _source(tmp_path, "a")
+    stub_run_events(monkeypatch, [src], {"style_kind": kind} if kind else None)
+    forced: dict[str, bool] = {}
+
+    class Det:
+        device = "cpu"
+
+        def close(self):
+            pass
+
+    def detect(s, det, params, force=False):
+        forced["audio"] = force
+        return []
+
+    def run_layer(sources, params, force=False, **kw):
+        forced["visual"] = force
+        return {}
+
+    def stop(project, sources):
+        raise _Stop
+
+    monkeypatch.setattr(pipeline, "PannsDetector", Det)
+    monkeypatch.setattr(pipeline, "detect_audio_events", detect)
+    monkeypatch.setattr(pipeline, "_vision_client", lambda *a, **k: (None, False, False))
+    monkeypatch.setattr(pipeline, "_voice_layer", lambda *a: None)
+    monkeypatch.setattr(pipeline, "_crash_layer", lambda *a, **k: stop(None, None))
+    monkeypatch.setattr("cutpoint.analyze._cuda", lambda: False)
+    monkeypatch.setattr("cutpoint.events.voice.needs_run", lambda *a, **k: False)
+    monkeypatch.setattr(visual, "run_layer", run_layer)
+    monkeypatch.setattr(sheets_mod, "write_visual_sheets", stop)
+    caplog.set_level(logging.WARNING, logger="cutpoint.events.pipeline")
+    with jsonout.run("events") as result, pytest.raises(_Stop):
+        pipeline.run_events(tmp_path, layers=layers, force=force, discover=False, sheets=True)
+    warned = [w for w in result.warnings if w["code"] == "force_layer_not_run"]
+    assert len(warned) == (1 if idle else 0)
+    assert caplog.text.count("has no effect") == len(warned)
+    if idle:
+        assert f"--force {' '.join(idle)} has no effect" in warned[0]["message"]
+        assert "--layers" in warned[0]["message"]
+    assert forced.get("audio") is ("audio" in force)
+    assert forced.get("visual") is visual_forced

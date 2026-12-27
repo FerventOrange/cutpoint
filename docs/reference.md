@@ -183,6 +183,7 @@ command that `edit` runs gives it there too.
 | `footage_unreachable` | `crashes`, `events` (so `360 analyze`) | A source is not reachable (offline drive, moved file) and was skipped | Reconnect it and run again |
 | `no_telemetry` | `crashes`, `events` (crash layer) | A source has no IMU telemetry; its crashes come from the transcript only | Nothing |
 | `no_visual_layer` | `crashes`, `events` (crash layer) | A source has no visual layer, so crashes are found without what the camera sees | Run `cutpoint events` first when the message says so |
+| `force_layer_not_run` | `events` (so `edit --events`) | `--force` names a layer this run does not run, so it does nothing for it. The run went on | Add the layer to `--layers`, for example `--layers audio visual --force audio visual` |
 | `highlights_not_updated` | `crashes`, `events` | A source could not be reached, so `highlights.json` is unchanged | Run again once the source is back |
 | `pano_mixed_sources` | `clips` (so `edit`), `extend`, `assemble <project>` | The run's 360 clips are not rendered like-for-like | Export with `--pano-source dfisheye` to compare |
 | `stitch_skipped` | `clips`, `assemble <project>` | A 360 export could not stitch first; it used the 360 preview | See [auto stitch](workflows/360.md#auto-stitch-on-export) |
