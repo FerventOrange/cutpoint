@@ -37,7 +37,7 @@ limit is fixed.
 
 - Hosted Vision models are sent no fixed seed, so their ratings of the same moments can differ between runs. Ollama ratings repeat with the same model setup; use Ollama when you need repeatable ratings. (#1866)
 - Sound-event and visual results cached before Cutpoint 0.6.0 are not made again, so they lack two fixes: the sound events at the joins of a recovered (`--recover`) multi-part source, and the visual layer's second decode at 1 fps when a source's keyframes are more than 1.5 s apart after its first 12 s (those stretches score 0). (#1228)
-- To make sound-event and visual results cached before Cutpoint 0.6.0 again, run `cutpoint events <project> --force audio visual`; voice results of that age are made again on their own. (#1228)
+- To make sound-event and visual results cached before Cutpoint 0.6.0 again, run `cutpoint events <project> --layers audio ocr vlm visual --force audio visual` (for an action-cam project `--force audio visual` alone is enough): it redoes those two layers and runs the others as usual; voice results of that age are made again on their own. (#1228)
 - With "Recognize footage with vision model" off, crash detection can still ask a vision model for its activity profile. (#2215)
 - When a frame read for the footage vision check fails (for example a network drive's timeout), the source stays unsure and is named in the `vision_check_missing` warning (`why_not` `no_frames`). (#2215)
 - A VLM description cached before the transcript-window rule is kept while no cached transcript of its source is newer than its cache file, else it is asked again. Descriptions cached without the fixed seed are asked again once. (#2215)
