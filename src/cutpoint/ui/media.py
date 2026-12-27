@@ -342,10 +342,12 @@ class ProxyWindow:
         audio_streams: int,
         color: str,
         copy: bool | None = None,
+        content: str | None = None,
     ) -> None:
         self.project, self.real, self.key = project, real, key
-        # whether ``key`` was made for a read of the timeline copy (None: not said)
-        self.copy = copy
+        # whether ``key`` was made for a read of the timeline copy (None: not said), and the
+        # content key it was named from, which a refusal for a changed copy forgets
+        self.copy, self.content = copy, content
         self.lo, self.hi = lo, hi
         self.audio_streams, self.color = audio_streams, color
         self.proc: subprocess.Popen[str] | None = None  # set and cleared under ``Media.lock``
@@ -476,51 +478,57 @@ class Media:
         """Forget what was probed for content key ``key``, so its next request probes it again.
         A build or decode that finds the timeline copy changed since the key was named calls it:
         the key's ``copy_reads`` mark was set by a probe that read the other file than the
-        key's name says, which would refuse every later request of the key for good. No lock:
-        the probe takes none for these."""
-        self.probed.pop(key, None)
-        self.still_color.pop(key, None)
-        for marks in (self.copy_reads, self.cut_mixes, self.offset_tracks, self.unread_starts):
-            marks.discard(key)
-
-    def _forget_read(self, real: Path) -> None:
-        """:meth:`_forget` for ``real`` named with and without a timeline copy: a build knows its
-        proxy key, not the content key it was named from."""
-        try:
-            st = real.stat()
-        except OSError:
-            return
-        for copy in (False, True):
-            self._forget(self._hash(real, st, copy))
+        key's name says, which would refuse every later request of the key for good. A key being
+        probed is left alone: its probe is newer than the refusal, and its marks are not
+        yet all set."""
+        with self.probe_lock:
+            if key in self.probing:
+                return
+            self.probed.pop(key, None)
+            self.still_color.pop(key, None)
+            for marks in (self.copy_reads, self.cut_mixes, self.offset_tracks, self.unread_starts):
+                marks.discard(key)
 
     def info(self, real: Path, key: str) -> tuple[bool, float, int, str] | None:
         """``(browser plays it as is, duration, audio tracks, colour filter of its proxy)``, or
         None if unreadable. The filter is :func:`~cutpoint.encode.preview_filter`'s, "" for a
         source that plays as is. One ffprobe per key: concurrent callers of a key not probed yet
-        wait for the first one's result (no lock is held while it probes)."""
-        while key not in self.probed:
+        wait for the first one's result (no lock is held while it probes). None too, with
+        nothing cached, when the probe read another file than ``key`` is named for
+        (:meth:`_probe`): the page sees the key as not probed and asks again."""
+        while True:
+            try:
+                return self.probed[key]  # one read: a forget may come between a check and it
+            except KeyError:
+                pass
             with self.probe_lock:
                 gate = self.probing.get(key)
                 mine = gate is None and key not in self.probed
                 if mine:
                     gate = self.probing[key] = threading.Event()
             if gate is None:  # probed meanwhile
-                break
+                continue
             if not mine:
                 gate.wait()  # then probed, or its probe raised: this caller probes
                 continue
             try:
-                self._probe(real, key)
+                if not self._probe(real, key):
+                    return None
             finally:
                 with self.probe_lock:
                     del self.probing[key]
                 gate.set()
-        return self.probed[key]
 
-    def _probe(self, real: Path, key: str) -> None:
-        """Probe ``real`` into ``self.probed[key]`` (see :meth:`info`)."""
+    def _probe(self, real: Path, key: str) -> bool:
+        """Probe ``real`` into ``self.probed[key]`` (see :meth:`info`). False: nothing cached,
+        because the probe read the timeline copy (or not) otherwise than ``key`` was named for:
+        its marks and its result would not fit the name, and be served again whenever the copy
+        state returns to it."""
         try:
             i = probe(real)
+            read = timeline_read(i)
+            if key != self._hash(real, real.stat(), read):
+                return False
             ok = (
                 real.suffix.lower() in BROWSER_CONTAINERS
                 and i.vcodec in BROWSER_VIDEO
@@ -541,12 +549,13 @@ class Media:
                 self.unread_starts.add(key)
             if mix_cut(i, starts=starts if complete else None):
                 self.cut_mixes.add(key)
-            if timeline_read(i):
+            if read:
                 self.copy_reads.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
             self.probed[key] = None
+        return True
 
     @overload
     def _proxy_key(self, key: str) -> str: ...
@@ -663,13 +672,16 @@ class Media:
             proxy = _own(project, f"{UI_DIR}/proxy/{key}.mp4")  # never built through a link
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")  # nor its temporary
             if window is not None and not proxy.is_file():
-                self._focus(project, real, key, res, *window, queue=queue, copy=copy)
+                self._focus(
+                    project, real, key, res, *window, queue=queue, copy=copy, content=content
+                )
             with self.lock:
                 if not proxy.is_file() and self.proxies.get((project, key)) != "preparing":
                     self.proxies[project, key] = "preparing"
                     self.pool.submit(
-                        self._build, project, real, proxy, key, res[2], res[3], res[1], copy
-                    )
+                        self._build, project, real, proxy, key, res[2], res[3], res[1], copy,
+                        content,
+                    )  # fmt: skip
         return self.status(project, path)[0]
 
     def _focus(
@@ -683,6 +695,7 @@ class Media:
         *,
         queue: bool = False,
         copy: bool | None = None,
+        content: str | None = None,
     ) -> None:
         """The user looks at ``[lo, hi]`` s of a source: queue a window proxy around it unless a
         ready or running one covers it. The request goes ahead of (and drops) earlier queued
@@ -690,7 +703,8 @@ class Media:
 
         ``queue``: it goes behind the queued ones instead, unless one of them covers it or
         PROXY_WINDOWS_QUEUED wait already (the page asks again later), and kills nothing.
-        ``copy``: the source is one of ``copy_reads`` (see :func:`_copy_changed`)."""
+        ``copy``: the source is one of ``copy_reads`` (see :func:`_copy_changed`); ``content``:
+        its content key."""
         dur = res[1]
         if dur > 0:
             lo, hi = min(lo, dur), min(hi, dur)
@@ -702,7 +716,7 @@ class Media:
         if span[1] <= span[0]:
             return
         want = (min(math.floor(lo * 100), span[1]), min(math.ceil(hi * 100), span[1]))
-        win = ProxyWindow(project, real, key, *span, res[2], res[3], copy)
+        win = ProxyWindow(project, real, key, *span, res[2], res[3], copy, content)
         _own(project, f"{UI_DIR}/proxy/{win.name}.mp4")  # never built through a link
         _own(project, f"{UI_DIR}/proxy/{win.name}.part.mp4")  # nor its temporary
         with self.lock:
@@ -764,7 +778,8 @@ class Media:
             gpu = self._gpu_encoder()
             if _copy_changed(win.real, win.copy):  # the next request names it anew
                 logger.info("window proxy of %s not built: its timeline copy changed", what)
-                self._forget_read(win.real)
+                if win.content:
+                    self._forget(win.content)
                 return
             lo, hi = win.lo / 100, win.hi / 100
             files = _proxy_sound(win.real, win.audio_streams, lo, hi)
@@ -1032,6 +1047,7 @@ class Media:
         color: str = "",
         duration: float = 0.0,
         copy: bool | None = None,
+        content: str | None = None,
     ) -> None:
         tmp = proxy.with_name(f"{key}.part.mp4")
         state = "failed"
@@ -1043,7 +1059,8 @@ class Media:
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
             if _copy_changed(real, copy):  # failed, not stored: the next request names it anew
                 logger.warning("proxy of %s not built: its timeline copy changed", real.name)
-                self._forget_read(real)
+                if content:
+                    self._forget(content)
                 return
             gpu = self._gpu_encoder()
             track = ((project, key), duration)  # the page shows how far the whole proxy got
@@ -1323,6 +1340,8 @@ class Media:
         """
         real = remap_source(path)
         content, res = self._lookup(real)
+        if content is not None and content not in self.probed:
+            return {"pending": True}  # its probe was not kept (info): the page asks again
         if res is None or content is None:
             return None
         if res[2] == 0:

@@ -215,6 +215,7 @@ def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(
     def probe_again(_real, key):
         probes.append(key)
         media.probed[key] = (False, 3.0, 2, "")
+        return True
 
     monkeypatch.setattr(media, "_probe", probe_again)
     content = media.key(src)

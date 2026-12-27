@@ -15,6 +15,8 @@ import logging
 import shutil
 import struct
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -252,6 +254,7 @@ def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(tmp_path, 
     def probe_again(_real, key):
         probes.append(key)
         media.probed[key] = (False, 3.0, 1, "")
+        return True
 
     monkeypatch.setattr(media, "_probe", probe_again)
     content = media.key(src)
@@ -259,21 +262,102 @@ def test_a_key_marked_for_a_copy_it_was_not_named_for_is_probed_again(tmp_path, 
     media.probed[content] = (False, 3.0, 1, "")
     media.copy_reads.add(content)  # what the probe did when the copy was registered
     folder = project / "ui" / "proxy"
+    window = (0.0, 3.0) if kind == "window" else None
 
     def request() -> None:
-        media.info(src, content)
-        copy = content in media.copy_reads
-        if kind == "whole":
-            media._build(project, src, folder / "k.mp4", "k", 1, "", 3.0, copy)
-        else:
-            media._build_window(ui_media.ProxyWindow(project, src, "k", 0, 300, 1, "", copy))
+        # through prepare: it passes the copy flag and the content key on to the build
+        media.prepare(project, str(src), window)
+        media.pool.submit(lambda: None).result(10)
+        _wait_until(lambda: lane_idle(media))
 
-    request()
-    assert not encodes.calls and not list(folder.glob("*.mp4"))
-    assert content not in media.probed and content not in media.copy_reads
-    request()
+    try:
+        request()
+        assert not encodes.calls and not list(folder.glob("*.mp4"))
+        assert content not in media.probed and content not in media.copy_reads
+        request()
+    finally:
+        media.shutdown()
     assert probes == [content]
-    assert len(encodes.calls) == 1 and list(folder.glob("*.mp4"))
+    assert len(encodes.calls) == (2 if window else 1) and list(folder.glob("*.mp4"))
+
+
+def _wait_until(done) -> None:
+    end = time.monotonic() + 10
+    while not done() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert done()
+
+
+def lane_idle(media: ui.Media) -> bool:
+    with media.lock:
+        return not media.window_lane.queue and media.window_lane.running is None
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("named_with_copy", [False, True], ids=["named-plain", "named-copy"])
+def test_a_probe_that_read_another_file_than_its_key_names_is_not_kept(
+    tmp_path, monkeypatch, named_with_copy
+):
+    """A key is named for "no copy" (or "copy") at stat time but its probe finds the copy
+    registered (or removed): its result and marks would not fit its name and be served again
+    whenever the copy state returns to it. Nothing is cached then, the page asks again, and
+    with the state stable the next request probes and builds under the name of what it reads."""
+    src = make_recording(tmp_path / "a.ts", 2, [(0.0, None)], rate=RATE, codec="aac")
+    copy = tmp_path / "timeline.ts"
+    shutil.copy(src, copy)
+    project = tmp_path / "p"
+    project.mkdir()
+    state = {"copy": named_with_copy}
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: str(copy) if state["copy"] else None)
+    media = _media(monkeypatch, Encodes())
+    content = media.key(src)
+    assert content is not None
+    state["copy"] = not named_with_copy  # changes between the stat and the probe
+    try:
+        assert media.info(src, content) is None
+        assert content not in media.probed and content not in media.copy_reads
+        assert content not in media.still_color
+        now = media.key(src)
+        assert now is not None and now != content
+        assert media.info(src, now) is not None
+        assert (now in media.copy_reads) == (not named_with_copy)
+        media.prepare(project, str(src))
+        media.pool.submit(lambda: None).result(30)
+    finally:
+        media.shutdown()
+    assert (project / "ui" / "proxy" / f"{media._proxy_key(now)}.mp4").is_file()
+    assert media.status(project, str(src))[0] == "ready"
+
+
+def test_a_forget_leaves_a_key_that_is_being_probed_alone():
+    """A refused build forgets its own key; a key a request thread is probing right then keeps
+    its marks and the stills' colour filter (its probe is newer than the refusal)."""
+    media = ui.Media()
+    media.probed["k"] = (False, 3.0, 1, "")
+    media.copy_reads.add("k")
+    media.still_color["k"] = "f"
+    media.probing["k"] = threading.Event()
+    media._forget("k")
+    assert "k" in media.probed and "k" in media.copy_reads and "k" in media.still_color
+    del media.probing["k"]
+    media._forget("k")
+    assert "k" not in media.probed and "k" not in media.copy_reads
+    assert "k" not in media.still_color
+
+
+def test_info_survives_a_forget_between_its_check_and_its_read():
+    """A forget landing right after the check of ``info`` is no KeyError (a 500 for the
+    request)."""
+
+    class Forgotten(dict):
+        def __contains__(self, key):
+            had = super().__contains__(key)
+            self.pop(key, None)  # the forget lands after the check
+            return had
+
+    media = ui.Media()
+    media.probed = Forgotten({"k": (False, 3.0, 1, "")})
+    assert media.info(Path("a.ts"), "k") == (False, 3.0, 1, "")
 
 
 @needs_ffmpeg
