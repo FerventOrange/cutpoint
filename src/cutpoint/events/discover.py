@@ -2356,7 +2356,12 @@ def discover_regions(
     where = f"discovery {game}"
     regions = guard_regions(proposals_to_regions(proposals), where)
     game_frames = gameplay_frames(frames, params)
-    cover = covered if covered is not None else (*regions, bigtext_region())
+    # the big-text check as the reader places it on the frames' picture (not on the bars)
+    pic = _common_picture(_picture(f) for f in game_frames)
+    if covered is None:
+        cover = (*regions, bigtext_region(pic))
+    else:  # a preset's generic big-text check comes unplaced (HudPreset.all_regions())
+        cover = tuple(bigtext_region(pic) if r == bigtext_region() else r for r in covered)
     # score popups are not read, but their labels are no notices either
     cover += tuple(_padded(p, "notice") for p in proposals if p["kind"] == "popup")
     # a preset's own score readout, or the one discovery suggests for it
