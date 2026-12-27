@@ -14,7 +14,7 @@ from typing import Any
 
 from cutpoint import default_fit, pool_record
 from cutpoint.assistant import intent
-from cutpoint.assistant.amounts import WORD_EDGE_S, edit_map, tolerance
+from cutpoint.assistant.amounts import WORD_EDGE_S, row_at, tolerance
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.host import TurnHost
 from cutpoint.assistant.ops import TIMING_FIELDS
@@ -290,16 +290,8 @@ class Offers(TurnHost):
         if any(str(s.get("label") or "").lower() in said for s in p.segments if s.get("label")):
             return None
         planned = p.edges.plan(p.segments) if p.edges is not None else None
-        t = clocks[0]
-        spans = edit_map(p.segments, planned)
-        return next(
-            (
-                s["id"]
-                for s, (a, z) in zip(p.segments, spans, strict=True)
-                if a + 0.05 < t < z - 0.05
-            ),
-            None,
-        )
+        i = row_at(p.segments, planned, clocks[0])
+        return None if i is None else p.segments[i]["id"]
 
     def _removed_at(self, sid: str, ops: list[dict[str, Any]]) -> dict[str, Any] | None:
         """Code's proposal of :meth:`_built_from_reading` for the clip ``sid`` removed by its
