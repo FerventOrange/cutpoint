@@ -292,7 +292,7 @@ command that `edit` runs gives it there too.
 <summary>Stream copy of joined recordings</summary>
 
 - `timeline_remuxed`: the copy is `timeline.mpg` for an MPEG program stream whose codecs a program stream can hold, otherwise `timeline.mkv`; kept until the cache is cleared.
-- `timeline_remux_failed`: less free space than 1.05 times the recording, ffmpeg failed, or the copy came out wrong (it failed its check); the WARNING says which.
+- `timeline_remux_failed`: less free space than 1.05 times the recording, ffmpeg failed, or the copy came out wrong (it failed its check); the WARNING says which. For a program stream whose Matroska copy failed too, after its `timeline.mpg`, it says why each failed.
   `clips` and `events` stop instead for a source the analysis read through a copy.
 
 </details>

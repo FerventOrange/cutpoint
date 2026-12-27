@@ -389,7 +389,7 @@ def _make_copy(
 ) -> Path | None:
     """:func:`ensure_copy` holding the copy's lock: the copy another run made while this one
     waited is used, else it is remuxed (:func:`copy_kind`; a program stream whose copy fails is
-    remuxed once more as an MPEG-TS) and checked (:func:`copy_fault`). The new copy replaces any
+    remuxed once more as Matroska) and checked (:func:`copy_fault`). The new copy replaces any
     of another kind in ``cdir``."""
     if (copy := _registered(key, cdir, st)) is not None:
         return copy
@@ -413,12 +413,13 @@ def _make_copy(
     try:
         with stage.unrepaired():
             info = probe(io)
+        kind = copy_kind(src, info)  # probes again a program stream with two sound tracks or more
     except FFmpegError as err:
         _failed(src, verdict, f"ffprobe failed: {err}", key)
         return None
-    kind = copy_kind(src, info)
     logger.info("%s: remuxing a stream copy (%s) into the cache", src.name, _size(st.st_size))
     part = _part(cdir, kind)
+    first = ""  # the fault of the copy a fallback was made for: the WARNING names both
     try:
         while True:
             try:
@@ -434,10 +435,11 @@ def _make_copy(
             with contextlib.suppress(OSError):  # still locked: a later run removes it
                 part.unlink(missing_ok=True)
             if (fallback := _FALLBACK.get(kind)) is None:
-                _failed(src, verdict, fault, key)
+                _failed(src, verdict, _then(first, kind, fault), key)
                 return None
             logger.info("%s: no %s stream copy (%s); remuxing it as %s", src.name,
                         kind.muxer, fault, fallback.muxer)  # fmt: skip
+            first = fault
             kind = fallback
             part = _part(cdir, kind)
         copy = cdir / kind.file
@@ -446,7 +448,7 @@ def _make_copy(
     except FFmpegError as err:
         with contextlib.suppress(OSError):
             part.unlink(missing_ok=True)
-        _failed(src, verdict, f"ffmpeg failed: {err}", key)
+        _failed(src, verdict, _then(first, kind, f"ffmpeg failed: {err}"), key)
         return None
     except BaseException:
         with contextlib.suppress(OSError):  # still locked (Windows, right after Ctrl+C)
@@ -459,6 +461,12 @@ def _make_copy(
     cache.save_json(cdir / TIMELINE_FILE, {**verdict.to_json(), "copy_size": size})
     _register(key, copy, st)
     return copy
+
+
+def _then(first: str, kind: CopyKind, fault: str) -> str:
+    """Why no copy was made: ``fault``, the fault of the copy as ``kind``, after ``first``, the
+    fault of the copy that ``kind`` was the fallback of ("" when there was none)."""
+    return f"{first}; as {kind.muxer}: {fault}" if first else fault
 
 
 def _part(cdir: Path, kind: CopyKind) -> Path:
@@ -485,7 +493,8 @@ def copy_fault(copy: Path, verdict: Verdict, info: MediaInfo, map_file: Path, so
     (:func:`packets_fault`, with :func:`copy_slack` and :func:`reorder_limit`): one pass over the
     packets of the copy, and of the recording's pictures, with PyAV, nothing decoded. Without
     the map (the recording's packets could not be read) its length and its streams are not
-    checked; a copy PyAV cannot read is not checked at all (a WARNING), as before the check."""
+    checked; a copy, or recording, PyAV cannot read is not checked at all (a WARNING), as before
+    the check."""
     import av  # noqa: PLC0415 - loads the ffmpeg libraries
     from av.error import FFmpegError as AVError  # noqa: PLC0415
 
@@ -499,7 +508,12 @@ def copy_fault(copy: Path, verdict: Verdict, info: MediaInfo, map_file: Path, so
         with av.open(str(copy)) as media:
             return packets_fault(timing.walk(media), plays, slack, reorder, known)
     except (AVError, OSError) as err:
-        logger.warning("%s: the stream copy could not be checked (%s); it is used", copy, err)
+        logger.warning(
+            "%s: the stream copy or its recording could not be read for its check (%s); the "
+            "copy is used",
+            copy,
+            err,
+        )
         return ""
 
 

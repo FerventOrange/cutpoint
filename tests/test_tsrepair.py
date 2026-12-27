@@ -753,6 +753,50 @@ def test_a_new_copy_is_made_in_the_kind_its_recording_can_be_held_in(
     assert tsrepair.copy_kind(Path("rec"), info) is kind
 
 
+@pytest.mark.parametrize(
+    ("codecs", "kind"),
+    [(["ac3", "mp2"], tsrepair.PROGRAM_STREAM), (["mp2", "aac"], tsrepair.MATROSKA)],
+    ids=["both written", "the second one aac"],
+)
+def test_a_program_stream_with_two_sound_tracks_is_held_by_both(monkeypatch, codecs, kind):
+    """#2197: the probe names the first track's codec only, so the others are probed: a program
+    stream is copied as one only when the ``mpeg`` muxer writes every track."""
+    streams = [{"codec_type": "video", "codec_name": "mpeg2video"}]
+    streams += [{"codec_type": "audio", "codec_name": c} for c in codecs]
+    monkeypatch.setattr(tsrepair, "ffprobe_json", lambda *a, **kw: {"streams": streams})
+    info = media_info(Path("rec"), container="mpeg", vcodec="mpeg2video", acodec=codecs[0],
+                      audio_streams=2)  # fmt: skip
+
+    assert tsrepair.copy_kind(Path("rec"), info) is kind
+
+
+def test_a_failed_probe_of_the_sound_tracks_is_a_copy_that_could_not_be_made(
+    media, scans, monkeypatch
+):
+    """PR #2218 review: a failed (or timed out) probe of the sound tracks of a program stream with
+    two was not caught as a failed probe of the recording is, so it stopped the command; it is a
+    copy that could not be made: the warning, and the recording is read as it is."""
+    result = jsonout.Result("test")
+    monkeypatch.setattr(jsonout, "_active", result)
+    src = media["ps"]
+    verdict = tsrepair.check(src)
+    assert verdict is not None
+    info = media_info(src, container="mpeg", vcodec="mpeg2video", acodec="mp2", audio_streams=2)
+    monkeypatch.setattr(tsrepair, "probe", lambda path: info)
+
+    def timed_out(*args, **kw):
+        raise FFmpegError("ffprobe timed out")
+
+    monkeypatch.setattr(tsrepair, "ffprobe_json", timed_out)
+
+    assert tsrepair.ensure_copy(src, verdict) is None
+
+    assert [w["code"] for w in result.warnings] == ["timeline_remux_failed"]
+    assert "ffprobe failed: ffprobe timed out" in result.warnings[0]["message"]
+    assert not scans.remuxes
+    _no_copy(src)
+
+
 def _listed_in(cdir: Path, entry_file: str | None, src: Path) -> Path:
     """The timeline index with an entry for ``src`` naming ``entry_file`` (below the cache
     folder; None: no entry, as when it was lost) and the copy's size as ``copy_size``."""
@@ -1001,6 +1045,9 @@ def test_a_program_stream_whose_copy_as_one_fails_gets_a_matroska_copy(
     assert tsrepair.ensure_copy(src, verdict) is None
     assert [c[-2] for c in scans.remuxes] == ["mpeg", "matroska"]
     assert [w["code"] for w in result.warnings] == ["timeline_remux_failed"]
+    # PR #2218 review: the warning names why each copy failed, not the last one alone
+    why = "ffmpeg failed: Nothing was written into output file"
+    assert f"({why}; as matroska: {why}); it is read" in result.warnings[0]["message"]
     assert stage.staged_path(str(src)) == str(src)
     assert not list(cache.source_dir(src).glob("timeline.*.part.*"))
     assert not (cache.source_dir(src) / "timeline.mpg").exists()
@@ -1030,20 +1077,29 @@ def test_a_program_stream_keeps_its_matroska_copy(media, scans, tmp_path, lost):
 
 
 @pytest.mark.slow
-def test_a_copy_that_fails_its_check_is_not_used(scans, monkeypatch, tmp_path):
+@pytest.mark.parametrize("then", ["check", "ffmpeg"], ids=["fails its check", "ffmpeg fails"])
+def test_a_copy_that_fails_its_check_is_not_used(scans, monkeypatch, tmp_path, then):
     """A copy whose timestamps still jump (here the copy written twice over, as a join) is
-    removed; a program stream's is made again as a Matroska copy, and when that fails the check
-    too, it is warned of as a copy that could not be made, and the recording is read as it is."""
+    removed; a program stream's is made again as a Matroska copy, and when that fails too (its
+    check or its ffmpeg run), it is warned of as a copy that could not be made, naming why each
+    failed (PR #2218 review: the first was only logged), and the recording is read as it is."""
     result = jsonout.Result("test")
     monkeypatch.setattr(jsonout, "_active", result)
     src = _stamped_ps(tmp_path)
-    scans.after = lambda part: part.write_bytes(part.read_bytes() * 2)
+    if then == "check":
+        scans.after = lambda part: part.write_bytes(part.read_bytes() * 2)
+    else:
+        scans.after = lambda p: p.write_bytes(p.read_bytes() * 2) if p.suffix == ".mpg" else None
+        scans.fail, scans.failing = FFmpegError("boom"), ("matroska",)
 
     assert tsrepair.prepare_sources([src]) == {}
 
     assert [c[-2] for c in scans.remuxes] == ["mpeg", "matroska"]
     assert [w["code"] for w in result.warnings] == ["timeline_remux_failed"]
-    assert "the copy was wrong: " in result.warnings[0]["message"]
+    second = {"check": "the copy was wrong: ", "ffmpeg": "ffmpeg failed: boom"}
+    message = result.warnings[0]["message"]
+    assert "(the copy was wrong: its timestamps still jump at " in message
+    assert f"; as matroska: {second[then]}" in message
     _no_copy(src)
     assert stage.staged_path(str(src)) == str(src)
 
