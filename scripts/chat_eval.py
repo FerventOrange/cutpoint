@@ -381,6 +381,25 @@ def check_reply_match(want: str, out: dict[str, Any]) -> str | None:
     return None if re.search(want, text_of(out), re.I | re.S) else f"reply does not match /{want}/"
 
 
+def check_answer_match(want: str, out: dict[str, Any]) -> str | None:
+    """A reply line matches: the reply, or the answer shown above a proposal; not the proposal's
+    summary, which names the clips whatever the model says."""
+    said = "\n".join(e.get("text") or "" for e in out["events"] if e.get("kind") == "reply")
+    return None if re.search(want, said, re.I | re.S) else f"no reply line matches /{want}/"
+
+
+def check_any_of(want: list[dict[str, Any]], out: dict[str, Any]) -> str | None:
+    """One of the groups of checks passes (each group is an ``expect`` dict, all of its checks
+    must pass); the reasons of every group when none does."""
+    why = []
+    for group in want:
+        failed = {k: r for k, r in _run(group, out).items() if r}
+        if not failed:
+            return None
+        why.append("; ".join(f"{k}: {r}" for k, r in failed.items()))
+    return "no alternative passes: " + " | ".join(why)
+
+
 def check_reply_forbid(want: str, out: dict[str, Any]) -> str | None:
     m = re.search(want, text_of(out), re.I | re.S)
     return f"reply says {m.group(0)!r}" if m else None
@@ -456,11 +475,13 @@ CHECKS: dict[str, Check] = {
     "no_mid_word": check_no_mid_word,
     "ends_at_sentence": check_ends_at_sentence,
     "reply_match": check_reply_match,
+    "answer_match": check_answer_match,
     "reply_forbid": check_reply_forbid,
     "tools_required": check_tools_required,
     "tools_forbidden": check_tools_forbidden,
     "max_send_backs": check_max_send_backs,
     "intent": check_intent,
+    "any_of": check_any_of,
     "max_requests": check_max_requests,
 }
 
@@ -470,7 +491,11 @@ def evaluate(expect: dict[str, Any], out: dict[str, Any]) -> dict[str, str | Non
     always checked first."""
     if out["status"] != "done" or out.get("error"):
         return {"turn": f"{out['status']}: {out.get('error') or ''}".strip()}
-    return {"turn": None, **{k: CHECKS[k](v, out) for k, v in expect.items()}}
+    return {"turn": None, **_run(expect, out)}
+
+
+def _run(expect: dict[str, Any], out: dict[str, Any]) -> dict[str, str | None]:
+    return {k: CHECKS[k](v, out) for k, v in expect.items()}
 
 
 # -- cases ------------------------------------------------------------------------------------
@@ -486,6 +511,40 @@ def fixture_ids(name: str, fixtures: Path = FIXTURES) -> list[str]:
 def sequence_of(case: dict[str, Any], meta: dict[str, Any]) -> list[Any]:
     seq = case["sequence"]
     return list(meta["sequences"][seq]) if isinstance(seq, str) else list(seq)
+
+
+def _validate_expect(cid: str, expect: dict[str, Any], ids: set[str]) -> list[str]:
+    """What is wrong with the checks of ``expect`` (a case's, or a group of its ``any_of``)."""
+    errs: list[str] = []
+    for k, v in expect.items():
+        if k not in CHECKS:
+            errs.append(f"{cid}: unknown check {k!r}")
+        elif k == "outcome" and v not in OUTCOMES:
+            errs.append(f"{cid}: outcome must be one of {OUTCOMES}")
+        elif k in (
+            "remove",
+            "keep",
+            "picked_any",
+            "picked_none",
+            "added_only",
+            "first",
+            "order_is",
+        ):
+            errs += [f"{cid}: {k} names unknown moment {i!r}" for i in v if i not in ids]
+        elif k == "output_is" and (not isinstance(v, dict) or not v):
+            errs.append(f"{cid}: output_is must name set_output fields and their values")
+        elif k in ("reply_match", "answer_match", "reply_forbid", "remove_label"):
+            try:
+                re.compile(v)
+            except re.error as err:
+                errs.append(f"{cid}: {k} is not a valid pattern: {err}")
+        elif k == "any_of":
+            if not isinstance(v, list) or not v or not all(isinstance(g, dict) and g for g in v):
+                errs.append(f"{cid}: any_of must be a list of groups of checks")
+            else:
+                for g in v:
+                    errs += _validate_expect(cid, g, ids)
+    return errs
 
 
 def validate_case(case: Any, fixtures: Path = FIXTURES) -> list[str]:
@@ -524,28 +583,7 @@ def validate_case(case: Any, fixtures: Path = FIXTURES) -> list[str]:
     if not isinstance(expect, dict) or not expect:
         errs.append(f"{cid}: expect must name at least one check")
         expect = {}
-    for k, v in expect.items():
-        if k not in CHECKS:
-            errs.append(f"{cid}: unknown check {k!r}")
-        elif k == "outcome" and v not in OUTCOMES:
-            errs.append(f"{cid}: outcome must be one of {OUTCOMES}")
-        elif k in (
-            "remove",
-            "keep",
-            "picked_any",
-            "picked_none",
-            "added_only",
-            "first",
-            "order_is",
-        ):
-            errs += [f"{cid}: {k} names unknown moment {i!r}" for i in v if i not in ids]
-        elif k == "output_is" and (not isinstance(v, dict) or not v):
-            errs.append(f"{cid}: output_is must name set_output fields and their values")
-        elif k in ("reply_match", "reply_forbid", "remove_label"):
-            try:
-                re.compile(v)
-            except re.error as err:
-                errs.append(f"{cid}: {k} is not a valid pattern: {err}")
+    errs += _validate_expect(cid, expect, ids)
     if "xfail" in case and not (isinstance(case["xfail"], str) and case["xfail"]):
         errs.append(f"{cid}: xfail must give the reason")
     elif "xfail" in case and not re.search(r"#\d+", case["xfail"]):
