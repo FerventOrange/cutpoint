@@ -2,6 +2,7 @@
 
 ``docs/commands.md`` and ``docs/reference.md`` are read by people looking one thing up. New
 behaviour goes in a new table row or a short bullet under ``Details``, not in a longer line.
+``docs/known-limits.md`` is a bullet list with the same line limit: a long bullet is split in two.
 
 A table row is split on every ``|`` that is not escaped as ``\\|``, also inside backticks: that is
 how GitHub renders a table (an unescaped ``|`` in inline code still starts a new cell).
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("commands.md", "reference.md")
+PAGES = ("commands.md", "reference.md", "known-limits.md")
 MAX_LINE = 400
 MAX_CELL = 300
 # Today's maxima on docs/commands.md (counted when this test was written; 6 and 4 are the
@@ -24,7 +25,8 @@ MAX_DETAILS_IN_SECTION = 6  # `##`, outside its `###` sub-sections
 MAX_DETAILS_IN_SUBSECTION = 4  # each `###` or `####`
 ADVICE = (
     "docs lines stay short: put new behaviour in a new table row or a short bullet under "
-    "Details, not in a longer line (CONTRIBUTING.md)"
+    "Details, not in a longer line (CONTRIBUTING.md); on docs/known-limits.md, a bullet over the "
+    "limit is split into two bullets or cut to what a user needs"
 )
 _SEPARATOR = re.compile(r"^\|?[\s:|-]+\|?$")
 _UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
