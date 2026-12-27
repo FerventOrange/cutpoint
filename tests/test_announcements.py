@@ -17,7 +17,9 @@ FEED = Region("feed", 1500, 0, 400, 400, "feed")
 NOTICE = Region("notice", 600, 700, 700, 100, "notice")
 BIG = Region("big", 300, 110, 1320, 700, "bigtext")
 REGIONS = (FEED, NOTICE, BIG)
-EVERY_4_MIN = [60.0 + 240 * k for k in range(12)]  # 12 times over 48 min, in 5 stretches
+# 12 times about 4 min apart over 44 min, in 5 stretches, at the uneven times play brings
+# (a timer's even gaps are no announcement, #1909)
+EVERY_4_MIN = [60.0, 230, 540, 740, 1000, 1210, 1480, 1700, 1990, 2170, 2410, 2680]
 
 
 def _line(
@@ -90,6 +92,37 @@ def test_too_few_too_close_or_too_short_a_source_is_not_learned(times: list[floa
 
 def test_a_line_that_stays_is_a_label_not_a_pop_up() -> None:
     events = [_line(t, "EAST HALL", length=45.0) for t in EVERY_4_MIN]
+    assert _flagged(learn_announcements(events)) == []
+
+
+TIMER = [120.0 + 300 * k + k % 3 * 0.5 for k in range(12) if k != 6]
+
+
+def _flickering_mark() -> list[dict[str, Any]]:
+    """Reads of a mark that stays on screen, lost for 10-19 s now and then: 20-28 s pieces."""
+    events: list[dict[str, Any]] = []
+    t = 0.0
+    for k in range(80):
+        length = (20.0, 24.0, 28.0, 22.0, 26.0)[k % 5]
+        events.append(_line(t, "CHANNELMARK", length=length))
+        t += length + (10.0, 19.0, 14.0, 12.0)[k % 4]
+    return events
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        _flickering_mark(),  # on screen for 64% of the time
+        # a 4 s mark every 300 s (one showing missed), give or take a read
+        [_line(t, "CHANNELMARK", length=4.0) for t in TIMER],
+    ],
+    ids=["stays", "timer"],
+)
+def test_a_logo_whose_reads_flicker_or_that_returns_on_a_timer_is_not_learned(
+    events: list[dict[str, Any]],
+) -> None:
+    """A channel logo passed every gate as short pop-ups and its returns counted as announcements
+    (#1909): text on screen most of the time, or back at even gaps, is no announcement."""
     assert _flagged(learn_announcements(events)) == []
 
 
