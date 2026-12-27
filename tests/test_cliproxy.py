@@ -1465,20 +1465,23 @@ def test_cli_proxy_interrupt_exit_130_and_child_cleanup(tmp_path: Path) -> None:
         env=env,
         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0,
     )
-    child_pid = 0
     try:
         child_pid = _read_pid(pid_file)
         with _pid_kept(child_pid):
-            parent.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-            assert parent.wait(timeout=10) == 130
-            _wait_daemon_gone(child_pid)  # the daemon was stopped with it
+            try:
+                parent.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                assert parent.wait(timeout=10) == 130
+                _wait_daemon_gone(child_pid)  # the daemon was stopped with it
+            finally:
+                # a failed test leaves no sleeping daemon; on Windows the held handle keeps the
+                # pid ours, on POSIX a bare pid is not reused without a wraparound
+                if procs.pid_alive(child_pid):
+                    with contextlib.suppress(OSError):
+                        os.kill(child_pid, signal.SIGTERM)
     finally:
         if parent.poll() is None:
             parent.kill()
             parent.wait()
-        if child_pid and procs.pid_alive(child_pid):  # a failed test leaves no sleeping daemon
-            with contextlib.suppress(OSError):
-                os.kill(child_pid, signal.SIGTERM)
 
 
 @pytest.mark.slow
@@ -1519,18 +1522,23 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
         "cp.run()\n"
     )
     parent = subprocess.Popen([sys.executable, "-c", bootstrap], env=env)
-    daemon_pid = 0
     try:
         daemon_pid = _read_pid(pid_file)
         with _pid_kept(daemon_pid):
-            parent.kill()
-            parent.wait(timeout=10)
+            try:
+                parent.kill()
+                parent.wait(timeout=10)
 
-            deadline = time.monotonic() + 20
-            while auth.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert not auth.exists()
-            _wait_daemon_gone(daemon_pid)  # it held the port
+                deadline = time.monotonic() + 20
+                while auth.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert not auth.exists()
+                _wait_daemon_gone(daemon_pid)  # it held the port
+            finally:
+                # it would hold the port for 60 s; the same pid note as in the test above
+                if procs.pid_alive(daemon_pid):
+                    with contextlib.suppress(OSError):
+                        os.kill(daemon_pid, signal.SIGTERM)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
@@ -1544,9 +1552,6 @@ def test_parent_hardkill_leaves_no_plaintext_after_guardian_finalizes(
         if parent.poll() is None:
             parent.kill()
             parent.wait()
-        if daemon_pid and procs.pid_alive(daemon_pid):  # it would hold the port for 60 s
-            with contextlib.suppress(OSError):
-                os.kill(daemon_pid, signal.SIGTERM)
 
 
 def test_custom_port_18317_status_without_starting_or_download(

@@ -75,7 +75,7 @@ limit is fixed.
 - The model's reading of a message gives up after 25 s on a local Ollama and 15 s elsewhere; the English rules then decide alone. (#2215)
 - A removal read in another language lets a proposal remove clips only when the message has no English trim, cut or shorten word; `look_for` takes a short English description. (#2215)
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
-- Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop can end it before it knows the helper has stopped; a failure of that wait is only logged. The detached helper still stops CLIProxyAPI. (#2222)
+- Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop starts that wait over, and a failure of it is only logged; a third press ends it before it knows the helper has stopped. The detached helper still stops CLIProxyAPI. (#2222)
 
 ## Rerank
 
