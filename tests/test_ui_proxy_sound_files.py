@@ -896,3 +896,120 @@ def test_a_preview_of_a_recording_with_failed_packets_has_a_name_of_its_own(tmp_
     after = keys()
     assert after[0] != before[0] and after[0] is not None
     assert after[1] == before[1] is not None
+
+
+LATE_S = 0.66  # how much later than the sound the video of _late_video starts
+FLASH_S = 2.0  # the white frame, in the video's own time (frame 50 at 25 fps)
+
+
+def _late_video(tmp_path: Path, late: float) -> Path:
+    """A 6 s MPEG-PS (MPEG-2, MP2) whose video stream starts ``late`` s after its sound (the
+    sound that much after the video when negative), its first stream at 0.5 s as the muxer
+    puts it; frame 50 is white, the others black, and the sound clicks at that frame. Stream
+    copies keep the offset: an encode lines the streams up."""
+    video, audio, src = tmp_path / "v.mkv", tmp_path / "a.mka", tmp_path / "late.mpg"
+    frames = "color=black:size=160x120:rate=25:duration=6,"
+    frames += "geq=lum='if(eq(N,50),235,16)':cb=128:cr=128"
+    _ffmpeg("-f", "lavfi", "-i", frames, "-c:v", "mpeg2video", "-g", "12", str(video))
+    at = FLASH_S + late
+    click = f"aevalsrc='if(between(t,{at},{at + 0.005}),0.8,0)':s={RATE}:d=7"
+    _ffmpeg("-f", "lavfi", "-i", click, "-ac", "2", "-c:a", "mp2", "-b:a", "192k", str(audio))
+    inputs = ["-itsoffset", f"{abs(late)}", "-i", str(video if late > 0 else audio)]
+    inputs += ["-i", str(audio if late > 0 else video)]
+    maps = ["-map", "0:v", "-map", "1:a"] if late > 0 else ["-map", "1:v", "-map", "0:a"]
+    _ffmpeg(*inputs, *maps, "-c", "copy", str(src))
+    return src
+
+
+def _events(path: Path) -> tuple[float, float]:
+    """Where (s from the start of ``path``, by its own timestamps) the white frame and the click
+    of a :func:`_late_video` recording, or of its proxy, are."""
+    ffmpeg = find_tool("ffmpeg")
+    stats = "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-"
+    read = [ffmpeg, "-v", "error", "-copyts", "-i", str(path)]
+    lines = subprocess.run(
+        [*read, "-map", "0:v:0", "-vf", stats, "-f", "null", "-"],
+        check=True, capture_output=True, text=True, timeout=120,
+    ).stdout.splitlines()  # fmt: skip
+    frames = [
+        (float(line.split("=")[1]), float(head.split("pts_time:")[1]))
+        for head, line in zip(lines[::2], lines[1::2], strict=True)
+    ]
+    raw = subprocess.run(
+        [*read, "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
+        check=True, capture_output=True, timeout=120,
+    ).stdout  # fmt: skip
+    info = probe(path)
+    click = info.astarts[0] + int(np.argmax(np.abs(np.frombuffer(raw, "<f4")) > 0.2)) / RATE
+    return max(frames)[1] - info.fstart, click
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("case", ["whole", "window from 0", "whole without files"])
+def test_a_video_that_starts_late_keeps_its_place_against_the_sound(tmp_path, monkeypatch, case):
+    """An MPEG-PS whose video starts 0.66 s after its sound: its whole proxy, and a window from
+    0, read beside the sound files had the picture 0.66 s early (ffmpeg starts a read without
+    the file's own sound at its video): now the white frame and the click are where they are in
+    the recording, within a frame and 5 ms, as read from the recording alone."""
+    src = _late_video(tmp_path, LATE_S)
+    assert probe(src).vstart == pytest.approx(LATE_S, abs=0.02)
+    if case != "whole without files":
+        _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes(real=True)
+    media = _media(monkeypatch, encodes)
+    if case == "window from 0":
+        _window(media, project, src, 0.0, 5.0)
+    else:
+        _whole(media, project, src)
+
+    [args] = encodes.calls
+    assert bool(_wavs(args)) == (case != "whole without files")
+    [out] = [f for f in (project / "ui" / "proxy").glob("*.mp4") if ".part" not in f.name]
+    (flash, click), (want_flash, want_click) = _events(out), _events(src)
+    assert abs(flash - want_flash) <= 1 / 25
+    assert abs(click - want_click) <= 0.005
+
+
+@needs_ffmpeg
+def test_a_late_video_names_its_proxies_anew_and_one_that_starts_first_keeps_them(
+    tmp_path, monkeypatch
+):
+    """The whole proxy of an MPEG-PS whose video starts late made beside its sound files had its
+    picture early (above): its name changes, so it is made again. One whose video starts first
+    keeps its name and, with the sound files, its whole proxy's command, to the argument."""
+    for name in ("late", "first"):
+        (tmp_path / name).mkdir()
+    late, first = _late_video(tmp_path / "late", LATE_S), _late_video(tmp_path / "first", -0.3)
+    assert probe(first).vstart == 0
+    media = ui.Media()
+    names = {}
+    for src in (late, first):
+        key = media._lookup(src)[0]
+        assert key
+        named = media._proxy_key(key)
+        media.late_pictures.discard(key)  # the names main gave, which has no such mark
+        names[src] = named, media._proxy_key(key)
+    assert names[late][0] != names[late][1]
+    assert names[first][0] == names[first][1]
+
+    _files(first)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes()
+    _whole(_media(monkeypatch, encodes), project, first)
+    duration = probe(first).duration
+    spans = ui_media._proxy_sound(first, 1, 0.0, duration)
+    assert spans and spans.spans
+    wavs, graph = ui_media._file_audio(spans.spans, duration, 0.0, "", input_idx=1)
+    out = project / "ui" / "proxy" / "k.part.mp4"
+    assert encodes.calls == [
+        [
+            "ffmpeg", "-y", "-nostdin", "-v", "error", "-i", str(first), *wavs,
+            "-map", "0:V:0", "-filter_complex", graph, "-map", "[a]", "-vf", _SCALE,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
+            "-g", "30", "-fpsmax", "30", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+            str(out),
+        ]
+    ]  # fmt: skip
