@@ -299,6 +299,24 @@ SNAP_BEHAVIOURS = [
         [{"op": "snap", "ids": ["h003", "h008", "h001", "h007"]}],
         {"ends_at_sentence"},
     ),
+    # the words are at 46.82-48.22 s of h003, which the reordered edit plays at 101.75-103.15 s:
+    # a cut sent in the hit's source seconds is moved there by code (repair_cut_source), so it
+    # passes (cut_range_at 101.75 within 5 s, 1.4 s cut); a cut of other seconds still fails
+    (
+        "sc-cut-where-said-later-row",
+        [{"op": "cut_range", "edit_from": 46.82, "edit_to": 48.22}],
+        set(),
+    ),
+    (
+        "sc-cut-where-said-later-row",
+        [{"op": "cut_range", "edit_from": 10.0, "edit_to": 12.0}],
+        {"cut_range_at"},
+    ),
+    (
+        "sc-cut-where-said-later-row",
+        "Nothing to cut.",
+        {"outcome", "ops_required", "cut_range_at", "length_delta"},
+    ),
     # a clock in the message: the late rules name the row playing then; moving it to the start
     # passes; removing the first clip (h008 then plays first, but a clip is gone) or doing
     # nothing fails
@@ -306,6 +324,9 @@ SNAP_BEHAVIOURS = [
     ("in-start-with-2-15", [{"op": "remove", "id": "h003"}], {"removed_count"}),
     ("in-start-with-2-15", "That time is in the second clip.", {"outcome", "first"}),
 ]
+# the cases whose scripted model searches the words said first (find_words of what the message
+# quotes after "says"), as their tools_required asks
+SEARCHES_FIRST = {"sc-cut-where-said-later-row"}
 
 
 @pytest.mark.slow
@@ -346,7 +367,12 @@ def test_the_snap_cases_score_each_behaviour(
                 resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))
                 return call("propose_edit", summary="Done", ops=resolved)
 
-            fake.script = [step] * 4
+            search = (
+                [call("find_words", query=case["message"].split("says ", 1)[1])]
+                if cid in SEARCHES_FIRST
+                else []
+            )
+            fake.script = [*search, *[step] * 4]
             out = runner.run_case(case)
             got.append({k for k, v in ce.evaluate(case["expect"], out).items() if v})
     for (cid, ops, fails), failed in zip(SNAP_BEHAVIOURS, got, strict=True):

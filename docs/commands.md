@@ -300,6 +300,7 @@ sequence (Save keeps it), Preview marks the changes in the Sequence tab, Discard
 | Auto-spread | You ask to mix kinds | `move`, `add` and `remove` ops marked "Auto-spread" |
 | Pause removal | You ask to remove pauses and the model proposes nothing | Cutpoint proposes the pause removal |
 | Snap to words | A trim lands within 0.1 s of a `find_words` hit edge | The cut moved onto the word edge and made exact |
+| Cut at spoken words | The proposal's `cut_range` or `keep_range` carries the recording's times of words `find_words` found in the same message, and Cutpoint would show that proposal as it is | The range moved to where the edit plays the words; the summary says so |
 | Clip at a time | Your message names one clock time (m:ss) and no other number | The model is told which clip plays then in the edited video; nothing shows on the page |
 
 The chat edits with the ops of [`sequence`](#sequence), with these limits:
