@@ -15,6 +15,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -25,7 +26,7 @@ pytest.importorskip("fastapi")
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg, patch_ui
-from cutpoint import cache, envelope, sound, ui
+from cutpoint import cache, envelope, sound, stage, ui
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import find_tool, probe, ts_clock
 from ui_helpers import PROC_WAIT_S, wait_until
@@ -101,9 +102,9 @@ def project(tmp_path: Path) -> Path:
 )
 def test_the_waveform_command_follows_the_files(tmp_path, project, monkeypatch, case):
     """With usable files the child of :func:`envelope.files_args` is spawned and its envelope
-    named ``-s``; without them (not analysed, off, made from the timeline copy the UI does not
-    read, or another number of tracks than the lookup said) ffmpeg's command before, to the
-    argument, and the name before."""
+    named ``-s``; without them (not analysed, off, made from another file than the one read,
+    here the timeline copy with no copy registered, or another number of tracks than the lookup
+    said) ffmpeg's command before, to the argument, and the name before."""
     src = make_recording(tmp_path / "a.mkv", 6, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
     n = probe(src).audio_streams
     if case != "not analysed":
@@ -137,6 +138,63 @@ def test_the_waveform_command_follows_the_files(tmp_path, project, monkeypatch, 
     else:
         assert spawns.calls == [_ffmpeg_args(src, n)]
         assert _names(project) == [f"{key}-{ui.ENVELOPE_VERSION}.json"]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("files_of", ["copy", "recording"])
+def test_with_a_copy_read_only_files_made_from_it_are_used(
+    tmp_path, project, monkeypatch, caplog, files_of
+):
+    """With a timeline copy registered the waveform reads the copy: files made from the copy are
+    used (the files' child, named ``-s-c``), files made from the recording are not (ffmpeg reads
+    the copy, one DEBUG line)."""
+    src = make_recording(tmp_path / "a.mkv", 6, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+    n = probe(src).audio_streams
+    clocked = _files(src)
+    copy = tmp_path / "timeline.mkv"
+    shutil.copy(src, copy)
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: str(copy) if p == str(src) else None)
+    made = {**clocked.files.read, "timeline": files_of == "copy"}
+    files = dataclasses.replace(clocked.files, read=made)
+    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
+    media = ui.Media()
+    spawns = Spawns()
+    patch_ui(monkeypatch, "spawn", spawns)
+    with caplog.at_level(logging.DEBUG, logger="cutpoint"):
+        try:
+            _envelope(media, project, src)
+        finally:
+            media.shutdown()
+    told = [r.levelno for r in caplog.records if "are of the recording" in r.getMessage()]
+    key, version = media.key(src), ui.ENVELOPE_VERSION
+    if files_of == "copy":
+        assert spawns.calls == [[sys.executable, "-m", "cutpoint.envelope", str(src), str(n)]]
+        assert _names(project) == [f"{key}-{version}-s-c.json"]
+        assert not told
+    else:
+        assert spawns.calls == [_ffmpeg_args(copy, n)]
+        assert _names(project) == [f"{key}-{version}-c.json"]
+        assert told and set(told) == {logging.DEBUG}  # said on each of the two requests
+
+
+def test_a_decode_started_after_the_copy_changed_is_not_stored(tmp_path, project, monkeypatch):
+    """The envelope is named when asked for but reads the file chosen when its decode starts: a
+    decode that starts after a timeline copy was registered (asked for without) runs nothing and
+    writes nothing; the failure is kept for the next call, which names it anew."""
+    src = tmp_path / "a.mkv"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: str(tmp_path / "timeline.mkv"))
+    media = ui.Media()
+    spawns = Spawns()
+    patch_ui(monkeypatch, "spawn", spawns)
+    out = _folder(project) / "k.json"
+    media.envelope_asked["k"] = time.monotonic()
+    try:
+        media._decode_envelope(project, src, "k", 2, out, None, False)
+    finally:
+        media.shutdown()
+    assert not spawns.calls and not out.exists()
+    assert "changed" in media.envelope_errors["k"]
 
 
 def _child_and_ffmpeg(src: Path, tracks: int) -> tuple[bytes, bytes]:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -21,7 +22,7 @@ import pytest
 
 from _tsmedia import make_recording
 from conftest import needs_ffmpeg
-from cutpoint import audio_tracks, cache, envelope, sound, ui
+from cutpoint import audio_tracks, cache, envelope, sound, stage, ui
 from cutpoint.ffmpeg_utils import VideoEncoder, find_tool, probe
 from cutpoint.ui import media as ui_media
 
@@ -154,10 +155,10 @@ def test_without_usable_files_the_proxy_command_is_the_one_before(tmp_path, monk
 @needs_ffmpeg
 @pytest.mark.parametrize("case", ["timeline copy", "re-muxed"])
 def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, caplog, case):
-    """The UI's ffmpeg reads the recording itself, not its timeline copy: files on the copy's
-    clock are not used (one DEBUG line), the command is the one before. The same when the
-    recording has another number of tracks than the cached lookup said (re-muxed since): no
-    track index past its own."""
+    """Files made from another file than the one the preview reads (here the timeline copy, with
+    no copy registered) are not used (one DEBUG line), the command is the one before. The same
+    when the recording has another number of tracks than the cached lookup said (re-muxed
+    since): no track index past its own."""
     src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
     project = tmp_path / "p"
     project.mkdir()
@@ -176,6 +177,60 @@ def test_files_made_from_the_timeline_copy_are_not_read(tmp_path, monkeypatch, c
         media._build(project, src, proxy, "k", n, "", probe(src).duration)
     assert encodes.calls == [ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", n)]
     assert [r.levelno for r in caplog.records if told in r.getMessage()] == [logging.DEBUG]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("files_of", ["copy", "recording"])
+def test_with_a_copy_read_only_files_made_from_it_are_used(tmp_path, monkeypatch, caplog, files_of):
+    """With a timeline copy registered the preview reads the copy: files made from the copy are
+    used (a join moved the sound after it), files made from the recording are not (one DEBUG
+    line), whatever their clocks."""
+    src = make_recording(tmp_path / "a.ts", 12, [(0.0, None), (0.5, None)], rate=RATE, codec="aac")
+    project = tmp_path / "p"
+    project.mkdir()
+    clocked = _files(src)
+    n = probe(src).audio_streams
+    copy = tmp_path / "timeline.ts"
+    shutil.copy(src, copy)
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: str(copy) if p == str(src) else None)
+    made = {**clocked.files.read, "timeline": files_of == "copy"}
+    files = dataclasses.replace(clocked.files, read=made)
+    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
+    encodes = Encodes()
+    media = _media(monkeypatch, encodes)
+    proxy = project / "ui" / "proxy" / "k.mp4"
+    with caplog.at_level(logging.DEBUG, logger="cutpoint"):
+        media._build(project, src, proxy, "k", n, "", probe(src).duration)
+    [args] = encodes.calls
+    assert args[args.index("-i") + 1] == str(copy)
+    told = [r.levelno for r in caplog.records if "are of the recording" in r.getMessage()]
+    if files_of == "copy":
+        assert len(_wavs(args)) == n and not told
+    else:
+        assert args == ui_media.proxy_args(src, project / "ui" / "proxy" / "k.part.mp4", n)
+        assert told == [logging.DEBUG]
+
+
+@pytest.mark.parametrize("kind", ["whole", "window"])
+def test_a_build_started_after_the_copy_changed_is_not_stored(tmp_path, monkeypatch, kind):
+    """A proxy is named when asked for, but reads the file chosen when its encode starts: one
+    that starts after a timeline copy was registered (asked for without) encodes nothing and
+    stores nothing under the name of the other read, so the next request names it anew."""
+    src = tmp_path / "a.ts"
+    src.write_bytes(b"x")
+    project = tmp_path / "p"
+    project.mkdir()
+    monkeypatch.setattr(stage, "timeline_copy", lambda p: str(tmp_path / "timeline.ts"))
+    encodes = Encodes()
+    media = _media(monkeypatch, encodes)
+    folder = project / "ui" / "proxy"
+    if kind == "whole":
+        media._build(project, src, folder / "k.mp4", "k", 1, "", 3.0, False)
+        assert media.proxies[project, "k"] == "failed"
+    else:
+        media._build_window(ui_media.ProxyWindow(project, src, "k", 0, 300, 1, "", False))
+    assert not encodes.calls
+    assert not list(folder.glob("*.mp4"))
 
 
 @needs_ffmpeg

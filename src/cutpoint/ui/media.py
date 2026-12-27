@@ -123,6 +123,13 @@ def _read_file(real: Path) -> Path:
     return Path(copy) if copy else real
 
 
+def _copy_changed(real: Path, copy: bool | None) -> bool:
+    """Whether ``real`` is read through a timeline copy now otherwise than when the name of a
+    cached file was fixed (``copy``; None: not said, so no): what a build that started since
+    would read (:func:`_read_file`) is not what the name says."""
+    return copy is not None and copy != bool(stage.timeline_copy(str(real)))
+
+
 def _ts_window(
     real: Path, lo: float, dur: float, tracks: Sequence[int]
 ) -> tuple[tuple[list[str], str], str] | None:
@@ -326,9 +333,19 @@ class ProxyWindow:
     """One queued or running window proxy encode: ``lo``/``hi`` in centiseconds of the source."""
 
     def __init__(
-        self, project: Path, real: Path, key: str, lo: int, hi: int, audio_streams: int, color: str
+        self,
+        project: Path,
+        real: Path,
+        key: str,
+        lo: int,
+        hi: int,
+        audio_streams: int,
+        color: str,
+        copy: bool | None = None,
     ) -> None:
         self.project, self.real, self.key = project, real, key
+        # whether ``key`` was made for a read of the timeline copy (None: not said)
+        self.copy = copy
         self.lo, self.hi = lo, hi
         self.audio_streams, self.color = audio_streams, color
         self.proc: subprocess.Popen[str] | None = None  # set and cleared under ``Media.lock``
@@ -617,14 +634,17 @@ class Media:
         content, res = self._lookup(real)
         key = self._proxy_key(content)
         if res is not None and key is not None and not res[0] and not self.closing:
+            copy = content in self.copy_reads
             proxy = _own(project, f"{UI_DIR}/proxy/{key}.mp4")  # never built through a link
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")  # nor its temporary
             if window is not None and not proxy.is_file():
-                self._focus(project, real, key, res, *window, queue=queue)
+                self._focus(project, real, key, res, *window, queue=queue, copy=copy)
             with self.lock:
                 if not proxy.is_file() and self.proxies.get((project, key)) != "preparing":
                     self.proxies[project, key] = "preparing"
-                    self.pool.submit(self._build, project, real, proxy, key, res[2], res[3], res[1])
+                    self.pool.submit(
+                        self._build, project, real, proxy, key, res[2], res[3], res[1], copy
+                    )
         return self.status(project, path)[0]
 
     def _focus(
@@ -637,13 +657,15 @@ class Media:
         hi: float,
         *,
         queue: bool = False,
+        copy: bool | None = None,
     ) -> None:
         """The user looks at ``[lo, hi]`` s of a source: queue a window proxy around it unless a
         ready or running one covers it. The request goes ahead of (and drops) earlier queued
         ones, and a running window encode that does not overlap it is killed.
 
         ``queue``: it goes behind the queued ones instead, unless one of them covers it or
-        PROXY_WINDOWS_QUEUED wait already (the page asks again later), and kills nothing."""
+        PROXY_WINDOWS_QUEUED wait already (the page asks again later), and kills nothing.
+        ``copy``: the source is one of ``copy_reads`` (see :func:`_copy_changed`)."""
         dur = res[1]
         if dur > 0:
             lo, hi = min(lo, dur), min(hi, dur)
@@ -655,7 +677,7 @@ class Media:
         if span[1] <= span[0]:
             return
         want = (min(math.floor(lo * 100), span[1]), min(math.ceil(hi * 100), span[1]))
-        win = ProxyWindow(project, real, key, *span, res[2], res[3])
+        win = ProxyWindow(project, real, key, *span, res[2], res[3], copy)
         _own(project, f"{UI_DIR}/proxy/{win.name}.mp4")  # never built through a link
         _own(project, f"{UI_DIR}/proxy/{win.name}.part.mp4")  # nor its temporary
         with self.lock:
@@ -715,6 +737,9 @@ class Media:
             _ui_folder(p, "proxy")  # ui or ui/proxy a file: a clear refusal, not a traceback
             _own(p, f"{name}.part.mp4")  # a link made while this window was queued
             gpu = self._gpu_encoder()
+            if _copy_changed(win.real, win.copy):  # the next request names it anew
+                logger.info("window proxy of %s not built: its timeline copy changed", what)
+                return
             lo, hi = win.lo / 100, win.hi / 100
             files = _proxy_sound(win.real, win.audio_streams, lo, hi)
 
@@ -980,6 +1005,7 @@ class Media:
         audio_streams: int,
         color: str = "",
         duration: float = 0.0,
+        copy: bool | None = None,
     ) -> None:
         tmp = proxy.with_name(f"{key}.part.mp4")
         state = "failed"
@@ -989,6 +1015,9 @@ class Media:
             _ui_folder(project, "proxy", made)
             # a link made while this build was queued
             _own(project, f"{UI_DIR}/proxy/{key}.part.mp4")
+            if _copy_changed(real, copy):  # failed, not stored: the next request names it anew
+                logger.warning("proxy of %s not built: its timeline copy changed", real.name)
+                return
             gpu = self._gpu_encoder()
             track = ((project, key), duration)  # the page shows how far the whole proxy got
             files = _proxy_sound(real, audio_streams, 0.0, duration)
@@ -1292,11 +1321,11 @@ class Media:
                 self.envelopes_running.add(content)
                 if files:
                     self.envelope_pool.submit(
-                        self._decode_envelope, project, real, content, res[2], made, out
+                        self._decode_envelope, project, real, content, res[2], made, out, copy
                     )
                 else:
                     self.envelope_pool.submit(
-                        self._decode_envelope, project, real, content, res[2], out
+                        self._decode_envelope, project, real, content, res[2], out, None, copy
                     )
         return {"pending": True}
 
@@ -1308,12 +1337,15 @@ class Media:
         tracks: int,
         out: Path,
         fallback: Path | None = None,
+        copy: bool | None = None,
     ):
         """Decode one source's envelope into ``out`` (on the envelope worker); a failure is kept
         in ``envelope_errors`` for the next ``envelope`` call. A job nobody asked for in the last
         ``ENVELOPE_STALE_S`` (the page moved on to another source) is dropped unrun.
         ``fallback``: ``out`` is made from the sound files, and when they were removed meanwhile
-        (the cache limit) the recording is decoded into ``fallback`` instead, once."""
+        (the cache limit) the recording is decoded into ``fallback`` instead, once. ``copy``: the
+        source is one of ``copy_reads`` (``out`` is named for it); a decode that finds that
+        changed fails (kept for the next call, which names it anew)."""
         try:
             with self.lock:
                 asked = self.envelope_asked.get(content, 0.0)
@@ -1321,6 +1353,8 @@ class Media:
                 return
             hit = cache.load_json(out)
             if not (isinstance(hit, dict) and isinstance(hit.get("peaks"), list)):
+                if _copy_changed(real, copy):
+                    raise FFmpegError("the timeline copy of the recording changed; ask again")
                 if fallback is None:
                     self._write_envelope(project, real, tracks, out)
                 elif not self._write_envelope(project, real, tracks, out, files=True):
