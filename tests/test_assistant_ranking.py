@@ -249,6 +249,42 @@ def test_an_edit_the_model_reads_without_a_length_keeps_the_ranking_tool() -> No
     assert "preview_ranking" in names(fake.requests[0])
 
 
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_a_mix_the_model_reads_hides_the_ranking_tool_rules_and_schema_entry(
+    json_mode: bool,
+) -> None:
+    """The bench's "make a mix" turns that previewed a ranking (not ready) and ended with nothing
+    added: a re-ranked list builds no mix, so a mix reading is not offered the preview."""
+    if json_mode:
+        fake = FakeProvider([as_json("find_moments", query="x")], JSON_ONLY)
+    else:
+        fake = FakeProvider([call("find_moments", query="x")])
+    turn = _read_turn(fake, "make a mix of the funny bits", intent.Intent(edit=True, mix=True))
+    assert turn.intent.mix and turn._styles == []
+    if json_mode:
+        assert fake.requests[0]["schema"] == toolcalls.JSON_SCHEMA
+    else:
+        assert fake.requests[0]["tools"] == toolcalls.TOOLS
+    assert "preview_ranking" not in json.dumps(fake.requests[0]["messages"])
+    assert "ranked as gaming now" not in json.dumps(fake.requests[0]["messages"])
+
+
+def test_a_called_preview_on_a_mix_is_an_unknown_tool_and_ends_no_turn() -> None:
+    hook = Hook()
+    fake = roomy([call("preview_ranking", style="funny"), call("find_moments", query="x")])
+    turn = session.Turn(
+        fake,
+        with_hook(hook),
+        "make a mix of the funny bits",
+        reader=_Reads(intent.Intent(edit=True, mix=True)),
+    )
+    turn.start()
+    assert turn.done.wait(10)
+    assert hook.previewed == [] and not [e for e in turn.events if e["kind"] == "ranking"]
+    assert len(fake.requests) >= 2  # the turn went on after the refusal
+    assert "unknown tool 'preview_ranking'" in result_of(fake)
+
+
 # -- the tool call -------------------------------------------------------------------------------
 
 

@@ -288,6 +288,21 @@ def test_sequence_apply_keeps_each_snap_and_its_fields(
     assert (project / "ui" / "review.json").read_bytes() == before
 
 
+def test_sequence_apply_refuses_a_start_moved_far_earlier_and_says_the_way_to_shorten(
+    project: Path, tmp_path: Path, capsys
+) -> None:
+    """The cap's text names the direction (a negative start_delta lengthens), also for a CLI
+    user's ops file."""
+    before = (project / "ui" / "review.json").read_bytes()
+    items = [{"op": "trim", "id": "h002", "start_delta": -30}]
+    code, doc = run_json(capsys, ["sequence", "apply", "p", ops_file(tmp_path, items)])
+    assert code == 1 and doc["error"]["code"] == "bad_args", doc
+    message = doc["error"]["message"]
+    assert "op 1 (trim h002): the start would move 30 s earlier (outward)" in message
+    assert "give a later start or a positive start_delta, or use shorten" in message
+    assert (project / "ui" / "review.json").read_bytes() == before
+
+
 def test_dry_run_writes_nothing(project: Path, tmp_path: Path, capsys) -> None:
     before = (project / "ui" / "review.json").read_bytes()
     argv = ["sequence", "apply", "p", ops_file(tmp_path, [{"op": "move", "id": "h003", "to": 1}])]
