@@ -1034,3 +1034,82 @@ def test_the_top_up_of_16x9_footage_is_as_before(home, monkeypatch):
 def test_the_top_up_of_16x9_footage_still_drops_a_full_frame_menu(home, monkeypatch):
     ids, recs = _topped_up_frames(home, monkeypatch, (1280, 720), _centre_boxes(FULL))
     assert ids == [r["id"] for r in recs if r["k"] != 3]
+
+
+# ------------------------------------------------------- the covered set follows the picture
+
+
+class _Stop(Exception):
+    pass
+
+
+def _covered_by_discovery(
+    monkeypatch, frames: list[dict[str, Any]], covered: tuple[Region, ...] | None
+) -> tuple[tuple[Region, ...], list[dict[str, Any]]]:
+    """What discover_regions hands notice_proposals as covered, and what it proposes then."""
+    seen: list[Any] = []
+    real = notice_proposals  # not the spy of an earlier call
+
+    def spy(game_frames, cover, params, mask, *args):
+        seen.append((cover, real(game_frames, cover, params, mask, *args)))
+        raise _Stop
+
+    monkeypatch.setattr(discover, "_ocr_frames", lambda *_a, **_k: frames)
+    monkeypatch.setattr(discover, "_add_pictures", lambda fs, *_a, **_k: fs)
+    monkeypatch.setattr(discover, "notice_proposals", spy)
+    # the clustering is not under test: nothing static (a line fixed in place would be)
+    maps = {"static": np.zeros((discover.GH, discover.GW), bool), "grid": discover.GRID}
+    monkeypatch.setattr(discover, "cluster_regions", lambda *_a, **_k: ([], maps))
+    with pytest.raises(_Stop):
+        discover.discover_regions(
+            [], Path("unused"), "zonewar", **({} if covered is None else {"covered": covered})
+        )
+    return seen[0]
+
+
+def _notice_at(
+    pic: Picture | None, x: int, h: int = 16, src: str = "rec.mp4"
+) -> list[dict[str, Any]]:
+    """A 60 px wide, ``h`` px tall changing notice line whose centre is at reference x."""
+    out = []
+    for b in range(6):
+        for k in range(3):
+            text = f"Relay {'ABCDEF'[b]}{'mnopqr'[b]} reached"
+            f = text_frame(src, b, k, [box(text, x - 30, 450, 60, h)])
+            out.append(f | ({"picture": pic.key()} if pic else {}))
+    return out
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_discovery_covers_what_the_reader_reads_on_the_picture(monkeypatch, own):
+    """The big-text check discovery counts as covered is the one the reader places on the
+    frame's picture: text at the side of a tall picture, outside it, is a notice; inside it
+    is not (own: a preset's check comes from HudPreset.all_regions(), unplaced; discovery
+    hands it on unplaced and notice_proposals places it per frame)."""
+    covered = (bigtext_region(),) if own else None
+    cover, side = _covered_by_discovery(monkeypatch, _notice_at(LETTERBOX, 700), covered)
+    assert [(r.x, r.y, r.w, r.h) for r in cover if r.kind == "bigtext"] == [(300, 110, 1320, 700)]
+    assert len(side) == 1  # centre 700: in the fixed rectangle, left of the placed one
+    _, middle = _covered_by_discovery(monkeypatch, _notice_at(LETTERBOX, 960), covered)
+    assert middle == []
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_discovery_covers_a_16_9_source_as_before(monkeypatch, own):
+    covered = (bigtext_region(),) if own else None
+    cover, side = _covered_by_discovery(monkeypatch, _notice_at(None, 700, 40), covered)
+    assert [(r.x, r.y, r.w, r.h) for r in cover] == [(300, 110, 1320, 700)]
+    assert side == []  # centre 700 is inside the fixed rectangle
+
+
+def test_a_16_9_source_among_letterboxed_ones_keeps_the_fixed_rectangle(monkeypatch):
+    """The reader places the check on each source's own picture: the 16:9 source's line (40 px,
+    centre 700, in the fixed rectangle, left of the one placed on the others) is read as big
+    text there, so it is no notice, though most frames are letterboxed."""
+    frames = [
+        *_notice_at(LETTERBOX, 960, src="a.mp4"),
+        *_notice_at(LETTERBOX, 960, src="b.mp4"),
+        *_notice_at(None, 700, 40, src="wide.mp4"),
+    ]
+    _, found = _covered_by_discovery(monkeypatch, frames, None)
+    assert found == []

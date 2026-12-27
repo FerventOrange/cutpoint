@@ -130,7 +130,8 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
         nargs="+",
         choices=LAYERS,
         default=[],
-        help="ignore cached results of these layers",
+        help="ignore cached results of these layers (only of layers the run runs: add the "
+        "others with --layers)",
     )
     ap.add_argument(
         "--no-rescore",
