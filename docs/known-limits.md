@@ -75,6 +75,7 @@ limit is fixed.
 - The model's reading of a message gives up after 25 s on a local Ollama and 15 s elsewhere; the English rules then decide alone. (#2215)
 - A removal read in another language lets a proposal remove clips only when the message has no English trim, cut or shorten word; `look_for` takes a short English description. (#2215)
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
+- A turn is saved to the chat history only when it ends: if Cutpoint stops while the assistant is asked for the answer after a proposal, that proposal is missing from the history. (#2204)
 
 ## Rerank
 

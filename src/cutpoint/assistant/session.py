@@ -47,7 +47,7 @@ from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
 from cutpoint.assistant.prompting import Prompting, _earlier_reply, _without_folder, _without_names
-from cutpoint.assistant.proposing import Proposing
+from cutpoint.assistant.proposing import Proposing, _answer_line
 from cutpoint.assistant.providers import (
     OllamaProvider,
     OutputCapError,
@@ -696,7 +696,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 # the earlier proposal beats an answer in text; else a start over gets the
                 # clear, a short sequence the fill to review. Any card is code's: the text, which may contradict it ("I
                 # cannot reach it"), is not shown above it (#1713)
-                if not self._offer_end():
+                if not self._offered_end(messages, json_mode, text):
                     self._emit({"kind": "reply", "text": text})
                 self._finish("done")
                 return
@@ -728,7 +728,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 rounds, again = _once_more(rnd, again)
         if self.status != "running":
             return
-        if self._offer_end():  # the rounds ran out: better than none
+        if self._offered_end(messages, json_mode):  # the rounds ran out: better than none
             self._finish("done")
             return
         if last_cut is not None:
@@ -737,6 +737,22 @@ class Turn(Prompting, ToolCalls, Proposing):
         if not any(e["kind"] == "reply" for e in self.events):  # best_talk's says why already
             self._emit({"kind": "reply", "text": self._nudged or self._no_answer()})
         self._finish("done")
+
+    def _offered_end(self, messages: list[dict[str, Any]], json_mode: bool, text: str = "") -> bool:
+        """:meth:`_offer_end`; when what it shows is the proposal sent back for its answer
+        (:meth:`_offer_unanswered`), the model's last ``text`` of the turn is its answer, shown
+        after the card as the answer round's reply is (never above it, #1713); with no text or
+        only a placeholder, the answer round asks for it."""
+        held = self._unanswered is not None
+        if not self._offer_end():
+            return False
+        if held and self._unanswered is None:
+            if said := _answer_line(text):
+                self._emit({"kind": "reply", "text": said})
+            else:
+                self._answer_due = True
+                self._answer_round(messages, json_mode, [])
+        return True
 
     def _answer_round(
         self, messages: list[dict[str, Any]], json_mode: bool, pending: list[ToolCall]
@@ -777,6 +793,7 @@ class Turn(Prompting, ToolCalls, Proposing):
         except Exception:  # a bug here must not fail a turn whose proposal is shown
             logger.exception("assistant: the answer round failed")
             return
+        said = _answer_line(said)  # a placeholder ("None", "N/A", "-") is no answer
         if calls or not said:
             logger.info("assistant: the answer round gave no text answer")
             return

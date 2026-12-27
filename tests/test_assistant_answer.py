@@ -546,11 +546,35 @@ def test_a_polite_request_is_not_a_question(text: str) -> None:
     assert len(fake.requests) == 1
 
 
-def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text() -> None:
-    said = Reply("Yes, m2 jumps.", [], {"role": "assistant", "content": "Yes, m2 jumps."})
-    turn = run(FakeProvider([call("propose_edit", summary=FLOW, ops=MOVE), said, said]), QUESTION)
+def _text(text: str, json_mode: bool) -> Reply:
+    if json_mode:
+        return Reply(json.dumps({"tool": "reply", "text": text}))
+    return Reply(text, [], {"role": "assistant", "content": text})
+
+
+@pytest.mark.parametrize(
+    ("json_mode", "text", "requests", "answer"),
+    [
+        (False, "Yes, m2 jumps.", 2, "Yes, m2 jumps."),  # the model's text: no more requests
+        (True, "Yes, m2 jumps.", 2, "Yes, m2 jumps."),
+        (False, "None", 3, "It jumps at 0:03."),  # a placeholder: the answer round asks
+    ],
+)
+def test_the_sent_back_proposal_is_shown_when_the_model_then_answers_in_text(
+    json_mode: bool, text: str, requests: int, answer: str
+) -> None:
+    """Bug: a model sent back for the answer that then answered in text got the proposal shown
+    with no answer and no answer round. Its text is shown after the card, never above it
+    (#1713); with no usable text the answer round asks for it."""
+    propose = as_json if json_mode else call
+    script = [propose("propose_edit", summary=FLOW, ops=MOVE), _text(text, json_mode)]
+    caps = Capabilities(False, True) if json_mode else Capabilities(True, False)
+    fake = FakeProvider([*script, _text("It jumps at 0:03.", json_mode)], caps)
+    turn = run(fake, QUESTION)
     assert turn.status == "done", turn.error
-    assert shown(turn) == [("proposal", FLOW)]
+    assert shown(turn) == [("proposal", FLOW), ("reply", answer)]
+    assert len(fake.requests) == requests
+    assert turn.record()["reply"] == f"Proposed: {FLOW} (changes: 1 moved)\n{answer}"
 
 
 def test_an_empty_answer_in_the_closing_round_is_accepted_at_once() -> None:
@@ -632,7 +656,11 @@ def test_the_answer_round_in_json_mode_takes_only_a_reply() -> None:
 
 ROUND = {
     "empty": Reply("", [], {"role": "assistant", "content": ""}),
-    "a tool call": call("find_moments", query="jump"),
+    "a placeholder": Reply("None", [], {"role": "assistant", "content": "None"}),
+    # other ops: run, it would add a second proposal
+    "a tool call": call(
+        "propose_edit", summary="Other.", ops=[{"op": "move", "id": "m2", "to": 1}]
+    ),
     "an error": _raises,
 }
 
@@ -643,7 +671,7 @@ def test_an_answer_round_without_a_text_answer_ends_the_turn_as_before(what: str
     turn = run(fake, QUESTION)
     assert turn.status == "done", turn.error
     assert len(fake.requests) == 3  # never asked again
-    assert shown(turn) == [("proposal", FLOW)]
+    assert [e["kind"] for e in turn.events] == ["proposal"]
 
 
 def test_an_answer_round_never_runs_with_an_answer_or_without_a_question() -> None:
