@@ -1016,6 +1016,25 @@ EARLY = [(A, 5.0), (A, 5.6)]  # APART plays this one at 5.0 s, and GO at 66.8-68
 # also lie in the edit
 ALSO = [(A, 56.8), (A, 58.2)]
 INSIDE = [(A, 55.0), (A, 60.0)]  # and one at 45-50 s, which holds 46.8-48.2 s but no edge of it
+BEFORE = [(A, 55.0), (A, 56.8)]  # and one at 45-46.8 s, which ends where 46.8-48.2 s starts
+# B 0-30, then A 40-50 and A 44-60: GO plays at 36.8-38.2 s and again at 52.8-54.2 s
+TWICE = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 40.0, "end": 50.0, "label": "a"},
+    {"id": "r3", "source": A, "start": 44.0, "end": 60.0, "label": "a"},
+]
+# A 20-25 (edit 0-5), then A 5-40 (edit 5-40), which plays A 22-23 at 22-23 s of the edit
+ECHO = [
+    {"id": "r1", "source": A, "start": 20.0, "end": 25.0, "label": "a"},
+    {"id": "r2", "source": A, "start": 5.0, "end": 40.0, "label": "a"},
+]
+# B 0-30, then A 10-70 (edit 30-90): FIRST plays at 35-36 s, SECOND at 70-71 s
+OFFSET = [
+    {"id": "r1", "source": B, "start": 0.0, "end": 30.0, "label": "b"},
+    {"id": "r2", "source": A, "start": 10.0, "end": 70.0, "label": "a"},
+]
+FIRST = [(A, 15.0), (A, 16.0)]
+SECOND = [(A, 50.0), (A, 51.0)]
 
 
 def source_cut(
@@ -1043,6 +1062,11 @@ def source_cut(
         (APART, EARLY + GO, (5.0, 48.2), None),  # 63 s for words that are 43 s apart
         (LATER, GO + ALSO, (46.8, 48.2), None),  # as edit seconds, it is other found words
         (LATER, GO + INSIDE, (46.8, 48.2), None),  # as edit seconds, it is in other found words
+        (LATER, GO + BEFORE, (46.8, 48.2), None),  # as edit seconds, it starts where words end
+        (TWICE, GO, (46.8, 48.2), None),  # the words play twice: which one is not certain
+        (ECHO, [(A, 22.0), (A, 23.0)], (22.0, 23.0), None),  # the second play's edit seconds
+        (OFFSET, FIRST, (15.0, 36.0), (35.0, 36.0)),  # one edge moved, the other one's own
+        (OFFSET, FIRST + SECOND, (35.0, 51.0), None),  # one edge kept, one moved: two hits
     ],
     ids=[
         "both",
@@ -1056,6 +1080,11 @@ def source_cut(
         "long",
         "ambiguous-edges",
         "ambiguous-inside",
+        "ambiguous-before",
+        "plays-twice",
+        "second-play",
+        "one-edge",
+        "one-edge-two-hits",
     ],
 )
 def test_a_range_given_in_the_source_seconds_of_hits_is_moved_to_the_edit_seconds(
@@ -1081,6 +1110,9 @@ def test_the_hits_of_an_earlier_message_do_not_move_a_range() -> None:
     """Only a find_words call of this turn lets code read a range as the words' source seconds."""
     assert source_cut(LATER, GO, edit_from=46.8, edit_to=48.2) is not None
     assert source_cut(LATER, GO, earlier=2, edit_from=46.8, edit_to=48.2) is None
+    # #2211 review F2: words an earlier message found at 46.8-48.2 s of the edit make the
+    # range right as it is, though this turn found words at those source seconds
+    assert source_cut(LATER, ALSO + GO, earlier=2, edit_from=46.8, edit_to=48.2) is None
 
 
 def test_a_keep_range_in_source_seconds_is_moved_and_the_line_says_what_changed() -> None:
@@ -1091,6 +1123,13 @@ def test_a_keep_range_in_source_seconds_is_moved_and_the_line_says_what_changed(
         "The assistant kept 46.8 to 48.2 s of the edit, but those are the words' times in the "
         "source; Cutpoint kept 36.8 to 38.2 s, where the edit plays them."
     )
+    # #2211 review F5: with one edge moved, the line names only that one
+    got = source_cut(OFFSET, FIRST, edit_from=15.0, edit_to=36.0)
+    assert got is not None
+    assert got[1] == (
+        "The assistant's start 15 s is the words' time in the source; Cutpoint cut 35 to 36 s, "
+        "where the edit plays them."
+    )
 
 
 def _said_in_later() -> Any:
@@ -1100,11 +1139,62 @@ def _said_in_later() -> Any:
             _word("going", 47.5, 48.2),
             _word("never", 56.8, 57.4),
             _word("mind", 57.5, 58.2),
+            _word("later", 60.0, 60.6),
         ]
     }
     p = project(LATER)
     p.words = said.get
     return p
+
+
+def test_a_moved_proposal_that_is_refused_is_refused_as_the_model_wrote_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2211 review F1: the second cut, at the source seconds of "later", was moved and then
+    refused, and the model was told why code's moved op fails, an op it never wrote. Every
+    request of the turn is now byte for byte what it is with the repair switched off."""
+    ops = [
+        {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2},
+        {"op": "cut_range", "edit_from": 60.0, "edit_to": 60.6},
+    ]
+    sent = []
+    for off in (proposing.SEND_BACK_OFF, {*proposing.SEND_BACK_OFF, "repair_cut_source"}):
+        monkeypatch.setattr(proposing, "SEND_BACK_OFF", frozenset(off))
+        fake = FakeProvider(
+            [
+                call("find_words", query="keep going"),
+                call("find_words", query="later"),
+                call("propose_edit", summary="Cut both.", ops=ops),
+                Reply("Done."),
+            ]
+        )
+        run(fake, "cut keep going and later", proj=_said_in_later())
+        sent.append(json.dumps(fake.requests, sort_keys=True, default=str))
+    assert sent[0] == sent[1]
+    assert "proposal rejected" in sent[0] and "to cut at exactly these times" in sent[0]
+
+
+def test_a_suggestion_in_source_seconds_is_left_as_the_model_gave_it() -> None:
+    """#2211 review F6: a suggestion has no line to say what code moved, so its cut at the
+    words' source seconds cuts those seconds of the edit, as the model gave them."""
+    right = {"op": "cut_range", "edit_from": 36.8, "edit_to": 38.2, "exact": True}
+    cut = {"op": "cut_range", "edit_from": 46.8, "edit_to": 48.2}
+    given = [{"label": "Cut the words", "ops": [cut]}]
+    fake = FakeProvider(
+        [
+            call("find_words", query="keep going"),
+            call("propose_edit", summary="Cut it.", ops=[right], suggestions=given),
+            Reply("Done."),
+        ]
+    )
+    turn = run(fake, "cut the part where she says keep going", proj=_said_in_later())
+    prop = turn.view()["events"][-1]
+    sug = next(s for s in prop["suggestions"] if s["summary"] == "Cut the words")
+    assert [(r["source"], r["start"], r["end"]) for r in sug["after"]] == [
+        (B, 0.0, 30.0),
+        (A, 40.0, 56.8),
+        (A, 58.2, 90.0),
+    ]
 
 
 def test_a_cut_at_the_source_seconds_of_words_cuts_those_words_and_the_summary_says_so(
