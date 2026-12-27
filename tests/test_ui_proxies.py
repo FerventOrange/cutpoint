@@ -925,6 +925,7 @@ def test_prepare_with_a_window_queues_it_and_the_whole_proxy_and_the_listing_sho
     listing = False
     proc.finish(0)
     wait_until(lambda: lane_idle(client.app.state.media))
+    listing = True
     src = client.get(base).json()["sources"][0]
     assert src["pending"] == []
     [win] = src["windows"]
