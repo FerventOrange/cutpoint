@@ -34,6 +34,7 @@ from cutpoint.encode import (
 )
 from cutpoint.errors import FFmpegError
 from cutpoint.ffmpeg_utils import (
+    MediaInfo,
     VideoEncoder,
     clip_window,
     clocked_mix,
@@ -161,7 +162,9 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
     files, the tracks its analysis mixes (:func:`~cutpoint.envelope.recorded_tracks`, every one
     of its ``audio_streams`` when it was not analysed) mixed as from the recording; None when it
     is read with the picture (:func:`_read_file`): the files are off, not made (a preview makes
-    none) or not to be used (:func:`~cutpoint.encode._file_sound`), or they were made from
+    none) or not to be used (:func:`~cutpoint.sound.for_clips`, as a clip's export reads: a
+    track whose packets did not decode has silence of their length there, a track of which none
+    decodes is left out), or they were made from
     another file than the one read here (its timeline copy or the recording itself), whose clock
     may differ, or the recording now has another number of tracks (re-muxed since; both DEBUG).
     Decided once per build, so that its libx264 retry has the same sound."""
@@ -171,7 +174,7 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
         info = probe(real)
     except (FFmpegError, OSError):
         return None
-    clocked = sound_files.usable(real, info)
+    clocked = sound_files.for_clips(real, info)  # the export's rule: its sound is the preview's
     if clocked is None:
         return None
     if bool(clocked.files.read.get("timeline")) != timeline_read(info):
@@ -190,7 +193,26 @@ def _proxy_sound(real: Path, audio_streams: int, lo: float, hi: float) -> _FileS
         return None
     name = f"proxy of {real.name}"
     return _file_sound(
-        real, info, lo, hi, name, tracks=audio_envelope.recorded_tracks(real, info.audio_streams)
+        real,
+        info,
+        lo,
+        hi,
+        name,
+        tracks=audio_envelope.recorded_tracks(real, info.audio_streams),
+        clips=True,  # the same rule as above: _file_sound asks the sound module again
+    )
+
+
+def _clip_sound_only(real: Path, info: MediaInfo, read: bool) -> bool:
+    """Whether the preview of ``real`` now reads its sound files (:func:`_proxy_sound`) where it
+    read the recording's own sound before: the files are the export's
+    (:func:`~cutpoint.sound.for_clips`) and made from the file read (``read``: its timeline
+    copy), but not those of the analysis (:func:`~cutpoint.sound.usable`)."""
+    clocked = sound_files.for_clips(real, info)
+    return (
+        clocked is not None
+        and bool(clocked.files.read.get("timeline")) == read
+        and sound_files.usable(real, info) is None
     )
 
 
@@ -454,6 +476,9 @@ class Media:
         # keys of recordings read through their timeline copy: their proxies and waveform made
         # before they read the copy read the recording itself, wrong after a join (_read_file)
         self.copy_reads: set[str] = set()
+        # keys of recordings whose sound files only a clip's export uses (packets that did not
+        # decode): their proxies made before the previews used them have the recording's own sound
+        self.clip_sounds: set[str] = set()
         # source path -> whether the probed file the browser plays as is is a fragmented MP4
         # (#1014), for the page's slow-start notice; the last probe of that path wins
         self.fragmented: dict[str, bool] = {}
@@ -486,7 +511,13 @@ class Media:
                 return
             self.probed.pop(key, None)
             self.still_color.pop(key, None)
-            for marks in (self.copy_reads, self.cut_mixes, self.offset_tracks, self.unread_starts):
+            for marks in (
+                self.copy_reads,
+                self.clip_sounds,
+                self.cut_mixes,
+                self.offset_tracks,
+                self.unread_starts,
+            ):
                 marks.discard(key)
 
     def info(self, real: Path, key: str) -> tuple[bool, float, int, str] | None:
@@ -551,6 +582,8 @@ class Media:
                 self.cut_mixes.add(key)
             if read:
                 self.copy_reads.add(key)
+            if _clip_sound_only(real, i, read):
+                self.clip_sounds.add(key)
             self.fragmented[str(real)] = ok and fragmented_mp4(real)
             self.probed[key] = (ok, i.duration, i.audio_streams, "" if ok else color)
         except (FFmpegError, OSError, ValueError, KeyError):
@@ -577,7 +610,8 @@ class Media:
         #1724 lost a track's delay, and one for a source whose first track outlasts another,
         whose proxies made before #1917 may lack its sound from there, and one for a recording
         read through its timeline copy, whose proxies made before they read the copy read the
-        recording itself. Never runs ffprobe."""
+        recording itself, and one whose sound files only a clip's export used before (packets of
+        a track did not decode: :func:`_clip_sound_only`). Never runs ffprobe."""
         if not key:
             return key
         return self._tagged_key(key, key in self.offset_tracks, key in self.cut_mixes)
@@ -589,6 +623,7 @@ class Media:
         tag = (res[3] if res else "") + ("|tracks-clock" if apart else "")
         tag += "|tracks-end" if cut else ""
         tag += "|copy-read" if key in self.copy_reads else ""
+        tag += "|clip-sound" if key in self.clip_sounds else ""
         if not tag:
             return key
         return hashlib.sha1(f"{key}|{tag}".encode()).hexdigest()[:16]

@@ -113,7 +113,9 @@ def test_the_waveform_command_follows_the_files(tmp_path, project, monkeypatch, 
         monkeypatch.setenv("CUTPOINT_SOUND_FILES", "0")
     if case == "timeline copy":
         copy = dataclasses.replace(clocked.files, read={**clocked.files.read, "timeline": True})
-        monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(copy, clocked.shift))
+        monkeypatch.setattr(
+            sound, "for_clips", lambda *_a, **_k: sound.Clocked(copy, clocked.shift)
+        )
     media = ui.Media()
     if case == "re-muxed":  # the lookup cached before a re-mux says one track more
         lookup = media._lookup
@@ -156,7 +158,7 @@ def test_with_a_copy_read_only_files_made_from_it_are_used(
     monkeypatch.setattr(stage, "timeline_copy", lambda p: str(copy) if p == str(src) else None)
     made = {**clocked.files.read, "timeline": files_of == "copy"}
     files = dataclasses.replace(clocked.files, read=made)
-    monkeypatch.setattr(sound, "usable", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
+    monkeypatch.setattr(sound, "for_clips", lambda *_a, **_k: sound.Clocked(files, clocked.shift))
     media = ui.Media()
     spawns = Spawns()
     patch_ui(monkeypatch, "spawn", spawns)
@@ -399,6 +401,63 @@ def test_a_failing_files_child_is_named_in_the_error(tmp_path, project, monkeypa
     assert not _names(project)
 
 
+DAMAGE = "noise=amount='if(between(pts*tb\\,8\\,10)\\,2\\,0)'"  # every 2nd byte of 8-10 s
+
+
+def _damaged(tmp_path: Path, kind: str) -> Path:
+    """A 12 s recording whose sound files are made: a few packets of its track failed (``listed``,
+    or ``unlisted`` when the record then lists fewer than failed), or of two tracks none of the
+    second decodes (``left out``)."""
+    tone = "0.1*sin(2*PI*440*t)|0.1*sin(2*PI*440*t)"  # stereo: a mono track kept a frame
+    args = ["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=12"]
+    args += ["-f", "lavfi", "-i", f"aevalsrc='{tone}':s={RATE}:d=12", "-map", "0:v"]
+    args += ["-map", "1:a"] * (2 if kind == "left out" else 1)
+    base, src = tmp_path / "base.mkv", tmp_path / "damaged.mkv"
+    ffmpeg = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    code = ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]
+    subprocess.run([*ffmpeg, *args, *code, str(base)], check=True, timeout=120)
+    which, bsf = ("-bsf:a:1", "noise=amount=2") if kind == "left out" else ("-bsf:a:0", DAMAGE)
+    subprocess.run(
+        [*ffmpeg, "-i", str(base), "-map", "0", "-c", "copy", which, bsf, str(src)],
+        check=True,
+        timeout=120,
+    )
+    return src
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", ["listed", "left out", "unlisted"])
+def test_the_waveform_of_failed_packets_follows_the_clips_export(
+    tmp_path, project, monkeypatch, kind
+):
+    """A recording the analysis reads with ffmpeg (packets that did not decode) has the files'
+    waveform when a clips export reads the files (``-s``, made again once whatever was made
+    before: the name before is not read), the files child mixing the tracks that have a file; when
+    more failed than the record lists it is ffmpeg's command before and the name before."""
+    if kind == "unlisted":
+        monkeypatch.setattr(sound, "LISTED", 1)
+    src = _damaged(tmp_path, "listed" if kind == "unlisted" else kind)
+    assert sound.ensure(src) is not None and sound.usable(src) is None
+    n = probe(src).audio_streams
+    media = ui.Media()
+    key, v = media.key(src), ui.ENVELOPE_VERSION
+    old = {"step": 0.05, "peaks": [0.5]}  # made before from the recording's own sound
+    _folder(project).mkdir(parents=True)
+    cache.save_json(_folder(project) / f"{key}-{v}.json", old)
+    spawns = Spawns()
+    patch_ui(monkeypatch, "spawn", spawns)
+    try:
+        made = _envelope(media, project, src)
+    finally:
+        media.shutdown()
+    if kind == "unlisted":
+        assert sound.for_clips(src) is None
+        assert spawns.calls == [] and made == old  # as before: the envelope made before is served
+    else:
+        assert spawns.calls == [envelope.files_args(str(src), n)]
+        assert _names(project) == [f"{key}-{v}-s.json", f"{key}-{v}.json"]
+
+
 @needs_ffmpeg
 def test_the_envelope_names_old_and_from_files(tmp_path, project, monkeypatch):
     """An envelope made before is served while the files are absent and made again once (as
@@ -423,9 +482,10 @@ def test_the_envelope_names_old_and_from_files(tmp_path, project, monkeypatch):
         assert made != old and len(made["peaks"]) > 100
 
         def asked(*_a, **_k):
-            raise AssertionError("sound.usable asked")
+            raise AssertionError("the sound files' rule asked")
 
         monkeypatch.setattr(sound, "usable", asked)
+        monkeypatch.setattr(sound, "for_clips", asked)
         assert media.envelope(project, str(src)) == made
     finally:
         media.shutdown()
