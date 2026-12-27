@@ -42,7 +42,33 @@ logger = logging.getLogger(__name__)
 # 4: a jump ahead with a picture before it stamped after it (#2198)
 VERSION = 4
 TIMELINE_FILE = "timeline.json"  # in the source's cache folder: the verdict
-COPY_FILE = "timeline.mkv"  # in the source's cache folder: the stream copy
+
+
+@dataclass(frozen=True)
+class CopyKind:
+    """A kind of stream copy: ``timeline.<ext>`` in the source's cache folder, written by the
+    ffmpeg muxer ``muxer``; while it is written, ``timeline.<pid>.<8 hex>.part.<ext>``."""
+
+    ext: str
+    muxer: str
+
+    @property
+    def file(self) -> str:
+        return f"timeline.{self.ext}"
+
+    @property
+    def part_glob(self) -> str:
+        return f"timeline.*.part.{self.ext}"
+
+
+MATROSKA = CopyKind("mkv", "matroska")  # every copy made so far
+PROGRAM_STREAM = CopyKind("mpg", "mpeg")  # not written yet, so not looked for
+TRANSPORT_STREAM = CopyKind("ts", "mpegts")  # not written yet, so not looked for
+# The kinds a copy in a cache folder is recognised as (found, kept, its parts cleaned), looked
+# for in this order. A kind is added here once a copy is written as it, after the Matroska
+# copies already made; until then a file of its name is treated as any other file of the folder
+COPY_KINDS = (MATROSKA,)
+COPY_FILE = MATROSKA.file  # in the source's cache folder: the stream copy made so far
 # Containers whose probed length libavformat takes from the first and last timestamp
 # (ffprobe's format_name, first name)
 CONTAINERS = TS_CONTAINERS
@@ -50,7 +76,8 @@ JUMPED_S = 1.0  # timestamp jumps of a stream that add up to this much make a co
 HELD_S = 1.0  # as does a stretch this long on a clock JUMPED_S or more off (#1978)
 FREE_FACTOR = 1.05  # free space the copy needs, times the source's size
 _DISCONTINUITY = re.compile(r"timestamp discontinuity[^\n]*?: (-?\d+), new offset")  # in us
-_PART = re.compile(r"timeline\.(\d+)\.[0-9a-f]{8}\.part\.mkv")
+_EXTS = "|".join(re.escape(k.ext) for k in COPY_KINDS)
+_PART = re.compile(rf"timeline\.(\d+)\.[0-9a-f]{{8}}\.part\.(?:{_EXTS})")
 # What a source keeps of its cache when it is first marked for a copy: the audio and what is
 # made of it come out the same from the copy (ffmpeg put the audio on the container's clock when
 # it was extracted, the video read with it so audio that starts late keeps its delay, as in the
@@ -58,8 +85,9 @@ _PART = re.compile(r"timeline\.(\d+)\.[0-9a-f]{8}\.part\.mkv")
 # #1056, #1064)
 _KEPT = ("audio16k.wav", "audio16k-tracks.json", "audio16k-clock.json", "loudness.json",
          "transcript-*.json",
-         "fallback-transcript-*.json", timing.MAP_FILE, TIMELINE_FILE, COPY_FILE,
-         "timeline.*.part.mkv", ".timeline.cutpoint-lock")  # fmt: skip
+         "fallback-transcript-*.json", timing.MAP_FILE, TIMELINE_FILE,
+         *(k.file for k in COPY_KINDS), *(k.part_glob for k in COPY_KINDS),
+         ".timeline.cutpoint-lock")  # fmt: skip
 
 # (stage key, copy size) of the copies this process has logged (`edit` runs the analysis and
 # the clips, a `cutpoint ui` many reads: the INFO line comes once)
@@ -245,6 +273,21 @@ def _drop_stale_caches(cdir: Path) -> None:
         logger.debug("could not remove stale cache %s: %s", sound_dir, err)
 
 
+def copy_kind(src: Path) -> CopyKind:
+    """The kind a new stream copy of ``src`` is made as (a copy already made keeps its own,
+    :func:`find_copy`): Matroska for every source."""
+    return MATROSKA
+
+
+def find_copy(cdir: Path) -> Path | None:
+    """The stream copy in the cache folder ``cdir``: the first file of :data:`COPY_KINDS` there
+    (a Matroska copy first), or None."""
+    for kind in COPY_KINDS:
+        if (copy := cdir / kind.file).is_file():
+            return copy
+    return None
+
+
 def ensure_copy(src: Path, verdict: Verdict) -> Path | None:
     """The stream copy of ``src`` on ffmpeg's clock, remuxed into its cache folder when it is
     missing; None when it cannot be made (too little free space, ffmpeg failed: a WARNING and
@@ -256,13 +299,12 @@ def ensure_copy(src: Path, verdict: Verdict) -> Path | None:
     io = remap_source(src)
     st = io.stat()
     cdir = cache.source_dir(src)
-    copy = cdir / COPY_FILE
     key = stage.stage_key(io)
     if key in _FAILED:
         if not jsonout.has_warning("timeline_remux_failed", [src]):
             jsonout.warn("timeline_remux_failed", _FAILED[key], [src])
         return None
-    if _registered(key, copy, st):
+    if (copy := _registered(key, cdir, st)) is not None:
         return copy
     with _copy_lock(cdir, src):
         return _make_copy(src, verdict, io, st, cdir, key)
@@ -298,11 +340,11 @@ def _make_copy(
 ) -> Path | None:
     """:func:`ensure_copy` holding the copy's lock: the copy another run made while this one
     waited is used, else it is remuxed."""
-    copy = cdir / COPY_FILE
-    if _registered(key, copy, st):
+    if (copy := _registered(key, cdir, st)) is not None:
         return copy
     stored = cache.load_json(cdir / TIMELINE_FILE) or {}
-    if copy.is_file() and stored.get("copy_size") == copy.stat().st_size:
+    copy = find_copy(cdir)
+    if copy is not None and stored.get("copy_size") == copy.stat().st_size:
         _register(key, copy, st)  # the index lost it (another run wrote it meanwhile)
         return copy
     _clean_parts(cdir)
@@ -316,10 +358,12 @@ def _make_copy(
             key,
         )
         return None
-    part = cdir / f"timeline.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.mkv"
+    kind = copy_kind(src)
+    copy = cdir / kind.file
+    part = cdir / f"timeline.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.{kind.ext}"
     logger.info("%s: remuxing a stream copy (%s) into the cache", src.name, _size(st.st_size))
     args = ["ffmpeg", "-nostdin", "-y", "-v", "warning", "-i", str(io), "-map", "0:V",
-            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", "matroska", str(part)]  # fmt: skip
+            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", kind.muxer, str(part)]  # fmt: skip
     try:
         with stage.unrepaired():
             run_progress(args, verdict.read_s, f"timeline remux {src.name}")
@@ -342,20 +386,25 @@ def _make_copy(
     return copy
 
 
-def _registered(key: str, copy: Path, st: os.stat_result) -> bool:
-    """Whether the timeline index lists ``copy`` for the source ``key`` as it is now."""
+def _registered(key: str, cdir: Path, st: os.stat_result) -> Path | None:
+    """The copy in ``cdir`` (a file of :data:`COPY_KINDS`) the timeline index lists for the
+    source ``key`` as it is now, or None."""
     entry = stage.timeline_index().get(key)
     if not isinstance(entry, dict):
-        return False
+        return None
     try:
-        return (
-            Path(cache.cache_root() / entry["file"]) == copy
+        listed = Path(cache.cache_root() / entry["file"])
+        copy = next((cdir / k.file for k in COPY_KINDS if listed == cdir / k.file), None)
+        if (
+            copy is not None
             and entry["size"] == st.st_size
             and entry["mtime_ns"] == st.st_mtime_ns
             and copy.stat().st_size == entry["copy_size"]
-        )
+        ):
+            return copy
     except (OSError, KeyError, TypeError):
-        return False
+        pass
+    return None
 
 
 def _register(key: str, copy: Path, st: os.stat_result) -> None:
@@ -384,14 +433,15 @@ def _register(key: str, copy: Path, st: os.stat_result) -> None:
 
 def _clean_parts(cdir: Path) -> None:
     """Remove the ``.part`` copies of runs that are gone (a hard-killed run leaves its own)."""
-    for part in cdir.glob("timeline.*.part.mkv"):
-        m = _PART.fullmatch(part.name)
-        try:
-            if m and procs.pid_alive(int(m.group(1)), part.stat().st_mtime):
-                continue
-            part.unlink()
-        except OSError as err:
-            logger.debug("could not remove %s: %s", part, err)
+    for kind in COPY_KINDS:
+        for part in cdir.glob(kind.part_glob):
+            m = _PART.fullmatch(part.name)
+            try:
+                if m and procs.pid_alive(int(m.group(1)), part.stat().st_mtime):
+                    continue
+                part.unlink()
+            except OSError as err:
+                logger.debug("could not remove %s: %s", part, err)
 
 
 def _size(n: int) -> str:

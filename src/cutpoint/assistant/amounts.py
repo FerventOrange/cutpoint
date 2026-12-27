@@ -67,6 +67,20 @@ def edit_time(
     return None
 
 
+def row_at(
+    rows: Sequence[dict[str, Any]],
+    edges: Mapping[str, tuple[float, float]] | None,
+    t: float,
+    margin: float = 0.05,
+) -> int | None:
+    """Index of the row playing at edit second ``t`` (:func:`edit_map`'s ranges), more than
+    ``margin`` s from both its edges; None on a boundary, past the end and with no rows."""
+    for i, (a, z) in enumerate(edit_map(rows, edges)):
+        if a + margin < t < z - margin:
+            return i
+    return None
+
+
 def tolerance(asked: float) -> float:
     """How far a planned amount may be from ``asked`` seconds."""
     return max(TOLERANCE_S, TOLERANCE * abs(asked))
