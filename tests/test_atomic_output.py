@@ -1579,6 +1579,18 @@ def test_pid_alive_allows_clock_slack_after_the_lock(monkeypatch, offset, alive)
     assert procs.pid_alive(os.getpid(), written) is alive
 
 
+@pytest.mark.parametrize("raw", [b"{", b"[" * 100_000 + b"]" * 100_000], ids=["garbled", "deep"])
+def test_a_lock_nested_too_deeply_is_a_garbled_one(raw):
+    """No record: :func:`folders._lock_stale` then judges it by its age, as for a garbled one."""
+    assert folders._parse_lock(raw) is None
+
+
+@pytest.mark.parametrize("raw", ["{", "[" * 100_000 + "]" * 100_000], ids=["garbled", "deep"])
+def test_a_resume_record_nested_too_deeply_is_no_valid_record(tmp_path, raw):
+    (tmp_path / folders.RESUME_FILE).write_text(raw, encoding="utf-8")
+    assert folders._read_record(tmp_path) == {}
+
+
 def test_stale_lock_check_passes_the_locks_mtime(monkeypatch, tmp_path):
     lock = tmp_path / ".x.cutpoint-lock"
     lock.write_bytes(_lock_record(4321))
