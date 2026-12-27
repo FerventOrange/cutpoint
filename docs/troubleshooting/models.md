@@ -47,6 +47,17 @@ model of the Models tab once you allowed vision requests there. When neither ans
 `VLM: vision model ... not available`, keeps the window descriptions it has cached and goes on
 with the other layers. Check the points above, or pull the model with `ollama pull qwen3.5:9b`.
 
+- An Ollama that answers 401 or 403 makes `analyze --vision` skip vision with a WARNING. Give
+  `--ollama-url` with the login (`http://user:password@host:11434`), or put it in `OLLAMA_HOST`
+  or an Ollama URL in `config.json`.
+- A bad port in `OLLAMA_HOST`, `ollama_url`, the Models-tab Vision URL or the AI Chat Ollama URL
+  makes the vision step skip, without stopping the run. Fix the port and run again (an
+  `--ollama-url` with a bad port exits 2 instead).
+- A login in `--ollama-url` is not saved: `progress.json` and `highlights.json`
+  (`settings.ollama_url`) record the URL without it. `cutpoint resume` and re-runs take the login
+  from `OLLAMA_HOST` or an Ollama URL in `config.json` with the same scheme, host and port; else
+  give `--ollama-url` with the login again.
+
 ## `cutpoint setup` fails or is incomplete
 
 - Downloads resume. Run `cutpoint setup` again, or only the failing part:
@@ -71,6 +82,58 @@ with the other layers. Check the points above, or pull the model with `ollama pu
   `cutpoint setup` replaces an older copy; a download that fails the check keeps the file there before.
 - Disk space: see [Storage](storage.md#disk-space) for sizes. Move the data folder with `CUTPOINT_HOME` or
   `CUTPOINT_MODELS_DIR` if the system drive is small.
+- A failed `ffmpeg` step does not stop the other steps: `setup` runs them, then exits 1 with the
+  ffmpeg error. `cutpoint setup --only ffmpeg` retries only it.
+- An `ffmpeg` install that works is left as it is, and Cutpoint's build is used before one on
+  `PATH`. Once the Whisper model is cached, runs load it without a Hugging Face Hub request.
+
+## Ollama context size
+
+- Ollama reloads a model asked for another context size (`num_ctx`), about 7 s for `qwen3.5:9b`.
+  AI Chat asks for 50000 (`context_tokens`); vision requests need 8192 (16384 for the VLM layer
+  and dialogue reading, 12288 for a rating's retry).
+- Before each request, vision asks a local Ollama which context the model is loaded with
+  (`/api/ps`) and uses it when larger, so chatting while an analysis rates frames loads the model
+  once. A remote Ollama, or one that does not answer `/api/ps`, gets what the request needs.
+- The larger context costs VRAM: measured on an RTX 3080, `qwen3.5:9b` takes 5.46 GiB at 8192
+  and 6.67 GiB at 50000.
+- Ollama drops an idle model after its `keep_alive` (5 minutes by default); a run unloads its
+  vision model when its VLM layer is done. Ollama's model needs the size Ollama reports, in RAM
+  and VRAM together.
+
+## Activity profile discovery
+
+- A failed discovery (unusable answer, timeout, connection error) is not kept, so the next run
+  asks again. The run uses the nearest library profile, else `generic` (`source: fallback`), with
+  CLIP's three best activity terms in `description`.
+- In `analyze` and `edit` discovery runs whenever a local Ollama answers, and a problem is one
+  INFO line; `profile`, `crashes`, `events` and a run given `--context` warn.
+- A re-discovery of the same footage overwrites that footage's discovered file and renames it
+  when the activity differs.
+- A crash caption that fits more than 10% of the keyframes is dropped, and the model's own crash
+  phrases are capped at 0.75.
+
+## Subscription proxy
+
+- `CUTPOINT_CLIPROXY_BINARY` overrides the proxy executable without the checksum check, with a
+  WARNING on each start.
+- Startup refuses an occupied port and waits up to 120 seconds for the proxy to answer (an INFO
+  line says it is still waiting, for example at a keyring unlock prompt). It fails at once if the
+  supervisor exits.
+- A missing, locked or failing keyring stops startup or saving; file-based keyrings are rejected
+  and there is no plaintext fallback. TLS needs the `cryptography` package; where it has no wheel,
+  a source build needs its [Rust/OpenSSL prerequisites](https://cryptography.io/en/latest/installation/).
+- If saving to the keyring fails at stop, the latest working files are encrypted into
+  `<CUTPOINT_HOME>/cliproxy/credential-recovery.enc` (key in the OS keyring) and the plaintext
+  files removed; the next start recovers it first. Do not delete that file if you need the latest
+  refreshed credentials; corrupt recovery data fails closed.
+- Killing the supervisor too, losing the host, or failing to write both the keyring and the
+  recovery file can leave plaintext working files. Removing a file is not secure erasure of
+  snapshots or backups: use encrypted OS storage, including swap. The protection does not cover
+  same-user malware or administrators.
+- An unsuccessful login (polling error, timeout, Ctrl+C) tries to cancel the pending sign-in,
+  best-effort when the proxy is unreachable. An enabled, unexpired account stays connected during
+  a provider error or rate-limit cooldown; requests then report the proxy's condition.
 
 ## Missing Python packages
 

@@ -138,6 +138,27 @@ To decode on the CPU whatever the GPU, set `CUTPOINT_VIDEO_DECODER=cpu`; the log
 `Video decoder: CPU (CUTPOINT_VIDEO_DECODER=cpu)`. Unset (or any other value) goes back to
 detection. Encoding is chosen separately (`CUTPOINT_VIDEO_ENCODER`).
 
+- A clip export that stalls on an auto-chosen GPU encoder is exported once more on the CPU (that
+  clip only; later clips use the GPU again), with an `export_stalled` warning. A second stall
+  stops the run and keeps the finished clips for the next run.
+- In `assemble`, a stalled ffmpeg run of the final is run once more on the CPU when an
+  auto-chosen GPU encoder was in use. All its runs and measurements share that one retry, and a
+  second stall leaves an earlier final of that name as it was.
+- HDR (HLG, PQ) and BT.2020 footage needs `zscale` in the ffmpeg build to be tone-mapped to SDR;
+  without it a WARNING says so and the clip keeps its colours.
+
+## Choosing the encoder
+
+- `video_encoder` in `config.json` or `CUTPOINT_VIDEO_ENCODER` selects `auto`, `nvenc`, `amf`,
+  `vaapi` or `cpu`, and `CUTPOINT_VIDEO_DECODER=cpu` keeps decoding on the CPU.
+- `auto` uses software when no hardware probe succeeds and redoes a failed GPU export once on the
+  CPU. An explicit GPU encoder that is not available fails.
+- `cutpoint capabilities` tests each encoder with a short encode, so an encoder ffmpeg lists but
+  cannot use is not reported as usable. AMD transcription runs on the CPU with the current
+  faster-whisper runtime.
+- To force a CPU run set `CUDA_VISIBLE_DEVICES=-1`; an empty value does not hide the GPU on
+  Windows. The full CLIP layer does not run on the CPU.
+
 ## Whisper runs on the CPU, or CUDA / cuDNN / cuBLAS errors
 
 Transcription uses CUDA when it can and falls back to CPU (`small` model by default instead of
@@ -156,6 +177,13 @@ INFO NVIDIA GPU found, but the CUDA libraries for whisper are not installed (...
   on an AMD machine it always runs on the CPU (`cutpoint capabilities` shows `cpu`). That is
   normal, not an error.
 - To force a smaller model, pass `analyze --model small`.
+- When the memory guard finds too little VRAM, Whisper without `--model` runs `small` on the CPU
+  when it is downloaded already, else `medium` with a `WARNING` naming the `cutpoint setup`
+  command for `small`. An explicit `--model` is kept.
+- A later run without `--model` transcribes that source again with `medium` when it fits on the
+  GPU then, else reuses the `small` transcript (an INFO line names it); after a CUDA failure,
+  `--model medium` transcribes it again. A transcript an explicit `--model small` made is never
+  reused this way, and each fallback or reuse gives a `transcript_fallback` warning.
 
 ## torch and the Insta360 SDK in `capabilities`
 

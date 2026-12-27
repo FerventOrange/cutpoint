@@ -68,7 +68,7 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   Check it works with `cutpoint paths` (or `uv run cutpoint paths`).
 - Exit codes: `0` success, `1` error, `130` interrupted, `2` bad arguments. To stop a run from a
   program on Windows and keep the cleanup, see
-  [docs/commands.md](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#stopping-a-run).
+  [docs/reference.md](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#stopping-a-run).
 - Logs and errors go to stderr as `HH:MM:SS LEVEL message`; errors are `ERROR` lines. Use
   `cutpoint -v <command>` (flag before the command) for debug output and tracebacks.
 - Paths inside a project must start with `projects/<name>/...` or be absolute; a bare name
@@ -83,10 +83,10 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   memory for a model: tell the user to close other programs, then run the command the ERROR line names (`cutpoint resume <project>`, or the same command again when no progress.json was written yet)),
   `export_stalled` / `measure_stalled` (ffmpeg stopped making progress twice and the run stopped; `measure_stalled` is the `--compress-peaks` measurement of `clips` or `extend`, any other stuck run is `export_stalled`; the same words are the code of the first, retried stall in `warnings`),
   `stale` (`sequence apply --base`: the sequence changed; `show` again), `interrupted` (130) or `error`.
-  Read `warnings`: each has a `code` and a `message`; tell the user what the message says. Every code, the command that gives it and what it means is in the table at [docs/commands.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#json-output).
+  Read `warnings`: each has a `code` and a `message`; tell the user what the message says. Every code, the command that gives it and what it means is in the table at [docs/reference.md#warning-codes](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#warning-codes).
   With `CUTPOINT_PROGRESS=1`, stderr also has `PROGRESS {...}` lines per step (`analyze` has 7 steps, `edit` 9). Keys of both:
-  [docs/commands.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#json-output)
-  and [#progress-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/commands.md#progress-output).
+  [docs/reference.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#json-output)
+  and [#progress-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#progress-output).
 - Custom styles: run `style list`, `style show` and `style features` before `style create`; never invent feature names (`style features` lists them). `style delete` asks nothing: only delete a style you created. A project analyzed with a deleted style keeps working with its built-in base (`style_base` in `highlights.json`); an older file without it needs `analyze` again.
 - Commands are re-runnable. Per-source results are cached (path, size, modification time).
 - `clips` refuses a non-empty output folder without `--force`. `--force` replaces only the files
