@@ -541,7 +541,7 @@ uv run cutpoint analyze <file|folder> [<file|folder> ...] [--style STYLE] [--out
 
 | Option | Default | What it does |
 |---|---|---|
-| `--skip STEP ...` | `analysis.skip` in `config.json`, else none | Leave out `reactions`, `keyframes`, `crashes` and/or `dialogue` ([Analysis steps](#analysis-steps)); give it after the inputs. |
+| `--skip STEP ...` | `analysis.skip` in `config.json`, else none | Leave out `reactions`, `keyframes`, `crashes`, `dialogue` and/or `ads` ([Analysis steps](#analysis-steps)); give it after the inputs. |
 | `--visual-index` / `--no-visual-index` | `visual_index`, else off | Also write frame embeddings for the AI Chat's visual search on gameplay and talk footage; changes no ranking. |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | `ocr_det_skip`, else off | Skip text detection in a HUD region that has not changed: a faster HUD read. |
 | `--batch-size N` | `0` (keep loaded) | Close each model after N sources and load it again, to give memory back; results are the same. |
@@ -629,8 +629,9 @@ a `step_failed` warning and the run goes on without it.
 | 3 | `keyframes` | Game HUD text for `gaming` and `funny`; the visual layer for `action`, `action-cam` and `sport` | not `commentary` without `--visual-index` | `keyframes` |
 | 4 | `crashes` | Crash detection | action cam, action and sport footage | `crashes` |
 | 5 | `dialogue` | A text model reads the transcript for talk worth keeping ([Dialogue reader](#dialogue-reader)) | `gaming`, with speech and a model | `dialogue` |
-| 6 | `ranking` | Re-ranks with the events, leaves out HUD menu time, writes the result files | every style | no |
-| 7 | `vision` | Rates moments on frames | with `--vision` | no |
+| 6 | `ads` | The same text model marks ad and sponsor reads ([Ads reader](#ads-reader)) | every style, with speech and a model | `ads` |
+| 7 | `ranking` | Re-ranks with the events, leaves out HUD menu time, writes the result files | every style | no |
+| 8 | `vision` | Rates moments on frames | with `--vision` | no |
 
 Without the `events` extra or its model files a step is skipped with an `INFO` line and nothing is
 downloaded: `cutpoint setup` adds them. The `overlay` and `vlm` layers are not part of `analyze`:
@@ -662,6 +663,18 @@ candidate or become a new one.
   and ends before, 8 s or more without speech.
 - The candidate gets the stretch's title (3 to 6 words) as its label, which names its clip file.
 - A later `--skip dialogue` run keeps the earlier dialogue events of unchanged transcripts.
+
+#### Ads reader
+
+The `ads` step, for every style with speech, has the same text model (one choice per run) read
+each source's whole transcript and mark ad and sponsor reads: a speaker promoting a product,
+service or sponsor someone paid for, or their own merchandise, membership or course. Each one is
+an `ad` row of `events.json` (`AD` in `events.txt`); in this version it changes no score or moment.
+
+- Its readings are cached per source, so a re-analysis with the same transcript asks nothing.
+- Speech with no usable text model or consent, or a source none of whose pieces the model
+  answered, gives one `ads_not_checked` warning per run.
+- A later `--skip ads` run (or `events`) keeps the earlier ad rows of unchanged transcripts.
 
 ### Crash moments
 

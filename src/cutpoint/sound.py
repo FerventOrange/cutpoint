@@ -1060,7 +1060,7 @@ def for_clips(src: Path, info: MediaInfo | None = None) -> Clocked | None:
     on its place (:func:`trouble` says where); not when more of them failed than the sidecar
     lists (:data:`LISTED`: where the rest are is not known), nor when its sound changed rate or
     channels (:func:`decode_errors_only`: the file lacks sound there). A track of which none
-    decodes is left out, as there. The analysis and the previews read such a recording with ffmpeg."""
+    decodes is left out, as there. The analysis reads such a recording with ffmpeg."""
     return _usable(src, info, clips=True)
 
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from cutpoint import cache
 from cutpoint.config import fingerprint_matches, source_path
+from cutpoint.events.ads import AD_TYPE
 from cutpoint.events.common import is_line_of, load_transcript_lines
 from cutpoint.events.scoring import DIALOGUE_TYPE
 from cutpoint.projectfiles import EVENTS_JSON, EVENTS_TXT
@@ -133,6 +134,8 @@ def _event_line(name: str, e: dict[str, Any]) -> str:
         return f"{t} OCR: {e['label']}" + (f" ({detail})" if detail else "")
     if e["kind"] == "telemetry":
         return f"{t} TELEMETRY: {e['label']}"
+    if is_ad(e):
+        return f"{t} AD ({e['end'] - e['start']:.0f}s): {e['description']}"
     if e["kind"] == "text":
         length = e["end"] - e["start"]
         named = f'{e["label"]} "{e["title"]}"' if e.get("title") else e["label"]
@@ -150,14 +153,14 @@ def write_outputs(
     timings: dict[str, Any],
     stats: dict[str, Any],
 ) -> tuple[Path, Path]:
-    """Write ``events.json`` and ``events.txt``; returns their paths. A dialogue event without
-    a ``transcript_stamp`` (one this run read) gets the :func:`transcript_stamp` of its source's
-    ``transcript`` lines, the ones it was read from (:func:`kept_dialogue`)."""
+    """Write ``events.json`` and ``events.txt``; returns their paths. A dialogue or ad event
+    without a ``transcript_stamp`` (one this run read) gets the :func:`transcript_stamp` of its
+    source's ``transcript`` lines, the ones it was read from (:func:`kept_text`)."""
     order = {s: i for i, s in enumerate(sources)}
     stamps: dict[str, str] = {}
 
     def stamped(e: dict[str, Any]) -> dict[str, Any]:
-        if not is_dialogue(e) or "transcript_stamp" in e:
+        if not (is_dialogue(e) or is_ad(e)) or "transcript_stamp" in e:
             return e
         src = e["source"]
         if src not in stamps:
@@ -214,6 +217,7 @@ def write_outputs(
         f"# VLM WINDOW = {model} summary of a window (hl = highlight 0-10);",
         "# VLM = moment inside a window. Times are source time.",
         "# DIALOGUE = talk a text model marked (kind, strength, duration).",
+        "# AD = an ad or sponsor read a text model marked (duration); it scores nothing.",
         "",
     ]
     for src in sources:
@@ -257,6 +261,15 @@ def is_dialogue(e: dict[str, Any]) -> bool:
     return e.get("kind") == "text" and e.get("type") == DIALOGUE_TYPE
 
 
+def is_ad(e: dict[str, Any]) -> bool:
+    """Whether an events.json entry is an ad or sponsor read the ads reader marked."""
+    return e.get("kind") == "text" and e.get("type") == AD_TYPE
+
+
+# what each reader of whole transcripts writes, and the step that reads it again
+_TEXT_ROWS = {DIALOGUE_TYPE: (is_dialogue, "dialogue"), AD_TYPE: (is_ad, "ads")}
+
+
 def transcript_stamp(transcript: list[dict[str, Any]], source: str) -> str:
     """A hash of the lines of ``source`` in the parsed transcript.txt ``transcript``
     (:func:`~cutpoint.events.common.load_transcript_lines`): times and text."""
@@ -268,7 +281,15 @@ def transcript_stamp(transcript: list[dict[str, Any]], source: str) -> str:
 def kept_dialogue(
     project: Path, sources: list[str], transcript: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The dialogue events of the events.json already in ``project`` for ``sources``: a run
+    """:func:`kept_text` of the dialogue events."""
+    return kept_text(project, sources, transcript, DIALOGUE_TYPE)
+
+
+def kept_text(
+    project: Path, sources: list[str], transcript: list[dict[str, Any]], kind: str
+) -> list[dict[str, Any]]:
+    """The text events of type ``kind`` (``dialogue`` or ``ad``) of the events.json already in
+    ``project`` for ``sources``. For the dialogue events (the ad events alike): a run
     that does not read dialogue (``cutpoint events``, ``analyze --skip dialogue``) rewrites
     events.json and keeps them, except those read from a file since replaced (another size or
     modification time than the ``fingerprint`` they carry) and those read from other transcript
@@ -279,6 +300,7 @@ def kept_dialogue(
     stamps it then (:func:`write_outputs`)."""
     from cutpoint.crash import file_mtime_ns, unstamped_ok  # noqa: PLC0415
 
+    match, step = _TEXT_ROWS[kind]
     written = file_mtime_ns(project / EVENTS_JSON)
     doc = cache.load_json(project / EVENTS_JSON)
     found = doc.get("events") if isinstance(doc, dict) else None
@@ -286,10 +308,7 @@ def kept_dialogue(
     kept = [
         e
         for e in found or []
-        if isinstance(e, dict)
-        and is_dialogue(e)
-        and e.get("source") in wanted
-        and fingerprint_matches(e)
+        if isinstance(e, dict) and match(e) and e.get("source") in wanted and fingerprint_matches(e)
     ]
     srcs = {e["source"] for e in kept}
     stamps = {src: transcript_stamp(transcript, src) for src in srcs}
@@ -309,30 +328,39 @@ def kept_dialogue(
     ]
     if len(out) < len(kept):
         logger.warning(
-            "%d dialogue event(s) of events.json dropped: read from another transcript than "
-            "the one now; `cutpoint analyze` (without `--skip dialogue`) reads it again",
+            "%d %s event(s) of events.json dropped: read from another transcript than "
+            "the one now; `cutpoint analyze` (without `--skip %s`) reads it again",
             len(kept) - len(out),
+            kind,
+            step,
         )
     return out
 
 
 def replace_dialogue(project: Path, new: list[dict[str, Any]], sources: list[str]) -> bool:
-    """Replace the dialogue events of ``project``'s events.json by ``new`` (events.json
-    entries) and rewrite events.json and events.txt; with no events.json yet (the event
-    layers did not run) one is written with ``sources`` and these events only. Nothing is
-    written when there were none and ``new`` has none. Returns whether it wrote.
+    """:func:`replace_text` of the dialogue events."""
+    return replace_text(project, new, sources, DIALOGUE_TYPE)
+
+
+def replace_text(project: Path, new: list[dict[str, Any]], sources: list[str], kind: str) -> bool:
+    """Replace the text events of type ``kind`` (``dialogue`` or ``ad``) of ``project``'s
+    events.json by ``new`` (events.json entries) and rewrite events.json and events.txt; with
+    no events.json yet (the event layers did not run) one is written with ``sources`` and
+    these events only. Nothing is written when there were none and ``new`` has none. Returns
+    whether it wrote.
 
     The transcript lines of events.txt are those of the analysis in progress, if any
     (:func:`cutpoint.events.common.pending_highlights`).
     """
+    match = _TEXT_ROWS[kind][0]
     doc = cache.load_json(project / EVENTS_JSON)
     doc = doc if isinstance(doc, dict) else None
-    old = [e for e in (doc or {}).get("events", []) if is_dialogue(e)]
+    old = [e for e in (doc or {}).get("events", []) if match(e)]
     if not old and not new:
         return False
     if doc is None:
         doc = {"settings": {"layers": []}, "sources": sources}
-    events = [e for e in doc.get("events", []) if not is_dialogue(e)] + new
+    events = [e for e in doc.get("events", []) if not match(e)] + new
     write_outputs(
         project,
         list(doc.get("sources") or sources),

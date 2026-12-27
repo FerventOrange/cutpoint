@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import cutpoint.analyze
-from conftest import envelope, needs_ffmpeg
+from conftest import NO_TEXT_MODEL, envelope, needs_ffmpeg
 from cutpoint import cli, edit, vision_step
 from cutpoint.analyze import report_highlights
 from cutpoint.events import cli as events_cli
@@ -32,6 +32,16 @@ def _json(capsys, argv: list[str]) -> tuple[int, dict, str]:
 # The event steps (HUD region discovery, sound models, crash detection) are slow on a real
 # machine and these tests do not look at their results.
 NO_EVENT_STEPS = ["--skip", "reactions", "keyframes", "crashes"]
+
+# The test video has speech and conftest gives no text model: the ads step warns (#1862).
+ADS = "ads_not_checked"
+ADS_NOT_CHECKED = {
+    "code": ADS,
+    "message": f"The speech was not checked for ads or sponsor reads ({NO_TEXT_MODEL}); "
+    "nothing is marked as an ad. Give a text model (the AI Chat model or a local Ollama), or "
+    "pass --skip ads",
+    "files": [],
+}
 
 
 def _analyze_argv(video: Path, *extra: str) -> list[str]:
@@ -84,7 +94,7 @@ def test_analyze_json(video, home, capsys):
     assert out["candidates"] == len(hl["candidates"])
     assert out["suggested_top"] == hl["suggested_top"]
     assert out["style"] == "funny"
-    assert doc["warnings"] == []
+    assert doc["warnings"] == [ADS_NOT_CHECKED]  # speech, and no text model (conftest)
 
 
 @needs_ffmpeg
@@ -97,7 +107,8 @@ def test_analyze_style_auto_json_reports_the_detection(video, home, capsys):
     assert out["detection"] == hl["detection"] and out["style"] == hl["style"]
     assert out["detection"]["style"] == hl["style"]
     assert hl["settings"]["style_requested"] == "auto"
-    assert {w["code"] for w in doc["warnings"]} <= {"style_ambiguous"}
+    codes = [w["code"] for w in doc["warnings"]]
+    assert codes.count("ads_not_checked") == 1 and set(codes) <= {"style_ambiguous", ADS}
 
 
 # ----------------------------------------------------------------------------------- clips
@@ -282,7 +293,7 @@ def test_edit_json_is_one_envelope_with_the_sub_steps_outputs_and_warnings(
         assert Path(out[key]).is_file(), key
     assert Path(out["copy"]).is_file() and Path(out["copy_srt"]).is_file()
     _assert_clips(out, project / "clips")
-    assert doc["warnings"] == []
+    assert doc["warnings"] == [ADS_NOT_CHECKED]  # the analyze step's
 
     # A non-empty clips folder without --force, before any analysis
     code, doc, _ = _json(capsys, argv)
@@ -293,8 +304,11 @@ def test_edit_json_is_one_envelope_with_the_sub_steps_outputs_and_warnings(
     mine = first.rename(project / "clips" / "099_mine.mp4")
     code, doc, _ = _json(capsys, [*argv, "--force"])
     assert code == 0 and doc["ok"] is True and doc["command"] == "edit"
-    assert [(w["code"], w["files"]) for w in doc["warnings"]] == [("kept_clips", [str(mine)])]
-    assert doc["warnings"][0]["message"] in caplog.text
+    assert [(w["code"], w["files"]) for w in doc["warnings"]] == [
+        (ADS, []),  # the analysis again
+        ("kept_clips", [str(mine)]),
+    ]
+    assert doc["warnings"][1]["message"] in caplog.text
     assert doc["outputs"]["clip_count"] == doc["outputs"]["count"] + 1  # assembled with it
 
 
@@ -332,7 +346,8 @@ def test_analyze_json_warns_when_vision_was_wanted_but_unavailable(
     argv = _analyze_argv(video, *NO_EVENT_STEPS, *flags)
     code, doc, _ = _json(capsys, argv)
     assert code == 0 and doc["ok"] is True and doc["outputs"]["candidates"] > 0
-    expected = [] if message is None else [("vision_unavailable", message, [])]
+    expected = [(ADS, ADS_NOT_CHECKED["message"], [])]  # speech, and no text model (conftest)
+    expected += [] if message is None else [("vision_unavailable", message, [])]
     assert [(w["code"], w["message"], w["files"]) for w in doc["warnings"]] == expected
     # The log line is as before: only for an explicit --vision.
     assert (VISION_MSG in caplog.text) is (flags == ["--vision"])

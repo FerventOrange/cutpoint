@@ -94,8 +94,14 @@ def test_too_few_too_close_or_too_short_a_source_is_not_learned(times: list[floa
 
 
 def test_a_line_that_stays_is_a_label_not_a_pop_up() -> None:
-    events = [_line(t, "EAST HALL", length=45.0) for t in EVERY_4_MIN]
-    assert _flagged(learn_announcements(events)) == []
+    """10 pop-ups at uneven times over 4 stretches, and some appearances that stay 45 s. Every
+    other gate is met: 10 short ones, median gap 220 s, a spread of the gaps of 40 s, 4
+    stretches, under 6% of the time on screen. Only the long share rejects it: 3 of 13 is over
+    ANNOUNCE_LONG_SHARE, 2 of 12 is not."""
+    short = [_line(t, "EAST HALL") for t in EVERY_4_MIN[:10]]
+    stays = [_line(t, "EAST HALL", length=45.0) for t in (2410.0, 2680.0, 2900.0)]
+    assert _flagged(learn_announcements(short + stays)) == []
+    assert _flagged(learn_announcements(short + stays[:2])) == EVERY_4_MIN[:10]
 
 
 TIMER = [120.0 + 300 * k + k % 3 * 0.5 for k in range(12) if k != 6]

@@ -79,7 +79,7 @@ def files_args(src: str, tracks: int) -> list[str]:
 def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
     """The sound files of the recording ``src`` for its envelope, read as the UI's ffmpeg reads
     it (its timeline copy when it has one); None when its sound is read with ffmpeg: the files
-    are off, not made or not to be used (:func:`cutpoint.sound.usable`), they were made from
+    are off, not made or not to be used (:func:`cutpoint.sound.for_clips`), they were made from
     another file than that one (its timeline copy or the recording itself), whose clock may
     differ, or the recording now has another number of audio tracks than ``tracks`` (re-muxed
     since; both DEBUG)."""
@@ -87,7 +87,7 @@ def usable_files(src: Path, tracks: int) -> sound.Clocked | None:
         info = probe(src)
     except (FFmpegError, OSError):
         return None
-    clocked = sound.usable(src, info)
+    clocked = sound.for_clips(src, info)  # what the preview plays (the analysis' rule is usable)
     if clocked is None:
         return None
     if bool(clocked.files.read.get("timeline")) != timeline_read(info):

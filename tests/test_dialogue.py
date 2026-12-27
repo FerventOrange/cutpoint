@@ -731,6 +731,7 @@ def hosted_chat(home, monkeypatch):
     return configure
 
 
+@pytest.mark.text_model
 def test_a_hosted_model_with_v3_consent_reads_the_transcript(hosted_chat, monkeypatch):
     hosted_chat([f"assistant-v3:{ANTHROPIC}"])
     net = Net(monkeypatch, hosted_text='Here you go: {"moments": [{"first_line": 1}]} done')
@@ -747,6 +748,7 @@ def test_a_hosted_model_with_v3_consent_reads_the_transcript(hosted_chat, monkey
     assert body["tool_choice"] == {"type": "tool", "name": body["tools"][0]["name"]}
 
 
+@pytest.mark.text_model
 def test_the_default_local_ollama_is_the_backend_when_ai_chat_is_the_default(home, monkeypatch):
     net = Net(monkeypatch, ollama=True)
     choice = dialogue.choose_backend()
@@ -754,6 +756,7 @@ def test_the_default_local_ollama_is_the_backend_when_ai_chat_is_the_default(hom
     assert net.to("api.anthropic.com") == []
 
 
+@pytest.mark.text_model
 def test_no_model_at_all_skips_the_step_with_a_note_and_no_warning(home, monkeypatch):
     Net(monkeypatch, ollama=False)
     with jsonout.run("analyze") as res:
@@ -762,6 +765,7 @@ def test_no_model_at_all_skips_the_step_with_a_note_and_no_warning(home, monkeyp
     assert "consent" not in choice.reason and res.warnings == []
 
 
+@pytest.mark.text_model
 def test_a_bad_ollama_port_means_no_backend_not_a_crash(home, monkeypatch, caplog):
     """#825: OLLAMA_HOST with an invalid port: no local model, no exception; nor with the Ollama
     flags over an AI Chat Ollama that takes its URL from OLLAMA_HOST."""
@@ -776,6 +780,7 @@ def test_a_bad_ollama_port_means_no_backend_not_a_crash(home, monkeypatch, caplo
     dialogue.choose_backend("http://127.0.0.1:11434")
 
 
+@pytest.mark.text_model
 def test_a_hosted_model_that_cannot_be_asked_leaves_the_step_to_a_local_model(
     home, monkeypatch, hosted_chat
 ):
@@ -786,6 +791,7 @@ def test_a_hosted_model_that_cannot_be_asked_leaves_the_step_to_a_local_model(
     assert choice.backend is not None and choice.backend.name == "local"
 
 
+@pytest.mark.text_model
 def test_a_refusal_or_a_failed_request_is_no_reply(hosted_chat, monkeypatch):
     hosted_chat([f"assistant-v3:{ANTHROPIC}"])
     net = Net(monkeypatch, hosted_text="I'm sorry, I can't help with that.")
@@ -800,6 +806,7 @@ def test_a_refusal_or_a_failed_request_is_no_reply(hosted_chat, monkeypatch):
     assert net.to("api.anthropic.com")  # (it was asked first)
 
 
+@pytest.mark.text_model
 def test_a_reply_that_is_not_json_warns_without_its_text_and_logs_it_at_debug(
     hosted_chat, monkeypatch, caplog
 ):
@@ -821,8 +828,12 @@ def test_a_reply_that_is_not_json_warns_without_its_text_and_logs_it_at_debug(
 
 
 def _skips(style_name: str, transcripts, skip=()) -> tuple[Any, progress.Run]:
+    """The dialogue step's choice alone: the ads step, which shares the backend and reads in
+    every style, is skipped (tests/test_ads_step.py has its own)."""
     steps = progress.Run(progress.ANALYZE_STEPS, active=False)
-    got = analyze._dialogue_backend(get_style(style_name), skip, steps, transcripts, None, None)
+    got = analyze._dialogue_backend(
+        get_style(style_name), (*skip, "ads"), steps, transcripts, None, None
+    )
     return got, steps
 
 
@@ -849,6 +860,7 @@ def test_a_source_with_only_marker_holders_skips_the_step(monkeypatch):
     assert net.calls == []
 
 
+@pytest.mark.text_model
 def test_a_gaming_run_picks_its_backend_once(monkeypatch):
     Net(monkeypatch, ollama=True)
     backend, steps = _skips("gaming", {"a.mp4": [{"start": 0, "end": 1, "text": "hi"}]})
@@ -1027,7 +1039,7 @@ def test_analyze_without_event_layers_reads_the_dialogue_and_writes_the_events(
 ):
     run.segments = SPEECH
     prompts = with_model(monkeypatch, {"moments": [moment(0, 1, rating=9, what="a bit")]})
-    run.go("gaming")
+    run.go("gaming", skip=("ads",))  # the ads step shares the model: tests/test_ads_step.py
     assert len(prompts) == 1 and "0 [0:00]: something was said" in prompts[0]
     doc = json.loads((run.proj / "events.json").read_text(encoding="utf-8"))
     (ev,) = [e for e in doc["events"] if report.is_dialogue(e)]
@@ -1057,7 +1069,7 @@ def test_analyze_hands_the_reader_to_the_event_layers_with_their_audio_events(
 def test_analyze_of_a_style_without_an_open_list_reads_no_dialogue(run, capsys, monkeypatch):
     run.segments = SPEECH
     prompts = with_model(monkeypatch, {"moments": [moment(0, 1)]})
-    run.go("funny")
+    run.go("funny", skip=("ads",))  # the ads step reads in every style: tests/test_ads_step.py
     got = {g["step"]: g for g in progress_lines(capsys)}
     assert got["dialogue"]["state"] == "skipped" and "open-list" in got["dialogue"]["detail"]
     assert prompts == [] and not (run.proj / "events.json").exists()
@@ -1602,6 +1614,7 @@ def _hosted(*consent: str) -> dict[str, Any]:
         "url-remote-hosted-usable",
     ],
 )
+@pytest.mark.text_model
 def test_a_model_without_the_assistant_consent_skips_the_step_and_is_sent_nothing(
     home, monkeypatch, caplog, assistant, vision_only, api_key, url, local, want_key, reason
 ):
@@ -1630,6 +1643,7 @@ def test_a_model_without_the_assistant_consent_skips_the_step_and_is_sent_nothin
     ],
     ids=["hosted", "ai-chat-remote"],
 )
+@pytest.mark.text_model
 def test_an_ai_chat_model_without_consent_gives_way_to_the_local_ollama_unasked(
     home, monkeypatch, caplog, assistant, unasked, who
 ):
@@ -1665,6 +1679,7 @@ def test_an_ai_chat_model_without_consent_gives_way_to_the_local_ollama_unasked(
     ],
     ids=["ai-chat", "url"],
 )
+@pytest.mark.text_model
 def test_a_remote_ollama_with_the_assistant_consent_is_read_like_a_local_one(
     home, monkeypatch, assistant, url
 ):
@@ -1684,6 +1699,7 @@ def test_a_remote_ollama_with_the_assistant_consent_is_read_like_a_local_one(
 
 
 # --------------------------------------------------------------------------- the flags win (#805)
+@pytest.mark.text_model
 def test_ollama_flags_win_over_a_consented_hosted_ai_chat_model(hosted_chat, monkeypatch):
     hosted_chat([f"assistant-v3:{ANTHROPIC}"])  # key and consent: it would be the backend
     net = Net(monkeypatch, ollama=True)
@@ -1698,6 +1714,7 @@ def test_ollama_flags_win_over_a_consented_hosted_ai_chat_model(hosted_chat, mon
     assert net.to("api.anthropic.com") == [] and not made and res.warnings == []
 
 
+@pytest.mark.text_model
 def test_ollama_flags_win_over_an_ai_chat_ollama(home, monkeypatch):
     set_config(home, assistant={"provider": "ollama", "url": REMOTE_URL, "consent": [REMOTE_KEY]})
     net = Net(monkeypatch, ollama=True)
@@ -1706,6 +1723,7 @@ def test_ollama_flags_win_over_an_ai_chat_ollama(home, monkeypatch):
     assert net.to(REMOTE) == []
 
 
+@pytest.mark.text_model
 def test_an_ollama_model_flag_alone_uses_the_default_url(home, monkeypatch):
     net = Net(monkeypatch, ollama=True)
     net.pulled = ["tiny:1b"]
@@ -1725,6 +1743,7 @@ def test_an_ollama_model_flag_alone_uses_the_default_url(home, monkeypatch):
     ],
     ids=["local", "remote", "local-chat-fallback", "remote-chat-fallback"],
 )
+@pytest.mark.text_model
 def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(
     home, monkeypatch, url, empty_generate, path
 ):
@@ -1744,6 +1763,7 @@ def test_the_ollama_reader_asks_with_temperature_0_and_seed_42(
     assert all(o["temperature"] == 0.0 and o["seed"] == 42 for _, o in asked)
 
 
+@pytest.mark.text_model
 def test_a_hosted_reader_keeps_its_own_sampling(hosted_chat, monkeypatch):
     hosted_chat([f"assistant-v3:{ANTHROPIC}"])
     net = Net(monkeypatch)
@@ -1791,6 +1811,7 @@ class FakeHosted:
 HOSTED_KEY = "assistant-v3:openai@llm.example.test"
 
 
+@pytest.mark.text_model
 def test_the_hosted_cache_is_keyed_on_the_resolved_model(home, monkeypatch):
     set_config(home, assistant={"provider": "openai", "consent": [HOSTED_KEY]})
     monkeypatch.setattr(providers, "make", lambda settings=None: FakeHosted())
@@ -1799,6 +1820,7 @@ def test_the_hosted_cache_is_keyed_on_the_resolved_model(home, monkeypatch):
     assert "served-model" in backend.key and providers.AUTO_SERVER_MODEL not in backend.key
 
 
+@pytest.mark.text_model
 def test_a_hosted_model_that_cannot_be_resolved_is_no_backend(home, monkeypatch):
     set_config(home, assistant={"provider": "openai", "consent": [HOSTED_KEY]})
     monkeypatch.setattr(providers, "make", lambda settings=None: FakeHosted(fail=True))

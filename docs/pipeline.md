@@ -28,9 +28,10 @@ flowchart TD
         DISC["HUD discovery, preset per game"]
         CR["4 Crashes: action-cam footage only"]
         DLG["5 Dialogue: text model marks funny or heated talk, gaming only"]
-        RK["6 Ranking: signals plus events rescore"]
-        VIS["7 Vision rating: Ollama, opt-in"]
-        ANA --> DET --> AUD --> TR --> TALK --> SC --> PL --> RE --> KF --> CR --> DLG --> RK --> VIS
+        ADS["6 Ads: text model marks ad and sponsor reads, every style; scores nothing yet"]
+        RK["7 Ranking: signals plus events rescore"]
+        VIS["8 Vision rating: Ollama, opt-in"]
+        ANA --> DET --> AUD --> TR --> TALK --> SC --> PL --> RE --> KF --> CR --> DLG --> ADS --> RK --> VIS
         DISC --> KF
     end
 
@@ -138,5 +139,5 @@ and re-runs reuse it.
 - Cylinder: per-source cache, keyed by path, size and modification time.
 - Hexagon: eligibility decision for the background OCR.
 - Solid arrow: normal flow. Dotted arrow: cache writes, optional or background paths.
-- Numbers 1-7 are the analyze progress steps: transcribe, reactions, keyframes, crashes, dialogue,
-  ranking, vision.
+- Numbers 1-8 are the analyze progress steps: transcribe, reactions, keyframes, crashes, dialogue,
+  ads, ranking, vision.
