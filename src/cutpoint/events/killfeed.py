@@ -176,7 +176,9 @@ class OcrParams:
 # 53: the rows of a feed region that read like chat are left out of the still-screen test (#1850)
 # 54: the static and text menu rules run by the share of the picture inside black bars that the
 # HUD area covers, not of the frame (#1665); 16:9 footage gives the same events
-GENERIC_VERSION = 54
+# 55: a still screen without menu text needs a menu frame of another rule near it, however long
+# it holds still (#1875)
+GENERIC_VERSION = 55
 # Reads of a source whose part gave no frames before the cached result is kept as it is.
 MAX_INCOMPLETE_READS = 2
 

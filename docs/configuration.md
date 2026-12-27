@@ -685,8 +685,8 @@ HUD): a 32x18 grey thumbnail of the HUD area within 3 grey levels of the first f
 from any feed sighting or kill, for at least 5 s when new menu text shows (at least 2 text lines
 that are no preset phrase, first read in the still stretch or up to 2 s before it, each on screen
 for at least half of it); without new menu text it needs at least 10 s plus another menu frame
-(box, list or text screen) within 15 s, or at least 45 s of holding still, so still gameplay
-(respawn and spectator waits, a preparation phase, scoped moments of about 6 s) keeps its
+(box, list or text screen) within 15 s, however long it holds still, so still gameplay
+(respawn and spectator waits, a preparation phase, an idle player, scoped moments of about 6 s) keeps its
 banners; it runs only when the bounding box of the
 preset's regions is at least a quarter of the frame. Feed sightings and kills first read before a menu are kept (icon and log kill lines lose
 their sightings on menu frames); those first read inside a menu are kept only when the feed changed: first read
