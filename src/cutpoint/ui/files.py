@@ -93,7 +93,10 @@ def _inside(p: Path, name: str) -> bool:
 
 def _load(p: Path, name: str) -> Any | None:
     """The project file ``p / name`` as JSON; None (as if missing) when a link takes it outside."""
-    return cache.load_json(p / name) if _inside(p, name) else None
+    try:
+        return cache.load_json(p / name) if _inside(p, name) else None
+    except RecursionError:  # nested too deep to parse: as a file that is not valid JSON
+        return None
 
 
 def _highlights(p: Path) -> dict[str, Any] | None:
@@ -114,7 +117,7 @@ def highlights_of(p: Path, raw: bytes | None) -> dict[str, Any] | None:
     try:
         hl = None if raw is None else json.loads(raw.decode("utf-8-sig"))
         check_candidates(hl, p / HIGHLIGHTS)
-    except ValueError:  # JSONDecodeError, UnicodeDecodeError or a candidate not an object
+    except (ValueError, RecursionError):  # not JSON or UTF-8, nested too deep, or a bad candidate
         return None
     return hl if isinstance(hl, dict) else None
 

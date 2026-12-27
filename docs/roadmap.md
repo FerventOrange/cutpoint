@@ -59,6 +59,7 @@ timeline
                : Analysis, clips, previews and 360 read one saved sound and timing source
                : Stalled or hung ffmpeg runs are stopped and retried
                : One tested ffmpeg build, installed by setup and the installers
+               : AI Chat moves cuts to sentence ends (snap)
 ```
 
 The footage category is already detected for each source. Known limits are listed in
@@ -73,7 +74,8 @@ The footage category is already detected for each source. Known limits are liste
 - Scoring: score per second for long dialogue ([#1087](https://github.com/FerventOrange/cutpoint/issues/1087)), corroboration and variety ([#1076](https://github.com/FerventOrange/cutpoint/issues/1076)), loudness against game audio ([#512](https://github.com/FerventOrange/cutpoint/issues/512)), idle gameplay taken for a menu ([#1875](https://github.com/FerventOrange/cutpoint/issues/1875)), black bars in text and menu rules ([#1949](https://github.com/FerventOrange/cutpoint/issues/1949)), no announcement points for a logo or other text that stays on screen or keeps coming back ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)), ad and sponsor segments ([#1862](https://github.com/FerventOrange/cutpoint/issues/1862)).
 - Vision rating on by default, after the labelled set shows a gain ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
 - Detect the player's name from the footage ([#2062](https://github.com/FerventOrange/cutpoint/issues/2062)).
-- Remove the old sound path, step 6 of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978), only after one release with no sound problem ([#2158](https://github.com/FerventOrange/cutpoint/issues/2158)).
+- Exports keep the picture's timing: a clip of an MP4, MOV or MKV recording starts on the frame shown at the cut ([#2194](https://github.com/FerventOrange/cutpoint/issues/2194)), and an export keeps its sources' frame rate when they all share one ([#2186](https://github.com/FerventOrange/cutpoint/issues/2186)).
+- Joined program streams and stream copies: a joined `.mpg` gets a stream copy ([#2197](https://github.com/FerventOrange/cutpoint/issues/2197)), a jump ahead is not missed by the timing map ([#2198](https://github.com/FerventOrange/cutpoint/issues/2198)), and a clip of a recording read through its stream copy no longer judders at some start times ([#2200](https://github.com/FerventOrange/cutpoint/issues/2200)).
 
 ## 0.10.0: Auto everywhere and parity
 
@@ -85,6 +87,7 @@ The footage category is already detected for each source. Known limits are liste
 - Auto can pick the sport category ([#2026](https://github.com/FerventOrange/cutpoint/issues/2026)).
 - Custom styles used by `--style auto`, phase 3 of [#514](https://github.com/FerventOrange/cutpoint/issues/514).
 - AI Chat pacing for every kind of footage ([#1493](https://github.com/FerventOrange/cutpoint/issues/1493)), themed talk edits from the CLI and agents ([#1870](https://github.com/FerventOrange/cutpoint/issues/1870)), the AI Chat runs CLI commands you approve ([#706](https://github.com/FerventOrange/cutpoint/issues/706)).
+- Remove the old sound path, step 6 of [#1978](https://github.com/FerventOrange/cutpoint/issues/1978), only after one release with no sound problem, counted from 0.9.0 because 0.8.0 had one, fixed in [#2189](https://github.com/FerventOrange/cutpoint/pull/2189) ([#2158](https://github.com/FerventOrange/cutpoint/issues/2158)).
 - Leave out chosen audio tracks ([#1630](https://github.com/FerventOrange/cutpoint/issues/1630)) and set each track's level ([#1632](https://github.com/FerventOrange/cutpoint/issues/1632)).
 
 ## 0.11.0: Depth
@@ -102,8 +105,8 @@ No milestone until the condition in each issue is met.
 
 - Chat and editing: model-chosen clip order ([#2](https://github.com/FerventOrange/cutpoint/issues/2)), llama.cpp provider, voice input and attachments for the AI Chat, music bed under speech ([#1383](https://github.com/FerventOrange/cutpoint/issues/1383)), color correction stages 3 to 6 ([#290](https://github.com/FerventOrange/cutpoint/issues/290)).
 - 360: stereographic projection ([#9](https://github.com/FerventOrange/cutpoint/issues/9)), GPU remap ([#10](https://github.com/FerventOrange/cutpoint/issues/10)), edge cuts with wider framing ([#11](https://github.com/FerventOrange/cutpoint/issues/11)), per-clip IMU time offset ([#13](https://github.com/FerventOrange/cutpoint/issues/13)).
-- Hardware: Intel QSV and Apple VideoToolbox ([#448](https://github.com/FerventOrange/cutpoint/issues/448)), 10-bit VAAPI download ([#883](https://github.com/FerventOrange/cutpoint/issues/883)), GPU vendors ([#1434](https://github.com/FerventOrange/cutpoint/issues/1434)).
-- Ranking, waiting for labels: visual blast signal ([#874](https://github.com/FerventOrange/cutpoint/issues/874)), vision window budget ([#1074](https://github.com/FerventOrange/cutpoint/issues/1074)), vision scores per video ([#1075](https://github.com/FerventOrange/cutpoint/issues/1075)), words seen by frame rating ([#1528](https://github.com/FerventOrange/cutpoint/issues/1528)), vision priors ([#1529](https://github.com/FerventOrange/cutpoint/issues/1529)), overlay reads on long talk ([#1775](https://github.com/FerventOrange/cutpoint/issues/1775)).
+- Hardware: Intel QSV and Apple VideoToolbox ([#448](https://github.com/FerventOrange/cutpoint/issues/448)), GPU vendors ([#1434](https://github.com/FerventOrange/cutpoint/issues/1434)).
+- Ranking, waiting for labels: visual blast signal ([#874](https://github.com/FerventOrange/cutpoint/issues/874)), vision window budget ([#1074](https://github.com/FerventOrange/cutpoint/issues/1074)), vision scores per video ([#1075](https://github.com/FerventOrange/cutpoint/issues/1075)), words seen by frame rating ([#1528](https://github.com/FerventOrange/cutpoint/issues/1528)), vision priors ([#1529](https://github.com/FerventOrange/cutpoint/issues/1529)).
 - UI research: source timeline ([#1719](https://github.com/FerventOrange/cutpoint/issues/1719)), grouped clips ([#1720](https://github.com/FerventOrange/cutpoint/issues/1720)).
 
 This page is updated at each release. The [CHANGELOG](https://github.com/FerventOrange/cutpoint/blob/main/CHANGELOG.md) has the details.
