@@ -778,6 +778,9 @@ def detect_ocr_events(
     # text-height limits follow the picture's scale (1 for 16:9 footage)
     pic = Picture.from_key(raw.key.get("picture"))
     text_scale = pic.scale
+    # the generic big-text region is read on the picture; the raw key above holds its
+    # rectangle for a picture that fills the reference, and the picture's own key
+    regions = preset.all_regions(pic) if preset else ()
     key = params.key(game, preset) | ({"avoid": avoid} if avoid else {})
     key["raw"] = cache.params_hash(raw.key)
     cpath = layer_cache_path(src.cdir, "ocr", key)
