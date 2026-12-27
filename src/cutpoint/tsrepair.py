@@ -62,11 +62,12 @@ class CopyKind:
 
 
 MATROSKA = CopyKind("mkv", "matroska")  # every copy made so far
-PROGRAM_STREAM = CopyKind("mpg", "mpeg")  # recognised; no copy is written as it yet
-TRANSPORT_STREAM = CopyKind("ts", "mpegts")  # recognised; no copy is written as it yet
-# The kinds a copy in a cache folder is recognised as, looked for in this order (the Matroska
-# copies already made first)
-COPY_KINDS = (MATROSKA, PROGRAM_STREAM, TRANSPORT_STREAM)
+PROGRAM_STREAM = CopyKind("mpg", "mpeg")  # not written yet, so not looked for
+TRANSPORT_STREAM = CopyKind("ts", "mpegts")  # not written yet, so not looked for
+# The kinds a copy in a cache folder is recognised as (found, kept, its parts cleaned), looked
+# for in this order. A kind is added here once a copy is written as it, after the Matroska
+# copies already made; until then a file of its name is treated as any other file of the folder
+COPY_KINDS = (MATROSKA,)
 COPY_FILE = MATROSKA.file  # in the source's cache folder: the stream copy made so far
 # Containers whose probed length libavformat takes from the first and last timestamp
 # (ffprobe's format_name, first name)
@@ -362,7 +363,7 @@ def _make_copy(
     part = cdir / f"timeline.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.{kind.ext}"
     logger.info("%s: remuxing a stream copy (%s) into the cache", src.name, _size(st.st_size))
     args = ["ffmpeg", "-nostdin", "-y", "-v", "warning", "-i", str(io), "-map", "0:V",
-            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", "matroska", str(part)]  # fmt: skip
+            "-map", "0:a?", "-c", "copy", "-ignore_unknown", "-f", kind.muxer, str(part)]  # fmt: skip
     try:
         with stage.unrepaired():
             run_progress(args, verdict.read_s, f"timeline remux {src.name}")
