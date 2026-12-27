@@ -84,7 +84,8 @@ HARD_S = 0.02  # a frame this far off its place is moved there (AUDIO_CLOCK's mi
 # is HARD_S off, as before: a recorder that stamps its sound as it comes can jitter by more than
 # this within a run, and the copy keeps its timestamps (a lost packet too, as before). Above the
 # copy's own rounding: Matroska rounds each timestamp to the millisecond, so two frames in a row
-# are at most 1 ms off each other's end there
+# are at most 1 ms off each other's end there (a program-stream copy keeps the 90 kHz stamps:
+# less; #2197)
 BREAK_S = 0.002
 # How near (s) the end of the frame before it, by its own timestamp and from the track's first
 # sample, a join must be for a frame to be the first after it: not a frame whose stamp jitters
