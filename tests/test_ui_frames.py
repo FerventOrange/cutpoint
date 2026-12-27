@@ -751,18 +751,27 @@ def test_a_cached_envelope_answers_while_another_source_decodes(
     assert len(list(folder.glob("*.json"))) == 2
 
 
+@pytest.mark.parametrize(
+    ("copy", "video"), [(None, True), ("timeline.mkv", False), ("timeline.ts", True)]
+)
 def test_the_envelope_of_a_repaired_ts_reads_its_video_too(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, copy: str | None, video: bool
 ) -> None:
-    """#1064: the envelope's ffmpeg reads the recording itself, so whether it reads the video too
-    is judged by the recording's probe (MPEG-TS), not by its timeline copy's (MKV); the probe
-    runs without the server-wide lock."""
+    """#1064: an MPEG-TS/PS envelope reads the video too. The envelope's ffmpeg reads the file
+    the previews read, the timeline copy when there is one, so that is judged by the probe of
+    that file (a Matroska copy reads no video); the probe runs without the server-wide lock."""
     from cutpoint import stage  # noqa: PLC0415
+
+    real = tmp_path / "rec.ts"
+    read = tmp_path / copy if copy else real
+    monkeypatch.setattr(stage, "timeline_copy", lambda _p: str(read) if copy else None)
 
     def probe(path: Path):
         assert not media.lock.locked()
-        repaired = not getattr(stage._LOCAL, "unrepaired", False)
-        return media_info(path, 8.0, container="matroska,webm" if repaired else "mpegts")
+        assert path == read
+        return media_info(
+            path, 8.0, container="matroska,webm" if copy == "timeline.mkv" else "mpegts"
+        )
 
     class Spawned(Exception):
         pass
@@ -778,9 +787,11 @@ def test_the_envelope_of_a_repaired_ts_reads_its_video_too(
     monkeypatch.setattr(media_module, "spawn", spawn)
     monkeypatch.setattr(media_module, "_ui_folder", lambda *_a, **_k: None)
     with pytest.raises(Spawned):
-        media._write_envelope(tmp_path, tmp_path / "rec.ts", 1, tmp_path / "e.json")
+        media._write_envelope(tmp_path, real, 1, tmp_path / "e.json")
 
-    assert spawned[0][-len(ffmpeg_utils.video_clock_args()) :] == ffmpeg_utils.video_clock_args()
+    clock = ffmpeg_utils.video_clock_args()
+    assert spawned[0][spawned[0].index("-i") + 1] == str(read)
+    assert (spawned[0][-len(clock) :] == clock) is video
 
 
 def test_envelope_ffmpeg_mixes_every_audio_track() -> None:
