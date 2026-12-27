@@ -679,3 +679,61 @@ def test_register_writes_the_timeline_index_under_its_lock(home, tmp_path, monke
     tsrepair._register("k", copy, src.stat())
 
     assert set(json.loads(path.read_text(encoding="utf-8"))) == {"older", "k"}
+
+
+# --- kinds of copy -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["rec.ts", "rec.mpg", "rec.vob", "rec.m2ts"])
+def test_a_new_copy_is_made_as_matroska_for_every_source(name):
+    assert tsrepair.copy_kind(Path(name)) is tsrepair.MATROSKA
+
+
+@pytest.mark.parametrize(
+    ("names", "found"),
+    [
+        (["timeline.mkv"], "timeline.mkv"),
+        (["timeline.mpg"], "timeline.mpg"),
+        (["timeline.ts"], "timeline.ts"),
+        (["timeline.ts", "timeline.mkv"], "timeline.mkv"),  # a Matroska copy made earlier first
+    ],
+)
+def test_a_copy_of_every_recognised_name_is_found_and_kept(scans, tmp_path, names, found):
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"src")
+    cdir = cache.source_dir(src)
+    for name in names:
+        (cdir / name).write_bytes(b"")
+    verdict = tsrepair.Verdict(1, 4.0, 8.0, True, True)
+    (cdir / tsrepair.TIMELINE_FILE).write_text(
+        json.dumps({**verdict.to_json(), "copy_size": 0}), encoding="utf-8"
+    )
+    index = cache.cache_root() / stage.TIMELINE_INDEX
+    other = {"file": "x/timeline.mkv", "size": 1, "mtime_ns": 1, "copy_size": 1}
+    index.write_text(json.dumps({"other": other}), encoding="utf-8")  # this source's entry lost
+
+    assert stage.timeline_copy(str(src)) == str(cdir / found)  # from its own folder
+    assert tsrepair.ensure_copy(src, verdict) == cdir / found  # kept and listed again
+    assert not scans.remuxes
+    listed = json.loads(index.read_text(encoding="utf-8"))[stage.stage_key(src)]
+    assert listed["file"] == f"{cdir.name}/{found}"
+    assert stage.timeline_copy(str(src)) == str(cdir / found)  # from the index
+    assert tsrepair.ensure_copy(src, verdict) == cdir / found
+    assert not scans.remuxes
+
+
+@pytest.mark.parametrize("kind", tsrepair.COPY_KINDS, ids=lambda k: k.ext)
+def test_a_copy_of_every_kind_is_kept_and_the_parts_of_dead_runs_removed(tmp_path, kind):
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"src")
+    cdir = cache.source_dir(src)
+    names = (kind.file, f"timeline.{os.getpid()}.0a1b2c3d.part.{kind.ext}",
+             f"timeline.5000000000.0a1b2c3d.part.{kind.ext}", "scenes-v3.json")  # fmt: skip
+    copy, own, dead, other = (cdir / n for n in names)
+    for path in (copy, own, dead, other):
+        path.write_bytes(b"x")
+
+    tsrepair._drop_stale_caches(cdir)
+    assert [p.exists() for p in (copy, own, dead, other)] == [True, True, True, False]
+    tsrepair._clean_parts(cdir)
+    assert [p.exists() for p in (copy, own, dead)] == [True, True, False]
