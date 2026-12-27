@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -32,13 +33,15 @@ def _untrimmed_key(c: dict[str, Any]) -> tuple[str, float, float] | None:
     """The :func:`span_key` of a candidate an ad trimmed, from its span before
     (``ad_trimmed_from``, :mod:`cutpoint.events.ad_time`); None for any other."""
     was = c.get("ad_trimmed_from")
+    if not isinstance(was, dict):
+        return None
     try:
         return span_key({"source": c["source"], "start": was["start"], "end": was["end"]})
     except (KeyError, TypeError, ValueError):
         return None
 
 
-def earlier_id(ids: dict[tuple[str, float, float], str], c: dict[str, Any]) -> str | None:
+def earlier_id(ids: Mapping[tuple[str, float, float], str], c: dict[str, Any]) -> str | None:
     """The id of ``ids`` (of :func:`earlier_ids`) the candidate ``c`` keeps: that of its span,
     else of its span before an ad trimmed it, so a moment keeps its id when ads are found in it
     and on every run after."""

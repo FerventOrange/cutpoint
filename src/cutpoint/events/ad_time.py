@@ -7,6 +7,9 @@ the middle (the longest stretch outside them with several); a moment left shorte
 style's minimum, or covered by ads for half its length or more, is dropped from the automatic
 picks (still listed, ``ad_status: "dropped"``). :func:`restore_ad_trim` undoes
 it, so each re-rank marks the candidates from their own spans again. events.json is only read.
+
+Known limit: for action-cam the mark runs after the grid scores and nothing scores again, so a
+trimmed action-cam moment keeps the score of its span before the trim.
 """
 
 from __future__ import annotations

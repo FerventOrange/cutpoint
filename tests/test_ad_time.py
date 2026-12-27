@@ -349,6 +349,36 @@ def test_named_or_hand_picked_moments_in_an_ad_give_one_warning(tmp_path) -> Non
     assert sorted(m["id"] for m in ordered) == ["h002", "h003"]
 
 
+def test_the_360_director_warns_of_moments_in_an_ad_as_clips_does(tmp_path) -> None:
+    """``360 director --ids`` and ``--segments`` pick through the same warning (one per run)."""
+    from argparse import Namespace  # noqa: PLC0415
+
+    from cutpoint import jsonout  # noqa: PLC0415
+    from cutpoint.pano import cli as pano_cli  # noqa: PLC0415
+
+    video = str(write(tmp_path / "a.mp4"))
+    proj = project_of(tmp_path, three(video))
+    (proj / "events.json").write_text(json.dumps(ev_of(ad(0, 15, src=video))), encoding="utf-8")
+    picked = tmp_path / "picked.json"
+    picked.write_text(json.dumps([{"source": video, "start": 10, "end": 30}]), encoding="utf-8")
+    runs = [
+        Namespace(segments=None, top=None, ids=["h001", "h003"]),
+        Namespace(segments=str(picked), top=None, ids=None),
+        Namespace(segments=None, top=None, ids=None),  # automatic
+    ]
+    got = []
+    for a in runs:
+        with jsonout.run("360") as res:
+            pano_cli._selected_segments(proj, a)
+        got.append([w["message"].split(":")[0] for w in res.warnings if w["code"] == "ad_in_pick"])
+    message = "moment(s) in an ad or sponsor read"
+    assert got == [
+        [f"--ids names 1 {message}, exported as stored"],
+        [f"--segments has 1 {message}, not trimmed"],
+        [],
+    ]
+
+
 def test_old_project_files_without_ad_fields_crash_nothing(tmp_path, home) -> None:
     """Acceptance (b): a non-dict ``settings.ads``, a hand-edited ``ad_trimmed_from`` and no
     ``ad_*`` field: the events re-rank, the picks and the moments list run; the list passes

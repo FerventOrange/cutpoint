@@ -170,6 +170,38 @@ def select_moments(
     return chosen, style_name(data)
 
 
+def warn_ad_in_pick(
+    project: Path, moments: list[dict[str, Any]], *, ids: bool, segments: bool
+) -> None:
+    """The run's one ``ad_in_pick`` WARNING for moments the user picked that lie in an ad or
+    sponsor read (#1862): ``ids`` (the moments ``--ids`` named) for the ones the ads rule
+    dropped or trimmed, ``segments`` (the spans of a ``--segments`` file) for the ones over the
+    ad rows of events.json. Both are exported as they are; any other pick gets none (an
+    automatic one leaves dropped moments out, a project's sequence is the user's)."""
+    if ids:
+        named = sorted(f"{m['id']} ({m['ad_status']})" for m in moments if m.get("ad_status"))
+        what = "--ids names", "exported as stored"
+    elif segments:
+        from cutpoint.events.ad_time import source_ad_spans, span_ad_share  # noqa: PLC0415
+
+        ev = cache.load_json(project / projectfiles.EVENTS_JSON)
+        by_src = source_ad_spans(ev if isinstance(ev, dict) else {})
+        shares = [
+            span_ad_share(by_src, m["source"], float(m["start"]), float(m["end"])) if by_src else 0
+            for m in moments
+        ]
+        named = [f"segment {i} ({s:.0%} ad)" for i, s in enumerate(shares, 1) if s > 0]
+        what = "--segments has", "not trimmed"
+    else:
+        return
+    if named:
+        message = (
+            f"{what[0]} {len(named)} moment(s) in an ad or sponsor read, {what[1]}: "
+            f"{', '.join(named)}"
+        )
+        jsonout.log_warn("ad_in_pick", message, [project], logger=logger)
+
+
 def _without_overlaps(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``named`` (candidates of ``--ids``, in order) without each one whose span overlaps
     one kept before it (:func:`~cutpoint.default_fit.span_overlaps`; a candidate without a
