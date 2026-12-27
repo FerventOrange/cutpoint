@@ -1812,7 +1812,7 @@ OFF6 = {"op": "shorten", "seconds": 6, "ids": [1]}
         ("shorten the first clip to 6 s and the last by 6 s", 6, [OFF6], None, None),
         # a shorten off an edge is left as it is, beside the one rebuilt
         (TO6, 6, [{**OFF6, "from": "end", "ids": [2]}, OFF6], 1, "Made the clip 6 s long"),
-        (TO6, 6, [OFF6, {"op": "fit_to", "seconds": 20}], None, None),
+        (TO6, 6, [OFF6, {"op": "fit_to", "seconds": 60}], None, None),
         ("shorten the first clip at 0:10 to 6 seconds", 6, [OFF6], None, None),
         # the 4 s clip: code's shorten to 6 s does not apply
         ("shorten the second clip to 6 seconds", 6, [{**OFF6, "ids": [2]}], None, None),
