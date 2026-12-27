@@ -691,6 +691,12 @@ class Turn(Prompting, ToolCalls, Proposing):
                 if not text and closing:  # once more, then the turn's best
                     rounds, again = _once_more(rnd, again)
                     continue
+                if not text and self._unanswered is not None:
+                    # the proposal sent back for its answer is valid: shown as for a text reply,
+                    # with no text, so no nudge asks again for nothing
+                    self._offered_end(messages, json_mode)
+                    self._finish("done")
+                    return
                 if not text:
                     raise ProviderError(f"{self.provider.model} gave an empty answer")
                 # a nudge in the closing round would leave no answer

@@ -158,8 +158,9 @@ def test_a_stand_in_that_writes_its_pid_file_at_once_is_its_own(tmp_path):
     """As the real stand-ins: the pid line first. Its creation and its pid file are a Python
     start apart (Windows: about 27 ms; Linux: 1 to 10 ms after the rounding up of its start to
     the next tick); the helper ends it when its start reads as before the file, and never ends
-    one it does not read so. On Windows the start usually reads as before (its creation time is
-    rounded up by one 16 ms tick); once it did not, and the helper declined it: the safe way."""
+    one it does not read so. On Windows the start usually reads as before: the Python start
+    (about 27 ms) is longer than the 16 ms tick the helper adds to its creation time; once it
+    was not, and the helper declined it: the safe way."""
     tmp = f"{tmp_path / 'child.pid'}.tmp"
     pid_file = tmp_path / "child.pid"
     code = (
@@ -177,6 +178,9 @@ def test_a_stand_in_that_writes_its_pid_file_at_once_is_its_own(tmp_path):
         if before:
             assert proc.wait(10) == (1 if os.name == "nt" else -9)
         else:  # younger than a tick: declined, the safe direction
+            assert created is not None and created - pid_file.stat().st_mtime < 0.05, (
+                f"declined by more than a tick: {created}"
+            )
             assert proc.poll() is None
     finally:
         proc.kill()
