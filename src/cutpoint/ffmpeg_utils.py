@@ -19,6 +19,7 @@ tested build, works before the shell's PATH is refreshed).
 from __future__ import annotations
 
 import glob
+import io
 import itertools
 import json
 import logging
@@ -40,7 +41,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import cache, lru_cache
 from pathlib import Path
-from typing import IO, Any, Literal, NamedTuple
+from typing import IO, Any, Literal, NamedTuple, cast
 
 import numpy as np
 
@@ -657,7 +658,8 @@ def _watched(
     alone elsewhere, as before. Once the tree is closed, the child no longer holds it
     (``watch_tree`` is None), so both are freed at once, not by the cyclic garbage collector
     (Windows: the job handle with them); a tree that still runs stays on the child, in
-    ``scope``. ``held``: as in :func:`_communicate`.
+    ``scope``. ``held``: as in :func:`_communicate`. On Windows its output is read by a
+    :class:`_PipeReader` (:func:`_pipe_reader`), whose pipes are closed here at the end.
 
     Raises:
         FFmpegStalled: If ``watch`` killed it.
@@ -678,19 +680,23 @@ def _watched(
                 scope.check()  # cancelled as it started: a stop, not an ffmpeg failure
             raise FFmpegError(f"{tool} could not be started: {err}") from err
         raise
+    reader = None
     try:
         proc.watch_tree = tree  # type: ignore[attr-defined]  # the tree set it; a stand-in may not
-        stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree)
+        reader = _pipe_reader(proc)
+        stdout, stderr = _watch_loop(proc, scope, timeout, tool, watch, tree, reader)
         tree.end()  # Windows: what the child left running ends now; POSIX: nothing (as before)
     except FFmpegStalled:
         if scope is not None:
             scope.check()  # stopped from outside meanwhile: Ctrl+C wins over a retry
         raise
     except BaseException as err:
-        _stop_watched(proc, tree, err)
-        _close_pipes(proc)  # not read to the end (Windows: communicate's threads close them)
+        _stop_watched(proc, tree, err, reader)
+        _close_pipes(proc)  # not read to the end (Windows: the reader's close below)
         raise
     finally:
+        if reader is not None:
+            reader.close()  # after any stop: the child is not cut off from its stderr first
         if not tree.alive():
             tree.close()
             proc.watch_tree = None  # type: ignore[attr-defined]  # no cycle: freed at once
@@ -703,14 +709,24 @@ def _watched(
     return stdout, stderr
 
 
-def _stop_watched(proc: subprocess.Popen, tree: procs.ProcessTree, err: BaseException) -> None:
+def _stop_watched(
+    proc: subprocess.Popen,
+    tree: procs.ProcessTree,
+    err: BaseException,
+    reader: _PipeReader | None = None,
+) -> None:
     """Stop a watched child on ``err``: after a KeyboardInterrupt it gets
     :data:`~cutpoint.procs.INTERRUPT_GRACE_S` to exit (a second Ctrl+C ends the wait), then all
     of ``tree`` is killed (a wrapper's ffmpeg too) and waited for, at most :data:`KILL_WAIT_S`,
-    so that on Windows its part file is free before the caller removes it."""
+    so that on Windows its part file is free before the caller removes it. ``reader``
+    (Windows): its pipes are read during the grace, as ``communicate``'s threads did, so a
+    child that writes as it exits is not held up by a full pipe."""
     try:
         if isinstance(err, KeyboardInterrupt):
-            procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
+            if reader is None:
+                procs.wait_in_steps(proc, procs.INTERRUPT_GRACE_S)
+            else:
+                reader.wait(procs.INTERRUPT_GRACE_S)
     finally:
         _kill_tree(proc, tree)
 
@@ -731,9 +747,11 @@ def _watch_loop(
     tool: str,
     watch: Watch,
     tree: procs.ProcessTree,
+    reader: _PipeReader | None = None,
 ) -> tuple[Any, Any]:
     """``proc.communicate()``, read in :data:`POLL_S` steps (the pipes are drained all along)
-    while ``tree`` is sampled; kills the tree as ``watch`` says."""
+    while ``tree`` is sampled; kills the tree as ``watch`` says. ``reader`` (Windows,
+    :func:`_pipe_reader`) reads instead of ``communicate`` (:func:`_read_for`)."""
     start = last = mark = _now()
     elapsed = 0.0  # the cap's clock: at most JUMP_S of each gap over JUMP_S (a sleep)
     base = tree.sample()
@@ -744,15 +762,17 @@ def _watch_loop(
         )
     ended = False
     while True:
-        try:
-            return proc.communicate(timeout=POLL_S)
-        except subprocess.TimeoutExpired:
-            pass
+        got = _read_for(proc, reader, POLL_S)
+        if got is not None:
+            return got
         now = _now()
         if timeout is not None and now - start >= timeout:
             tree.kill()  # all of it, so the pipes close; bounded all the same
-            with suppress(subprocess.TimeoutExpired):
-                _communicate_in_steps(proc, KILL_WAIT_S)
+            if reader is None:
+                with suppress(subprocess.TimeoutExpired):
+                    _communicate_in_steps(proc, KILL_WAIT_S)
+            else:
+                reader.read(KILL_WAIT_S)
             raise FFmpegError(f"{tool} timed out after {timeout:g}s ({watch.label})")
         gap, last = now - last, now
         if gap > JUMP_S:
@@ -790,9 +810,22 @@ def _watch_loop(
             ):
                 mark, base = now, sample
             elif watch.stall_s is not None and now - mark >= watch.stall_s:
-                _kill_watched(proc, tree, watch, "stall", watch.stall_s)
+                _kill_watched(proc, tree, watch, "stall", watch.stall_s, reader)
         if watch.cap_s is not None and elapsed >= watch.cap_s:
-            _kill_watched(proc, tree, watch, "cap", watch.cap_s)
+            _kill_watched(proc, tree, watch, "cap", watch.cap_s, reader)
+
+
+def _read_for(
+    proc: subprocess.Popen, reader: _PipeReader | None, seconds: float
+) -> tuple[Any, Any] | None:
+    """``(stdout, stderr)`` of ``proc`` once it has exited and its output has ended, read for
+    at most ``seconds`` (None: not by then): by ``reader`` (Windows), else ``communicate``."""
+    if reader is not None:
+        return reader.read(seconds)
+    try:
+        return proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
 
 
 def _kill_watched(
@@ -801,9 +834,11 @@ def _kill_watched(
     watch: Watch,
     kind: Literal["stall", "cap"],
     seconds: float,
+    reader: _PipeReader | None = None,
 ) -> None:
     """Kill ``tree``, wait until none of it runs, and raise :class:`FFmpegStalled` (``final``
-    when some of it still runs: a retry would write the same part file beside it)."""
+    when some of it still runs: a retry would write the same part file beside it). The rest of
+    the output is read for at most :data:`KILL_WAIT_S` (:func:`_read_for`)."""
     what = (
         f"showed no CPU or disk activity for {seconds:g} s"
         if kind == "stall"
@@ -829,9 +864,116 @@ def _kill_watched(
             seconds=seconds,
             final=True,
         )
-    with suppress(subprocess.TimeoutExpired):
-        proc.communicate(timeout=KILL_WAIT_S)  # reads the rest and closes the pipes
+    _read_for(proc, reader, KILL_WAIT_S)  # reads the rest and closes the pipes
     raise FFmpegStalled(f"{watch.label}: ffmpeg {what}; it was stopped", kind=kind, seconds=seconds)
+
+
+# On Windows the watch loop reads a watched run's output itself, in its own thread (#2208): once
+# a communicate(timeout=POLL_S), whose reader threads read the pipes, came back only after 29 s,
+# and the loop judged neither a stall nor the time limit meanwhile. A read takes only what a
+# pipe holds, so none waits; the pauses between them are time.sleep, which Ctrl+C ends at once.
+# A pipe's buffer (about 4 KB on Windows) holds up a chatty child between two looks: after a look
+# that took bytes, the next pause is PIPE_MIN_S, and each empty look after it doubles the pause,
+# up to PIPE_WAIT_S, which is what an idle child costs
+PIPE_MIN_S = 0.001
+PIPE_WAIT_S = 0.01
+
+
+def _pipe_reader(proc: subprocess.Popen) -> _PipeReader | None:
+    """The reader of a watched run's output: a :class:`_PipeReader` on Windows; None elsewhere,
+    where ``communicate`` reads it (its waits are bounded)."""
+    return _PipeReader(proc, _peek_read) if sys.platform == "win32" else None
+
+
+def _peek_read(pipe: IO[Any]) -> bytes | None:
+    """Windows: the bytes ``pipe`` holds now (b"" when none) without waiting; None at its end
+    (every process that had it open for writing has closed it)."""
+    if sys.platform != "win32":
+        raise NotImplementedError("a read of a Windows pipe")
+    import _winapi  # noqa: PLC0415 - Windows only
+    import msvcrt  # noqa: PLC0415 - Windows only
+
+    handle = msvcrt.get_osfhandle(pipe.fileno())
+    try:
+        held = cast(int, _winapi.PeekNamedPipe(handle, 0)[0])  # size 0: (available, left)
+        return _winapi.ReadFile(handle, held)[0] if held else b""
+    except BrokenPipeError:
+        return None
+
+
+class _PipeReader:
+    """The text-mode stdout and stderr of a watched ``proc`` (as :func:`run` makes them), read
+    without blocking by ``read`` (:func:`_peek_read`; a test gives another): it returns the
+    bytes a pipe holds now, b"" when none, None at the pipe's end. The text is decoded at the
+    end as the pipes' own reads would: their encoding and errors, ``\\r\\n`` and ``\\r`` as
+    ``\\n``. A pipe is closed at its end, or by :meth:`close`."""
+
+    def __init__(self, proc: subprocess.Popen, read: Callable[[IO[Any]], bytes | None]) -> None:
+        self._proc = proc
+        self._read = read
+        self._pipes = [cast(io.TextIOWrapper, proc.stdout), cast(io.TextIOWrapper, proc.stderr)]
+        self._got = [bytearray(), bytearray()]
+        self._open = [True, True]
+        self._pause = PIPE_MIN_S  # the next pause after an empty look (kept from read to read)
+
+    def read(self, seconds: float) -> tuple[str, str] | None:
+        """As ``communicate(timeout=seconds)``: ``(stdout, stderr)`` once ``proc`` has exited and
+        both pipes are at their end, else None after ``seconds``."""
+        if self._drain(seconds, lambda: not any(self._open) and self._proc.poll() is not None):
+            return self._text(0), self._text(1)
+        return None
+
+    def wait(self, seconds: float) -> None:
+        """Wait up to ``seconds`` for ``proc`` to exit, reading its pipes meanwhile (a child
+        whose pipe is full cannot write its last lines, so it could not exit)."""
+        self._drain(seconds, lambda: self._proc.poll() is not None)
+
+    def _drain(self, seconds: float, done: Callable[[], bool]) -> bool:
+        """Read the pipes until ``done()`` (True) or for ``seconds`` (False): at once again after
+        a look that took bytes, else after a pause (:data:`PIPE_MIN_S` doubling up to
+        :data:`PIPE_WAIT_S`), never past the deadline."""
+        deadline = time.monotonic() + seconds
+        while True:
+            came = self._take()
+            if done():
+                return True
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if came:
+                self._pause = PIPE_MIN_S
+            else:
+                time.sleep(min(self._pause, left))
+                self._pause = min(self._pause * 2, PIPE_WAIT_S)
+
+    def _take(self) -> bool:
+        """One read of each open pipe; whether any bytes came."""
+        came = False
+        for n, pipe in enumerate(self._pipes):
+            if not self._open[n]:
+                continue
+            data = self._read(pipe)
+            if data is None:
+                self._open[n] = False
+                with suppress(OSError):
+                    pipe.close()
+            elif data:
+                self._got[n] += data
+                came = True
+        return came
+
+    def _text(self, n: int) -> str:
+        pipe = self._pipes[n]
+        text = self._got[n].decode(pipe.encoding, pipe.errors or "strict")  # a wrapper's default
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def close(self) -> None:
+        """Close the pipes not read to their end (no other thread reads them: none waits)."""
+        for n, pipe in enumerate(self._pipes):
+            if self._open[n]:
+                self._open[n] = False
+                with suppress(OSError):
+                    pipe.close()
 
 
 def run(
