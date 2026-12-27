@@ -523,14 +523,18 @@ def test_extend_keeps_the_manifests_rate_old_or_fractional(tmp_path, reads, fake
     assert len(got) == 1 and (again / "001_a.mp4").read_bytes() == b"encoded"  # copied
 
 
-def test_extend_rejects_a_manifest_with_an_unreadable_rate(tmp_path):
-    """#2186: a clean error, not the ValueError of ``int("30000/1001")`` or a traceback."""
+@pytest.mark.parametrize("bad", ["30/0", "29.97", 29.97])
+def test_extend_rejects_a_manifest_with_an_unreadable_rate(tmp_path, bad):
+    """#2186: a clean error, not the ValueError of ``int("30000/1001")`` or a traceback; the
+    manifest is left as it was (a rate ``rate_json`` never writes is not written back)."""
     clips = tmp_path / "proj" / "clips"
     write(clips / "001_a.mp4")
     entry = {"file": "001_a.mp4", "source": "a.mp4", "start": 1.0, "end": 2.0}
-    write(clips / "manifest.json", json.dumps({"format": FMT | {"fps": "30/0"}, "clips": [entry]}))
+    text = json.dumps({"format": FMT | {"fps": bad}, "clips": [entry]})
+    write(clips / "manifest.json", text)
     with pytest.raises(ValueError, match=r"manifest.json is not a clips manifest \(not a frame"):
         extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
+    assert (clips / "manifest.json").read_text(encoding="utf-8") == text
 
 
 def test_extend_reuse_manifest_entry_without_start_is_not_reused(home, tmp_path, reads):

@@ -964,6 +964,9 @@ def plan_set(
     return plan
 
 
+_MAX_RATE = 1000  # fps: above it a number is no frame rate
+
+
 def rate_json(fps: int | Fraction) -> int | str:
     """``fps`` as ffmpeg, manifest.json and the cache keys take it: the int when whole (30, as
     before #2186), else ``"n/d"`` (``"30000/1001"``: a Fraction is not JSON, a float not exact).
@@ -973,16 +976,22 @@ def rate_json(fps: int | Fraction) -> int | str:
 
 
 def read_rate(value: object) -> int | Fraction:
-    """The rate :func:`rate_json` wrote (an int, or ``"n/d"``): an int when whole.
+    """The rate :func:`rate_json` wrote, and only that: a whole rate as an int (30), else the
+    reduced ``"n/d"`` (``"30000/1001"``), up to 1000 fps. An int when whole.
+
+    ``29.97``, ``"29.97"``, ``"1e2"``, ``" 30 "``, ``"30"``, ``"30/1"`` and ``"60000/1000"``
+    are not read: the writer never makes them, and ``extend`` would write them back as they
+    are. ``rate_json(read_rate(x)) == x`` for every ``x`` read.
 
     Raises:
-        ValueError: If ``value`` is not a positive rate.
+        ValueError: If ``value`` is not a rate :func:`rate_json` writes.
     """
-    try:
-        rate = Fraction(str(value))
-    except (ValueError, ZeroDivisionError):
-        raise ValueError(f"not a frame rate: {value!r}") from None
-    if rate <= 0:
+    rate: Fraction | None = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        rate = Fraction(value) if value > 0 else None
+    elif isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", value):
+        rate = Fraction(value)
+    if rate is None or rate > _MAX_RATE or rate_json(rate) != value:
         raise ValueError(f"not a frame rate: {value!r}")
     return rate.numerator if rate.denominator == 1 else rate
 

@@ -121,7 +121,14 @@ def test_the_clip_time_scale_holds_a_whole_number_of_ticks_a_frame(fps, timescal
 
 
 @pytest.mark.parametrize(
-    ("fps", "written"), [(30, 30), (Fraction(60), 60), (Fraction(30000, 1001), "30000/1001")]
+    ("fps", "written"),
+    [
+        (30, 30),
+        (Fraction(60), 60),
+        (Fraction(24000, 1001), "24000/1001"),
+        (Fraction(30000, 1001), "30000/1001"),
+        (Fraction(60000, 1001), "60000/1001"),
+    ],
 )
 def test_the_manifest_rate_is_the_int_of_before_or_n_over_d(fps, written):
     """#2186: manifest.json (and so ``extend --reuse``'s format check) holds 30 as before."""
@@ -129,10 +136,25 @@ def test_the_manifest_rate_is_the_int_of_before_or_n_over_d(fps, written):
     assert text == json.dumps({"fps": written})
     back = read_rate(json.loads(text)["fps"])
     assert back == fps and isinstance(back, int) == (Fraction(fps).denominator == 1)
+    assert OutputFormat(1, 1, back).rate == written
 
 
-@pytest.mark.parametrize("bad", ["abc", "30/0", 0, "-25", True])
+@pytest.mark.parametrize("written", [1, 30, 60, 1000, "24000/1001", "30000/1001", "60000/1001"])
+def test_read_rate_reads_what_rate_json_writes(written):
+    assert encode.rate_json(read_rate(written)) == written
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "abc", "30/0", 0, "-25", True, False, None, 29.97, 30.0, "29.97", "1e2", "1e400",
+        " 30 ", "30 ", "30_000/1001", "3_0", "30", "0/1", "-30", -30, 1001, "30/1",
+        "60000/1000", "+30/1", "30000/1001 ", "030/1", "2002000/1001", "", [], [30], {},
+    ],
+)  # fmt: skip
 def test_a_bad_manifest_rate_is_a_value_error(bad):
+    """Only what ``rate_json`` writes is a rate: a whole int, or a reduced ``"n/d"`` that is not
+    whole ("30/1" is never written), up to 1000 fps."""
     with pytest.raises(ValueError, match="not a frame rate"):
         read_rate(bad)
 
