@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from conftest import media_info, patch_ui
 from cutpoint import projectdelete, stage, ui, winvol
+from cutpoint.errors import FFmpegError
 
 DATA = b"0123456789" * 100
 
@@ -298,6 +299,62 @@ def test_a_source_removed_after_its_key_was_kept_is_404_not_500(
     source.unlink()
     res = client.get(url)
     assert (res.status_code, res.json()["detail"]) == (404, "source is failed")
+
+
+def test_a_probe_not_kept_is_a_409_the_page_asks_again_and_a_failed_probe_a_404(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A probe that read the timeline copy otherwise than its key names is not kept: the source
+    and window routes answer 409 (not 404 "failed"), the next request answers as usual. A probe
+    that failed for a real reason is still a 404."""
+    pid, sid, _ = make_project(client, tmp_path)
+    patch_ui(monkeypatch, "MEDIA_LOOKUP_S", 0.0)
+    state = {"read": True}  # no copy at the key's name, the probe reads one
+    monkeypatch.setattr("cutpoint.ui.media.timeline_read", lambda _i: state["read"])
+    url, window = media_url(client, pid, sid), window_url(client, pid, sid)
+    res = client.get(url)
+    assert (res.status_code, res.json()["detail"]) == (409, "source is preparing")
+    res = client.get(window)
+    assert (res.status_code, res.json()["detail"]) == (
+        409,
+        "window is not ready (source is preparing)",
+    )
+    state["read"] = False
+    assert client.get(url).status_code == 200
+    res = client.get(window)
+    assert (res.status_code, res.json()["detail"]) == (409, "window is not ready (source is ready)")
+    (tmp_path / "footage" / "a.mp4").write_bytes(DATA + b"changed")  # probed again, and fails
+    patch_ui(monkeypatch, "probe", lambda _path: (_ for _ in ()).throw(FFmpegError("broken")))
+    res = client.get(url)
+    assert (res.status_code, res.json()["detail"]) == (404, "source is failed")
+
+
+@pytest.mark.parametrize(
+    ("named", "vanishes"),
+    [(True, True), (False, False), (False, True)],
+    ids=["vanishes-after-probe", "made-up-key", "made-up-key-missing-file"],
+)
+def test_a_probe_is_kept_when_its_key_cannot_be_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool, vanishes: bool
+) -> None:
+    """The check that a probe read the copy state its key names stats the source again: a source
+    gone by then (or a key not named from it) keeps its probe result as before that check,
+    instead of a stat error turning a probe that succeeded into "failed"."""
+    src = tmp_path / "a.mkv"
+    src.write_bytes(DATA)
+    media = ui.Media()
+    key = media.key(src) if named else "k"
+    assert key is not None
+
+    def probe(path: Path):
+        if vanishes:
+            src.unlink()
+        return media_info(Path(path), duration=10.0)
+
+    patch_ui(monkeypatch, "probe", probe)
+    res = media.info(src, key)
+    assert res is not None and res[:3] == (False, 10.0, 1)
+    assert media.probed[key] == res and media._proxy_key(key) == key
 
 
 def test_window_content_keys_are_per_project(
