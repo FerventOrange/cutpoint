@@ -129,7 +129,8 @@ when no text field, menu, dialog or splitter has the focus.
 - The options start with what the last analysis used, so "Analyze again" repeats it.
 - "Pause analysis" cancels the job; Resume continues from the last transcribed video.
 - The style button after the project name shows the detected category. Choosing another style runs
-  `analyze --style <style>` again. Nothing is deleted: sequence, clips, finals and AI Chat stay.
+  `analyze --style <style>` again.
+- A style change deletes nothing: sequence, clips, finals and AI Chat stay.
 - "Look closer with vision" ticked in the options does not grant consent: without it the rating is
   skipped with a `vision_consent_needed` warning.
 - "Refine without analyzing again" runs [`crashes`](#crashes) `--context` (Apply description) or
@@ -238,8 +239,8 @@ when no text field, menu, dialog or splitter has the focus.
 - Deleted, only what Cutpoint wrote: its result files, the `ui/` folder and its other folders, and
   the finals, clips and `.srt` its records list.
 - A recorded file goes only while its size and modification time match the record. A file you
-  changed since stays: "changed since Cutpoint wrote it". A file added after the page listed the
-  delete, also while it runs, stays.
+  changed since stays: "changed since Cutpoint wrote it".
+- A file added after the page listed the delete, also while it runs, stays.
 - **Never deleted:** your source videos, staged footage copies, clips you added, `hud_presets`,
   unknown files and folders, and anything that is or holds a source of any project.
 - Also kept, with the reason: a final no record lists, finals or clips another project uses, and a
@@ -261,9 +262,10 @@ Reference: [workspace endpoints](reference.md#workspace-endpoints).
 
 The AI Chat tab of `cutpoint ui` is an assistant that proposes edits to the sequence of an
 analyzed project. It only proposes: nothing changes until you click **Apply**, and Undo takes an
-applied change back. By default it uses a local Ollama model; a hosted model is used only after
-you choose it in the Models tab and agree to send it the project's data
-([`assistant`](configuration.md#assistant)).
+applied change back.
+
+By default it uses a local Ollama model; a hosted model is used only after you choose it in the
+Models tab and agree to send it the project's data ([`assistant`](configuration.md#assistant)).
 
 Type a request and press Enter or Send (Shift+Enter starts a new line). The reply shows the steps
 the model took, and Cancel stops it. A card shows the proposal: Apply replaces the working
@@ -291,7 +293,7 @@ sequence (Save keeps it), Preview marks the changes in the Sequence tab, Discard
 |---|---|---|
 | Length check | A proposal is more than 15% off the length you asked | The model is asked again, up to 3 times; then the closest proposal not more than 15% over is offered |
 | Auto-fill | The proposal is still more than 15% short | Clips lengthened and moments added, marked "Auto-filled" |
-| Mass removal | A proposal removes half or more of the clips when you did not ask to remove or keep only some | It is sent back and never used |
+| Mass removal | A proposal removes half or more of the clips when you did not ask to remove clips, keep only some or make it shorter; clips of a cut range do not count | It is sent back and never used |
 | Repaired slips | An `add` with a fractional `at`, an `add` of a clip already there, a `remove` of a clip not there | The op repaired; the summary says what changed |
 | Built from your message | Your message says in full what to keep, cut, shorten, fit, or which clip to remove at a time, and the proposal misses it | Cutpoint's edit first, the model's as "As the assistant proposed" |
 | Unasked export setting | A proposal changes an export setting you did not ask about | It is left out ("Left out loudness normalization: you didn't ask to change it.") |
@@ -341,9 +343,9 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   descriptions, transcript snippets, file names, times) and your messages.
 - The consent also covers whole transcripts sent for the [dialogue reader](#dialogue-reader) and
   `best_talk`. It is saved in `config.json` as `assistant.consent` (`assistant-v3:<provider>@<host>`).
-- Never sent: full paths, audio, and video frames unless you allow frames for the project. Only a
-  chat model on this machine gets the project folder and folder names. A hosted model gets file
-  names only, numbered when two sources share a name (`clip.mp4 (2)`).
+- Never sent: full paths, audio, and video frames unless you allow frames for the project.
+- Only a chat model on this machine gets the project folder and folder names. A hosted model gets
+  file names only, numbered when two sources share a name (`clip.mp4 (2)`).
 - Watching a moment sends one image of 6 frames (9 for a clip over 12 s) with its transcript lines.
   An Ollama on this machine needs no consent for it.
 - That image costs about 1,500 image tokens on Claude, or about 750 when the model's context is
@@ -379,8 +381,6 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
 - What the chat cannot do yet: see [Known limits](known-limits.md#ai-chat).
 
 </details>
-
-Reference: [workspace endpoints](reference.md#workspace-endpoints).
 
 ## capabilities
 
@@ -578,8 +578,8 @@ were.
 <summary>Details: vision</summary>
 
 - Vision rating (`--vision`) is off by default. It rates the default edit (what `clips` takes
-  without options) plus a few moments below its cut, and can move them across the cut. It costs
-  one model call per moment, up to 24 plus the edit's moments.
+  without options) plus a few moments below its cut, and can move them across the cut.
+- Vision rating costs one model call per moment, up to 24 plus the edit's moments.
 - Frames go to the [`vision_assistant`](configuration.md#vision_assistant) model: a local Ollama,
   or a hosted provider only once you allowed vision requests in the Models tab. `--ollama-url` or
   `--ollama-model` sends nothing to a hosted provider.
@@ -907,6 +907,7 @@ uv run cutpoint clips projects/my-edit --top 8 --vertical
 `<label>` is the moment's label in lower case with `-` between words (`Let's go!` is `lets-go`).
 Each `.srt` comes from the source's cached transcript; nothing is transcribed. The command
 refuses a non-empty folder without `--force` (see [Replacing clips](#replacing-clips---force)).
+
 Cutpoint keeps hidden folders and lock files beside the clips folder; leave them alone:
 [list](reference.md#result-files).
 
@@ -1036,6 +1037,10 @@ the process that holds it. A lock left by a killed run is taken over once its pr
 
 A per-source crop goes in `<project>\project.json`: `{"crop": {"Stream*.mp4": "auto"}}`. A
 segment's `crop` wins over `--crop`, which wins over `project.json`.
+
+- A phone clip stored landscape with a rotation tag comes out upright without the tag: give a
+  `crop` in the pixels of the upright picture.
+- When 16:9 and 8:7 sources mix, pass `--size 1920x1080` and a `crop` on the 8:7 segments.
 
 <details>
 <summary>Colour: automatic colour and LUTs</summary>
@@ -1175,8 +1180,8 @@ uv run cutpoint assemble projects/my-edit --top 8 --format fcpxml
 | `--compress-peaks off\|light\|strong` | `compress_peaks` in `config.json`, else off | On a clips folder, applies [peak compression](#peak-compression) to clips not exported with it. |
 | `--top`, `--ids`, `--segments`, `--sequence`, `--max-total`, `--order` | | From a project: choose the moments, as on [`clips`](#clips-options). |
 | `--vertical`, `--size`, `--crop`, `--lut`, `--lut-strength`, `--color`, `--color-strength` | | From a project: picture, as on `clips`. |
-| `--smart-tail`, `--tail-min`, `--tail-max`, `--event-tails`, `--event-window`, `--extend`, `--extend-start`, `--extend-end` | | From a project: timing, as on `clips`. |
-| `--speech-aware`, `--speech-max-extend`, `--speech-max-lead` | | From a project: speech-aware cuts, as on `clips`. |
+| `--smart-tail` / `--no-smart-tail`, `--tail-min`, `--tail-max`, `--event-tails` / `--no-event-tails`, `--event-window`, `--extend`, `--extend-start`, `--extend-end` | | From a project: timing, as on `clips`. |
+| `--speech-aware` / `--no-speech-aware`, `--speech-max-extend`, `--speech-max-lead` | | From a project: speech-aware cuts, as on `clips`. |
 | `--pano-source`, `--pano-cmd-every`, `--no-stitch` | | From a project: 360, as on `clips`. |
 | `--force` | | From a project with `fcpxml` or `otio`: replaces the clips in a non-empty clips folder, as `clips --force`. |
 
@@ -1292,7 +1297,7 @@ uv run cutpoint crashes ride
 | `--context TEXT` | | What the video is, in your words, as on [`profile`](#profile). |
 | `--refresh-profile` | | Build the profile again, as on [`profile`](#profile). |
 | `--ollama-url URL` | as `analyze` | The Ollama server for the profile. |
-| `--ollama-model NAME` | `qwen3.5:9b` | The Ollama model for the profile. |
+| `--ollama-model NAME` | as [`analyze`](#analyze) | The Ollama model for the profile. |
 | `--json` | | One [JSON envelope](reference.md#json-output) on stdout. |
 
 **Writes:** `crashes.json` and contact sheets in `crash_check\`; with `--reanalyze`,
@@ -1659,11 +1664,13 @@ uv run cutpoint cache --max-size 50GB
 
 Give one of `--prune` and `--max-size`. Run with `--dry-run` first to see the list.
 
-**Removes:** source cache folders only. It never removes:
+**Removes:** source cache folders. `--prune` also removes the files of an older prompt or format
+version in the profile discovery cache (`activity`) and the 360 check cache (`pano_vl`), whatever
+their age. It never removes:
 
 - the cache folders of projects in the projects folder (unless `--all`), or a project folder;
 - a folder in use, also with `--all` (a run lock is held, or it was used since the prune started);
-- your activity profile library or any other file. Symlinks are never followed.
+- your activity profile library (`profiles`) or any other file. Symlinks are never followed.
 
 <details>
 <summary>Details</summary>
@@ -1676,8 +1683,12 @@ Give one of `--prune` and `--max-size`. Run with `--dry-run` first to see the li
 ### Size cap
 
 `SIZE` is a number with `KB`, `MB`, `GB` or `TB` (`50GB`, `500 MB`), in decimal units. A bare
-number is GB. The size counts everything in the cache folder, but only source cache folders are
-removed: what `--prune` keeps stays, and so does a folder used within the last two hours.
+number is GB. The size counts everything in the cache folder, but only source cache folders and
+their `sound/` files are removed. Otherwise what `--prune` keeps stays, the older-version
+files only `--prune` removes too, and so does a folder used within the last two hours.
+
+The `sound/` files go first, also those of the cache folders of projects, and the next `analyze`
+makes them again.
 
 [`cache_max_size`](configuration.md#cache_max_size) in `config.json` is your choice: it is not set
 by default. When you set it, the same pass runs after every successful `analyze`, `edit`, `events`
@@ -1744,11 +1755,14 @@ uv run cutpoint proxy
 **Writes:** the binary in `<CUTPOINT_HOME>/tools/cliproxy/`; settings, local keys and working files
 under `<CUTPOINT_HOME>/cliproxy/`; subscription credentials in the OS keyring.
 
-- Credentials are stored only in the OS keyring (Windows Credential Manager, macOS Keychain,
-  Secret Service or KWallet). Without a working keyring, the proxy does not start.
+- Credentials are stored in the OS keyring (Windows Credential Manager, macOS Keychain, Secret
+  Service or KWallet). Without a working keyring, the proxy does not start.
+- When saving to the keyring fails at stop, they are kept encrypted in
+  `<CUTPOINT_HOME>/cliproxy/credential-recovery.enc`, with its key in the keyring.
 - While the proxy runs, CLIProxyAPI keeps plaintext working copies in
   `<CUTPOINT_HOME>/cliproxy/auths/`. Cutpoint saves them to the keyring and removes them when it
-  stops. A hard kill or a lost host can leave them behind.
+  stops.
+- A hard kill or a lost host can leave those working copies behind.
 - Ctrl+C stops the proxy (exit 130). `cutpoint logout PROVIDER` removes a provider's sessions.
 - Cutpoint writes the proxy's settings with its debug log, log file and request log off, so it
   keeps no log of prompts or errors.

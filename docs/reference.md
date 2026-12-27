@@ -109,7 +109,7 @@ command that `edit` runs gives it there too.
 | `resume_clips_kept` | `resume` | A `partial` `edit` had exported its clips: they are kept, from the ranking before the failed step | `clips <project> --force` exports them again; `assemble <project>` joins them |
 | `resume_vision_detect_off` | `resume` | A record of cutpoint 0.7.0 or older with `--no-vision`: the replay adds `--no-vision-detect` | Nothing |
 | `resume_args_changed` | `analyze`, `edit`, `events`, `crashes`, `profile`, `360 analyze`, `clips` | This run replaced the `progress.json` of an interrupted run with other options or of another command | Nothing. `cutpoint resume` now continues this run |
-| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files Cutpoint did not write, or changed since export, stayed in the folder | Remove them or keep them: `assemble` includes them |
+| `kept_clips` | `clips`, `extend` (so `edit`) | `.mp4` files Cutpoint did not write, or changed since export, stayed in the folder | Move them out of the folder if they are not part of the edit: `assemble` includes them. Do not delete them: Cutpoint did not write them as they are |
 | `kept_sources` | `clips`, `extend` | A file the run reads, or the clips were cut from, was not replaced | Move the files out if they are not part of the edit: `assemble` includes them |
 | `kept_srt` | `clips`, `extend` (so `edit`) | `.srt` files Cutpoint did not write were not replaced | Tell the user those clips got no new subtitles |
 | `skipped_clips` | `extend` | Files without a manifest entry were not re-exported | Tell the user: the message gives the reason per file |
@@ -133,14 +133,14 @@ command that `edit` runs gives it there too.
 | `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step's hosted AI Chat model lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
-| `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Check that Ollama or the LLM answers |
+| `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
 | `feed_quiet` | `analyze`, `events`, `rerank` (so `edit`) | `gaming`: a kill feed region reads almost nothing, so kills are probably missed | Check the discovered feed region's box, or ignore it if the game has no kill feed |
 | `feed_no_kills` | `analyze`, `events`, `rerank` (so `edit`) | `gaming`: a feed region reads lines but almost no kills | Check the region's box and `kill_words`, or copy the `feed` region from `events --discover-regions`' `proposal.json` |
 | `feed_missing` | `analyze`, `events`, `rerank` (so `edit`) | `gaming` with `player_tags`: no kill feed region, so no kills are read | Move the HUD preset away and run `cutpoint events <project>` again, or copy the `feed` region from `proposal.json` |
 | `kills_uncredited` | `analyze`, `events`, `rerank` (so `edit`) | `gaming` with `player_tags`: no kill is credited to the player | Check `player_tags` against the name in the feed, and that the feed region reads |
 | `signal_dominates` | `analyze`, `events`, `rerank` (so `edit`) | One OCR text or kind of evidence is behind most top moments | Check it is real and not a misread. The ranking was not changed |
 | `label_dominates` | `analyze`, `events`, `rerank` (so `edit`) | One detected label is on over 15% of the candidates | Check what that detection reads in `events.json` |
-| `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read; its events used the default event types | Fix or remove the preset, run `cutpoint events <project>` |
+| `preset_unreadable` | `analyze`, `events`, `rerank`, `clips` (so `edit`) | A source's HUD preset could not be read; its events used the default event types | Fix the preset, or move it out of the presets folder, then run `cutpoint events <project>` |
 | `discovery_timed_out` | `analyze`, `events`, `rerank --analyze` (so `edit`, `resume`) | The vision model timed out in HUD discovery; kill feed regions may be missing | Follow the message's hint: the next run with a vision model that answers retries; once the tries are used, delete the preset file it names |
 | `preset_relabelled` | `analyze`, `events` (so `edit`) | An old discovered HUD preset was labelled again and replaced; the old file is kept | Hand-edited regions are only in the old file |
 | `preset_rediscovered` | `analyze`, `events` (so `edit`) | An old discovered preset of non-16:9 footage was discovered again; the old file is kept | Hand-edited regions are only in the old file |
@@ -166,7 +166,7 @@ command that `edit` runs gives it there too.
 | `transcript_fallback` | `analyze` (so `edit`) | Whisper ran `small` on the CPU instead of `medium` on the GPU | Close the programs using the GPU and run again |
 | `action_cam_no_telemetry` | `analyze` (so `edit`, `360 analyze`) | An action-cam style on footage without camera telemetry | Give `--style action` (or `auto`) |
 | `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS/PS recording was read through a stream copy in its cache folder | Nothing. The copy is about the recording's size |
-| `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy; footage after its first join may be left out | Free space in the cache folder and run again |
+| `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy; footage after its first join may be left out | For too little space (the WARNING says which), free space in the cache folder and run again; report an ffmpeg failure |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` could not tell the category; it used its best guess | Give `--style` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | Over 10% of the footage looks like another category; the project still gets one style | Analyze them apart, or give `--style` |
 | `unknown_profile` | `style create`, `style validate` | A `profile` or `applies_to` profile is not in the [library](commands.md#profile) | Nothing: it is kept, but nothing matches it yet |
@@ -227,8 +227,8 @@ command that `edit` runs gives it there too.
 
 - The cache cap pass is the [`cache_max_size`](configuration.md#cache_max_size) pass of `analyze`,
   `edit`, `events` and `360 analyze`. It never removes project folders or folders in use.
-- It removes only per-source cache folders and the `sound/` files in them. Other files in the
-  cache folder are never removed.
+- It removes only per-source cache folders and the `sound/` files in them (also of projects'
+  folders). Other files stay, also the older-version files only `cache --prune` removes.
 - `cache_cap_failed`: `cache_max_size` is not a valid size (`files` names `config.json`), another
   `cache` run held the lock, or the pass failed. A value that is neither string nor number stops
   every command, exit 1.
@@ -404,8 +404,8 @@ command that `edit` runs gives it there too.
   `description`, `described_by`, `model`.
 - `profile list`: `profiles_dir`, `profiles` (each `name`, `type`, `source`, `floor`, `valid`,
   `problems`, `path`, `description`). `profile show` adds `profile`, without `valid`, `problems`.
-- `profile create`: `name`, `path`, `replaced`, `profile`. `profile validate`: `valid`,
-  `problems`, `notes`. `profile delete`: `name`, `path`.
+- `profile create`: `name`, `path`, `replaced`, `profile`. `profile validate`: `name`,
+  `path`, `type`, `valid`, `problems`, `notes`. `profile delete`: `name`, `path`.
 - `style list`: `styles_dir`, `styles` (each `name`, `type`, `valid`, `problems`, `warnings`,
   `source`, `base`, `description`, `profile`, `applies_to`, `path`).
 - `style show`: `name`, `type`, `source`, `base`, `kind`, `description`, `profile`, `applies_to`,
@@ -782,7 +782,7 @@ file has `"generator": "cutpoint"` and its own `stamp`; the header's `smart_tail
 | `size`, `stamp` | Size in bytes, and `size` and `mtime_ns`: a file is Cutpoint's only while it matches. |
 | `srt`, `srt_stamp` | Its subtitle file and that file's stamp. |
 | `sound` | `unconfirmed`, `unreadable` or `damaged` (see [warning codes](#warning-codes)); absent otherwise. |
-| `read_error` | A truncated export that was retried (`failure_time` set), or read errors of a clip of full length (`failure_time` null, the messages only). |
+| `read_error` | A truncated export that was retried, or read errors inside a clip of full length: `failure_time`, `messages`, `retried`, `end`. `failure_time` is null when the retry worked or the clip has full length. |
 
 Colour measurements are cached per source in `color/` in the source's cache folder.
 
@@ -868,30 +868,30 @@ stable only as far as this section documents them. Paths start with `/api`; `<id
 | Method and path | What it does | Body / returns | Errors |
 |---|---|---|---|
 | `POST /api/pick` | Open a file or folder dialog. | | |
-| `GET`, `PUT /api/settings` | Read or save the workspace settings. | Returns `compress_peaks`, `compress_peaks_set`, `color`. | 400 bad value |
+| `GET`, `PUT /api/settings` | Read or save the workspace settings. | Returns the projects folder, the vision default, `compress_peaks`, `compress_peaks_set`, `color`. | 400 bad value or no known key; 409 `CUTPOINT_PROJECTS_DIR` set, a job runs while the folder moves, or a refused value; 500 save failed |
 | `GET /api/projects` | List projects. | A damaged project has `damaged` (`files`, `text`). | |
 | `GET /api/projects/<id>` | The project view. | `gaming`, `preset_problem`, `preset_taken`, `analyze_options`, `ranking_key`, `ranking_undo`. | |
 | `GET /api/projects/<id>/sources` | Sources and proxy state (polled every 2 s while proxies build). | | |
-| `GET /api/projects/<id>/sources/<sid>/envelope` | The sound envelope. | `peaks` per 0.05 s, 0 to 1, at most 6000. | 202 `{"pending": true}` while decoding |
+| `GET /api/projects/<id>/sources/<sid>/envelope` | The sound envelope. | `peaks` per 0.05 s, 0 to 1, at most 6000. | 202 `{"pending": true}` while decoding; 404 unknown source |
 | `GET /api/projects/<id>/status` | Polled while another run holds the project. | `busy`, `highlights_version`, `pano`. | |
 | `GET /api/projects/<id>/events` | The events of `events.json`, without the model's descriptions. | | |
-| `POST /api/projects/<id>/jobs` | Start a job (analyze, clips, assemble, `extend`, `edit`, ...). | Analyze: `model`, `language`, `max_candidates`, `must_include_crash`, `no_scenes`, `recover`, `skip`, `context`, `vision`. | 400 bad value, `color` with `lut`, `fade_dur` with Cut |
+| `POST /api/projects/<id>/jobs` | Start a job (analyze, clips, assemble, `extend`, `edit`, ...). | Analyze: `model`, `language`, `max_candidates`, `must_include_crash`, `no_scenes`, `recover`, `skip`, `context`, `vision`. | 400 bad value, `color` with `lut`, `fade_dur` with Cut; 404 unknown project; 409 busy or partly deleted |
 | `GET /api/jobs` | Running and finished jobs. | `progress`, status, the first 20 `warnings` and `warnings_more`. | |
 | `GET /api/projects/<id>/delete-plan` | What a delete would remove and keep. | `name`, `size`, `files`, `deleted`, `kept`, `damaged`, `partly_deleted`, counts. | |
 | `DELETE /api/projects/<id>` | Delete the project (`{"permanent": true}` for the second ask). | `deleted`, `kept`, `partly_deleted`, `kept_names`, `marker`. | 409 while a job, render or chat turn runs; 409 `no_trash` |
 | `GET /api/projects/<id>/assistant` | The AI Chat state. | `consent` (`needed`, `key`, `host`, `missing_key`, `missing_kind`). | |
 | `POST .../assistant/turns` | Start a chat turn. | Takes the edge settings of `.../edges`. | 400 bad setting; 409 while consent is needed |
-| `GET .../assistant/turns/<turn>?after=<n>` | The turn's events from `n`. | | |
-| `POST .../assistant/turns/<turn>/cancel` | Cancel a turn. | | |
-| `POST .../assistant/proposals/<proposal>/applied` | Record a proposal the page applied. | `color`, `output`, edge settings; `rebased` when planned again. | 409 for a range, length, tighten or snap op under other settings |
+| `GET .../assistant/turns/<turn>?after=<n>` | The turn's events from `n`. | | 404 unknown turn |
+| `POST .../assistant/turns/<turn>/cancel` | Cancel a turn. | | 404 unknown turn |
+| `POST .../assistant/proposals/<proposal>/applied` | Record a proposal the page applied. | `color`, `output`, edge settings; `rebased` when planned again. | 404 unknown proposal; 409 `base_key` no longer matches, or a range, length, tighten or snap op under other settings |
 | `DELETE .../assistant/chat` | Clear the chat. | | |
 | `GET .../assistant/history` | The applied changes. | | |
 | `POST .../assistant/history/<change>/revert` | Propose a revert; writes nothing. | A `revert-<change>` proposal with a `base_key`. | 409 other sequence or no key |
 | `POST /api/projects/<id>/edges` | The edge settings the chat plans with. | `smart_tail`, `speech_aware`, `event_tails`, `event_window`, `tail_min`, `tail_max`, `speech_max_*`, `extend_*`. | 400 bad value |
-| `POST /api/assistant/consent` | Record consent for the `key` of `consent`. | | |
+| `POST /api/assistant/consent` | Record consent for the `key` of `consent`. | | 409 provider changed, or local; 500 save failed |
 | `POST .../assistant/frames-consent` | Consent to send frames. | | 409 provider changed, local, or no chat consent |
 | `POST /api/assistant/key`, `.../key/clear` | Save or clear a provider key (`provider`, `key`). | `keys`, `key_hosts`; never a key. | |
-| `GET /api/assistant/models?provider=` | The provider's models (`&refresh=1`). | `state`, `models` (`id`, `name`), `message`. | |
+| `GET /api/assistant/models?provider=` | The provider's models (`&refresh=1`). | `state`, `models` (`id`, `name`), `message`. | 400 unknown provider; 409 the provider's error |
 | `POST .../ranking/preview` | Preview a ranking (`{style}`); writes nothing. | `ready` with `base`, `from`, `top`, `before`, counts, `suggested_top`, `notes`. | 400 `auto` or unknown style; 409 `folder_busy`, `needs_analyze` |
 | `POST .../ranking/apply` | Save the ranking (`{style, base}`). | | As preview, and 409 `stale` |
 | `POST .../ranking/undo` | Swap back the ranking (`{base}`). | `action`. | 409 `stale`, `folder_busy` |

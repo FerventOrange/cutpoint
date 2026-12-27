@@ -143,7 +143,7 @@ limit is fixed.
 - On Windows, a delete keeps a file at the path of a source that another project names through a drive share of another computer (`\\<computer>\D$\...`), as Cutpoint cannot tell whether that computer is this one: an unrelated file may stay, none goes. (#2215)
 - A delete counts a file replaced by one of the same size with its modification time set back as unchanged, and removes it. (#2215)
 - In `cutpoint ui`, a source whose filmstrip stills fail 3 times gets no filmstrip until the page reloads; the rail keeps its ticks. (#2215)
-- `cutpoint events` skips footage that is not reachable (offline drive, moved file) with a `footage not reachable` warning, and fails before writing anything when none is reachable. A skipped source has no events in `events.json` and the action-cam re-rank is skipped: rerun once the footage is back. (#2215)
+- `cutpoint events` skips footage that is not reachable (offline drive, moved file) with a `footage_unreachable` warning, and fails before writing anything when none is reachable. A skipped source has no events in `events.json` and the action-cam re-rank is skipped: rerun once the footage is back. (#2215)
 - Clips exported before keyframes were forced at each end, AMF exports and clips added by hand use the keyframes they have, so a fade join re-encodes more of them; a join that would need over 60 % re-encoded re-encodes the whole video. (#2215)
 - In an `assemble` with mixed frame rates, the clips are joined at the first clip's rate (first by name), with a `mixed_frame_rates` warning; no clip is refused. (#2215)
 - An empty drive root or mount point is exported into directly with no resume folder, each clip under a temporary name until complete. A failed run there may keep the finished clips, with `export_workers` above 1 also clips after the failed one, some without `.srt`. (#2215)
@@ -156,7 +156,6 @@ limit is fixed.
 - Temporary clips (`assemble <project>`, `edit --no-keep-clips`) keep no resume folder. (#2215)
 - `assemble <project>` checks before the export that the project's drive holds the clips, the final and its working copy (estimated at 20 Mb/s, scaled by frame size and by frame rate above 30 fps) plus 1 GB. (#2215)
 - With `--transition fade --audio-transition cut` the `.fcpxml` has no audio crossfade and leaves the audio cut to the editor; on the OTIO audio track a clip without audio leaves a gap. (#2215)
-- A phone clip stored landscape with a rotation tag comes out upright without the tag: give a `crop` in the pixels of the upright picture. When 16:9 and 8:7 sources mix, pass `--size 1920x1080` and a `crop` on the 8:7 segments. (#2215)
 
 ## 360
 
@@ -178,7 +177,7 @@ limit is fixed.
 - `cutpoint capabilities --json` lists a missing Whisper model only for the default size, so an analysis with another `--model` size has no entry in `missing_models` when that model is not downloaded. (#2182)
 - On Linux, an AMD graphics card decodes on the GPU (VAAPI) only 8-bit limited-range 4:2:0 H.264 sources; any other source (10-bit, HEVC, 4:2:2, full-range) is decoded on the CPU without a message, which is slower, and an Intel card has no GPU decode. NVIDIA cards are not affected. (#883)
 - The memory guard reads free RAM on Linux and Windows only; elsewhere there is no check. (#2215)
-- Free VRAM is read for the first entry of `CUDA_VISIBLE_DEVICES` (an index in `nvidia-smi`'s numbering, or a GPU UUID), else GPU 0. When it hides every GPU (empty or `-1`) or names one `nvidia-smi` does not list, VRAM is not checked. (#2215)
+- The memory guard reads free VRAM for the first entry of `CUDA_VISIBLE_DEVICES` (an index in `nvidia-smi`'s numbering, or a GPU UUID), else GPU 0. When that entry is empty or starts with `-`, or names a GPU `nvidia-smi` does not list, the guard does not check VRAM; whether the models then run on the GPU is a separate matter ([ffmpeg-gpu](troubleshooting/ffmpeg-gpu.md)). (#2215)
 
 ## Memory guard
 
