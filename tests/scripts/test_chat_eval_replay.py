@@ -299,6 +299,12 @@ SNAP_BEHAVIOURS = [
         [{"op": "snap", "ids": ["h003", "h008", "h001", "h007"]}],
         {"ends_at_sentence"},
     ),
+    # a clock in the message: the late rules name the row playing then; moving it to the start
+    # passes; removing the first clip (h008 then plays first, but a clip is gone) or doing
+    # nothing fails
+    ("in-start-with-2-15", [{"op": "move", "id": "h008", "to": 1}], set()),
+    ("in-start-with-2-15", [{"op": "remove", "id": "h003"}], {"removed_count"}),
+    ("in-start-with-2-15", "That time is in the second clip.", {"outcome", "first"}),
 ]
 
 
