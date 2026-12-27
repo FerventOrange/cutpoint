@@ -956,8 +956,8 @@ changes clips outside the part, or a `cut_range` elsewhere; the assistant's othe
 length the `fit_to` missed by more than 15% (or outside the window asked), and a `shorten` given
 in the minutes you said ("cut 2 minutes" as `"seconds": 2`), and a `shorten` that takes off the
 length you asked a clip to have ("shorten the first clip to 30 seconds" as `"seconds": 30` becomes
-`"to": 30`; only when the English reading has that clip length and the message says the number
-once). A range kept wins over a length of
+`"to": 30`; only when both the English patterns and the assistant's reading of your message give
+that clip length, and the message says the number once). A range kept wins over a length of
 the same numbers ("keep only 2 to 3 minutes" read as both is the range). Time taken off besides
 or inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is not one op, so the
 assistant's proposal is shown as it is. An export setting the message did not ask to change is

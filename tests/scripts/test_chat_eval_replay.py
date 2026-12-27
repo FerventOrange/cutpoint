@@ -5,7 +5,8 @@ and the case's own checks decide. ``tests/fixtures/chat_eval/ideal_ops.json`` ho
 today for a known code reason (``xfail``, with the issue, and the ``fails`` checks) and the cases
 left out, each with its reason. An alternative may carry an ``answer`` string, sent with the ops.
 
-The intent reader is off: this gates code paths after the reading, not the schema reader.
+The intent reader is off: this gates code paths after the reading, not the schema reader
+(a test that needs the model's reading scripts it).
 
 The gate catches code regressions (a case that passed stops passing) and flips a known failure
 to XPASS when a fix lands: strict xfail then fails the run, so the entry is removed with the fix.
@@ -25,7 +26,7 @@ import pytest
 
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
-from cutpoint.assistant import context, providers
+from cutpoint.assistant import context, intent_reader, providers
 from cutpoint.assistant.providers import Reply
 from cutpoint.moments import moments_view
 from cutpoint.state import reset_state
@@ -324,18 +325,29 @@ def test_a_shorten_to_a_clip_length_scores_as_asked(
     work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A shorten the model gives as the seconds off for "the first clip to about 30 seconds"
-    passes once code makes it the length read; a shorten of "every clip by 2 seconds" is
-    left as the model gave it (a ``to`` of 2 s there takes far too much and fails)."""
-    _scored(work, home, monkeypatch, SHORTEN_BEHAVIOURS)
+    passes once code makes it the length both readers read (the bench runs with the reader,
+    which read a clip length of 30 s in every recorded run); a shorten of "every clip by 2
+    seconds" is left as the model gave it (a ``to`` of 2 s there takes far too much and fails)."""
+    readings = {"tk-news-shorten-first": {"clip_seconds": 30}, "sc-shorten-every-clip": {}}
+    _scored(work, home, monkeypatch, SHORTEN_BEHAVIOURS, readings)
 
 
-def _scored(work: Path, home: Path, monkeypatch: pytest.MonkeyPatch, behaviours: list[Any]) -> None:
+def _scored(
+    work: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    behaviours: list[Any],
+    readings: dict[str, dict[str, Any]] | None = None,
+) -> None:
     """Each of ``behaviours`` (case, ops or a reply's text, the checks that fail) played
-    through the bench's own path with a scripted model: the checks that fail are those named."""
+    through the bench's own path with a scripted model: the checks that fail are those named.
+    ``readings``: the intent reader is on, its model reading a case's fields (the rest empty)."""
     fake = FakeProvider([])
     fake.local = False
     key = providers.consent_key(fake)  # pyright: ignore[reportArgumentType]
     set_config(home, assistant={"consent": [key], "read_intent": False})
+    if readings is not None:  # the suite turns the reader off (conftest)
+        monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
     tables: list[Any] = []
     real_init = context.MomentTable.__init__
 
@@ -353,8 +365,14 @@ def _scored(work: Path, home: Path, monkeypatch: pytest.MonkeyPatch, behaviours:
             assert project is not None
             view = moments_view(json.loads((project / "highlights.json").read_text("utf-8")))
             real = {c["cli_id"]: c["id"] for c in (view or {"candidates": []})["candidates"]}
+            read = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, "edit": True}
+            read |= (readings or {}).get(cid, {})
 
-            def step(messages: list[dict[str, Any]], ops: Any = ops, real: Any = real):
+            def step(
+                messages: list[dict[str, Any]], ops: Any = ops, real: Any = real, read: Any = read
+            ):
+                if messages[0]["content"].startswith(intent_reader.PROMPT):
+                    return Reply(json.dumps(read), [], {})
                 if isinstance(ops, str):
                     return Reply(ops, [], {"role": "assistant"})
                 resolved = _resolve(ops, messages, lambda cli: tables[-1].name(real[cli]))

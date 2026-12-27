@@ -455,13 +455,20 @@ class Offers(TurnHost):
         """``((key, line), ops)`` of :meth:`_built_from_reading` for a clip's length: ``ops``
         with each shorten that takes the :attr:`intent.Intent.clip_seconds` read off
         (``"seconds": 30`` for "shorten the first clip to 30 s") made one ``to`` that length.
-        Only when the English regexes read the same length (the model's reading alone may put
-        "30 s shorter" there: no field reads one clip's change), nothing of the whole edit is read
-        (a length, change, share, time off or range), the message says that number once and has
-        no clock, and the proposal has no fit_to; a shorten with ``to`` or ``from`` is left as it
-        is, and so is one with no ``ids`` when the message names one clip (``to`` would shorten
-        every clip). None when there is none."""
-        read, n = self.intent, self.intent.clip_seconds
+        Both readers read that length: the model's own reading (:attr:`_model_read`; none with
+        no reader or a failed or cancelled reading, as in :meth:`_removal_at`) and the English
+        regexes (each alone misreads: the model's may put "30 s shorter" there, as no field reads
+        one clip's change; the regexes read "by about 30 s" or "don't make it 30 s long"). Also
+        only when nothing of the whole edit is read (a length, change, share, time off or range),
+        the message says that number once and has no clock, and the proposal has no fit_to; a
+        shorten with ``to`` or ``from`` is left as it is, and so is one with no ``ids`` when the
+        message names one clip (``to`` would shorten every clip). None when there is none.
+
+        Known limit: both readers can misread together; nothing tells which words the regexes
+        read the length from, and no list of words guards it."""
+        read, own, n = self.intent, self._model_read, self.intent.clip_seconds
+        if own is None or "clip_seconds" in own.unread or own.clip_seconds != n:
+            return None
         if not n or intent.clip_seconds(self.text) != n or _fits(ops):
             return None
         lengths = (read.target_seconds, read.length_change, read.change_factor)
