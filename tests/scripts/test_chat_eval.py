@@ -390,6 +390,27 @@ def test_validate_case_reports_each_problem(tmp_path: Path) -> None:
         ce.load_cases(f)
 
 
+@pytest.mark.parametrize(
+    ("reply", "ok"),
+    [
+        ("4 kills (2 in m1 and 2 in m4)", True),
+        ("There are four kills in total.", True),
+        ("You have 4 kills: two in the first moment and two in the fourth.", True),
+        ("m1 (2 kills), m4 (2 kills)", True),
+        ("3 kills", False),
+        ("There are 14 kills.", False),
+        ("I found 2 kills in total.", False),
+        ("No kills were found.", False),
+    ],
+)
+def test_kills_total_case_accepts_the_total_and_the_breakdown(reply: str, ok: bool) -> None:
+    """Bug: ``kc-how-many-kills`` failed a correct reply that gave the total (4) and passed
+    only the per-moment counts (2 and 2); a wrong total or a lone 2 must still fail."""
+    case = next(c for c in ce.load_cases() if c["id"] == "kc-how-many-kills")
+    out = outcome(None, [{"kind": "reply", "text": reply}])
+    assert (ce.check_reply_match(case["expect"]["reply_match"], out) is None) is ok
+
+
 def test_select_matches_ids_groups_and_tags() -> None:
     cases = ce.load_cases()
     assert {c["group"] for c in ce.select(cases, ["trim"])} == {"trim"}
