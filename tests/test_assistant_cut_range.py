@@ -1162,6 +1162,7 @@ def _offer(event: dict[str, Any]) -> tuple[str, list[tuple[str, float, float]], 
     offers = [(s["summary"], rows(s)) for s in event.get("suggestions") or []]
     return event["summary"], rows(event), offers
 
+
 # message, the model's calls, whether the model's own proposal is shown at the end
 DECIDED = {
     "refused": (  # F1: the move of the second cut is refused; the ops as written are too

@@ -905,8 +905,10 @@ class Proposing(Offers):
         own (:meth:`_built_from_reading`), a send-back, fit_to, a closer one sent back before,
         the summary's gap, code's fill or pace; or when the finished moved proposal would be
         shown or offered otherwise than ``shown``: other fields, over or short of the length
-        asked where ``shown`` is not, or other suggestions (:meth:`_suggested`). The eval hook is
-        told only of the repair, once the moved proposal is the one shown."""
+        asked where ``shown`` is not, or other suggestions (:meth:`_suggested`). One thing may
+        differ besides the times and the line: when code fills or paces both versions, the fill
+        is built on the moved range and may add other clips. The eval hook is told only of the
+        repair, once the moved proposal is the one shown."""
         mapped = _real_ops(ops, self.table)[0]
         if mapped is None or (cut := self._cut_source(_model_snaps(mapped))) is None:
             return None
