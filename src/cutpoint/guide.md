@@ -30,7 +30,7 @@ what the footage is, pass their words with `--context "<the user's words>"` on `
 | `cutpoint edit`: analyze, clips and assemble in one command | |
 | `cutpoint resume <project>`: re-runs an interrupted, failed or partial run from its `progress.json` | |
 | `cutpoint rerank <project> --style NAME`: re-ranks an analysed project with another style from its caches, in seconds (`--dry-run` previews; `needs_analyze` when a feature the style needs is missing, `--analyze` then analyzes again) | |
-| `cutpoint analyze` includes the reaction, keyframe and crash steps, and for `gaming` a `dialogue` step (a text model marks funny or heated talk); crashes in `crashes.json` become moments (not for 360) | |
+| `cutpoint analyze` includes the reaction, keyframe and crash steps, for `gaming` a `dialogue` step (a text model marks funny or heated talk) and for every style an `ads` step (the same model marks ad and sponsor reads); crashes in `crashes.json` become moments (not for 360) | |
 | Result files in the project folder (JSON and text), `.srt` subtitles next to clips and finals | |
 | Activity profiles for crash detection and the action-cam and 360 layers: `cutpoint profile <project>`, `--context` on `profile` and `crashes`. Cutpoint ships only `base` and `generic`; every other profile is discovered from the footage or made by the user or their agent | |
 | Profile library: `cutpoint profile list\|show\|create\|validate\|delete` (`create NAME --from FILE`; `--json`) | |
@@ -84,7 +84,7 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   `export_stalled` / `measure_stalled` (ffmpeg stopped making progress twice and the run stopped; `measure_stalled` is the `--compress-peaks` measurement of `clips` or `extend`, any other stuck run is `export_stalled`; the same words are the code of the first, retried stall in `warnings`),
   `stale` (`sequence apply --base`: the sequence changed; `show` again), `interrupted` (130) or `error`.
   Read `warnings`: each has a `code` and a `message`; tell the user what the message says. Every code, the command that gives it and what it means is in the table at [docs/reference.md#warning-codes](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#warning-codes).
-  With `CUTPOINT_PROGRESS=1`, stderr also has `PROGRESS {...}` lines per step (`analyze` has 7 steps, `edit` 9). Keys of both:
+  With `CUTPOINT_PROGRESS=1`, stderr also has `PROGRESS {...}` lines per step (`analyze` has 8 steps, `edit` 10). Keys of both:
   [docs/reference.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#json-output)
   and [#progress-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#progress-output).
 - Custom styles: run `style list`, `style show` and `style features` before `style create`; never invent feature names (`style features` lists them). `style delete` asks nothing: only delete a style you created. A project analyzed with a deleted style keeps working with its built-in base (`style_base` in `highlights.json`); an older file without it needs `analyze` again.
@@ -189,8 +189,11 @@ Given a request such as "edit D:\Videos\clip.mp4 into a funny-moments montage":
    Writes `highlights.json` and `transcript.txt` into the project folder
    (`<projects>/clip-edit`, see `cutpoint paths`). It also runs the reaction, keyframe and crash
    steps it can and writes `events.json` and `events.txt`; a step is skipped with an INFO line
-   when the extra or model files are missing, and `--skip reactions keyframes crashes dialogue`,
-   given after the paths, leaves them out. For `gaming` it also runs `dialogue`: a text model reads
+   when the extra or model files are missing, and `--skip reactions keyframes crashes dialogue ads`,
+   given after the paths, leaves them out. In every style with speech it runs `ads`: a text model
+   marks ad and sponsor reads (`ad` rows, `AD` lines in `events.txt`; no score changes); with speech
+   but no usable text model or consent an `ads_not_checked` warning says nothing was marked (tell
+   the user once). For `gaming` it also runs `dialogue`: a text model reads
    the whole transcript and marks funny or heated talk (`DIALOGUE` lines in `events.txt`), each
    stretch a candidate that keeps its whole length and is labelled with a short title of who or
    what the bit is about (`dialogue_title`; its slug is the label and clip file name). A candidate such a stretch overlaps is widened
@@ -324,7 +327,7 @@ Variants:
 | `highlights.before-rerank.kept-<date>-<time>.json` | `ui` Undo/Redo ranking, only after a disk error | The only copy of the ranking before a swap that could neither finish nor be undone (a WARNING names it): tell the user; copying it over `highlights.json` brings that ranking back. Never delete it yourself |
 | `ui/exports.kept-<date>-<time>.json` | `ui` export, only when `ui/exports.json` is damaged | The record of the earlier exports that could not be read, kept byte for byte when an export started a new `ui/exports.json` (a WARNING in the job's log names it); Cutpoint never reads it, project delete removes it with `ui/`. Never delete it yourself |
 | `transcript.txt` | `analyze` | Time-stamped transcript |
-| `events.json`, `events.txt` | `analyze`, `events` | Detected sounds, HUD events, model descriptions, talk stretches (`kind` `text`, `type` `dialogue`) |
+| `events.json`, `events.txt` | `analyze`, `events` | Detected sounds, HUD events, model descriptions, talk stretches and ad reads (`kind` `text`, `type` `dialogue` or `ad`) |
 | `clips/manifest.json` | `clips`, `extend` | Per clip: source, start, end, score, label, tail, crop, lut or color, srt |
 | `clips/001_<label>.srt`, ... | `clips`, `extend` | Subtitles of each clip, from the cached transcript |
 | `final.mp4`, `final.srt` | `assemble` (`--format mp4`, the default) | Result and subtitles |

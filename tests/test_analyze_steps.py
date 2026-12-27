@@ -69,13 +69,18 @@ def test_a_full_run_emits_every_step_in_order_and_ends_done(run, capsys):
     run.plan = plan(reactions=("audio", "voice"), keyframes=("visual",), crashes=("crash",))
     run.go("action", vision=True)
     got = progress_lines(capsys)
-    assert {g["total"] for g in got} == {7}
+    assert {g["total"] for g in got} == {8}
     started = [g["step"] for g in got if g["state"] == "running"]
-    # the dialogue reader is for open-list styles (gaming) only: the action style skips it
-    ran = [s for s in progress.ANALYZE_STEPS if s != "dialogue"]
+    # the dialogue reader is for open-list styles (gaming) only: the action style skips it;
+    # the ads step has no speech to read here
+    ran = [s for s in progress.ANALYZE_STEPS if s not in ("dialogue", "ads")]
     assert list(dict.fromkeys(started)) == ran
     states = {s: g["state"] for s, g in last_states(got).items()}
-    assert states == dict.fromkeys(progress.ANALYZE_STEPS, "done") | {"dialogue": "skipped"}
+    assert states == dict.fromkeys(progress.ANALYZE_STEPS, "done") | {
+        "dialogue": "skipped",
+        "ads": "skipped",
+    }
+    assert last_states(got)["ads"]["detail"] == "no speech to read"
     assert "open-list" in last_states(got)["dialogue"]["detail"]
     assert run.layers_seen == ["audio", "voice", "visual", "crash"]
     assert run.rated == 1
@@ -1790,6 +1795,7 @@ def test_result_files_are_written_at_the_end_and_read_from_memory_meanwhile(run,
         "# VLM WINDOW = Vision model summary of a window (hl = highlight 0-10);",
         "# VLM = moment inside a window. Times are source time.",
         "# DIALOGUE = talk a text model marked (kind, strength, duration).",
+        "# AD = an ad or sponsor read a text model marked (duration); it scores nothing.",
         "",
         f"# {run.video}",
         "[a.mp4 00:00:01.0-00:00:02.5] Here we go.",
@@ -4048,11 +4054,15 @@ def test_the_context_reaches_the_dialogue_reader(run, monkeypatch):
         got.append(context)
         return lambda audio: []
 
-    monkeypatch.setattr(analyze, "_dialogue_backend", lambda *a: object())
+    # the run frees the backend the dialogue and ads steps share
+    monkeypatch.setattr(
+        analyze, "_dialogue_backend", lambda *a: SimpleNamespace(close=lambda: None)
+    )
     monkeypatch.setattr(analyze, "_dialogue_reader", reader)
     run.plan = plan(reactions=("audio",))
-    run.go("gaming", context="raid night")
-    run.go("gaming")
+    # the ads step reads with the same backend: left out here (tests/test_ads_step.py)
+    run.go("gaming", context="raid night", skip=("ads",))
+    run.go("gaming", skip=("ads",))
     assert got == ["raid night", None]
 
 
@@ -4061,7 +4071,7 @@ def test_the_dialogue_reader_hands_the_context_to_read_all(monkeypatch):
 
     got: dict[str, Any] = {}
 
-    def read_all(transcripts, audio, backend, on_progress=None, *, context=None):
+    def read_all(transcripts, audio, backend, on_progress=None, *, context=None, close=True):
         got["context"] = context
         return []
 

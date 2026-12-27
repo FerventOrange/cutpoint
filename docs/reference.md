@@ -130,7 +130,8 @@ command that `edit` runs gives it there too.
 | `cache_cap_failed` | the cache cap pass | The cache size was not checked. The command itself succeeded | Fix `cache_max_size` in `config.json`, or retry |
 | `vision_unavailable` | `analyze` | Vision rating was asked for but did not run, or stopped | Check the provider and model the message names |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision provider lacks the Vision consent. Nothing was sent | Allow vision in the Models tab of `cutpoint ui`, or add the key the message names to `vision_assistant.consent` |
-| `chat_consent_needed` | `analyze` (so `edit`) | The dialogue step's hosted AI Chat model lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
+| `chat_consent_needed` | `analyze` (so `edit`) | The text model of the dialogue and ads steps (a hosted AI Chat model, or an Ollama on another machine) lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
+| `ads_not_checked` | `analyze` (so `edit`) | A source has speech but its ads were not checked: no usable text model, no consent (one short sentence beside `chat_consent_needed`), or the model answered none of a source's pieces. Nothing is marked there. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
 | `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
@@ -455,7 +456,7 @@ With `CUTPOINT_PROGRESS=1` in the environment, `analyze`, `edit` and `360 analyz
 per state change on stderr:
 
 ```text
-PROGRESS {"step":"reactions","index":2,"total":7,"label":"Reactions","state":"running","pct":40,"detail":null}
+PROGRESS {"step":"reactions","index":2,"total":8,"label":"Reactions","state":"running","pct":40,"detail":null}
 ```
 
 | Key | Content |
@@ -469,17 +470,18 @@ PROGRESS {"step":"reactions","index":2,"total":7,"label":"Reactions","state":"ru
 
 Steps run in table order. A step that does not apply is `skipped` with the reason in `detail`.
 
-| `step` | `label` | `analyze` (7) | `edit` (9) | `360 analyze` (4) |
+| `step` | `label` | `analyze` (8) | `edit` (10) | `360 analyze` (4) |
 |---|---|---|---|---|
 | `transcribe` | Transcription | 1 | 1 | |
 | `reactions` | Reactions | 2 | 2 | |
 | `keyframes` | Keyframes | 3 | 3 | |
 | `crashes` | Crashes | 4 | 4 | |
 | `dialogue` | Dialogue | 5 | 5 | |
-| `ranking` | Ranking | 6 | 6 | |
-| `vision` | Vision rating | 7 | 7 | |
-| `clips` | Clips | | 8 | |
-| `assemble` | Assemble | | 9 | |
+| `ads` | Ads | 6 | 6 | |
+| `ranking` | Ranking | 7 | 7 | |
+| `vision` | Vision rating | 8 | 8 | |
+| `clips` | Clips | | 9 | |
+| `assemble` | Assemble | | 10 | |
 | `scan` | Read 360 clips | | | 1 (skipped without `--scan`) |
 | `views` | 360 views | | | 2 |
 | `analyze` | Transcription and ranking | | | 3 |
@@ -488,7 +490,8 @@ Steps run in table order. A step that does not apply is `skipped` with the reaso
 <details>
 <summary>Details: progress</summary>
 
-- `dialogue` is `skipped` for every style but `gaming`.
+- `dialogue` is `skipped` for every style but `gaming`; `ads` runs for every style whose
+  transcript has speech, when a text model is there.
 - `transcribe`'s `pct` covers each source's audio extract (its first 10%), then Whisper. `scan` and
   `views` report the clip as `detail`.
 - While `edit` makes a recording's sound files, `clips`' `detail` is
@@ -745,6 +748,7 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `self_checks` | Findings of the self-check: `code`, `message`, `hint`. Absent when none. |
 | `feed_rediscovered` | Sources whose HUD was discovered again for a misplaced feed. Absent when none. |
 | `rerank_backup` | The backup of the last re-rank, which gives ids back. |
+| `ads` | The `ads` step's reading: `backend` (`hosted`, `local` or `remote`), `model`, `sources_read` (sources with a piece read), `spans` (ad rows found), `pieces_failed` (pieces with no usable reply, asked again next run; 0 if none). Absent when the step did not read. Its time is `timings.ads_s`. |
 
 ### highlights.before-rerank.json
 
@@ -766,6 +770,14 @@ the detected sounds, HUD events, model descriptions and talk stretches (`kind` `
 set), `timings` and `stats`.
 Its top-level keys: `version`, `created`, `project`, `settings`, `timings`, `stats` (with
 `event_counts`), `sources`, `events`, `windows` (the model descriptions).
+
+| Text row `type` | What it is |
+|---|---|
+| `dialogue` | Talk the dialogue reader marked: `label` (its kind), `title`, `description`, `confidence` (strength 0-1), `details` (`rating`, `backend`, `model`, `first_line`, `last_line`), `transcript_stamp`. |
+| `ad` | An ad or sponsor read the `ads` step marked: `label` `ad`, `title` `""`, `description` (the model's reason), `confidence` `null`, `details` (`backend`, `model`, `first_line`, `last_line`), `transcript_stamp`. It adds no points and nominates nothing. `events.txt` shows it as `AD`. |
+
+Both are `kind` `text`, with `source`, `fingerprint`, `start`, `end`. A run that does not read
+them (`events`, `--skip dialogue`, `--skip ads`) keeps those of unchanged files and transcripts.
 
 ### clips/manifest.json
 

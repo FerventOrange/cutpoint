@@ -1516,7 +1516,8 @@ def test_an_analysis_without_a_saved_login_does_not_start_the_proxy(
     ("config_data", "style"),
     [
         ({}, "gaming"),  # Ollama everywhere
-        ({"assistant": {"provider": "claude-code"}}, "funny"),  # no dialogue step
+        # no dialogue step, and the ads step (every style, #1862) skipped in config.json
+        ({"assistant": {"provider": "claude-code"}, "analysis": {"skip": ["ads"]}}, "funny"),
         ({"vision": False, "vision_assistant": {"provider": "codex"}}, "funny"),  # no rating
     ],
 )
@@ -1587,7 +1588,7 @@ def test_a_resumed_analysis_starts_the_proxy_its_recorded_command_needs(
     [
         (["analyze"], 1),  # auto: it may pick gaming, which has the dialogue step
         (["edit"], 1),
-        (["edit", "--kind", "funny-moments"], 0),  # funny: no dialogue step
+        (["edit", "--kind", "funny-moments"], 1),  # funny: no dialogue step, but the ads step
     ],
     ids=["analyze", "edit", "edit-funny-moments"],
 )
@@ -1629,15 +1630,21 @@ def test_a_resumed_analysis_without_a_style_uses_the_default(
             False,
         ),
         (CHAT, ["--no-vision"], "auto", True),
-        (CHAT, ["--no-vision"], "funny", False),
+        # the ads step reads the speech of every style with the chat model (#1862)
+        (CHAT, ["--no-vision"], "funny", True),
+        (CHAT, ["--no-vision", "--skip", "ads"], "funny", False),  # and funny has no dialogue
         # funny-moments' auto still asks the footage question: the Vision role counts
         ({"vision_assistant": {"provider": "codex"}}, ["--kind", "funny-moments"], "auto", True),
-        # funny-moments' auto always picks funny: no dialogue step
-        (CHAT, ["--no-vision", "--kind", "funny-moments"], "auto", False),
-        (CHAT, ["--no-vision", "--skip", "reactions", "dialogue"], "gaming", False),
+        # funny-moments' auto always picks funny: no dialogue step, but the ads step
+        (CHAT, ["--no-vision", "--kind", "funny-moments"], "auto", True),
+        (CHAT, ["--no-vision", "--kind", "funny-moments", "--skip", "ads"], "auto", False),
+        (CHAT, ["--no-vision", "--skip", "reactions", "dialogue"], "gaming", True),  # ads
+        (CHAT, ["--no-vision", "--skip", "reactions", "dialogue", "ads"], "gaming", False),
+        (CHAT, ["--no-vision", "--skip", "reactions", "ads"], "gaming", True),  # dialogue
         (CHAT, ["--no-vision", "--skip", "reactions"], "gaming", True),
         # no --skip: analysis.skip of config.json decides
-        ({**CHAT, "analysis": {"skip": ["dialogue"]}}, ["--no-vision"], "gaming", False),
+        ({**CHAT, "analysis": {"skip": ["dialogue"]}}, ["--no-vision"], "gaming", True),
+        ({**CHAT, "analysis": {"skip": ["dialogue", "ads"]}}, ["--no-vision"], "gaming", False),
     ],
 )
 def test_subscription_roles(
