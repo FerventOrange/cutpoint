@@ -73,6 +73,7 @@ from cutpoint.ui.projects import (
     project_busy,
     project_dir,
     protected_sources,
+    refused_view,
     resume_check,
     run_state,
     source_folder,
@@ -227,9 +228,17 @@ def source_views(
                 "failed": [
                     {"lo": lo / 100, "hi": hi / 100, "reason": reason} for lo, hi, reason in failed
                 ],
+                # a recording the export refuses clips of (#2197): only then, so a view
+                # without one is as before
+                **({"refused": refused} if (refused := _refused(s["path"], key)) else {}),
             }
         )
     return listing, found, source_error
+
+
+def _refused(path: str, key: str | None) -> dict[str, Any] | None:
+    """:func:`refused_view` of a source that exists (its ``key``); None for a missing one."""
+    return None if key is None else refused_view(path, key)
 
 
 @owned.get("/projects/{pid}")
