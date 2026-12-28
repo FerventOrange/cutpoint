@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from _tsmedia import make_recording
+from _tsmedia import keys, make_recording
 from conftest import needs_ffmpeg
 from cutpoint import clips, encode, ffmpeg_utils, jsonout, sound
 from cutpoint.ffmpeg_utils import FFmpegError, find_tool, probe
@@ -130,6 +130,38 @@ def test_the_clip_sound_is_the_samples_of_the_files(tmp_path, runs, ext, tracks,
     pcm = _pcm(runs)
     assert len(pcm) == len(want)
     np.testing.assert_array_equal(pcm, want)
+
+
+@needs_ffmpeg
+def test_with_the_sound_files_the_picture_is_read_from_its_own_key_frame(tmp_path, runs):
+    """#2256: the read of a clip whose sound comes from the sound files leaves its own sound
+    unused, so it seeks to just before the clip's key frame however soon after it the clip
+    starts, not 2 s before it (which decoded the group of frames before); the sound is still the
+    samples of the files."""
+    raw = make_recording(
+        tmp_path / "raw.mp4", 12, [(0.0, None)], channels=2, rate=RATE, codec="aac", bframes=False
+    )
+    src = tmp_path / "a.mp4"  # with a key frame every 2 s (x264 puts one in 25 s at 10 fps)
+    args = [find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(raw), "-c:a", "copy"]
+    args += ["-c:v", "libx264", "-g", "20", "-bf", "0", "-threads", "1", str(src)]
+    subprocess.run(args, check=True, timeout=120)
+    _files(src)
+    clocked = sound.usable(src)
+    assert clocked is not None
+    key = next(k for k in keys(src) if k >= 4)
+    clip = (round(key + 0.001, 3), round(key + 2.001, 3))
+
+    assert _export(src, tmp_path / "clip.mp4", clip) is None
+
+    assert len(runs) == 1
+    at = runs[0].index("-copyts")
+    assert runs[0][at + 1 : at + 3] == ["-ss", f"{key - 1e-6:.6f}"]
+    span = sound.span(clocked, 0, *clip)
+    assert span is not None
+    with span.file.open("rb") as f:
+        f.seek(sound._HEADER + 8 * span.first)
+        want = np.fromfile(f, "<f4", 2 * (span.end - span.first)).reshape(-1, 2)
+    np.testing.assert_array_equal(_pcm(runs), want)
 
 
 @needs_ffmpeg
