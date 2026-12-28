@@ -869,11 +869,14 @@ record.
 - `ui/exports.json`: the record of the exports from `cutpoint ui`. A damaged one is kept as
   `ui/exports.kept-<date>-<time>.json`; do not delete that file yourself.
 - `ui/labels.json` ([`ui_labels`](configuration.md#ui_labels) on): the keeps, skips and moved-clip
-  pairs of the last "Export clips" of the sequence, as a benchmark label file (`video`, `keep`,
-  `skip`) with `rows` and `pairs`. Each skip row has `why`: `removed` (you removed it from the
-  sequence) or `rejected` (an AI Chat proposal you discarded would have added it).
-- `ui/labels-state.json` ([`ui_labels`](configuration.md#ui_labels) on): the removals, moves and
-  discarded proposals' moments recorded until the next "Export clips" of the sequence.
+  pairs of the last "Export clips" of the sequence: `rows` and `pairs`, plus, for a project of
+  one video, the benchmark's label fields (`video`, `keep`, `skip`). Each skip row has `why`:
+  `removed` (you removed it from the sequence) or `rejected` (an AI Chat proposal you discarded
+  would have added it).
+- `ui/labels-state.json` ([`ui_labels`](configuration.md#ui_labels) on): the moments you removed
+  and those the model's proposals you discarded would have added, kept across exports, and the
+  neighbours of the clips you moved yourself, cleared at each "Export clips" of the sequence and
+  by any other reorder. A damaged or hand-edited file reads as empty.
 
 ### Hidden folders and lock files
 

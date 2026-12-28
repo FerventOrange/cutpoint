@@ -205,12 +205,17 @@ saves your choices on that project as labels for Cutpoint's own ranking tests, i
 `ui/labels.json` (see [other files](reference.md#other-files)):
 
 - The moments you exported are keeps.
-- The moments you removed from the sequence are skips, unless they are back in it at the export.
-- A moment that an AI Chat proposal you discarded (its Discard button) would have added is a
-  skip, unless you added it to the sequence before the export. A proposal you did not discard
-  (one a newer proposal replaced, one you left alone, or one Clear chat removed) gives no label.
+- The moments that left the sequence are skips, however they left (a removal, Undo, Clear, an
+  applied proposal or auto-fill), unless they are back in it at the export.
+- A moment that the model of an AI Chat proposal you discarded (its Discard button) would have
+  added is a skip, unless you added it to the sequence before the export. The moments code added
+  to that proposal to fill it give no label. A proposal you did not discard (one a newer proposal
+  replaced, one you left alone, or one Clear chat removed) gives no label.
 - A moment you never had in the sequence and no discarded proposal offered gives no label.
-- A clip you moved gives "this before that" pairs with its neighbours.
+- A clip you moved yourself, by drag or by keyboard, gives "this before that" pairs with the
+  neighbours it had after the move, if they are still next to it at the export. Sort, an applied
+  proposal, auto-fill and Undo give no pairs and drop those of earlier moves, and each export
+  starts the pairs afresh.
 
 Nothing is uploaded or sent to a model, and the file goes when the project is deleted. With
 `false`, no labels are saved, no choices are tracked, and a Discard sends nothing. Set in

@@ -73,6 +73,8 @@ const S = {
   savedOpts: {}, // the Export & Assembly Options this browser stored (initExportOptions)
   colorDefault: 'off', // config.json's color (GET /api/settings): Color's default when this browser saved none
   uiLabels: false, // config.json's ui_labels (GET /api/settings): a Discard in the AI Chat is reported for the local labels (#1077)
+  userMoved: new Set(), // ids the user moved by drag or key since the last save, sent with it while uiLabels is on (#1077)
+  userOrder: [], // the sequence's ids right after the last of those moves: another reorder since then makes them stale
   projects: [],
   id: null,
   project: null,
@@ -710,6 +712,8 @@ function resetWorkspace(segments, joins = []) {
   S.undo = [];
   S.redo = [];
   S.undoTag = null;
+  S.userMoved.clear();
+  S.userOrder = [];
   S.proposal = null;
   S.pendingProposal = null;
   S.chatNew.clear();
@@ -2350,10 +2354,24 @@ function moveSeg(id, to) {
   to = Math.max(0, Math.min(S.segments.length - 1, to));
   if (from < 0 || from === to) return;
   remember();
+  // every caller is the user's own move (a drop, a row's arrows, Alt+arrow keys): the clip is
+  // named for the local labels; a reorder by anything else since the last one makes those stale
+  if (!sameOrder(S.userOrder)) S.userMoved.clear();
   const [seg] = S.segments.splice(from, 1);
   S.segments.splice(to, 0, seg);
+  S.userMoved.add(id);
+  S.userOrder = S.segments.map((s) => s.id);
   $('#seqLive').textContent = `${seg.label || seg.id} moved to position ${to + 1} of ${S.segments.length}`;
   renderAfterSeqChange();
+}
+
+/** Whether the clips both in ``was`` (ids) and in the sequence are still in that order: an add or a removal keeps it, a Sort, Undo, applied proposal or auto-fill that reorders them does not. */
+function sameOrder(was) {
+  const now = S.segments.map((s) => s.id);
+  const inNow = new Set(now);
+  const both = new Set(was.filter((id) => inNow.has(id)));
+  const a = was.filter((id) => both.has(id));
+  return now.filter((id) => both.has(id)).every((id, i) => id === a[i]);
 }
 
 function renderAfterSeqChange() {
@@ -4568,16 +4586,24 @@ let saveRun = null; // the review PUT in flight: a save asked meanwhile waits fo
  * answers after the page left its project leaves the new project's saved state alone. */
 async function saveReview() {
   while (saveRun) await saveRun.catch(() => {}); // its own caller reports its failure
-  if (!dirty()) return;
+  if (!dirty()) {
+    S.userMoved.clear(); // moved back to the saved order: nothing of them to send
+    return;
+  }
   const id = S.id;
   const sent = reviewKey();
+  // the user's own moves since the last save (#1077), only while the order is still theirs
+  const stale = !sameOrder(S.userOrder);
+  const moved = S.uiLabels && !stale ? [...S.userMoved] : [];
   S.saving = true;
   renderSave();
-  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
+  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: { ...JSON.parse(sent), ...(moved.length ? { moved } : {}) } });
   try {
     await saveRun;
     if (S.id !== id) return;
     S.savedKey = sent;
+    if (stale || !S.uiLabels) S.userMoved.clear();
+    else for (const m of moved) S.userMoved.delete(m);
     banner('');
   } finally {
     saveRun = null;

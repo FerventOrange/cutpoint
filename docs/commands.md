@@ -98,6 +98,8 @@ What you can do:
 - **Labels (off by default):** Settings > Labels saves your keep and skip choices on this
   computer as labels for Cutpoint's own ranking tests, in the project's `ui/labels.json` at each
   Export clips ([`ui_labels`](configuration.md#ui_labels)). Nothing is uploaded or sent to a model.
+- A discarded AI Chat proposal gives skips for the model's own picks only, and order pairs come
+  only from clips you moved yourself by drag or keyboard.
 - **Labels and the AI Chat:** with Labels on, a moment that a proposal you Discard would have
   added is a skip, unless it is in the exported sequence. A proposal you do not discard gives no
   label.

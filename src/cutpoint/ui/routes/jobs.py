@@ -87,6 +87,7 @@ from cutpoint.ui.common import (
     UI_DIR,
     bad,
     cutpoint_cmd,
+    logger,
     number_in,
 )
 from cutpoint.ui.files import (
@@ -151,6 +152,8 @@ class _JobRequest:
     warnings: list[str] = field(default_factory=list)
     # ``(code, message)`` warnings the job's warnings panel shows too, as the CLI's do (#1862)
     coded: list[tuple[str, str]] = field(default_factory=list)
+    # the app's review lock: the labels written after an export update the record a save writes
+    review_lock: Any = None
 
 
 @dataclass
@@ -495,9 +498,13 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         ):
             r.warnings.append(why)
         if picks == "sequence" and ui_labels_on():  # #1077: the exported sequence's labels
+            at = datetime.now().isoformat(timespec="seconds")
             try:
-                labels.write_labels(p, picked, hl, datetime.now().isoformat(timespec="seconds"))
-            except (OSError, HTTPException) as err:  # the export is done: only the labels fail
+                with r.review_lock or contextlib.nullcontext():  # a save rewrites the record
+                    labels.write_labels(p, picked, hl, at)
+            # the export's result is its clips: any error of the labels fails only them
+            except Exception as err:  # noqa: BLE001
+                logger.warning("the labels of %s were not saved: %s", p.name, err)
                 r.warnings.append(f"the labels were not saved: {getattr(err, 'detail', err)}")
 
     return JobSpec(args, prepare=prepare, on_success=on_success, before=before, prune=True)
@@ -774,7 +781,9 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
             "action must be 'analyze', 'edit', 'clips', 'extend', 'assemble', 'crashes', "
             "'events' or 'resume'"
         )
-    r = _JobRequest(action, body, p, meta, hl, stamp, media, sources)
+    r = _JobRequest(
+        action, body, p, meta, hl, stamp, media, sources, review_lock=app.state.review_lock
+    )
     spec = build(r)
 
     def same_folder() -> None:

@@ -429,9 +429,12 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
         cache.save_json(file, review, remake=True)
         if ui_labels_on():  # #1077: which moments left the sequence or moved, for the labels
             before = saved.get("segments") if isinstance(saved, dict) else None
+            was = before if isinstance(before, list) else []
             try:
-                labels.record_save(p, before if isinstance(before, list) else [], segments)
-            except (OSError, HTTPException) as err:  # the sequence is saved: only a label is lost
+                # ``moved``: the clips the user dragged or moved by key since the page's last
+                # save; track takes from it only ids of this sequence, and only as moves
+                labels.record_save(p, was, segments, body.get("moved"))
+            except Exception as err:  # noqa: BLE001 - the sequence is saved: only a label is lost
                 logger.warning("the labels' save record was not updated: %s", err)
     return review
 

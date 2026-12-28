@@ -26,7 +26,7 @@ test('off by default, labelled, with the plain sentence as its description', asy
   assert.equal(m.box.tabIndex, 0, 'reachable with Tab like its neighbours');
   assert.match(m.box.closest('label').textContent, /Save my keep and skip choices as labels/);
   const hint = m.d.getElementById(m.box.getAttribute('aria-describedby')).textContent;
-  assert.match(hint, /Save my keep and skip choices on this computer as labels for Cutpoint's own ranking tests\. Nothing is uploaded or sent to a model\./);
+  assert.match(hint, /^On this computer only, for Cutpoint's own ranking tests; nothing is uploaded or sent to a model\./);
 });
 
 test('the box shows the saved ui_labels', async (t) => {

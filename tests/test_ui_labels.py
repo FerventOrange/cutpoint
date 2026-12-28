@@ -53,8 +53,13 @@ def project(tmp_path: Path, n: int = 4) -> tuple[Path, list[dict[str, Any]]]:
     return p, rows
 
 
-def save(client: TestClient, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    res = client.put("/api/projects/cli/review", json={"segments": rows})
+def save(client: TestClient, rows: list[dict[str, Any]], moved: Any = None) -> dict[str, Any]:
+    """Save ``rows`` as the page does; ``moved``: the clips the user moved by hand since its
+    last save (the page sends them only then)."""
+    body: dict[str, Any] = {"segments": rows}
+    if moved is not None:
+        body["moved"] = moved
+    res = client.put("/api/projects/cli/review", json=body)
     assert res.status_code == 200, res.text
     return res.json()
 
@@ -262,25 +267,144 @@ def test_the_benchmarks_reader_takes_the_file(
 # --------------------------------------------------------------------------- order pairs
 
 
-def test_a_moved_clip_gives_before_pairs_with_its_neighbours(
+def pairs_of(p: Path) -> list[tuple[float, float]]:
+    return [(x["first"]["start"], x["then"]["start"]) for x in read(p)["pairs"]]
+
+
+def test_a_users_move_gives_pairs_with_its_neighbours_once(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p, rows = project(tmp_path)
     turn_on(client)
     a, b, c, d = rows
     save(client, [a, b, c, d])
-    save(client, [a, d, b, c])  # d moved up
+    save(client, [a, d, b, c], moved=[d["id"]])  # the user dragged d up
     export(client, monkeypatch)
-    pairs = [(x["first"]["start"], x["then"]["start"]) for x in read(p)["pairs"]]
-    assert pairs == [(0.0, 30.0), (30.0, 10.0)]
+    assert pairs_of(p) == [(0.0, 30.0), (30.0, 10.0)]
     assert all(x["labelled_by"] == "ui" for x in read(p)["pairs"])
+    export(client, monkeypatch)  # a second export without a new move
+    assert pairs_of(p) == []
+    assert read(p)["keep"] == [[0.0, 5.0], [30.0, 35.0], [10.0, 15.0], [20.0, 25.0]]
 
 
-def test_moved_ids_leaves_removals_and_adds_alone() -> None:
-    assert labels.moved_ids(["a", "b", "c"], ["a", "c"]) == set()
-    assert labels.moved_ids(["a", "b"], ["a", "x", "b"]) == set()
-    assert labels.moved_ids(["a", "b", "c", "d"], ["a", "d", "b", "c"]) == {"d"}
-    assert len(labels.moved_ids(["a", "b"], ["b", "a"])) == 1
+@pytest.mark.parametrize(
+    "how",
+    ["sort", "proposal", "undo"],  # a reorder the page names no move for
+)
+def test_a_reorder_that_is_no_users_move_gives_no_pairs(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    a, b, c, d = rows
+    save(client, [a, b, c, d])
+    if how == "undo":  # a move of the user's, saved, then undone
+        save(client, [a, d, b, c], moved=[d["id"]])
+        save(client, [a, b, c, d])
+    else:  # Sort by time backwards, or an applied proposal's order: no move named
+        save(client, [d, c, b, a] if how == "sort" else [c, a, d, b])
+    export(client, monkeypatch)
+    assert pairs_of(p) == []
+
+
+def test_a_later_reorder_by_anything_else_drops_the_earlier_moves(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    a, b, c, d = rows
+    save(client, [a, b, c, d])
+    save(client, [a, d, b, c], moved=[d["id"]])
+    save(client, [a, d, c])  # a removal keeps them
+    save(client, [a, d, c], moved=["nosuch", 5, b["id"]])  # ids not in the sequence: no move
+    export(client, monkeypatch)
+    assert pairs_of(p) == [(0.0, 30.0)]  # d's other neighbour then (b) is gone
+    save(client, [a, d, b, c], moved=[d["id"]])
+    save(client, [c, a, d, b])  # an auto-fill or proposal that reorders the rest
+    export(client, monkeypatch)
+    assert pairs_of(p) == []
+
+
+@pytest.mark.parametrize("moved", [5, "id", {"x": 1}, [["x"]], True])
+def test_a_moved_flag_of_another_shape_is_no_move(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: Any
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    save(client, rows[:3])
+    save(client, [rows[2], rows[0], rows[1]], moved=moved)
+    export(client, monkeypatch)
+    assert pairs_of(p) == []
+
+
+def test_off_a_moved_flag_is_ignored(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = project(tmp_path)
+    save(client, rows[:3])
+    save(client, [rows[2], rows[0], rows[1]], moved=[rows[2]["id"]])
+    assert not (p / STATE_FILE).exists()
+    turn_on(client)
+    export(client, monkeypatch)
+    assert pairs_of(p) == []
+
+
+# --------------------------------------------------------------------------- damaged record
+
+DAMAGED = [
+    '{"moved": 5}',
+    '{"moved": [["x"]]}',
+    '{"removed": 3, "moved": true}',
+    '{"moved_pairs": 5, "rejected": {"a": 1}}',
+    '{"moved_pairs": [["a"], ["a", 1], "ab", [["a"], "b"]], "removed": [1, [2]]}',
+    '["removed", "rejected"]',
+    "{not json",
+    "[" * 100_000,
+    "",
+]
+
+
+@pytest.mark.parametrize("text", DAMAGED, ids=range(len(DAMAGED)))
+def test_a_damaged_record_never_fails_a_save_or_an_export(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    (p / "ui").mkdir()
+    (p / STATE_FILE).write_text(text, encoding="utf-8")
+    save(client, rows[:3])
+    (p / STATE_FILE).write_text(text, encoding="utf-8")  # and as the export finds it
+    export(client, monkeypatch)  # its hook raises nothing: the job is not failed
+    doc = read(p)
+    assert doc["keep"] == [[0.0, 5.0], [10.0, 15.0], [20.0, 25.0]]
+    assert doc["skip"] == [] and doc["pairs"] == []
+
+
+def test_a_record_over_the_size_cap_reads_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "ui").mkdir()
+    (tmp_path / STATE_FILE).write_text('{"removed": ["a"]}', encoding="utf-8")
+    assert labels.state_of(labels.read_state(tmp_path)).removed == {"a"}
+    monkeypatch.setattr(labels, "MAX_STATE_BYTES", 5)
+    assert labels.read_state(tmp_path) is None
+
+
+def test_the_export_is_not_failed_by_any_error_of_the_labels(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    save(client, rows[:2])
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise TypeError("a bug of the labels")
+
+    monkeypatch.setattr(labels, "document", boom)
+    with caplog.at_level("WARNING"):
+        export(client, monkeypatch)  # the hook returns: the job is not failed
+    assert "labels" in caplog.text and "a bug of the labels" in caplog.text
+    assert not (p / LABELS_FILE).exists()
 
 
 # --------------------------------------------------------------------------- discarded proposals
@@ -391,6 +515,37 @@ def test_a_discard_of_an_applied_or_unknown_proposal_records_nothing(
     discard(client, "nosuch")
     discard(client, "revert-a1")  # a revert's preview is no proposal of the chat
     assert not (p / STATE_FILE).exists()
+
+
+def test_a_discard_rejects_only_the_models_adds_not_the_auto_filled_ones(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    save(client, rows[:1])
+    ops_ = [
+        {"op": "add", "id": rows[1]["id"]},
+        {"op": "add", "id": rows[2]["id"], "auto": True},  # code's filler, picked by score
+    ]
+    event = {"kind": "proposal", "id": "pr2", "summary": "s", "ops": ops_, "suggestions": []}
+    (p / ai_store.FOLDER).mkdir(parents=True, exist_ok=True)
+    ai_store.add_turn(p, {"id": "t1", "events": [event]})
+    discard(client, "pr2")
+    export(client, monkeypatch)
+    assert read(p)["skip"] == [[10.0, 15.0]]
+
+
+def test_a_discard_of_another_projects_proposal_records_nothing(
+    client: TestClient, tmp_path: Path
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    other = ui.projects_dir() / "other"
+    other.mkdir()
+    cache.save_json(other / "highlights.json", cache.load_json(p / "highlights.json"))
+    discard(client, propose(other, rows, "pr9"))  # sent to cli: its own proposals only
+    assert not (p / STATE_FILE).exists()
+    assert not (other / STATE_FILE).exists()
 
 
 def test_the_discard_route_has_the_apply_routes_protections(

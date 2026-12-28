@@ -511,7 +511,7 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
 @owned.post("/projects/{pid}/assistant/proposals/{prop}/discarded", status_code=204)
 def proposal_discarded(request: Request, pid: str, prop: str) -> Response:
     """Record that the user discarded proposal ``prop`` (#1077): with ``ui_labels`` on, the
-    moments its ``add`` ops would have brought in are rejected, skips at the next export of the
+    moments its model's ``add`` ops would have brought in are rejected, skips at the export of the
     sequence (:mod:`cutpoint.ui.labels`). The page sends only the id: the ops are the stored
     proposal's. The setting off, an unknown proposal or one already applied records nothing;
     the reply is the same empty 204 (the page never waits on it). Nothing here reaches the
@@ -525,11 +525,15 @@ def proposal_discarded(request: Request, pid: str, prop: str) -> Response:
     if found is None and (saved := ai_store.find_proposal(p, prop)) is not None:
         found = saved[1]
     ops = (found or {}).get("ops")
-    # only an add brings a moment of the analysis in (an add_range is a range of no moment)
+    # only an add brings a moment of the analysis in (an add_range is a range of no moment);
+    # an ``auto`` add is a filler code picked by score, not the model's pick: no label
     ids = [
         op["id"]
         for op in (ops if isinstance(ops, list) else [])
-        if isinstance(op, dict) and op.get("op") == "add" and isinstance(op.get("id"), str)
+        if isinstance(op, dict)
+        and op.get("op") == "add"
+        and isinstance(op.get("id"), str)
+        and op.get("auto") is not True
     ]
     if ids:
         _ui_folder(p)  # a command-line project has no ui folder yet
