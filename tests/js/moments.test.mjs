@@ -66,6 +66,57 @@ test('the preview title uses display_label; a renamed sequence row keeps its own
   page.assertNoUnhandled();
 });
 
+// The ads rule's marks (#1862): an old row (no ad_* fields), a shortened one, one mostly in an ad
+// (the file lists it last; its start is the earliest, so Position order moves it first).
+function adProject() {
+  const p = makeProject();
+  const [a, b, c] = p.highlights.candidates;
+  p.highlights.candidates = [
+    a,
+    { ...b, end: 131, ad_status: 'trimmed', ad_share: 0.26, ad_trimmed_from: { start: 89, end: 131 } },
+    { ...c, start: 5, end: 13, ad_status: 'dropped', ad_share: 0.8 },
+  ];
+  return p;
+}
+
+test('an ad moment says "Ad" without a rank, a shortened one "Ad cut" and from what; old rows say nothing', async (t) => {
+  const page = await open(t, adProject());
+  const d = page.document;
+  const card = (id) => d.querySelector(`#candList li.cand[data-id="${id}"]`);
+  const rank = (id) => card(id).querySelector('.rank')?.textContent ?? null;
+  assert.deepEqual([rank('h001'), rank('h002'), rank('h003')], ['#1', '#2', null]);
+  assert.equal(card('h001').querySelector('.tag.ad'), null, 'an old row has no ad element');
+  const cut = card('h002').querySelector('.tag.ad');
+  assert.equal(cut.title, 'Shortened from 0:42 to 0:31: an ad was cut');
+  assert.equal(cut.textContent, 'Ad cut, shortened from 0:42 to 0:31: an ad was cut');
+  assert.equal(cut.querySelector('.vh').textContent, ', shortened from 0:42 to 0:31: an ad was cut');
+  const ad = card('h003').querySelector('.tag.ad');
+  assert.equal(ad.firstChild.textContent, 'Ad');
+  assert.equal(ad.title, 'Mostly an ad: not picked automatically');
+  assert.equal(ad.querySelector('.vh').textContent, ', mostly an ad: not picked automatically');
+  page.assertNoUnhandled();
+});
+
+test('Position order keeps the ad badge and no rank; an ad moment is added to the sequence as any', async (t) => {
+  const page = await open(t, adProject());
+  const d = page.document;
+  const cards = () => [...d.querySelectorAll('#candList li.cand')];
+  assert.deepEqual(cards().map((li) => li.dataset.id), ['h001', 'h002', 'h003'], 'listed last, as the file');
+  const order = d.querySelector('input[name=momentOrder][value=position]');
+  order.checked = true;
+  order.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+  await page.settle();
+  assert.deepEqual(cards().map((li) => li.dataset.id), ['h003', 'h001', 'h002']);
+  assert.deepEqual(cards().map((li) => li.querySelector('.rank')?.textContent ?? null), [null, '#1', '#2']);
+  assert.equal(cards()[0].querySelector('.tag.ad').title, 'Mostly an ad: not picked automatically');
+  cards()[0].querySelector('[data-act=toggle]').click();
+  await page.settle();
+  const added = d.querySelector('#candList li.cand[data-id="h003"]');
+  assert.ok(added.classList.contains('picked'));
+  assert.equal(added.querySelector('[data-act=toggle]').getAttribute('aria-label'), 'Remove Intro joke from sequence');
+  page.assertNoUnhandled();
+});
+
 test('the filter finds a vision label; Add on the preview announces the display_label', async (t) => {
   const p = project();
   p.highlights.candidates[2] = { ...p.highlights.candidates[2], vision_label: 'static group shot' };

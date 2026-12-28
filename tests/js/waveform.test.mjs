@@ -225,6 +225,17 @@ test('a talk stretch is a range labelled with its title, as wide as its length i
   assert.match(m.$('#railEventsText').textContent, /^Talk: Mia drops the cup at /);
 });
 
+test('an ad stretch (#1862) is a range labelled "Ad", in its title and read text, not "Talk: ad"', async (t) => {
+  const events = [ev({ start: 60, end: 90, kind: 'text', type: 'ad', label: 'ad', confidence: null })];
+  const m = await open(t, { [`GET ${EVENTS}`]: { events } });
+  await m.zoom(120);
+  const [ad] = m.marks();
+  assert.equal(ad.textContent, 'Ad');
+  assert.ok(ad.classList.contains('range'));
+  assert.match(ad.title, /^Ad, .* to [^,]*$/);
+  assert.match(m.$('#railEventsText').textContent, /^Ad at .* to /);
+});
+
 // ---- contrast of the marker colours ----
 
 const css = readFileSync(join(WEB_DIR, 'app.css'), 'utf8');

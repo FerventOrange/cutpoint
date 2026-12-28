@@ -149,6 +149,9 @@ when no text field, menu, dialog or splitter has the focus.
 - Search finds a label, spoken words, a file name or a candidate id such as `h001`. Sort, filter
   and the kind filter (Action, Scenic, Funny, Dialogue, Crashes) narrow the list.
 - Sequence and clip file names use `label` in `highlights.json` (see [Candidates](#candidates)).
+- A moment mostly in an ad shows "Ad", has no rank and is listed last; Add still takes it. One
+  shortened to leave an ad out shows "Ad cut", with its length before on hover.
+- The trim rail marks ad and sponsor reads of `events.json` as "Ad" stretches.
 - Click the sequence total to set a target length (`4:00` or seconds). It cuts nothing and is
   saved in `ui/review.json`.
 - Undo and Redo step through add, remove, reorder, rename, trim, reset and applied AI Chat changes.
