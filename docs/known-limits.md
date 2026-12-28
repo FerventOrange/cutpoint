@@ -7,6 +7,7 @@ limit is fixed.
 ## Gameplay and kill feed
 
 - A popup line "<kill word> by <name>" is kept apart from your own kills only when the word is the English "by"; in another language such a line can count as your own kill. (#1582)
+- A game recorded with black bars of its own inside a 16:9 video is measured as a full picture, because every 16:9 frame counts as full; the HUD fit check, discovery and the menu rules then count the bars. Seen only in generated tests. (#1949)
 - A solid kill icon that fills most of the space between two names can go unseen, and that feed row then gives no kill. Seen only in generated test images. (#1608)
 - During HUD discovery, a small text log just under a much larger banner can be merged into the banner's region. Seen only in generated test images. (#1609)
 - When one kill-feed row is read as a kill, then for a few seconds as a notice, then as a kill again, it can count as two kills. Seen only in generated tests. (#1675)
