@@ -934,8 +934,8 @@ The frame rate is the sources' own when every source of the exported moments has
 and it is 23.976, 24, 25, 29.97, 50 or 59.94 fps; otherwise it is 60 fps when a source is above
 50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why).
 
-- A 50 fps recording exports at 50 (it was 30): the export takes longer and the clips are a
-  little larger, as there are more frames.
+- When every source of the exported moments is 50 fps, the clips are exported at 50 (it was
+  30): the export takes longer and the clips are a little larger, as there are more frames.
 
 ```powershell
 uv run cutpoint clips projects/my-edit
