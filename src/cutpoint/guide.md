@@ -84,6 +84,9 @@ To let Claude Code find Cutpoint on its own, the user can install the skill with
   `export_stalled` / `measure_stalled` (ffmpeg stopped making progress twice and the run stopped; `measure_stalled` is the `--compress-peaks` measurement of `clips` or `extend`, any other stuck run is `export_stalled`; the same words are the code of the first, retried stall in `warnings`),
   `stale` (`sequence apply --base`: the sequence changed; `show` again), `interrupted` (130) or `error`.
   Read `warnings`: each has a `code` and a `message`; tell the user what the message says. Every code, the command that gives it and what it means is in the table at [docs/reference.md#warning-codes](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#warning-codes).
+  Warnings whose handling matters most, besides the ones named elsewhere in this guide:
+  - `clip_after_join_refused` (`clips`, `extend`): a clip of a recording whose repaired stream copy could not be made is left out. Tell the user the message: free space in the cache folder or check ffmpeg, then export again.
+  - `ad_cut_in_sequence` (`--sequence`, the workspace export): a row of a saved sequence was shortened to leave an ad out. Tell the user the clip is shorter than the saved row; the saved sequence is unchanged.
   With `CUTPOINT_PROGRESS=1`, stderr also has `PROGRESS {...}` lines per step (`analyze` has 8 steps, `edit` 10). Keys of both:
   [docs/reference.md#json-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#json-output)
   and [#progress-output](https://github.com/FerventOrange/cutpoint/blob/main/docs/reference.md#progress-output).
