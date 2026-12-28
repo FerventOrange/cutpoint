@@ -903,12 +903,12 @@ LATE_S = 0.66  # how much later than the sound the video of _late_video starts
 FLASH_S = 2.0  # the white frame, in the video's own time (frame 50 at 25 fps)
 
 
-def _late_video(tmp_path: Path, late: float) -> Path:
-    """A 6 s MPEG-PS (MPEG-2, MP2) whose video stream starts ``late`` s after its sound (the
-    sound that much after the video when negative), its first stream at 0.5 s as the muxer
-    puts it; frame 50 is white, the others black, and the sound clicks at that frame. Stream
-    copies keep the offset: an encode lines the streams up."""
-    video, audio, src = tmp_path / "v.mkv", tmp_path / "a.mka", tmp_path / "late.mpg"
+def _late_video(tmp_path: Path, late: float, suffix: str = ".mpg") -> Path:
+    """A 6 s MPEG-PS (MPEG-2, MP2; another container with ``suffix``) whose video stream starts
+    ``late`` s after its sound (the sound that much after the video when negative), its first
+    stream at 0.5 s as the MPEG-PS muxer puts it; frame 50 is white, the others black, and the
+    sound clicks at that frame. Stream copies keep the offset: an encode lines the streams up."""
+    video, audio, src = tmp_path / "v.mkv", tmp_path / "a.mka", tmp_path / f"late{suffix}"
     frames = "color=black:size=160x120:rate=25:duration=6,"
     frames += "geq=lum='if(eq(N,50),235,16)':cb=128:cr=128"
     _ffmpeg("-f", "lavfi", "-i", frames, "-c:v", "mpeg2video", "-g", "12", str(video))
@@ -1014,3 +1014,36 @@ def test_a_late_video_names_its_proxies_anew_and_one_that_starts_first_keeps_the
             str(out),
         ]
     ]  # fmt: skip
+
+
+@needs_ffmpeg
+def test_a_matroska_video_that_starts_late_keeps_main_command_and_name(tmp_path, monkeypatch):
+    """The late-picture read (:func:`ui_media._late_picture`) is of an MPEG-TS/PS only: a
+    Matroska recording whose video starts 0.66 s after its sound keeps its whole proxy's plain
+    command (no ``-copyts``, the plain scale) and its name, so no proxy of it is made again."""
+    src = _late_video(tmp_path, LATE_S, ".mkv")
+    streams = subprocess.run(
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=start_time", "-of", "default=nw=1:nk=1", str(src)],
+        check=True, capture_output=True, text=True, timeout=60,
+    ).stdout  # fmt: skip
+    assert float(streams) == pytest.approx(LATE_S, abs=0.02)
+    info = probe(src)
+    assert info.vstart >= ui_media.LATE_PICTURE_S
+    assert not ui_media._late_picture(info)
+
+    media = ui.Media()
+    key = media._lookup(src)[0]
+    assert key
+    named = media._proxy_key(key)
+    media.late_pictures.discard(key)
+    assert media._proxy_key(key) == named
+
+    _files(src)
+    project = tmp_path / "p"
+    project.mkdir()
+    encodes = Encodes()
+    _whole(_media(monkeypatch, encodes), project, src)
+    [args] = encodes.calls
+    assert "-copyts" not in args
+    assert args[args.index("-vf") + 1] == _SCALE
