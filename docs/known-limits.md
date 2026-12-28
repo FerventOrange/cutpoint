@@ -19,8 +19,8 @@ limit is fixed.
 - After a reload, the workspace shows the cut-short reminder only in the warnings of the job that gave it, not from the saved `settings.discovery_cut_short`; a plain `rerank` copies that record without a warning. (#2162)
 - A game whose HUD is an opaque panel across most of the bottom of the picture (a Doom-style status bar, an RTS console) is taken for a news lower third, so `--style auto` can call it ambiguous. (#2215)
 - In Cutpoint lite the HUD text check is replaced by a screen-text cue without OCR, which makes a source ambiguous gameplay at most. With `--vision-detect-all` in lite, a sure gameplay source the answer calls no game becomes ambiguous gameplay (still `gaming`). (#2215)
-- On a recording whose discovered HUD map marks a webcam box, gameplay in which the picture stands still right after a menu, or beside on-screen hint text, can be marked as menu time, and its events are then left out. (#1875)
-- A still menu beside a moving webcam is found only when the game's discovered HUD map marks the webcam box (a vision model at discovery) and the box covers at most a fifth of the picture; otherwise the webcam's movement can hide the menu, and its events count as gameplay. (#1875)
+- On a recording whose discovered HUD map marks a webcam box, gameplay in which the picture stands still next to a menu (within 15 s), or beside on-screen hint text, can be marked as menu time, and its events are then left out. (#1875)
+- A still menu beside a moving webcam is found only when the game's discovered HUD map marks the webcam box (a vision model at discovery) and the marked boxes together cover at most a fifth of the picture; otherwise the webcam's movement can hide the menu, and its events count as gameplay. (#1875)
 
 ## Talk
 

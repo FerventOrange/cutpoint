@@ -40,6 +40,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import re
 import time
@@ -615,7 +616,9 @@ def _webcam_boxes(data: dict[str, Any]) -> tuple[tuple[int, int, int, int], ...]
         box = e.get("box") if isinstance(e, dict) and e.get("kind") == "webcam" else None
         if not isinstance(box, list) or len(box) != 4:
             continue
-        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in box):
+        if not all(
+            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) for v in box
+        ):
             continue
         x, y, w, h = (round(v) for v in box)
         if w > 0 and h > 0:

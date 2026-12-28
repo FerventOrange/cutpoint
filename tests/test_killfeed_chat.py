@@ -1116,6 +1116,15 @@ def test_webcam_marks_over_a_fifth_of_the_picture_stay_in_the_still_test(
     assert stats["menu_spans"] == []
 
 
+def test_a_webcam_mark_outside_the_picture_changes_nothing(tmp_path: Path) -> None:
+    """A mark wholly off the frame (a corrupted or hand-edited preset) masks no cell."""
+    off = [5000, 5000, 100, 100]
+    stats = _webcam_run(tmp_path, _moving_in((WEBCAM,)), (off,))
+    assert "static_webcams" not in stats
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
 def test_busy_gameplay_beside_a_webcam_stays_gameplay(tmp_path: Path) -> None:
     stats = _webcam_run(tmp_path, _moving_in((WEBCAM,), still=None), (WEBCAM,))
     assert stats["static_webcams"] == 1
@@ -1133,6 +1142,13 @@ def test_a_discovered_preset_takes_the_webcam_marks_of_its_hud_map() -> None:
         {"kind": "webcam", "box": [0, 0, 0, 10]},
         {"kind": "webcam", "box": ["a", 0, 10, 10]},
         {"kind": "webcam", "box": [True, 0, 10, 10]},
+        {"kind": "webcam", "box": ["0", "0", "10", "10"]},
+        {"kind": "webcam", "box": "0, 0, 10, 10"},
+        {"kind": "webcam", "box": [0, 0, 10, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, -10, 10]},
+        {"kind": "webcam", "box": [float("nan"), 0, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, float("inf"), 10]},
+        {"kind": "webcam", "box": [float("-inf"), 0, 10, 10]},
         "not an element",
     ]
     data = {
