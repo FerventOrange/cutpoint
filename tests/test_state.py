@@ -11,6 +11,7 @@ import pkgutil
 import sys
 from collections import deque
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,6 +116,11 @@ def _fill_key_frame(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     ffmpeg_utils._key_frame(tmp / "v.ts", (0, 0, 0), 1.4, 5.0, 0.001)
 
 
+def _fill_grid_anchor(tmp: Path, mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(ffmpeg_utils, "ffprobe_json", lambda *a, **k: {"packets": []})
+    ffmpeg_utils._grid_anchor(tmp / "v.mkv", (0, 0, 0), 1.4, 3000, 50, Fraction(1, 1000))
+
+
 def _fill_picture_lead(tmp: Path, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(ffmpeg_utils, "first_frame_time", lambda *a, **k: 1.9)
     ffmpeg_utils._picture_lead(tmp / "v.ts", (0, 0, 0), 1.4, False)
@@ -182,6 +188,7 @@ CACHE_FILLERS: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
     "cutpoint.ffmpeg_utils._script_option": _fill_script_option,
     "cutpoint.encode._empty_sound_fails": _fill_empty_sound_fails,
     "cutpoint.ffmpeg_utils._key_frame": _fill_key_frame,
+    "cutpoint.ffmpeg_utils._grid_anchor": _fill_grid_anchor,
     "cutpoint.ffmpeg_utils._picture_lead": _fill_picture_lead,
     "cutpoint.pano.render.hstack_cuts_last_frame": _fill_hstack_check,
     "cutpoint.events.visual._aesthetic_layers": _fill_aesthetic,

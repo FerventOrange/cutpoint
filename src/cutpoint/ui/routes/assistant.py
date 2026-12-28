@@ -210,10 +210,17 @@ def planned_edges(request: Request, pid: str, body: dict[str, Any]):
     p = project_dir(pid)
     segments = validate_segments(body.get("segments"), sources.entries(p), media)
     timing = _timing(body)
-    planned, reasons = edge_planner(app, p).timed(timing).explain(segments)
+    # ``cut``: the rows planned shorter to leave an ad out (#1862), the planner's own: the
+    # mark is only sent when true, so a project without ads answers as before
+    planned, reasons, cut = edge_planner(app, p).timed(timing).explain_cut(segments)
     return {
         "edges": {
-            k: {"start": a, "end": b, **({"reason": reasons[k]} if k in reasons else {})}
+            k: {
+                "start": a,
+                "end": b,
+                **({"reason": reasons[k]} if k in reasons else {}),
+                **({"ad_cut": True} if k in cut else {}),
+            }
             for k, (a, b) in planned.items()
         }
     }
