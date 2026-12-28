@@ -126,7 +126,7 @@ when no text field, menu, dialog or splitter has the focus.
 - A folder that mixes 360 and regular video is refused, as is a project with no video left.
 - A joined `.ts` or `.mpg` recording whose stream copy could not be made shows a notice above the
   moments, before any export, saying from when its clips are refused and what to fix; the next
-  export tries the copy again, and the notice goes once a copy exists.
+  export of its clips tries the copy again, and the notice goes once a copy exists.
 - "Analyze footage" runs with no options; "Analysis options…" maps each control to one `analyze`
   flag. A blank field or unticked box passes no flag, so the CLI default applies.
 - The options start with what the last analysis used, so "Analyze again" repeats it.
@@ -683,8 +683,9 @@ each source's whole transcript and mark ad and sponsor reads. Each one is an `ad
 `events.json` (`AD` in `events.txt`).
 
 - The ranking shortens a moment that overlaps an ad, keeping its longest part outside the ad, and
-  leaves a moment that is half or more ad out of the automatic picks (`ad_status` in
-  [reference.md](reference.md)).
+  leaves a moment out of the automatic picks when it is half or more ad or when the part left is
+  shorter than the style's minimum length (`ad_status` in
+  [highlights.json](reference.md#highlightsjson)).
 - An ad is a sponsor read (a speaker naming a sponsor that pays for the show and pitching it) or
   the creator's own sales pitch (merchandise, a membership or a course), with an offer or a call
   to act. Talk about a company, money or a recommendation, thanks to supporters and a short
@@ -931,8 +932,10 @@ the same resolution, frame rate, pixel format and audio, so the clips join lossl
 
 The frame rate is the sources' own when every source of the exported moments has the same one
 and it is 23.976, 24, 25, 29.97, 50 or 59.94 fps; otherwise it is 60 fps when a source is above
-50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why). A
-50 fps recording therefore exports at 50 (it was 30), which takes longer.
+50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why).
+
+- When every source of the exported moments is 50 fps, the clips are exported at 50 (it was
+  30): the export takes longer and the clips are a little larger, as there are more frames.
 
 ```powershell
 uv run cutpoint clips projects/my-edit
