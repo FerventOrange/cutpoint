@@ -87,6 +87,10 @@ def test_a_variable_rate_counts_as_its_snapped_average():
         ((NTSC30, 25), "Frame rate 30: the sources are 25 and 29.97 fps"),
         ((NTSC24, NTSC60), "Frame rate 60: the sources are 23.976 and 59.94 fps"),
         ((48,), "Frame rate 30: every source is 48 fps, not a rate an export keeps"),
+        ((120,), "Frame rate 60: every source is 120 fps, not a rate an export keeps"),
+        ((30, 30), "Frame rate 30: every source is 30 fps"),
+        ((60,), "Frame rate 60: every source is 60 fps"),
+        ((30, NTSC30), "Frame rate 30: the sources are 29.97 and 30 fps"),
     ],
 )
 def test_one_info_line_says_the_rate_and_why(caplog, rates, line):
@@ -191,7 +195,7 @@ def test_extend_keeps_the_folders_rate(ntsc_project, monkeypatch):
     assert enc.encoded == [(n, NTSC30) for n in NAMES]
     assert _manifest_rate(project / "longer") == "30000/1001"
 
-    enc = _Encoder(monkeypatch)  # `clips --force` chooses anew (the same here)
+    enc = _Encoder(monkeypatch)  # `clips --force` (from 30: the test after this one)
     assert _clips(project, "--force") == 0
     assert enc.encoded == [(n, NTSC30) for n in NAMES]
     assert _manifest_rate(clips_dir) == "30000/1001"
@@ -203,6 +207,25 @@ def test_extend_keeps_the_folders_rate(ntsc_project, monkeypatch):
     assert cli.main([*argv, "--out", str(project / "old_longer")]) == 0
     assert enc.encoded == [(n, 30) for n in NAMES]
     assert _manifest_rate(project / "old_longer") == 30
+
+
+def test_clips_force_on_a_folder_made_at_30_chooses_the_rate_anew(ntsc_project, monkeypatch):
+    """(C): ``clips --force`` into a folder an older version made at 30 for these 29.97 fps
+    sources does not take the folder's rate: every clip is encoded again at 30000/1001. (A
+    hand-edited manifest would make ``--force`` refuse the folder, so the old one is made by
+    a run with the old choice.)"""
+    project, clips_dir = ntsc_project, ntsc_project / "clips"
+    with monkeypatch.context() as m:
+        m.setattr(clips, "export_rate", lambda infos: (30, "as before"), raising=False)
+        enc = _Encoder(m)
+        assert _clips(project) == 0
+        assert enc.encoded == [(n, 30) for n in NAMES]
+    assert _manifest_rate(clips_dir) == 30
+
+    enc = _Encoder(monkeypatch)
+    assert _clips(project, "--force") == 0
+    assert enc.encoded == [(n, NTSC30) for n in NAMES]
+    assert _manifest_rate(clips_dir) == "30000/1001"
 
 
 def test_a_resumed_clips_run_keeps_its_rate(ntsc_project, monkeypatch):

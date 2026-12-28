@@ -1079,9 +1079,11 @@ def export_rate(infos: Sequence[MediaInfo]) -> tuple[int | Fraction, str]:
         rate = rates[0]
         return (rate.numerator if rate.denominator == 1 else rate), f"every source is {names} fps"
     fps = 60 if rates[-1] > 50 else 30
-    if len(rates) == 1:
+    if len(rates) > 1:
+        return fps, f"the sources are {names} fps"
+    if rates[0] != fps:
         return fps, f"every source is {names} fps, not a rate an export keeps"
-    return fps, f"the sources are {names} fps"
+    return fps, f"every source is {names} fps"  # 30 or 60: the same either way
 
 
 def choose_format(

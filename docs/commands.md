@@ -922,7 +922,8 @@ the same resolution, frame rate, pixel format and audio, so the clips join lossl
 
 The frame rate is the sources' own when every source of the exported moments has the same one
 and it is 23.976, 24, 25, 29.97, 50 or 59.94 fps; otherwise it is 60 fps when a source is above
-50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why).
+50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why). A
+50 fps recording therefore exports at 50 (it was 30), which takes longer.
 
 ```powershell
 uv run cutpoint clips projects/my-edit
