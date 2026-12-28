@@ -32,11 +32,12 @@ identical to one in an earlier output instead of re-encoding them. An exact clip
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import logging
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -428,6 +429,10 @@ def extend_clips(
             )
             if not entries:
                 raise ValueError(f"No clips with manifest entries in {clips_dir}")
+            if job.left:  # in place, a refused clip stays listed as it was (#2197)
+                entries = sorted(
+                    [*entries, *job.left.values()], key=lambda e: natural_key(Path(e["file"]))
+                )
             folders.check_direct(work / MANIFEST)
             _write_extend_manifest(
                 work,
@@ -442,6 +447,7 @@ def extend_clips(
                 reuse=reuse,
                 reused=reused,
                 clip_overrides=clip_overrides,
+                keep=job.left,
             )
             if work != out_dir:  # staged: all or nothing; only the files named are replaced
                 folders.swap_in(work, out_dir, replaced.replace)
@@ -458,7 +464,8 @@ def extend_clips(
                 logger=logger,
             )
         skipped = job.skipped if not in_place else {}  # in place they stay: Kept names them
-        _report_extend(clips_dir, out_dir, padding, len(entries), skipped, reused, reuse_dir)
+        done = len(entries) - len(job.left)
+        _report_extend(clips_dir, out_dir, padding, done, skipped, reused, reuse_dir)
         return out_dir
 
 
@@ -511,6 +518,8 @@ class _ExtendJob:
         foreign: Whether ``project`` is not the folder's parent (:func:`_foreign_project`).
         missing: In place, the listed clips missing from the folder that are left out
             (:func:`_missing_clips`), warned about once the run swapped in.
+        left: In place, ``{file name: manifest entry}`` of the refused clips (#2197): each
+            stays as it is, listed as it was.
     """
 
     fmt_d: dict[str, Any]
@@ -522,6 +531,7 @@ class _ExtendJob:
     project: Path
     foreign: bool
     missing: list[str]
+    left: dict[str, dict[str, Any]]
 
 
 def _claim(
@@ -578,7 +588,9 @@ def _plan_extend(
 ) -> _ExtendJob:
     """Plan the re-export of the clips in ``clips_dir`` (padded, ``clip_overrides`` applied;
     the speech pass comes later); a file without a manifest entry is skipped, with a WARNING
-    unless ``in_place``. ``in_place``, a listed clip missing from the folder is planned again
+    unless ``in_place``. A clip that reaches the first join of a recording without the stream
+    copy it needs is not re-exported (in place it stays as it is), and another one's extension
+    stops there (#2197). ``in_place``, a listed clip missing from the folder is planned again
     or left out (:func:`_missing_clips`)."""
     fmt_d, entries = manifest_parts(
         manifest, need_format=True, need_range=True, path=clips_dir / MANIFEST
@@ -622,6 +634,14 @@ def _plan_extend(
         [cast("Path", source_path(e["source"])) for e in by_file.values() if e.get("source")],
         required=tsrepair.remuxed_sources(cache.load_json(project / projectfiles.HIGHLIGHTS)),
     )
+    # as clips (#2197): one without the stream copy it needs is not re-exported from its first
+    # join on, and an extension stops there
+    refusals = {
+        s: found
+        for s in {e["source"] for e in by_file.values() if e.get("source")}
+        if (found := tsrepair.refusal(cast("Path", source_path(s)))) is not None
+    }
+    gone: dict[str, str] = {}  # refused clip: its source
     for f in files:
         e = by_file.get(f.name)
         if e is None:
@@ -643,6 +663,17 @@ def _plan_extend(
                 f"{clips_dir / 'manifest.json'}: the entry of {f.name} has no pick (clips "
                 "exported by an older cutpoint); export the clips again with `cutpoint clips`"
             )
+        if (refusal := refusals.get(e.get("source", ""))) is not None:
+            if float(e["end"]) > refusal.from_s:
+                lead = (
+                    f"Left {f.name} as it is"
+                    if in_place
+                    else f"Did not write {f.name} into the new folder"
+                )
+                refusal.warn(f.name, e["source"], logger, left=lead)
+                gone[f.name] = e["source"]
+                continue
+            e = {**e, "max_end": min(e.get("max_end", refusal.from_s), refusal.from_s)}
         src = _read_path(e)
         if str(src) not in infos:
             infos[str(src)] = probe(src)
@@ -652,8 +683,13 @@ def _plan_extend(
         start, end, rec = pad(src, info, float(e["start"]), float(e["end"]), own, e)
         plans.append(ExtendPlan(f.name, e, src, info, start, end, rec, _pick(e)))
 
+    if gone and not plans:
+        raise tsrepair.all_refused(gone)
     apply_overrides(plans, clip_overrides, padding)
-    return _ExtendJob(fmt_d, fmt, vertical, plans, skipped, all_sources, project, foreign, missing)
+    left = {n: by_file[n] for n in gone} if in_place else {}
+    return _ExtendJob(
+        fmt_d, fmt, vertical, plans, skipped, all_sources, project, foreign, missing, left
+    )
 
 
 def _missing_clips(
@@ -815,7 +851,7 @@ def _replace_set(
     whose size and time are as it recorded them, never a file this run reads. Listed ones this
     run does not write (a clip not re-exported, the .srt of a clip deleted during review) are
     removed, as the new manifest.json no longer lists them; any other file is the user's and
-    stays.
+    stays. A clip refused in place (``job.left``) stays with its .srt: still listed.
     """
     # Only clips with a manifest entry are written; none may be a file this run reads.
     reads = []
@@ -830,7 +866,10 @@ def _replace_set(
     # a folder named like one is no reason to stop the run
     no_srt = {p.name for p in job.plans if words(p.entry["source"]) is None}
     # stops what the swap would refuse, before any encoding
-    return replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
+    plan = replace_plan(out_dir, names, sources, clip_sources=job.all_sources, no_srt=no_srt)
+    # a refused clip stays, with its .srt (#2197)
+    stay = {n for e in job.left.values() for n in (e["file"], e.get("srt")) if n}
+    return dataclasses.replace(plan, replace=[n for n in plan.replace if n not in stay])
 
 
 def _render(
@@ -1093,9 +1132,11 @@ def _write_extend_manifest(
     reuse: _Reuse | None,
     reused: int,
     clip_overrides: dict[str, dict[str, Any]] | None,
+    keep: Collection[str] = (),
 ) -> None:
     """Write ``work/manifest.json``: ``clips_dir``'s ``manifest`` with the run's settings and
-    the new ``entries``, with stamps (:func:`~cutpoint.folders.save_manifest`)."""
+    the new ``entries``, with stamps (:func:`~cutpoint.folders.save_manifest`; the clips
+    ``keep`` stay as they are, with theirs)."""
     # Off when every clip has "speech_aware": false (the pass left them all alone).
     speech_on = speech.enabled and any(p.entry.get("speech_aware") is not False for p in plans)
     folders.save_manifest(
@@ -1117,4 +1158,5 @@ def _write_extend_manifest(
             **({"clip_overrides": clip_overrides} if clip_overrides else {}),
             "clips": entries,
         },
+        keep=keep,
     )

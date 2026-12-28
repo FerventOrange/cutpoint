@@ -24,7 +24,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -978,14 +978,18 @@ def set_stamp(path: Path, mtime_ns: int | None = None) -> dict[str, int] | None:
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-def save_manifest(folder: Path, data: dict[str, Any]) -> None:
+def save_manifest(folder: Path, data: dict[str, Any], *, keep: Collection[str] = ()) -> None:
     """Write ``folder``'s manifest.json from ``data`` (with a ``clips`` list) with stamps
     (:func:`set_stamp`): ``stamp`` on each clip entry, ``srt_stamp`` on one with an ``.srt``,
     and its own ``stamp``. For that, a whole, even second is picked and the size recorded is
     the length of the bytes that record it (rendered again until they agree: more digits only
     make it longer, so this ends); the file is written and flushed, then set to that time. On
-    a disk that keeps another time, its own stamp is left as written: it does not match."""
+    a disk that keeps another time, its own stamp is left as written: it does not match.
+    ``keep``: clip names left as they are where the manifest goes: their entries keep their
+    stamps."""
     for e in data["clips"]:
+        if e["file"] in keep:
+            continue
         for key, name in (("stamp", e["file"]), ("srt_stamp", e.get("srt"))):
             stamp = set_stamp(folder / name) if name else None
             if stamp is None:

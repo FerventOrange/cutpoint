@@ -15,7 +15,17 @@ import pytest
 
 import cutpoint
 from conftest import media_info, stamp_manifest, write
-from cutpoint import boundaries, clips, config, extend, folders, jsonout, planning
+from cutpoint import (
+    boundaries,
+    cache,
+    clips,
+    config,
+    extend,
+    folders,
+    jsonout,
+    planning,
+    tsrepair,
+)
 from cutpoint.encode import OutputFormat
 from cutpoint.events.tails import EventTailSettings
 from cutpoint.ffmpeg_utils import MediaInfo
@@ -800,6 +810,128 @@ def test_render_and_manifest_after_read_error(plan_env, monkeypatch, tmp_path, c
     assert "read_error" not in entries[1] and entries[1]["end"] == 10.0
     # 3 s + 1 s of tail, minus the 2 s the read error cut off
     assert "Smart tail added 2.0s over 2 of 2 clips" in caplog.messages
+
+
+# -- clips refused after the first join of a recording without its stream copy (#2197) -------
+JOIN_S = 30.0
+
+
+def _no_copy(tmp_path: Path, join: float = JOIN_S) -> tuple[str, str]:
+    """``(a joined recording whose stream copy could not be made, its first join at ``join``,
+    another recording)``, as their verdicts are saved (:func:`cutpoint.tsrepair.refusal`)."""
+    joined, other = tmp_path / "rec.ts", tmp_path / "other.ts"
+    for path in (joined, other):
+        path.write_bytes(b"x")
+    verdict = tsrepair.Verdict(1, 40.0, 80.0, True, True).to_json()
+    refused = {"from_s": join, "why": "ffmpeg failed: boom"}
+    cache.save_json(
+        cache.source_dir(joined) / tsrepair.TIMELINE_FILE, {**verdict, "refused": refused}
+    )
+    return str(joined), str(other)
+
+
+def _plan_no_copy(ordered: list[dict[str, Any]], tmp_path: Path, **kw: Any) -> list[clips.ClipPlan]:
+    paths = {m["source"]: Path(m["source"]) for m in ordered}
+    kw.setdefault("speech", boundaries.SpeechSettings(enabled=False))
+    return clips.plan_clips(
+        ordered,
+        tmp_path,
+        io_paths=paths,
+        infos={s: media_info(p, duration=40.0) for s, p in paths.items()},
+        tail=TailSettings(enabled=False),
+        events=None,
+        event_settings=EventTailSettings(enabled=False),
+        **kw,
+    )
+
+
+def test_clips_that_reach_the_first_join_of_a_recording_without_its_copy_get_no_plan(
+    plan_env, tmp_path, caplog
+):
+    """#2197: read as it is, such a recording's clips from its first join on would stop short,
+    fail as outside it or show a frozen picture. A clip that reaches the join (or starts at it,
+    or lies after it, also past the length the file says) is left out, each named in its own
+    ``clip_after_join_refused`` warning; one that ends at the join, and another recording's
+    clips, are planned."""
+    joined, other = _no_copy(tmp_path)
+    ordered = [
+        _moment("b", joined, 10.0, 20.0, label="before"),
+        _moment("e", joined, 24.0, JOIN_S, label="ends_at"),
+        _moment("s", joined, JOIN_S, 33.0, label="starts_at"),
+        _moment("x", joined, 28.0, 35.0, label="across"),
+        _moment("p", joined, 50.0, 60.0, label="past"),  # past the 40 s the file says
+        _moment("o", other, 32.0, 36.0, label="other"),
+    ]
+    with caplog.at_level("WARNING"), jsonout.run("clips") as session:
+        plans = _plan_no_copy(ordered, tmp_path)
+
+    assert _names(plans) == {
+        "001_before.mp4": (10.0, 20.0),
+        "002_ends-at.mp4": (24.0, JOIN_S),
+        "006_other.mp4": (32.0, 36.0),
+    }
+    refused = [w for w in session.warnings if w["code"] == "clip_after_join_refused"]
+    assert [w["message"].split(":")[0] for w in refused] == [
+        "Refused 003_starts-at.mp4", "Refused 004_across.mp4", "Refused 005_past.mp4"
+    ]  # fmt: skip
+    assert refused[0]["message"] == (
+        "Refused 003_starts-at.mp4: it reaches the first join of rec.ts (at 30.00 s), and no "
+        "correct stream copy of that recording could be made (ffmpeg failed: boom), so nothing "
+        "from that join on is exported until the copy can be made"
+    )
+    assert all(w["files"] == [joined] for w in refused)
+    assert "Refused 005_past.mp4" in caplog.text
+
+
+def test_a_nested_drop_and_a_refusal_in_one_run(plan_env, tmp_path):
+    """Both drops in one plan: an exact clip's inner moment and a moment after the join."""
+    joined, other = _no_copy(tmp_path)
+    ordered = [
+        _moment("w", other, 5.0, 8.0, label="w", **EXACT),
+        _moment("i", other, 6.0, 7.0, label="i"),
+        _moment("b", joined, 10.0, 20.0, label="before"),
+        _moment("a", joined, 31.0, 35.0, label="after"),
+    ]
+    with jsonout.run("clips") as session:
+        plans = _plan_no_copy(ordered, tmp_path)
+
+    assert list(_names(plans)) == ["001_w.mp4", "003_before.mp4"]
+    codes = sorted(w["code"] for w in session.warnings)
+    assert codes == ["clip_after_join_refused", "nested_clip_dropped"]
+
+
+@pytest.mark.parametrize("pad", [0.5, 3.0])
+def test_padding_of_a_clip_before_the_first_join_of_a_recording_without_its_copy_stops_there(
+    plan_env, tmp_path, pad
+):
+    """The owner's choice: a moment that ends before the join keeps its clip; its padding stops
+    at the join (recorded as its ``max_end``), with no warning; its start padding stays."""
+    joined, _ = _no_copy(tmp_path)
+
+    with jsonout.run("clips") as session:
+        (plan,) = _plan_no_copy(
+            [_moment("a", joined, 20.0, 29.5, label="a")], tmp_path, padding=Padding(2.0, pad)
+        )
+
+    assert (plan.start, plan.end) == (18.0, min(29.5 + pad, JOIN_S))
+    assert plan.entry["max_end"] == JOIN_S
+    assert not session.warnings
+
+
+def test_the_speech_pass_of_a_clip_before_the_first_join_stops_there(plan_env, tmp_path):
+    """An out point inside an utterance (10-14 s here) that runs over the join is not moved past
+    it: the clip ends at the join at most, and is exported."""
+    joined, _ = _no_copy(tmp_path, join=13.0)
+
+    with jsonout.run("clips") as session:
+        (plan,) = _plan_no_copy(
+            [_moment("a", joined, 9.0, 12.0, label="a")],
+            tmp_path,
+            speech=boundaries.SpeechSettings(enabled=True),
+        )
+
+    assert plan.end <= 13.0
+    assert not session.warnings
 
 
 # -- import layout (B5) --------------------------------------------------------------

@@ -121,7 +121,8 @@ is missing: tell the user, and with their OK (an OK they already gave to analyze
   `profile`, `resume`, `rerank`, `sequence` and every `360` subcommand. Tell the user about the warnings
   `timeline_remuxed` (a joined `.ts` or `.mpg` recording whose timestamps jump is read through a
   stream copy in the cache, about its size) and `timeline_remux_failed` (no copy could be made, so
-  the footage after its first join may be left out: tell the user what the WARNING says, to free
+  the footage after its first join may be left out or wrong, and `clips` and `extend` refuse each
+  clip that reaches that join with `clip_after_join_refused`: tell the user what the WARNING says, to free
   space in the cache folder, or for an ffmpeg failure to report it). A `feed_quiet`, `feed_no_kills`, `feed_missing`, `kills_uncredited`,
   `signal_dominates` or `label_dominates` warning is a self-check of the analysis: a detection
   probably failed silently (the ranking is unchanged); tell the user its message and hint.
