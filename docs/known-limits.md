@@ -21,6 +21,9 @@ limit is fixed.
 - In Cutpoint lite the HUD text check is replaced by a screen-text cue without OCR, which makes a source ambiguous gameplay at most. With `--vision-detect-all` in lite, a sure gameplay source the answer calls no game becomes ambiguous gameplay (still `gaming`). (#2215)
 - On a recording whose discovered HUD map marks a webcam box, gameplay in which the picture stands still next to a menu (within 15 s), or beside on-screen hint text, can be marked as menu time, and its events are then left out. (#1875)
 - A still menu beside a moving webcam is found only when the game's discovered HUD map marks the webcam box (a vision model at discovery) and the marked boxes together cover at most a fifth of the picture; otherwise the webcam's movement can hide the menu, and its events count as gameplay. (#1875)
+- Analysis counts per moment the kills credited to you, your self-kills and, when the preset marks team colours, team kills; the kills of other players and the kills shown in a replay or killcam (marked `replay`, which clears their credit) are not counted. (#1072)
+- AI Chat lists the kills credited to you as `user_kills` and `find_moments` filters only on those (`credited`); a moment's team kills and self-kills show only in the signals `get_moment` returns, so AI Chat cannot filter moments by them. (#1072)
+- Team kills are counted only when the game's preset sets `feed.teamkills` (it trusts the feed's team colours); HUD discovery does not set it, so a moment's `teamkills` is 0 for a discovered layout. (#1072)
 
 ## Talk
 
@@ -87,7 +90,10 @@ limit is fixed.
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
 - Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop starts that wait over, and a failure of it is only logged; a third press ends it before it knows the helper has stopped. The detached helper still stops CLIProxyAPI. (#2222)
 - A turn is saved to the chat history only when it ends: if Cutpoint stops while the assistant is asked for the answer after a proposal, that proposal is missing from the history. (#2204)
-- The chat's model is not shown moments that are mostly an ad, so asking for one by name makes it search, and it finds and adds one less reliably than a listed moment (12 of 16 runs against 16 of 16 on the local model). The moments list still shows it with its Ad badge, and you can add it from there. (#1862)
+- The chat's model is not shown moments that are mostly an ad and not yet in the edit, so asking for one by name makes it search, and it finds and adds one less reliably than a listed moment (12 of 16 runs against 16 of 16 on the local model). The moments list still shows it with its Ad badge, and you can add it from there. (#1862)
+- AI Chat's rules tell the model to call a kill the user's only where `user_kills` credits it; code checks a proposal's summary against its ops (`summary_gap`), not against kill credit, so a summary can still call a kill the user's. (#1072)
+- When a moment that is mostly an ad and not in the edit has kills credited to you, the chat's list of your kill moments (and a search for credited kills) leaves it out, so asked how many kills you have, the model may count only the listed moments; a plain search still returns it with its kills. (#1862)
+- When every credited kill is in a moment left out as an ad, a search for credited kills only is answered that no kill is credited, which is not true then; the tool offered has no such option, so this needs a model that sends it anyway. (#1862)
 
 ## Rerank
 
