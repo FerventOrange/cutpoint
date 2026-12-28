@@ -1312,6 +1312,17 @@ def test_rerank_analyze_keeps_the_ids_of_unchanged_spans(run, monkeypatch):
     assert rerank.changes(res.before, res.after) == (["h041"], [])
 
 
+def test_the_ranks_shown_leave_out_moments_in_an_ad() -> None:
+    """P1 (#1862): ``rerank --dry-run``'s top N counted moments in an ad that no automatic pick
+    takes; they are left out of the ranks and of ``was``, as ``select_moments`` does."""
+    dropped = {"ad_status": "dropped"}
+    after = {"candidates": [{"id": "h001", **dropped}, {"id": "h002"}, {"id": "h003"}]}
+    before = {"candidates": [{"id": "h004", **dropped}, {"id": "h003"}, {"id": "h002"}]}
+    got = [(r["rank"], r["id"], r["was"]) for r in rerank.rows(after, 2, before)]
+    assert got == [(1, "h002", 2), (2, "h003", 1)]
+    assert rerank.changes(before, after) == (["h001"], ["h004"])  # the spans: all of them
+
+
 def test_a_plain_reanalyze_keeps_the_ids_and_never_lowers_the_last(run, monkeypatch):
     """#1006: the re-analysis of cutpoint events keeps the id of an unchanged span, gives a
     new span the next id after settings.last_candidate_id and never lowers it."""

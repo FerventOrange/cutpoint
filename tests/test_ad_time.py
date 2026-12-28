@@ -12,14 +12,18 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from conftest import StubTranscriber, write
-from cutpoint import cache
+from cutpoint import boundaries, cache, clips, planning
 from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.events import dialogue, scoring
 from cutpoint.events.ad_time import mark_ad_time, restore_ad_trim
+from cutpoint.planning import Padding
 from cutpoint.styles import get_style
+from cutpoint.tail import TailSettings
+from planning_helpers import SRC_A
 
 SRC = "/footage/rec.mp4"
 
@@ -95,6 +99,11 @@ def test_a_moment_in_an_ad_is_trimmed_or_dropped(style, span, ads, status, kept)
         }  # fmt: skip
     else:
         assert "ad_trimmed_from" not in c
+    # F1: a trimmed edge at an ad is a bound equal to it, so no extension goes back into the ad
+    held = {"min_start": kept[0]} if status == "trimmed" and kept[0] > span[0] else {}
+    if status == "trimmed" and kept[1] < span[1]:
+        held["max_end"] = kept[1]
+    assert {k: c[k] for k in ("min_start", "max_end") if k in c} == held
     assert len(hl["candidates"]) == 1  # never deleted
 
 
@@ -154,11 +163,13 @@ def test_the_marks_do_not_depend_on_the_order_of_the_rows() -> None:
 
 
 def test_restore_then_mark_again_gives_the_same_result() -> None:
+    """The bounds a trim adds go with it, and a bound the moment had comes back as it was."""
     rows = ev_of(ad(0, 15), ad(45, 60))
-    hl = hl_of(cand(10, 40, transcript_unsure=[[0, 0.2]]), cand(42, 50))
+    hl = hl_of(cand(10, 40, transcript_unsure=[[0, 0.2]], max_end=41.5), cand(42, 50))
     untouched = copy.deepcopy(hl)
     mark_ad_time(hl, rows)
     marked = copy.deepcopy(hl)
+    assert (marked["candidates"][0]["min_start"], marked["candidates"][0]["max_end"]) == (15, 41.5)
     assert restore_ad_trim(hl["candidates"]) == 1
     assert hl == untouched
     mark_ad_time(hl, rows)
@@ -176,6 +187,98 @@ def test_a_widened_dialogue_moment_is_trimmed_and_restored() -> None:
     scoring.restore_widened(hl["candidates"])
     assert (widened["start"], widened["end"], widened["transcript"]) == (20, 30, "own words")
     assert not any(k.startswith("ad_") for k in widened)
+
+
+def _row(start: float, end: float, **more: Any) -> dict[str, Any]:
+    return {"id": "r", "source": SRC, "start": start, "end": end, "label": "m", **more}
+
+
+@pytest.mark.parametrize(
+    ("row", "got"),
+    [
+        (_row(40, 65), {"max_end": 65}),  # added after the trim: held at the ad
+        (_row(40, 80), {"end": 65, "max_end": 65, "ad_cut": True}),  # saved before: follows
+        (_row(40, 80, sticky_end=True), {}),  # its edge at the ad was dragged: as saved
+        (_row(40, 70), {}),  # that edge moved into the ad (a roll): the user's edge wins
+        (_row(40.0004, 80.0004), {"end": 65, "max_end": 65, "ad_cut": True}),  # 3 decimals
+        (_row(40, 80, sticky_start=True), {"end": 65, "max_end": 65, "ad_cut": True}),
+        (_row(40, 80, exact=True), {}),  # a word splice: its own edges
+        (_row(40, 80, smart_tail=False, speech_aware=False), {}),  # its smart edges off
+        (_row(40, 65, max_end=64.0), {"max_end": 64.0}),  # a tighter bound of its own stays
+    ],
+    ids=[
+        "after-trim",
+        "saved-before",
+        "ad-edge-dragged",
+        "ad-edge-moved",
+        "rounded",
+        "other-edge-dragged",
+        "exact",
+        "smart-edges-off",
+        "tighter-own",
+    ],
+)
+def test_a_sequence_row_of_a_trimmed_moment_is_held_out_of_its_ad(row, got) -> None:
+    """#1862: a row of a trimmed moment gets the bound at its ad; an untouched edge of a row
+    saved before the trim follows it; an edge the user made stays, and a bound it lies past is
+    left out (no error)."""
+    from cutpoint.ad_mark import ad_bounds, ad_row_warnings, ad_rows_by_id  # noqa: PLC0415
+
+    c = cand(40, 80)
+    mark_ad_time(hl_of(c), ev_of(ad(65, 90)))
+    by_id = ad_rows_by_id([c, {**cand(0, 9), "ad_status": "dropped"}], lambda *s: repr(s))
+    assert set(by_id) == {repr((SRC, 40.0, 65.0)), repr((SRC, 40.0, 80.0)), repr((SRC, 0.0, 9.0))}
+    row["id"] = repr((SRC, 40.0, 80.0) if row["end"] != 65 else (SRC, 40.0, 65.0))
+    assert ad_bounds(row, by_id) == got
+    planned = [{**row, **ad_bounds(row, by_id)}]
+    warned = [code for code, _ in ad_row_warnings([row], planned, by_id)]
+    assert warned == (["ad_cut_in_sequence"] if got.get("ad_cut") else [])
+    dropped = _row(0, 9, id=repr((SRC, 0.0, 9.0)))  # a moment dropped as an ad: as saved
+    assert ad_bounds(dropped, by_id) == {}
+    assert [w[0] for w in ad_row_warnings([dropped], [dropped], by_id)] == ["ad_in_pick"]
+    assert ad_bounds(row, ad_rows_by_id([cand(40, 80)], lambda *s: repr(s))) == {}  # no ad
+
+
+SPEECH_ON = {"tail": TailSettings(), "speech": boundaries.SpeechSettings()}
+
+
+@pytest.mark.parametrize(
+    ("span", "ad_at", "kw", "edges"),
+    [
+        ((40, 80), (65, 90), {"padding": Padding(4.0, 4.0)}, (36, 65)),
+        ((0, 20), (12, 30), SPEECH_ON, None),  # speech 10-14 runs on into the read
+        ((30, 60), (20, 40), {"padding": Padding(4.0, 4.0)}, (40, 64)),
+    ],
+    ids=["extend-into-ad-after", "smart-tail-and-speech-into-ad", "lead-in-into-ad-before"],
+)
+def test_a_trimmed_moment_never_grows_back_into_its_ad(
+    plan_env, monkeypatch, tmp_path, span, ad_at, kw, edges
+) -> None:
+    """F1 (#1862): a trimmed moment's export (padding, the smart tail, the speech pass), its
+    manifest entry and ``extend`` of it stayed out of the ad only while they did not extend it;
+    with ``--extend 4`` the moment 40-80 with an ad at 65 exported 65-69 of the ad."""
+    run, _ = plan_env
+
+    def audio(src, info, t0, t1):  # a quiet room: the tail ends where speech does
+        return np.full(int((t1 - t0) * 16000), 1e-4, dtype=np.float32), t0
+
+    monkeypatch.setattr(planning.sources, "audio_window", audio)
+    c = cand(*span, src=SRC_A)
+    mark_ad_time(hl_of(c), {"sources": [SRC_A], "events": [ad(*ad_at, src=SRC_A)]})
+    assert c["ad_status"] == "trimmed"
+    (plan,) = run([c], **kw)
+    if edges is not None:
+        assert (plan.start, plan.end) == edges
+    assert not (ad_at[0] < plan.end and plan.start < ad_at[1])  # no second of the ad
+    entry = clips._entry(plan, clips.RenderResult(tmp_path / "x.mp4", plan.end), 0.0)
+    more = Padding(9.0, 9.0)
+    start, end, _ = planning.pad(plan.src, plan.info, entry["start"], entry["end"], more, entry)
+    assert not (ad_at[0] < end and start < ad_at[1])  # extend <clips_dir> reads the manifest
+    video = tmp_path / "a.mp4"
+    video.touch()
+    bounds = {k: c[k] for k in ("min_start", "max_end") if k in c}
+    row = {"source": str(video), "start": c["start"], "end": c["end"], **bounds}
+    assert clips.segment_moments([row], tmp_path)[0]["start"] == c["start"]  # a row passes
 
 
 def analyse(tmp_path, monkeypatch) -> tuple[Path, Callable[[], dict[str, Any]]]:
@@ -307,8 +410,11 @@ def test_a_ranking_all_in_ads_says_why_nothing_was_picked(tmp_path, left) -> Non
     proj = project_of(tmp_path, cands)
     if left:
         assert [c["id"] for c in select_moments(proj)[0]] == ["h001"]
+        # F2: a length cap no moment fits is not the ads rule's doing: the plain error
+        with pytest.raises(ValueError, match=r"^No moments selected$"):
+            select_moments(proj, max_total=5.0)
         return
-    with pytest.raises(ValueError, match=r"No moments selected: every moment .* ad .*--ids.*"):
+    with pytest.raises(ValueError, match=r"every moment .* ad .*`cutpoint clips <project> --ids"):
         select_moments(proj)
     with pytest.raises(ValueError, match="--skip ads"):
         select_moments(proj, top=2)
@@ -321,10 +427,12 @@ def test_named_or_hand_picked_moments_in_an_ad_give_one_warning(tmp_path) -> Non
 
     video = str(write(tmp_path / "a.mp4"))
     proj = project_of(tmp_path, three(video))
-    rows = [ad(0, 15, src=video)]
+    rows = [ad(0, 15, src=video), ad(100, 115, src=video)]
     (proj / "events.json").write_text(json.dumps(ev_of(*rows)), encoding="utf-8")
     picked = tmp_path / "picked.json"
     spans = [{"source": video, "start": 10, "end": 30}, {"source": video, "start": 50, "end": 60}]
+    # F4: 0.05 s of an ad is under MIN_AD_PICK_S (no "1% ad" for a rounding hair), 0.125 s is not
+    spans += [{"source": video, "start": s, "end": 120} for s in (114.95, 114.875)]
     picked.write_text(json.dumps(spans), encoding="utf-8")
     style = get_style("gaming")
     runs = [
@@ -339,10 +447,10 @@ def test_named_or_hand_picked_moments_in_an_ad_give_one_warning(tmp_path) -> Non
             ordered, _ = clips._ordered_moments(proj, style, selection)
         got.append([(w["code"], w["message"]) for w in res.warnings])
     message = "moment(s) in an ad or sponsor read"
-    assert got == [
-        [("ad_in_pick", f"--ids names 2 {message}, exported as stored: h001 (dropped), h002 "
-                        "(trimmed)")],
-        [("ad_in_pick", f"--segments has 1 {message}, not trimmed: segment 1 (25% ad)")],
+    assert got == [  # F5: the trimmed h002 is stored outside its ad: not named
+        [("ad_in_pick", f"--ids names 1 {message}, exported as stored: h001 (dropped)")],
+        [("ad_in_pick", f"--segments has 2 {message}, not trimmed: segment 1 (25% ad), "
+                        "segment 4 (2% ad)")],
         [],
         [],
     ]  # fmt: skip

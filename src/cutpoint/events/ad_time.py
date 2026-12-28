@@ -35,6 +35,9 @@ MAX_AD_SPANS = 3  # the ``ad_spans`` a candidate lists: enough to name its ads i
 # floor of the built-in styles is the least destructive
 FALLBACK_MIN_LEN = min(s.min_len for s in STYLES.values())
 AD_FIELDS = ("ad_status", "ad_share", "ad_spans", "ad_trimmed_from")
+# the source-time limits of a moment's lead-in and tails (``cutpoint.clips.BOUND_KEYS``, not
+# imported: clips imports the scoring that imports this module) a trim holds at its ads
+BOUND_KEYS = ("min_start", "max_end")
 
 
 def source_ad_spans(ev: dict[str, Any]) -> dict[str, list[tuple[float, float, str]]]:
@@ -104,8 +107,9 @@ def _kept_span(
 
 def restore_ad_trim(cands: list[dict[str, Any]]) -> int:
     """Undo :func:`mark_ad_time` on ``cands`` (in place): the ``ad_*`` fields go and a trimmed
-    candidate gets its span and transcript back (``ad_trimmed_from``), and the vision rating of
-    that span (:func:`cutpoint.vision_record.sync_vision`). Returns how many were trimmed."""
+    candidate gets its span and transcript back (``ad_trimmed_from``), its ``min_start`` /
+    ``max_end`` as they were before the trim (none: none), and the vision rating of that span
+    (:func:`cutpoint.vision_record.sync_vision`). Returns how many were trimmed."""
     n = 0
     for c in cands:
         was = c.pop("ad_trimmed_from", None)
@@ -113,6 +117,11 @@ def restore_ad_trim(cands: list[dict[str, Any]]) -> int:
             c.pop(key, None)
         if not isinstance(was, dict):
             continue
+        for key in BOUND_KEYS:  # the trim's bounds go even when the span below cannot be read
+            if key in was:
+                c[key] = was[key]
+            else:
+                c.pop(key, None)
         try:
             start, end = float(was["start"]), float(was["end"])
         except (KeyError, TypeError, ValueError):  # edited by hand: the span stays
@@ -137,8 +146,9 @@ def mark_ad_time(hl: dict[str, Any], ev: dict[str, Any] | None) -> int:
     (``ad_status: "dropped"``, its span as it is); else it is cut to :func:`_kept_span`, or
     dropped when that is shorter than the style's ``min_len`` (no usable style:
     :data:`FALLBACK_MIN_LEN`). A
-    trimmed one (``ad_status: "trimmed"``) keeps its span before in ``ad_trimmed_from``, and its
-    transcript snippet, keywords and vision rating follow the new span (as with menu time). Run
+    trimmed one (``ad_status: "trimmed"``) keeps its span before in ``ad_trimmed_from``, an
+    edge it got at an ad becomes its ``min_start`` / ``max_end`` (the export never extends it
+    back into the ad), and its transcript snippet, keywords and vision rating follow the new span (as with menu time). Run
     :func:`restore_ad_trim` first on candidates marked before. Returns the candidates dropped or
     trimmed; without ad rows nothing changes.
     """
@@ -178,9 +188,17 @@ def mark_ad_time(hl: dict[str, Any], ev: dict[str, Any] | None) -> int:
             "end": c["end"],
             "transcript": c.get("transcript"),
             "transcript_unsure": c.get("transcript_unsure"),
+            **{k: c[k] for k in BOUND_KEYS if k in c},  # a bound it had: restored as it was
         }
         c["start"], c["end"] = kept
         c["duration"] = round(kept[1] - kept[0], 3)
+        # an edge the trim put at an ad holds there: no lead-in, tail, padding or speech move
+        # of the export or of ``extend`` goes back into the ad (#1862); equal to the stored
+        # edge, never inside the moment, and never looser than a bound it had
+        if kept[0] > start:
+            c["min_start"] = max(c.get("min_start", kept[0]), kept[0])
+        if kept[1] < end:
+            c["max_end"] = min(c.get("max_end", kept[1]), kept[1])
         sync_vision(c)  # frames rated over the old span: the rating goes stale
         src = str(c["source"])
         if src not in segments:

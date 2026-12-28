@@ -861,3 +861,109 @@ def test_final_joins_are_null_for_an_export_record_without_them(
     )
     view = client.get("/api/projects/cli").json()
     assert view["final_joins"] is None and view["final_current"] is True
+
+
+# ---------------------------------------------------------------- a sequence row and its ad (#1862)
+@pytest.mark.parametrize("saved", ["after-trim", "before-trim", "ads-gone"])
+@pytest.mark.parametrize(
+    ("span", "ad_at", "extend", "held"),
+    [((40.0, 80.0), (65.0, 90.0), 4.0, (36.0, 65.0)), ((0.0, 20.0), (12.0, 30.0), 0.0, None)],
+    ids=["extend-4", "speech-runs-on"],
+)
+def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    plan_env,
+    capsys,
+    span,
+    ad_at,
+    extend,
+    held,
+    saved,
+) -> None:
+    """#1862: a sequence row of a moment trimmed for an ad (added after the trim, or saved
+    before it with the untrimmed span and untouched) plans the same edges out of the ad in
+    ``sequence show``, ``clips --sequence`` and the workspace export, with ``--extend 4`` and
+    with speech running on into the read; review.json gets no new key; once the ad rows are
+    gone the saved row plans whole again."""
+    import numpy as np  # noqa: PLC0415
+
+    from conftest import media_info  # noqa: PLC0415
+    from cutpoint import boundaries, jsonout, sequence  # noqa: PLC0415
+    from cutpoint.assistant import edges  # noqa: PLC0415
+    from cutpoint.events.ad_time import mark_ad_time  # noqa: PLC0415
+    from cutpoint.events.tails import EventTailSettings  # noqa: PLC0415
+    from cutpoint.planning import Padding  # noqa: PLC0415
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+    from cutpoint.tail import TailSettings  # noqa: PLC0415
+
+    p, seg = cli_project(tmp_path, style="gaming")
+    src = str(seg["source"])
+    monkeypatch.setattr(edges, "probe", lambda path: media_info(duration=100.0))
+    monkeypatch.setattr(
+        clips.sources,
+        "audio_window",
+        lambda s, i, t0, t1: (np.full(int((t1 - t0) * 16000), 1e-4, dtype=np.float32), t0),
+    )
+    c = {"id": "h001", "source": src, "start": span[0], "end": span[1], "score": 50.0}
+    hl = cache.load_json(p / "highlights.json")
+    hl["sources"] = [{"path": src, "duration": 100.0}]
+    hl["candidates"] = [c]
+    ev = {"events": [{"source": src, "start": ad_at[0], "end": ad_at[1], "kind": "text",
+                      "type": "ad", "label": "ad", "description": "a paid read"}]}  # fmt: skip
+    if saved != "ads-gone":
+        mark_ad_time(hl, ev)
+    cache.save_json(p / "highlights.json", hl)
+    row_span = (c["start"], c["end"]) if saved == "after-trim" else span
+    row = {"id": moment_id(src, *row_span), "source": src, "start": row_span[0],
+           "end": row_span[1], "label": "m"}  # fmt: skip
+    assert client.put("/api/projects/cli/review", json={"segments": [row]}).status_code == 200
+    review = (p / "ui" / "review.json").read_bytes()
+
+    state = sequence.load(p)
+    opts = edges.ExportOptions(extend_start=extend, extend_end=extend)
+    shown = state.planner.plan(state.segments, options=opts)[row["id"]]
+    (show_row,) = sequence.rows(state)
+    assert show_row.get("ad_cut", False) is (saved == "before-trim")
+
+    def planned(segments: list[dict]) -> tuple[float, float]:
+        (plan,) = clips.plan_clips(
+            clips.segment_moments(segments, p),
+            p,
+            io_paths={src: Path(src)},
+            infos={src: media_info(duration=100.0)},
+            tail=TailSettings(),
+            events=None,
+            event_settings=EventTailSettings(enabled=False),
+            speech=boundaries.SpeechSettings(),
+            padding=Padding(extend, extend),
+        )
+        return plan.start, plan.end
+
+    from argparse import Namespace  # noqa: PLC0415
+
+    with jsonout.run("clips") as res:
+        rows, _ = cli._sequence_rows(
+            Namespace(smart_tail=None, speech_aware=None), state, clips.ExportOptions()
+        )
+    by_cli = planned(rows)
+    codes = [w["code"] for w in res.warnings]
+    assert codes == (["ad_cut_in_sequence"] if saved == "before-trim" else [])
+    JobSpy(monkeypatch)
+    body = {"action": "clips", "speech_aware": True, "smart_tail": True, "extend": extend}
+    assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
+    by_page = planned(_segments_written(p))
+    assert shown == pytest.approx(by_cli, abs=1e-6) and by_cli == pytest.approx(by_page, abs=1e-6)
+    if saved == "ads-gone":
+        assert by_cli[1] > ad_at[0]  # whole: nothing holds it
+    else:
+        assert by_cli[1] <= ad_at[0] + 1e-6 and not (ad_at[0] < by_cli[1] and by_cli[0] < ad_at[1])
+        if held is not None:
+            assert by_cli == pytest.approx(held)
+    sequence.save(state, state.segments, state.key)
+    text = (p / "ui" / "review.json").read_text(encoding="utf-8")
+    assert not any(k in text for k in ("min_start", "max_end", "ad_cut"))
+    assert (p / "ui" / "review.json").read_bytes() == review or json.loads(text)["segments"] == [
+        json.loads(review)["segments"][0]
+    ]

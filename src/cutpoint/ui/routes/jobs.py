@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from cutpoint import cache, insta360, progress, runstate
+from cutpoint.ad_mark import ad_bounds, ad_row_warnings, ad_rows_by_id
 from cutpoint.assemble import default_audio_transition, exact_clips
 from cutpoint.assistant import providers as ai_providers
 from cutpoint.config import (
@@ -34,7 +35,7 @@ from cutpoint.projectfiles import (
     MANIFEST,
     PANO,
 )
-from cutpoint.segments import own_padding
+from cutpoint.segments import moment_id, own_padding
 from cutpoint.styles import AUTO
 from cutpoint.ui.analysis import (
     ANALYZE_KEYS,
@@ -405,6 +406,15 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         )
         if not segments:
             raise bad("choose at least one moment before exporting clips")
+        # held out of their ads from the project's own candidates, as sequence show plans them
+        # (#1862); the saved review.json is not changed
+        by_ad = ad_rows_by_id((hl or {}).get("candidates") or [], moment_id)
+        saved, segments = segments, [{**s, **ad_bounds(s, by_ad)} for s in segments]
+        for s in segments:
+            s.pop("ad_cut", None)
+        # the rows dropped as ads: the export's own ad_in_pick (``clips --segments``) names them
+        cuts = ad_row_warnings(saved, segments, by_ad)
+        r.warnings += [message for code, message in cuts if code == "ad_cut_in_sequence"]
     extend = body.get("extend", 0)
     if number_in(extend, 0, MAX_EXTEND_S) is None:
         raise bad(f"extend must be 0-{MAX_EXTEND_S:g} seconds")

@@ -46,6 +46,7 @@ from cutpoint import (
     runstate,
     selfcheck,
 )
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.config import projects_dir, remap_source, source_fingerprint
 from cutpoint.errors import NeedsAnalyzeError, StaleRankingError
 from cutpoint.events import eventtypes
@@ -713,18 +714,24 @@ def rerank(
         return result
 
 
-def _ranks(hl: dict[str, Any]) -> dict[str, int]:
-    """The rank (1 = first) of each scored candidate's id in ``hl`` (its file order)."""
+def _ranks(hl: dict[str, Any], picks: bool = False) -> dict[str, int]:
+    """The rank (1 = first) of each scored candidate's id in ``hl`` (its file order); ``picks``:
+    among those an automatic pick can take (none in an ad, as
+    :func:`cutpoint.planning.select_moments`)."""
     cands = [c for c in hl.get("candidates") or [] if not is_pool(c) and "id" in c]
+    if picks:
+        cands = [c for c in cands if not is_ad_dropped(c)]
     return {str(c["id"]): i for i, c in enumerate(cands, 1)}
 
 
 def rows(hl: dict[str, Any], top: int, other: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """The first ``top`` scored candidates of ``hl``: ``rank``, ``id``, ``source``, ``start``,
-    ``end``, ``score``, ``label`` and, with ``other`` (the ranking compared with), ``was``: the
-    id's rank there, or None for a span it does not have."""
-    there = _ranks(other) if other is not None else None
-    cands = [c for c in hl.get("candidates") or [] if not is_pool(c)][:top]
+    """The first ``top`` scored candidates of ``hl`` an automatic pick can take (none in an ad,
+    #1862): ``rank``, ``id``, ``source``, ``start``, ``end``, ``score``, ``label`` and, with
+    ``other`` (the ranking compared with), ``was``: the id's rank there among the same, or None
+    for a span it does not have there (or has in an ad)."""
+    there = _ranks(other, picks=True) if other is not None else None
+    cands = [c for c in hl.get("candidates") or [] if not is_pool(c) and not is_ad_dropped(c)]
+    cands = cands[:top]
     out = []
     for rank, c in enumerate(cands, 1):
         row = {

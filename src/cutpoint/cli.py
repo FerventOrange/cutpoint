@@ -539,9 +539,18 @@ def _sequence_rows(
     options = replace(
         options, smart_tail_on=a.smart_tail is not False, speech_aware=a.speech_aware is not False
     )
-    from cutpoint.segments import own_padding  # noqa: PLC0415
+    from cutpoint import ad_mark, jsonout  # noqa: PLC0415
+    from cutpoint.segments import moment_id, own_padding  # noqa: PLC0415
 
-    return [{**s, **own_padding(s), **off} for s in state.segments], options
+    by_ad = ad_mark.ad_rows_by_id(state.highlights.get("candidates") or [], moment_id)
+    rows = []
+    for s in state.segments:
+        held = ad_mark.ad_bounds(s, by_ad)  # held out of its ad, as sequence show plans (#1862)
+        held.pop("ad_cut", None)
+        rows.append({**s, **own_padding(s), **off, **held})
+    for code, message in ad_mark.ad_row_warnings(state.segments, rows, by_ad):
+        jsonout.log_warn(code, message, [state.project])
+    return rows, options
 
 
 def _cmd_clips(a: argparse.Namespace) -> None:
