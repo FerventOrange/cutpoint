@@ -1675,7 +1675,7 @@ def clip_window(
     that is not a whole number of frames gives one frame more or less at the end than a plain
     seek would, and at the recording's end the last frame is held once (``tpad``)."""
     if video and key_placed(info):
-        window = keyframe_window(info, start, dur, digits)
+        window = keyframe_window(info, start, dur, digits, sound=bool(tracks))
         if window is not None:
             return window
     if ts_placed(info, tracks, video):
@@ -1730,37 +1730,84 @@ def placed_window(
 
 
 def keyframe_window(
-    info: MediaInfo, start: float, dur: float, digits: int = 3
+    info: MediaInfo, start: float, dur: float, digits: int = 3, sound: bool = True
 ) -> ClipWindow | None:
     """The read of :func:`clip_window` with the picture of a source :func:`key_placed` takes: as
     :func:`placed_window`, from just before the key frame at or before ``start``
-    (:func:`key_seek`) instead of a fixed lead. None when no key frame is found in a file that
-    is not an MPEG-TS/PS or its copy (a broken index, a scan that fails): it is read plainly."""
+    (:func:`key_seek`, or :func:`indexed_seek`; ``sound``: its audio is used) instead of a fixed
+    lead. None when no key frame is found in a file that is not an MPEG-TS/PS or its copy (a
+    broken index, a scan that fails): it is read plainly."""
     key, seek = key_frame(info, round(start, digits), 10**-digits)
     if key is None and not (ts_clock(info) or timeline_read(info)):
         logger.debug("%s: no key frame found before %.3f s; read plainly", info.path.name, start)
         return None
+    at = indexed_seek(info, round(start, digits), key, sound)
+    if at is not None:
+        return _placed(info, start, dur, at, digits, key, KEY_SEEK_DIGITS)
     return _placed(info, start, dur, seek, digits, key)
 
 
-def _seek_from(seek: float) -> list[str]:
+# An MP4, MOV or MKV read from its key frame (:func:`indexed_seek`) seeks to this many decimals:
+# 1 us before the key frame, as one shown at 2.0333 s is not at 2.033 s
+KEY_SEEK_DIGITS = 6
+# A read whose sound is used keeps the slack: its sound is decoded from where it lands too (an
+# MP4 or MOV from the sound frame at or before the key frame's decode time, an MKV or WebM from
+# its cluster, whose first sound may come a frame later), and a sound frame decodes right only
+# after the ones before it. Measured against the read from 2 s before (ffmpeg 6.1 and 9.0,
+# #2253): AAC, Vorbis and MP3 wrong or missing up to 10 to 80 ms after the key frame, Opus up to
+# 0.25 s; and on a real MP4 the decoded sound of a 4-channel AAC track changed 0.5 s and 7.7 s
+# after it (#2256), so no lead after the key frame is safe.
+
+
+def indexed_seek(
+    info: MediaInfo, start: float, key: float | None, sound: bool = True
+) -> float | None:
+    """Where (s, from the file's start) the read of :func:`keyframe_window` of a clip of ``info``
+    from ``start`` seeks when it starts at its key frame at ``key`` (same count), or None when it
+    seeks :data:`PLACE_SLACK_S` before it (:func:`key_seek`). An MP4, MOV or MKV is seeked by its
+    index, to the key frame at or before the time asked for, so that slack decoded the whole
+    group of frames before the clip's (a 2 s clip of a 4K 120 fps HEVC: 4.2 to 5.6 s, 2.4 s
+    seeked plainly). This seek is 1 us before the key frame: ffmpeg rounds it to the file's clock,
+    on the key frame, and drops what is decoded before it (``-ss`` without ``-noaccurate_seek``),
+    the frames before the key frame in the order shown too. Every clip of an MKV or WebM with
+    B-frames is read from the key frame before its own, so it is slower. None for a read whose
+    ``sound`` is used (the sound of the clip is read from the recording, not from its sound
+    files), for an MPEG-TS/PS and its timeline copy, seeked by position, which may land after the
+    time asked for, and for a file whose key frame is not found."""
+    if sound or key is None or ts_clock(info) or timeline_read(info):
+        return None
+    # No later seek: ffmpeg moves a Matroska seek 3/23 s earlier when a stream has B-frames, so
+    # such a file is read from the key frame before. Seeking that much later was tried and dropped:
+    # an MKV always probes as constant rate, and with uneven frames the frame shown at the cut can
+    # begin before the seek point and is trimmed away (#2256)
+    return key - 1e-6
+
+
+def _seek_from(seek: float, digits: int = 3) -> list[str]:
     """The ``-ss`` of a read by the file's own timestamps that seeks to ``seek`` (s, from the
-    file's start, 3 decimals), none when that is at the file's start: such a seek of an
+    file's start, ``digits`` decimals), none when that is at the file's start: such a seek of an
     MPEG-TS/PS lands by the packets' dts a little before the file's start time, after the first
     key frame's packet where its picture is shown two frames after it is decoded (H.264 with
     B-frames, at 6.6 fps or less), and nothing was decoded up to the next key frame (#2230).
     Without it the read starts at the first packet."""
-    return ["-ss", f"{seek:.3f}"] if round(seek, 3) > 0 else []
+    return ["-ss", f"{seek:.{digits}f}"] if round(seek, 3) > 0 else []
 
 
 def _placed(
-    info: MediaInfo, start: float, dur: float, seek: float, digits: int, key: float | None = None
+    info: MediaInfo,
+    start: float,
+    dur: float,
+    seek: float,
+    digits: int,
+    key: float | None = None,
+    seek_digits: int = 3,
 ) -> ClipWindow:
     """A read of ``dur`` s from ``start`` by the file's own timestamps (``-copyts``) that seeks
-    to ``seek`` (:func:`_seek_from`). ``seek``, ``start`` and ``key`` (the key frame before the
-    clip, :func:`key_frame`) count from the file's start, as ``-ss`` does with ``-copyts`` too;
-    the filters count on the file's own clock, from ``info.fstart``. A picture on a coarse clock
-    is put back on its frame grid from ``key`` (:func:`_on_grid`)."""
+    to ``seek`` (:func:`_seek_from`, to ``seek_digits`` decimals). ``seek``, ``start`` and
+    ``key`` (the key frame before the clip, :func:`key_frame`) count from the file's start, as
+    ``-ss`` does with ``-copyts`` too; the filters count on the file's own clock, from
+    ``info.fstart``. A picture on a coarse clock is put back on its frame grid from ``key``
+    (:func:`_on_grid`)."""
     length = start - seek + dur + PLACE_SLACK_S
     clock = f"{info.fstart + round(start, digits):.6f}"
     pts = f"PTS-({clock})/TB"
@@ -1774,7 +1821,7 @@ def _placed(
     else:
         video = _on_grid(grid, Fraction(clock), grid_anchor(info, info.fstart + key, grid))
     return ClipWindow(
-        ["-copyts", *_seek_from(seek), "-t", f"{length:.3f}"],
+        ["-copyts", *_seek_from(seek, seek_digits), "-t", f"{length:.3f}"],
         f"{video}tpad=stop=1:stop_mode=clone,",
         f"asetpts={pts},atrim=0:{dur:.3f},",
     )
