@@ -920,6 +920,10 @@ Exports a project's moments as video files, one per moment, in playback order. E
 the same resolution, frame rate, pixel format and audio, so the clips join losslessly in
 [`assemble`](#assemble) or an editor.
 
+The frame rate is the sources' own when every source of the exported moments has the same one
+and it is 23.976, 24, 25, 29.97, 50 or 59.94 fps; otherwise it is 60 fps when a source is above
+50 fps, else 30 (a 360 source counts; the INFO line `Frame rate ...` says which and why).
+
 ```powershell
 uv run cutpoint clips projects/my-edit
 uv run cutpoint clips projects/my-edit --top 8 --vertical
@@ -1146,7 +1150,8 @@ segment's `crop` wins over `--crop`, which wins over `project.json`.
 
 Re-exports an existing clips folder with more padding, or with speech-aware edges only, for when
 you trim in an editor and want more room. Only the `.mp4` files still in the folder are
-re-exported, with their names and order, so deletions and renames from review are kept.
+re-exported, with their names and order, so deletions and renames from review are kept. They
+keep the frame rate the folder's `manifest.json` records.
 
 ```powershell
 uv run cutpoint extend projects/my-edit/clips --seconds 2          # clips_ext2s

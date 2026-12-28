@@ -58,9 +58,11 @@ from cutpoint.encode import (
     bt709_filter,
     choose_format,
     export_clip_checked,
+    export_rate,
     file_momentary,
     measure_watched,
     plan_set,
+    rate_json,
     warn_if_log,
 )
 from cutpoint.errors import FFmpegError
@@ -1898,7 +1900,8 @@ def _export_format(
 ) -> OutputFormat:
     """The clips' output format (:func:`choose_format`, ``size``, or the 360 renders'; sets
     ``pano.fmt`` to it). ``moments`` weigh each source by the length exported from it (default:
-    its duration).
+    its duration). The frame rate is :func:`export_rate`'s over every source of the export, its
+    360 ones too (#2186); an INFO line says which and why.
 
     Raises:
         jsonout.ArgumentError: If ``size`` is not positive and even.
@@ -1911,6 +1914,9 @@ def _export_format(
             for s in used
         ]
     fmt = choose_format([infos[s] for s in used], vertical, weights)
+    fps, why = export_rate(list(infos.values()))
+    logger.info("Frame rate %s: %s", rate_json(fps), why)
+    fmt = OutputFormat(fmt.width, fmt.height, fps)
     if size is not None and not vertical:
         w, h = size
         if w <= 0 or h <= 0 or w % 2 or h % 2:

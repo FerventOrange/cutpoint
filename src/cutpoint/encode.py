@@ -1045,6 +1045,45 @@ class OutputFormat:
         return f"{pre}fps={self.rate},{geo},setsar=1,{color}format=yuv420p"
 
 
+# The rates an export keeps when every source has it (#2186); 30 and 60 come out of the rule
+# for any other rate or a mix as well
+KEPT_RATES = frozenset(
+    {
+        Fraction(24000, 1001),
+        Fraction(24),
+        Fraction(25),
+        Fraction(30000, 1001),
+        Fraction(50),
+        Fraction(60000, 1001),
+    }
+)
+
+
+def _fps_text(rate: Fraction) -> str:
+    """``rate`` as a person reads it: 25, 29.97, 23.976."""
+    return f"{float(rate):.3f}".rstrip("0").rstrip(".")
+
+
+def export_rate(infos: Sequence[MediaInfo]) -> tuple[int | Fraction, str]:
+    """``(frame rate, why)`` of an export of these sources' moments (#2186).
+
+    When every source has the same (snapped, :func:`~cutpoint.ffmpeg_utils.snap_fps`) rate and
+    it is one of :data:`KEPT_RATES`, the export keeps it, so no frame is repeated or dropped;
+    otherwise (a mix, even 29.97 with 59.94, or a rate like 48 or 120) 60 if a source is above
+    50 fps, else 30, as before. A variable rate counts as its average; a source without a
+    readable rate was probed as 30. An int when whole (:func:`rate_json`).
+    """
+    rates = sorted({Fraction(i.fps) for i in infos})
+    names = " and ".join(_fps_text(r) for r in rates)
+    if len(rates) == 1 and rates[0] in KEPT_RATES:
+        rate = rates[0]
+        return (rate.numerator if rate.denominator == 1 else rate), f"every source is {names} fps"
+    fps = 60 if rates[-1] > 50 else 30
+    if len(rates) == 1:
+        return fps, f"every source is {names} fps, not a rate an export keeps"
+    return fps, f"the sources are {names} fps"
+
+
 def choose_format(
     infos: list[MediaInfo], vertical: bool, weights: Sequence[float] | None = None
 ) -> OutputFormat:
@@ -1057,9 +1096,9 @@ def choose_format(
     side); its short side is capped at 1080 and the long side follows its aspect (both even).
     A clip of the other orientation is padded to this size by the clip filter.
 
-    60 fps if any source is above 50 fps, else 30.
+    The frame rate is :func:`export_rate`'s.
     """
-    fps = 60 if max(float(i.fps) for i in infos) > 50 else 30
+    fps, _ = export_rate(infos)
     if vertical:
         return OutputFormat(width=1080, height=1920, fps=fps)
     ws = list(weights) if weights is not None else [i.duration for i in infos]

@@ -793,7 +793,8 @@ them (`events`, `--skip dialogue`, `--skip ads`) keeps those of unchanged files 
 
 Written by `clips` and `extend` in the clips folder (`clips_vertical` with `--vertical`). The
 file has `"generator": "cutpoint"` and its own `stamp`; the header's `smart_tail.enabled` and
-`speech_aware.enabled` are `true` when at least one clip got them.
+`speech_aware.enabled` are `true` when at least one clip got them. Its `format.fps` is the clips'
+frame rate: a number when whole (`30`), else a string (`"30000/1001"`).
 
 | Clip field | What it is |
 |---|---|
