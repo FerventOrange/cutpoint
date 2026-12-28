@@ -864,7 +864,9 @@ def test_final_joins_are_null_for_an_export_record_without_them(
 
 
 # ---------------------------------------------------------------- a sequence row and its ad (#1862)
-@pytest.mark.parametrize("saved", ["after-trim", "before-trim", "ads-gone"])
+@pytest.mark.parametrize(
+    "saved", ["after-trim", "before-trim", "before-trim-smart-off", "ads-gone"]
+)
 @pytest.mark.parametrize(
     ("span", "ad_at", "extend", "held"),
     [((40.0, 80.0), (65.0, 90.0), 4.0, (36.0, 65.0)), ((0.0, 20.0), (12.0, 30.0), 0.0, None)],
@@ -918,6 +920,10 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     row_span = (c["start"], c["end"]) if saved == "after-trim" else span
     row = {"id": moment_id(src, *row_span), "source": src, "start": row_span[0],
            "end": row_span[1], "label": "m"}  # fmt: skip
+    smart_off = saved == "before-trim-smart-off"  # the clip's Smart edges toggle: no edge moved
+    if smart_off:
+        row.update(smart_tail=False, speech_aware=False)
+    cut = saved.startswith("before-trim")
     assert client.put("/api/projects/cli/review", json={"segments": [row]}).status_code == 200
     review = (p / "ui" / "review.json").read_bytes()
 
@@ -925,7 +931,7 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     opts = edges.ExportOptions(extend_start=extend, extend_end=extend)
     shown = state.planner.plan(state.segments, options=opts)[row["id"]]
     (show_row,) = sequence.rows(state)
-    assert show_row.get("ad_cut", False) is (saved == "before-trim")
+    assert show_row.get("ad_cut", False) is cut
 
     def planned(segments: list[dict]) -> tuple[float, float]:
         (plan,) = clips.plan_clips(
@@ -949,7 +955,7 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
         )
     by_cli = planned(rows)
     codes = [w["code"] for w in res.warnings]
-    assert codes == (["ad_cut_in_sequence"] if saved == "before-trim" else [])
+    assert codes == (["ad_cut_in_sequence"] if cut else [])
     JobSpy(monkeypatch)
     body = {"action": "clips", "speech_aware": True, "smart_tail": True, "extend": extend}
     assert client.post("/api/projects/cli/jobs", json=body).status_code == 200
@@ -959,7 +965,9 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
         assert by_cli[1] > ad_at[0]  # whole: nothing holds it
     else:
         assert by_cli[1] <= ad_at[0] + 1e-6 and not (ad_at[0] < by_cli[1] and by_cli[0] < ad_at[1])
-        if held is not None:
+        if smart_off:  # cut hard (no extend, no tail): exactly the trimmed span
+            assert by_cli == (c["start"], c["end"])
+        elif held is not None:
             assert by_cli == pytest.approx(held)
     sequence.save(state, state.segments, state.key)
     text = (p / "ui" / "review.json").read_text(encoding="utf-8")

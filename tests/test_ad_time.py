@@ -203,7 +203,11 @@ def _row(start: float, end: float, **more: Any) -> dict[str, Any]:
         (_row(40.0004, 80.0004), {"end": 65, "max_end": 65, "ad_cut": True}),  # 3 decimals
         (_row(40, 80, sticky_start=True), {"end": 65, "max_end": 65, "ad_cut": True}),
         (_row(40, 80, exact=True), {}),  # a word splice: its own edges
-        (_row(40, 80, smart_tail=False, speech_aware=False), {}),  # its smart edges off
+        # the smart edges toggle moves no edge: the row still follows the trim (review F1)
+        (
+            _row(40, 80, smart_tail=False, speech_aware=False),
+            {"end": 65, "max_end": 65, "ad_cut": True},
+        ),
         (_row(40, 65, max_end=64.0), {"max_end": 64.0}),  # a tighter bound of its own stays
     ],
     ids=[
@@ -237,6 +241,22 @@ def test_a_sequence_row_of_a_trimmed_moment_is_held_out_of_its_ad(row, got) -> N
     assert ad_bounds(dropped, by_id) == {}
     assert [w[0] for w in ad_row_warnings([dropped], [dropped], by_id)] == ["ad_in_pick"]
     assert ad_bounds(row, ad_rows_by_id([cand(40, 80)], lambda *s: repr(s))) == {}  # no ad
+
+
+def test_a_row_at_a_span_another_moment_has_now_is_that_moment_s() -> None:
+    """Review F2 (#1862): a moment trimmed from 100-140 beside a must-include moment at 100-140:
+    a row at 100-140 is the must-include one's, never moved by the other's trim."""
+    from cutpoint.ad_mark import ad_bounds, ad_rows_by_id  # noqa: PLC0415
+
+    trimmed, forced = cand(100, 140), cand(100, 140, must_include=True)
+    mark_ad_time(hl_of(trimmed, forced), ev_of(ad(125, 160)))
+    assert (trimmed["ad_status"], "ad_status" in forced) == ("trimmed", False)
+    for cands in ([trimmed, forced], [forced, trimmed]):
+        by_id = ad_rows_by_id(cands, lambda *s: repr(s))
+        row = _row(100, 140, id=repr((SRC, 100.0, 140.0)))
+        assert ad_bounds(row, by_id) == {}
+        assert by_id[repr((SRC, 100.0, 125.0))] is trimmed  # a row added after the trim: held
+    assert ad_rows_by_id([cand(10, 20)], lambda *s: pytest.fail("no ad mark: no id")) == {}
 
 
 SPEECH_ON = {"tail": TailSettings(), "speech": boundaries.SpeechSettings()}

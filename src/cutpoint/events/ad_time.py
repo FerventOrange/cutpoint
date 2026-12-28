@@ -148,9 +148,9 @@ def mark_ad_time(hl: dict[str, Any], ev: dict[str, Any] | None) -> int:
     :data:`FALLBACK_MIN_LEN`). A
     trimmed one (``ad_status: "trimmed"``) keeps its span before in ``ad_trimmed_from``, an
     edge it got at an ad becomes its ``min_start`` / ``max_end`` (the export never extends it
-    back into the ad), and its transcript snippet, keywords and vision rating follow the new span (as with menu time). Run
-    :func:`restore_ad_trim` first on candidates marked before. Returns the candidates dropped or
-    trimmed; without ad rows nothing changes.
+    back into the ad), and its transcript snippet, keywords and vision rating follow the new
+    span (as with menu time). Run :func:`restore_ad_trim` first on candidates marked before.
+    Returns the candidates dropped or trimmed; without ad rows nothing changes.
     """
     by_src = source_ad_spans(ev or {})
     if not by_src:

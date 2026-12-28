@@ -677,7 +677,7 @@ saved sequence has no rows.
 | `smart_tail`, `speech_aware` | `false`: off for that clip; `true` otherwise. |
 | `sticky_start`, `sticky_end` | `true`: that edge stays where it was dragged, rolled or cut. |
 | `label` | The clip's label. |
-| `ad_cut` | Only when `true`: a row saved before its moment was trimmed for an ad is planned with the trimmed edge (an untouched edge only). ui/review.json keeps the saved range. |
+| `ad_cut` | Only when `true`: a row saved before its moment was trimmed for an ad is planned with the trimmed edge: only an edge not dragged (sticky), moved or `exact`; a clip with its smart edges off still follows. ui/review.json keeps the saved range. |
 
 The text table's `edges` column names the settings (`exact`, `no tail`, `no speech-aware`,
 `start sticky`, `end sticky`).

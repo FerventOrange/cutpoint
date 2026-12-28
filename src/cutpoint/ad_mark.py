@@ -26,21 +26,33 @@ SAME_EDGE_S = 0.0005
 def ad_rows_by_id(
     cands: Iterable[Mapping[str, Any]], page_id: Callable[[str, float, float], str]
 ) -> dict[str, Mapping[str, Any]]:
-    """The candidates of ``cands`` a sequence row can follow into or out of an ad (trimmed or
-    dropped) by the page id of their span (``page_id``: :func:`cutpoint.segments.moment_id`);
-    a trimmed one also by that of its span before the trim (a row saved before it)."""
+    """The candidates of ``cands`` (all of the analysis') a sequence row can follow into or out
+    of an ad (trimmed or dropped) by the page id of their span (``page_id``:
+    :func:`cutpoint.segments.moment_id`); a trimmed one also by that of its span before the
+    trim (a row saved before it), unless another candidate has that span now: the row is that
+    one's. ``page_id`` runs once per candidate, and once more per trimmed one."""
     out: dict[str, Mapping[str, Any]] = {}
+    cands = list(cands)
+    if not any(c.get("ad_status") in (TRIMMED, DROPPED) for c in cands):
+        return out  # no ad marks: no page id worked out (projects without ads cost nothing)
+    taken: set[str] = set()  # every candidate's current id, marked or not
+    old: list[tuple[str, Mapping[str, Any]]] = []
     for c in cands:
-        status = c.get("ad_status")
-        if status not in (TRIMMED, DROPPED):
-            continue
         try:
-            out[page_id(str(c["source"]), float(c["start"]), float(c["end"]))] = c
+            now = page_id(str(c["source"]), float(c["start"]), float(c["end"]))
+            taken.add(now)
+            status = c.get("ad_status")
+            if status not in (TRIMMED, DROPPED):
+                continue
+            out[now] = c
             was = c.get("ad_trimmed_from")
             if status == TRIMMED and isinstance(was, Mapping):
-                out[page_id(str(c["source"]), float(was["start"]), float(was["end"]))] = c
+                old.append((page_id(str(c["source"]), float(was["start"]), float(was["end"])), c))
         except (KeyError, TypeError, ValueError):  # edited by hand: no row follows it
             continue
+    for rid, c in old:
+        if rid not in taken:
+            out[rid] = c
     return out
 
 
@@ -49,7 +61,7 @@ def ad_bounds(row: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) ->
     stored: for a row of a trimmed candidate (``by_id``: :func:`ad_rows_by_id`) its
     ``min_start`` / ``max_end`` (each never looser than the row's own), so no automatic
     lengthening goes back into the ad. An edge of a row saved before the trim that is still
-    the old edge and untouched (not sticky, not ``exact``, smart edges not off) follows the
+    the old edge and untouched (not sticky, not ``exact``) follows the
     trim (new ``start`` / ``end``, ``ad_cut: True``). An edge the user moved or marked stays,
     and a bound it already lies past is left out. Any other row: ``{}``."""
     c = by_id.get(str(row.get("id")))
@@ -57,9 +69,9 @@ def ad_bounds(row: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) ->
         return {}
     was = c.get("ad_trimmed_from")
     was = was if isinstance(was, Mapping) else {}
-    own = row.get("exact") is True or (
-        row.get("smart_tail") is False and row.get("speech_aware") is False
-    )
+    # the user's edges: an exact row's, a sticky one, or one moved off the old edge (below); the
+    # smart edges toggle moves no edge, so a row with it off still follows the trim
+    own = row.get("exact") is True
     out: dict[str, Any] = {}
     for edge, key, sticky, side in (
         ("start", "min_start", "sticky_start", 1.0),
