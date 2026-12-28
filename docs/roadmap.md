@@ -70,13 +70,13 @@ The footage category is already detected for each source. Known limits are liste
 - **Done when:** the tune set has labelled sources in every bucket (gameplay with a kill feed, action-cam with telemetry, talk, vlog), a label pool is drafted for an action-cam ride without telemetry, and each scoring change in 0.9.0 shows a tune-set gain with no bucket worse.
 - **Measured by:** the bench on the labelled tune set (keep/skip in the top 10 and 20, reference overlap, pairwise order), with the owner's labelled holdout run only at release, and an owner blind grade at release.
 - Labels first: opt-in local labels from UI edits, where an exported moment is a keep and a removed one a skip ([#1077](https://github.com/FerventOrange/cutpoint/issues/1077)).
-- Labels first: more labelled videos ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)). Six pilot pools were built on 2026-12-22 and none is graded yet; the three gameplay pools are graded first.
+- Labels first: more labelled videos ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)). Six label pools come from the 2026-12-22 pilot; the three gameplay pools are graded first, the other three later.
 - Labels first: kill labels are drafted after the pool grades, then kill credit and replay kills in the bench ([#1088](https://github.com/FerventOrange/cutpoint/issues/1088)). The kill-feed fixes they measure are in 0.11.0.
 - Models earn their cost: the local dialogue reader stays on unless the bench shows harm ([#1486](https://github.com/FerventOrange/cutpoint/issues/1486)), per-region OCR rate ([#1083](https://github.com/FerventOrange/cutpoint/issues/1083)) and then the HUD-map top-up ([#1485](https://github.com/FerventOrange/cutpoint/issues/1485)).
 - Scoring: score per second for long dialogue ([#1087](https://github.com/FerventOrange/cutpoint/issues/1087)), corroboration and variety ([#1076](https://github.com/FerventOrange/cutpoint/issues/1076)), black bars in text and menu rules ([#1949](https://github.com/FerventOrange/cutpoint/issues/1949)).
 - Ad and sponsor segments are built end to end; the issue stays open for the owner's grading of the detected ad stretches and for hosted models and other footage ([#1862](https://github.com/FerventOrange/cutpoint/issues/1862)).
-- The talk podcast and the vlog of the holdout get fresh sources that no tuning has used; the two before them join the tune set ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
-- No announcement points for a logo or other text that stays on screen or keeps coming back ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)).
+- Two talk holdout sources, a podcast and a vlog, are to be replaced by fresh ones never used for tuning; the two used ones then join the tune set ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
+- A logo or other text that stays on screen or keeps coming back gives no announcement points ([#1909](https://github.com/FerventOrange/cutpoint/issues/1909)).
 - Vision rating on by default, after the labelled set shows a gain ([#1392](https://github.com/FerventOrange/cutpoint/issues/1392)).
 - Exports keep the picture's timing: a clip of an MP4, MOV or MKV recording starts on the frame shown at the cut ([#2194](https://github.com/FerventOrange/cutpoint/issues/2194)), and an export keeps its sources' frame rate when they all share one ([#2186](https://github.com/FerventOrange/cutpoint/issues/2186)).
 - Joined program streams and stream copies: a joined `.mpg` gets a stream copy ([#2197](https://github.com/FerventOrange/cutpoint/issues/2197)), a jump ahead is not missed by the timing map ([#2198](https://github.com/FerventOrange/cutpoint/issues/2198)), and a clip of a recording read through its stream copy no longer judders at some start times ([#2200](https://github.com/FerventOrange/cutpoint/issues/2200)).
@@ -84,8 +84,8 @@ The footage category is already detected for each source. Known limits are liste
 ## 0.10.0: Auto everywhere and parity
 
 - **Done when:** a mixed folder, an audio-only podcast and a lite install each give a sensible edit with no flags, and every request the AI Chat can serve has a CLI and agent equivalent.
-- The tune set gets a labelled mixed-footage source, with the category per segment ([#903](https://github.com/FerventOrange/cutpoint/issues/903)).
 - **Measured by:** a category accuracy run on the labelled sources (full and lite, with and without vision) with no source worse, a parity table checked by tests (chat operation to CLI command), and `cutpoint edit` on an audio file and on a mixed folder end to end on real footage.
+- The tune set gets a labelled mixed-footage source, with the category per segment ([#903](https://github.com/FerventOrange/cutpoint/issues/903)).
 - Category per segment of one project ([#903](https://github.com/FerventOrange/cutpoint/issues/903)) and mixed 360 and flat folders ([#341](https://github.com/FerventOrange/cutpoint/issues/341)).
 - Measure detection on lite installs ([#904](https://github.com/FerventOrange/cutpoint/issues/904)) and Auto following a Talk best guess without vision ([#914](https://github.com/FerventOrange/cutpoint/issues/914)).
 - Audio-only input such as podcasts ([#908](https://github.com/FerventOrange/cutpoint/issues/908)).
