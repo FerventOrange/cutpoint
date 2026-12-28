@@ -147,6 +147,8 @@ class _JobRequest:
     undo: list[Callable[[], None]] = field(default_factory=list)
     # WARNING lines ``on_success`` leaves for the job's log (record_export's)
     warnings: list[str] = field(default_factory=list)
+    # ``(code, message)`` warnings the job's warnings panel shows too, as the CLI's do (#1862)
+    coded: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -414,7 +416,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
             s.pop("ad_cut", None)
         # the rows dropped as ads: the export's own ad_in_pick (``clips --segments``) names them
         cuts = ad_row_warnings(saved, segments, by_ad)
-        r.warnings += [message for code, message in cuts if code == "ad_cut_in_sequence"]
+        r.coded += [(code, message) for code, message in cuts if code == "ad_cut_in_sequence"]
     extend = body.get("extend", 0)
     if number_in(extend, 0, MAX_EXTEND_S) is None:
         raise bad(f"extend must be 0-{MAX_EXTEND_S:g} seconds")
@@ -824,6 +826,17 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
     def on_result(job: Job) -> None:
         for line in r.warnings:  # what on_success could not record as always
             job.note("WARNING", line)
+        for _, line in r.coded:  # the log, and the envelope's warnings the page lists
+            job.note("WARNING", line)
+        if r.coded:
+            got = (job.result or {}).get("warnings")
+            job.result = {
+                **(job.result or {}),
+                "warnings": [
+                    *(got if isinstance(got, list) else []),
+                    *({"code": code, "message": line, "files": []} for code, line in r.coded),
+                ],
+            }
         if spec.on_result:
             spec.on_result(job)
 

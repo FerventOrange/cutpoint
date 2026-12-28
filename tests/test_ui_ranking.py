@@ -436,3 +436,17 @@ def test_concurrent_cuda_probes_run_one_child(monkeypatch):
         t.join(5)
     assert answers == [True] * 5
     assert count == 1
+
+
+def test_a_preview_card_lists_no_moment_dropped_as_an_ad_and_ranks_without_it() -> None:
+    """#1862: the rows the chat card draws leave a dropped moment out, with the ranks of the
+    others counting without it, so the card never receives a row it would have to mark."""
+    from cutpoint.ui.ranking import _ranking_rows  # noqa: PLC0415
+
+    def cand(n: int, **extra: Any) -> dict[str, Any]:
+        return {"id": f"h{n:03d}", "source": f"/v/a{n}.mp4", "start": 0.0, "end": 9.0,
+                "score": 1.0, "label": "m", **extra}  # fmt: skip
+
+    hl = {"candidates": [cand(1), cand(2, ad_status="dropped"), cand(3, ad_status="trimmed")]}
+    rows = _ranking_rows(hl, hl)
+    assert [(r["cli_id"], r["rank"], r["was"]) for r in rows] == [("h001", 1, 1), ("h003", 2, 2)]
