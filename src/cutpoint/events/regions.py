@@ -415,6 +415,9 @@ class HudPreset:
         events: Event types (raw ``events`` entries, see
             :mod:`cutpoint.events.eventtypes`).
         source: The preset's ``source`` ("discovered" for one made by discovery).
+        webcams: The boxes (x, y, w, h in reference px) the vision HUD map of a discovered
+            preset marked as the streamer's webcam (``discovery.hud_map``, in one frame or
+            more): only the still-screen test leaves them out (#1875).
     """
 
     game: str
@@ -429,6 +432,7 @@ class HudPreset:
     hype: str = ""
     events: tuple[dict[str, Any], ...] = ()
     source: str = ""
+    webcams: tuple[tuple[int, int, int, int], ...] = ()
 
     def all_regions(self, picture: Picture | None = None) -> tuple[Region, ...]:
         """Preset regions plus the generic big-text region when enabled, placed on the
@@ -438,14 +442,15 @@ class HudPreset:
         return self.regions
 
     def key(self) -> dict[str, Any]:
-        """Extra cache-key fields of the preset."""
+        """Extra cache-key fields of the preset. ``webcams`` only when there are any: a preset
+        without them keeps the key, so its cached results, it had before #1875."""
         return {
             "phrases": list(self.phrases),
             "feed": self.feed,
             "bigtext": self.bigtext,
             "preset_tags": list(self.player_tags),
             "source": self.source,
-        }
+        } | ({"webcams": [list(b) for b in self.webcams]} if self.webcams else {})
 
 
 def bigtext_region(picture: Picture | None = None) -> Region:
@@ -595,7 +600,27 @@ def preset_from_dict(data: dict[str, Any], path: Path | None = None) -> HudPrese
         hype=str(data.get("hype", "")),
         events=events,
         source=str(data.get("source", "")),
+        webcams=_webcam_boxes(data),
     )
+
+
+def _webcam_boxes(data: dict[str, Any]) -> tuple[tuple[int, int, int, int], ...]:
+    """The ``webcam`` boxes of a discovered preset's ``discovery.hud_map`` elements (reference
+    px), confirmed or not: the map seldom marks a webcam in two of its frames, and these boxes
+    only mask the still-screen test (#1875). Malformed entries are left out."""
+    disc = data.get("discovery") if data.get("source") == "discovered" else None
+    hud = disc.get("hud_map") if isinstance(disc, dict) else None
+    out: list[tuple[int, int, int, int]] = []
+    for e in as_list(hud.get("elements")) if isinstance(hud, dict) else []:
+        box = e.get("box") if isinstance(e, dict) and e.get("kind") == "webcam" else None
+        if not isinstance(box, list) or len(box) != 4:
+            continue
+        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in box):
+            continue
+        x, y, w, h = (round(v) for v in box)
+        if w > 0 and h > 0:
+            out.append((x, y, w, h))
+    return tuple(dict.fromkeys(out))
 
 
 def as_list(v: Any) -> list[Any]:

@@ -1175,6 +1175,40 @@ def _picture_cells(
     return None if cells.all() else cells
 
 
+def _union_share(
+    rects: list[tuple[int, int, int, int]], picture: Picture, size: tuple[int, int]
+) -> float:
+    """The share of the game ``picture`` (as :func:`_picture_share`) that the union of
+    ``rects`` (x, y, w, h in px of a ``size`` frame) covers, overlaps counted once."""
+    x0, y0, x1, y1 = _inside_bars(picture, size) or (0.0, 0.0, float(size[0]), float(size[1]))
+    clipped = [(max(x, x0), max(y, y0), min(x + w, x1), min(y + h, y1)) for x, y, w, h in rects]
+    clipped = [c for c in clipped if c[2] > c[0] and c[3] > c[1]]
+    xs = sorted({v for c in clipped for v in (c[0], c[2])})
+    ys = sorted({v for c in clipped for v in (c[1], c[3])})
+    area = sum(
+        (b - a) * (d - c)
+        for a, b in pairwise(xs)
+        for c, d in pairwise(ys)
+        if any(r[0] <= a and b <= r[2] and r[1] <= c and d <= r[3] for r in clipped)
+    )
+    return area / max(1.0, (x1 - x0) * (y1 - y0))
+
+
+def _webcam_rects(
+    boxes: tuple[tuple[int, int, int, int], ...], picture: Picture, size: tuple[int, int]
+) -> list[tuple[int, int, int, int]]:
+    """The HUD map's webcam ``boxes`` (reference px) as (x0, y0, x1, y1) px of a ``size``
+    frame for the still-screen test (#1875); none when together they cover more than
+    :attr:`~cutpoint.events.menu_rules.MenuParams.static_webcam_max_share` of the game
+    ``picture`` (so no box is either)."""
+    width, height = size
+    m = ref_map(width, height)
+    rects = [m.rect(x, y, w, h, width, height) for x, y, w, h in boxes]
+    if not rects or _union_share(rects, picture, size) > MENU.static_webcam_max_share:
+        return []
+    return [(x, y, x + w, y + h) for x, y, w, h in rects]
+
+
 class OcrInterpretation:
     """The interpretation of :func:`detect_ocr_events`: :class:`FrameRec` records in,
     events out (counts go into ``stats``). A live read gives it each record as the
@@ -1219,6 +1253,12 @@ class OcrInterpretation:
         self.still_cells = _picture_cells(self.still_rect, picture, size)  # None: all of them
         seen = area >= MENU.static_min_area and (self.still_cells is None or self.still_cells.any())
         self.still_runs = StillRuns(params.fps) if self.menus and seen else None
+        # the HUD map's webcam boxes leave the still test with the chat (#1875)
+        self.webcams = (
+            _webcam_rects(preset.webcams, picture, size)
+            if self.still_runs is not None and preset is not None
+            else []
+        )
         if self.menus:
             stats["static_area"] = round(area, 2)
         self.region_events: dict[str, list[dict[str, Any]]] = {}
@@ -1243,7 +1283,8 @@ class OcrInterpretation:
         self.row_boxes: dict[str, Counter[tuple[int, float]]] = {}
         self.row_lines: dict[str, dict[str, int]] = {}
         # the thumbnail of each frame record with a still run id (its index), only when a region
-        # can be labelled chat, whose cells then leave the still test (#1850)
+        # can be labelled chat, whose cells then leave the still test (#1850), or there are
+        # webcam boxes (#1875)
         self.thumbs: dict[int, np.ndarray] = {}
         if self.discovered:
             self.row_boxes = {name: Counter() for name in self.lines}
@@ -1339,7 +1380,7 @@ class OcrInterpretation:
                 if self.still_cells is not None:
                     grey = grey[self.still_cells]
                 self.frame_boxes[-1]["still"] = self.still_runs.add(rec.t, grey)
-                if self.discovered and self.lines:
+                if (self.discovered and self.lines) or self.webcams:
                     self.thumbs[len(self.frame_boxes) - 1] = rec.thumb
         return new
 
@@ -1580,10 +1621,12 @@ class OcrInterpretation:
     def _still_without_chat(self, chat: dict[str, list[dict[str, Any]]]) -> None:
         """Give the frame records their still run ids again without the thumbnail cells that
         the chat bands of the ``chat`` regions (their :meth:`_bands`; the whole region without
-        any) touch: stream chat scrolls on while the menu behind it holds still (#1850). Only
-        cells inside the picture count (:func:`_picture_cells`). Left as they are when the other
-        cells see less than :attr:`MenuParams.static_min_area` of the picture."""
-        if not chat or not self.thumbs:
+        any) touch: stream chat scrolls on while the menu behind it holds still (#1850), and
+        without those of the HUD map's webcam boxes (:attr:`webcams`, #1875). Only cells inside
+        the picture count (:func:`_picture_cells`). When the other cells see less than
+        :attr:`MenuParams.static_min_area` of the picture, the webcam's stay in; when they still
+        do, the records are left as they are."""
+        if not self.thumbs:
             return
         boxes = []
         for name, bands in chat.items():
@@ -1592,16 +1635,27 @@ class OcrInterpretation:
             rows = [(b["y0"], b["y1"]) for b in bands if b["label"] == "chat"] if bands else None
             spans = [(y, y + h)] if rows is None else [(m.px_y(a), m.px_y(b)) for a, b in rows]
             boxes += [(x, math.floor(a), x + w, math.ceil(b)) for a, b in spans]
+        if self.webcams and self._still_without([*boxes, *self.webcams]):
+            self.stats["static_webcams"] = len(self.webcams)
+        elif boxes:
+            self._still_without(boxes)
+
+    def _still_without(self, boxes: list[tuple[int, int, int, int]]) -> bool:
+        """Give the frame records their still run ids again without the thumbnail cells
+        ``boxes`` (x0, y0, x1, y1 frame px) touch (:meth:`_still_without_chat`); False, and the
+        records left as they are, when no cell is left out or the other cells see less than
+        :attr:`MenuParams.static_min_area` of the picture."""
         clear = _clear_cells(self.still_rect, boxes)
         left = clear if self.still_cells is None else clear[self.still_cells]
         if left.all() or self.still_area * left.mean() < MENU.static_min_area:
-            return
+            return False
         if self.still_cells is not None:
             clear &= self.still_cells
         runs = StillRuns(self.interp.params.fps)
         for i, thumb in self.thumbs.items():
             record = self.frame_boxes[i]
             record["still"] = runs.add(record["t"], _grey(thumb)[clear])
+        return True
 
     def finish(self) -> list[dict[str, Any]]:
         """The events, after the menu frames' sightings are dropped (JSON presets)."""
