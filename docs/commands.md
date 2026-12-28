@@ -1040,7 +1040,7 @@ the process that holds it. A lock left by a killed run is taken over once its pr
   no footage plays twice.
 - Speech-aware cuts run last, on the final in and out points. Clips of one source never overlap.
 - A clip wholly inside another clip of its source is dropped (`nested_clip_dropped`).
-- A clip that reaches the first join of a joined recording that got no stream copy is dropped (`clip_after_join_refused`); the tails, padding and speech-aware moves of the others stop at that join.
+- A clip that reaches the first join of a joined recording that got no stream copy is dropped (`clip_after_join_refused`), after a jump back from the first time that occurs again; the tails, padding and speech-aware moves of the others stop there.
 - With `--sequence`, the Export setting or `--no-speech-aware` decides for every row, and
   `--no-smart-tail` also turns off event tails.
 - A segment key `exact: true` cuts at exactly `start` and `end`; `assemble` joins it with hard cuts.

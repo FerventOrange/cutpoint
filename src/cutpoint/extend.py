@@ -162,6 +162,7 @@ def apply_overrides(
     plans: list[ExtendPlan],
     overrides: dict[str, dict[str, Any]] | None,
     padding: Padding | None = None,
+    refused: Collection[str] = (),
 ) -> None:
     """Merge ``--clip-override`` keys into the planned re-exports.
 
@@ -179,6 +180,8 @@ def apply_overrides(
         overrides: ``{file name or glob: {"speech_max_extend": S, ...}}``,
             matched case-insensitively against the clip file names.
         padding: The run's padding, the base for padding keys (default: none).
+        refused: Names of the clips refused at a join (#2197): a pattern that matches only
+            them is no error (their warning names them).
 
     Raises:
         ValueError: If a pattern matches no clip, or a key or value is invalid.
@@ -196,6 +199,8 @@ def apply_overrides(
         pads = seconds_keys(keys, PAD_KEYS, where)
         hits = [p for p in plans if fnmatch.fnmatch(p.name.lower(), pattern.lower())]
         if not hits:
+            if any(fnmatch.fnmatch(n.lower(), pattern.lower()) for n in refused):
+                continue
             raise ValueError(f"--clip-override {pattern}: matches no clip in the folder")
         for plan in hits:
             plan.entry = plan.entry | limits
@@ -642,6 +647,7 @@ def _plan_extend(
         if (found := tsrepair.refusal(cast("Path", source_path(s)))) is not None
     }
     gone: dict[str, str] = {}  # refused clip: its source
+    left: dict[str, dict[str, Any]] = {}  # in place, a refused clip that stays: its entry
     for f in files:
         e = by_file.get(f.name)
         if e is None:
@@ -664,16 +670,24 @@ def _plan_extend(
                 "exported by an older cutpoint); export the clips again with `cutpoint clips`"
             )
         if (refusal := refusals.get(e.get("source", ""))) is not None:
-            if float(e["end"]) > refusal.from_s:
-                lead = (
-                    f"Left {f.name} as it is"
-                    if in_place
-                    else f"Did not write {f.name} into the new folder"
-                )
+            # as clips: the picked moment decides; its additions stop at the join
+            if _pick(e)[1] > refusal.from_s:
+                if not f.is_file():  # in place, one an interrupted run had finished
+                    lead = f"Did not make {f.name} again"
+                    missing.append(f.name)
+                elif in_place:
+                    lead = f"Left {f.name} as it is"
+                    left[f.name] = e
+                else:
+                    lead = f"Did not write {f.name} into the new folder"
                 refusal.warn(f.name, e["source"], logger, left=lead)
                 gone[f.name] = e["source"]
                 continue
-            e = {**e, "max_end": min(e.get("max_end", refusal.from_s), refusal.from_s)}
+            e = {
+                **e,
+                "end": min(float(e["end"]), refusal.from_s),
+                "max_end": min(e.get("max_end", refusal.from_s), refusal.from_s),
+            }
         src = _read_path(e)
         if str(src) not in infos:
             infos[str(src)] = probe(src)
@@ -685,8 +699,7 @@ def _plan_extend(
 
     if gone and not plans:
         raise tsrepair.all_refused(gone)
-    apply_overrides(plans, clip_overrides, padding)
-    left = {n: by_file[n] for n in gone} if in_place else {}
+    apply_overrides(plans, clip_overrides, padding, refused=gone)
     return _ExtendJob(
         fmt_d, fmt, vertical, plans, skipped, all_sources, project, foreign, missing, left
     )

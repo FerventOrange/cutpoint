@@ -16,7 +16,8 @@ The jumps come from the recording's timing map (:mod:`cutpoint.timing`), read on
 packets. The verdict is cached per source as ``timeline.json``; the copies are listed in
 ``<cache>/timeline-index.json`` and kept until the cache is cleared. When no copy can be made the
 verdict keeps where the first join is and why (:func:`refusal`): ``cutpoint clips`` refuses the
-clips that reach it (#2197).
+clips that reach it, or every clip from the first time that occurs again after a jump back
+(#2197).
 """
 
 from __future__ import annotations
@@ -118,6 +119,9 @@ _REPORTED: set[tuple[str, int]] = state.register_container(__name__, "_REPORTED"
 # stage key -> the message of the copy that failed this run: not tried again (a copy that
 # appears halfway would drop the caches this run wrote), the warning code still reported
 _FAILED: dict[str, str] = state.register_container(__name__, "_FAILED", {})
+# cache folder -> the refusal of a copy that failed this run, also when saving it failed (a
+# full cache disk); a copy made lifts it
+_REFUSED: dict[str, Refusal] = state.register_container(__name__, "_REFUSED", {})
 
 
 @dataclass(frozen=True)
@@ -183,25 +187,40 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Refusal:
-    """The clips of a recording whose stream copy could not be made are refused from its first
-    join, at ``from_s`` (s, from the file's start, where its clips are planned: before that join
-    every reading of it agrees), because of ``why`` (#2197). ``known`` False: where the join is
-    could not be read (no timing map), so every clip is refused (``from_s`` 0)."""
+    """The clips of a recording whose stream copy could not be made are refused from ``from_s``
+    (s, from the file's start, where its clips are planned), because of ``why`` (#2197): its
+    first join, where readings of it start to differ. Before it every reading agrees only where
+    no time occurs again: ``repeats``, a jump back brought times before the join back, and a
+    seek to one can land after the join, so ``from_s`` is the earliest such time (0: all of
+    it). ``known`` False: where the join is could not be read (no timing map), so every clip
+    is refused (``from_s`` 0)."""
 
     from_s: float
     why: str
     known: bool = True
+    repeats: bool = False
 
     def warn(self, name: str, source: str, log: logging.Logger, *, left: str = "") -> None:
         """The ``clip_after_join_refused`` warning for the clip ``name`` of ``source``.
         ``left``: what ``extend`` did with the clip instead (it was not re-exported)."""
         recording = source_path(source).name
-        where = (
-            f"it reaches the first join of {recording} (at {self.from_s:.2f} s)"
-            if self.known
-            else f"where the first join of {recording} is could not be read"
-        )
-        then = "from that join on" if self.known else "of that recording"
+        then = "of that recording"
+        if not self.known:
+            where = f"where the first join of {recording} is could not be read"
+        elif self.repeats and self.from_s <= 0:
+            where = (
+                f"the timestamps of {recording} start over at its first join, so no place in "
+                "it can be found reliably"
+            )
+        elif self.repeats:
+            where = (
+                f"it reaches {self.from_s:.2f} s of {recording}, whose timestamps from there on "
+                "occur again after its first join"
+            )
+            then = "from there on"
+        else:
+            where = f"it reaches the first join of {recording} (at {self.from_s:.2f} s)"
+            then = "from that join on"
         jsonout.log_warn(
             "clip_after_join_refused",
             f"{left or f'Refused {name}'}: {where}, and no correct stream copy of that "
@@ -233,7 +252,10 @@ def refusal(src: Path) -> Refusal | None:
     one or was never judged. One whose first join is not known refuses every clip. A later run
     tries the copy again (:func:`ensure_copy`, once per process); a copy it makes lifts it."""
     try:
-        stored = cache.load_json(cache.source_folder(src) / TIMELINE_FILE)
+        folder = cache.source_folder(src)
+        if (held := _REFUSED.get(str(folder))) is not None:
+            return held
+        stored = cache.load_json(folder / TIMELINE_FILE)
     except OSError:
         return None
     verdict = Verdict.from_json(stored)
@@ -246,7 +268,7 @@ def refusal(src: Path) -> Refusal | None:
     why = why if isinstance(why, str) else ""
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return Refusal(0.0, why, known=False)  # where the join is was not read: all of it
-    return Refusal(float(at), why)
+    return Refusal(float(at), why, repeats=entry.get("repeats") is True)
 
 
 def refused_from(src: Path) -> float | None:
@@ -255,20 +277,26 @@ def refused_from(src: Path) -> float | None:
     return None if found is None else found.from_s
 
 
-def first_join(cdir: Path, io: Path) -> float | None:
-    """Where the first join of the recording read at ``io`` is (s, from the file's start as its
-    clips count, :attr:`~cutpoint.ffmpeg_utils.MediaInfo.fstart`): the earliest first jump of
-    its streams in its timing map in ``cdir``; None without the map, a jump in it or a probe."""
+def first_join(cdir: Path, io: Path) -> tuple[float, bool] | None:
+    """``(from where the clips of the recording read at io are refused, whether a time before
+    its first join occurs again)`` (s, from the file's start as its clips count,
+    :attr:`~cutpoint.ffmpeg_utils.MediaInfo.fstart`), from its timing map in ``cdir``: the
+    earliest first jump of its streams, or the earliest time a later jump lands on below it
+    (a jump back: a seek to a time from there can land after the join). None without the map,
+    a jump in it or a probe."""
     known = timing.TimingMap.from_json(cache.load_json(cdir / timing.MAP_FILE))
-    joins = [s.jumps[0].before for s in known.streams if s.jumps] if known is not None else []
+    streams = known.streams if known is not None else ()
+    joins = [s.jumps[0].before for s in streams if s.jumps]
     if not joins:
         return None
+    join = min(joins)
+    again = [j.after for s in streams for j in s.jumps if j.after < join]
     try:
         with stage.unrepaired():
             info = probe(io)
     except (FFmpegError, OSError):
         return None
-    return max(0.0, min(joins) - info.fstart)
+    return max(0.0, min([join, *again]) - info.fstart), bool(again)
 
 
 def scanned(info: MediaInfo) -> bool:
@@ -555,6 +583,7 @@ def _make_copy(
         _drop_stale_caches(cdir)
     size = copy.stat().st_size
     cache.save_json(cdir / TIMELINE_FILE, {**verdict.to_json(), "copy_size": size})
+    _REFUSED.pop(str(cdir), None)  # a copy made lifts a refusal of this run
     _register(key, copy, st)
     return copy
 
@@ -783,12 +812,23 @@ def _failed(src: Path, verdict: Verdict, why: str, key: str) -> None:
     """Warn that no copy of ``src`` could be made (``why``) and save, with its verdict, from
     where its clips are refused (:func:`refusal`); the next run tries the copy again."""
     cdir = cache.source_dir(src)
-    at = first_join(cdir, remap_source(src))
-    then = "the footage after the first join may be left out or wrong, and " + (
-        f"no clip that reaches that join (at {at:.2f} s) is exported"
-        if at is not None
-        else "where that join is could not be read, so no clip of it is exported"
-    )
+    found = first_join(cdir, remap_source(src))
+    at, repeats = found if found is not None else (None, False)
+    then = "the footage after the first join may be left out or wrong, and "
+    if at is None:
+        then += "where that join is could not be read, so no clip of it is exported"
+    elif repeats and at <= 0:
+        then += (
+            "its timestamps start over at that join, so no place in it can be found reliably "
+            "and no clip of it is exported"
+        )
+    elif repeats:
+        then += (
+            f"its timestamps from {at:.2f} s on occur again after that join, so no clip that "
+            f"reaches {at:.2f} s is exported"
+        )
+    else:
+        then += f"no clip that reaches that join (at {at:.2f} s) is exported"
     message = (
         f"{src.name}: {_jumps(verdict)}, but no stream copy could be made ({why}); it is "
         f"read as it is, so {then}"
@@ -798,7 +838,13 @@ def _failed(src: Path, verdict: Verdict, why: str, key: str) -> None:
     short = why.splitlines()[0] if why else ""
     if len(short) > WHY_CHARS:
         short = short[: WHY_CHARS - 3] + "..."
-    refused = {"from_s": None if at is None else round(at, 6), "why": short}
+    refused = {"from_s": None if at is None else round(at, 6), "why": short, "repeats": repeats}
+    # kept for this run too: a save that fails (a full disk) must not let its clips through
+    _REFUSED[str(cdir)] = (
+        Refusal(0.0, short, known=False)
+        if at is None
+        else Refusal(refused["from_s"], short, repeats=repeats)
+    )
     # read as it is from here: the next copy drops what these reads cache (no copy_size)
     with contextlib.suppress(OSError):
         cache.save_json(cdir / TIMELINE_FILE, {**verdict.to_json(), REFUSED: refused})

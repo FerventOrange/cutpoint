@@ -7,7 +7,7 @@ import json
 import logging
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -816,14 +816,14 @@ def test_render_and_manifest_after_read_error(plan_env, monkeypatch, tmp_path, c
 JOIN_S = 30.0
 
 
-def _no_copy(tmp_path: Path, join: float = JOIN_S) -> tuple[str, str]:
+def _no_copy(tmp_path: Path, join: float = JOIN_S, repeats: bool = False) -> tuple[str, str]:
     """``(a joined recording whose stream copy could not be made, its first join at ``join``,
     another recording)``, as their verdicts are saved (:func:`cutpoint.tsrepair.refusal`)."""
     joined, other = tmp_path / "rec.ts", tmp_path / "other.ts"
     for path in (joined, other):
         path.write_bytes(b"x")
     verdict = tsrepair.Verdict(1, 40.0, 80.0, True, True).to_json()
-    refused = {"from_s": join, "why": "ffmpeg failed: boom"}
+    refused = {"from_s": join, "why": "ffmpeg failed: boom", "repeats": repeats}
     cache.save_json(
         cache.source_dir(joined) / tsrepair.TIMELINE_FILE, {**verdict, "refused": refused}
     )
@@ -1312,3 +1312,76 @@ def test_warn_kept_warns_kept_sources_and_kept_clips(tmp_path, caplog, capsys):
     caplog.clear()
     planning.warn_kept(out, planning.ReplacePlan([], [], [], True, set(), {}), "unused")
     assert caplog.messages == []
+
+
+@pytest.mark.parametrize("join", [30.0, 40.0], ids=["exact clip refused", "exact clip kept"])
+def test_a_refused_exact_clip_does_not_swallow_the_moment_inside_it(plan_env, tmp_path, join):
+    """#2197: an exact clip 25-35 s that reaches the join (30 s) is refused, so the plain moment
+    26-28 s inside it, which reaches no join, is exported: before, it was dropped as nested
+    first and its footage was in neither clip. Under an exact clip that is kept (join 40 s), it
+    is still dropped as nested."""
+    joined, _ = _no_copy(tmp_path, join=join)
+    ordered = [
+        _moment("x", joined, 25.0, 35.0, label="exact", **EXACT),
+        _moment("p", joined, 26.0, 28.0, label="plain"),
+    ]
+    with jsonout.run("clips") as session:
+        plans = _plan_no_copy(ordered, tmp_path)
+
+    codes = [w["code"] for w in session.warnings]
+    if join == 30.0:
+        assert _names(plans) == {"002_plain.mp4": (26.0, 28.0)}
+        assert codes == ["clip_after_join_refused"]
+    else:
+        assert list(_names(plans)) == ["001_exact.mp4"]
+        assert codes == ["nested_clip_dropped"]
+
+
+def test_the_last_check_refuses_a_planned_clip_that_still_reaches_the_join(plan_env, tmp_path):
+    """The guard after planning: the tails, padding and speech pass stop at the join, so no plan
+    should end past it; one built so (the guard reached directly) is refused with its warning,
+    not exported or dropped unsaid."""
+    joined, _ = _no_copy(tmp_path)
+    (plan,) = _plan_no_copy([_moment("a", joined, 20.0, 29.0, label="a")], tmp_path)
+    late = replace(plan, name="002_late.mp4", end=JOIN_S + 0.1)
+    plans, gone = [plan, late], {}
+    refusal = tsrepair.refusal(Path(joined))
+    assert refusal is not None
+
+    with jsonout.run("clips") as session:
+        clips._refuse_past_join(plans, {joined: refusal}, gone)
+
+    assert [p.name for p in plans] == [plan.name]
+    assert gone == {"002_late.mp4": joined}
+    assert [w["message"].split(":")[0] for w in session.warnings] == ["Refused 002_late.mp4"]
+
+
+@pytest.mark.parametrize("again_at", [0.0, 8.0], ids=["starts over", "back to 8 s"])
+def test_after_a_jump_back_clips_are_refused_from_the_first_time_that_occurs_again(
+    plan_env, tmp_path, again_at
+):
+    """W1 (#2197): after a jump back a seek can land after the join, so clips are refused from
+    the earliest time that occurs again: all of them when the times start over, else those that
+    reach that time (8 s here; the join is later); one ending before it is planned."""
+    joined, _ = _no_copy(tmp_path, join=again_at, repeats=True)
+    ordered = [_moment("a", joined, 2.0, 6.0, label="a"), _moment("b", joined, 7.0, 9.0, label="b")]
+
+    with jsonout.run("clips") as session:
+        if not again_at:
+            with pytest.raises(ValueError, match="No clip could be exported: all 2 clip"):
+                _plan_no_copy(ordered, tmp_path)
+        else:
+            plans = _plan_no_copy(ordered, tmp_path)
+            assert _names(plans) == {"001_a.mp4": (2.0, 6.0)}
+
+    messages = [w["message"] for w in session.warnings if w["code"] == "clip_after_join_refused"]
+    if not again_at:
+        assert all("the timestamps of rec.ts start over at its first join" in m for m in messages)
+        assert len(messages) == 2
+    else:
+        assert messages == [
+            "Refused 002_b.mp4: it reaches 8.00 s of rec.ts, whose timestamps from there on occur "
+            "again after its first join, and no correct stream copy of that recording could be "
+            "made (ffmpeg failed: boom), so nothing from there on is exported until the copy can "
+            "be made"
+        ]

@@ -907,8 +907,15 @@ def _plan_edges(
 ) -> list[ClipPlan]:
     refused = refused or {}
     refused_clips: dict[str, str] = {}  # refused clip: its source
-    ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
     names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
+    # first (#2197): a refused exact clip neither holds nor swallows a plain moment
+    pairs = [
+        (n, m)
+        for n, m in zip(names, ordered, strict=True)
+        if not _refused(n, m["source"], m["end"], refused, refused_clips)
+    ]
+    names = [n for n, _ in pairs]
+    ordered = _held_at_exact([m for _, m in pairs])  # a plain moment's edges stop at an exact one
     inside = inside_exact(ordered)
     for i, j in inside.items():
         logger.warning(
@@ -929,8 +936,6 @@ def _plan_edges(
     plans: list[ClipPlan] = []
     limits = _tail_limits([m for _, m in kept])
     for (name, m), nxt in zip(kept, limits, strict=True):
-        if _refused(name, m["source"], m["end"], refused, refused_clips):  # before "outside"
-            continue
         if (refusal := refused.get(m["source"])) is not None:  # tails, padding, speech: to it
             m = {**m, "max_end": min(m.get("max_end", refusal.from_s), refusal.from_s)}
         src = io_paths[m["source"]]
@@ -1026,9 +1031,7 @@ def _plan_edges(
             )
     _warn_sticky_overlap(plans)
     split_padding(plans)
-    plans[:] = [
-        p for p in plans if not _refused(p.name, p.entry["source"], p.end, refused, refused_clips)
-    ]
+    _refuse_past_join(plans, refused, refused_clips)
     if refused_clips and not plans:
         raise tsrepair.all_refused(refused_clips)
     return plans
@@ -1048,6 +1051,16 @@ def _refused(
     refusal.warn(name, source, logger)
     gone[name] = source
     return True
+
+
+def _refuse_past_join(
+    plans: list[ClipPlan], refused: dict[str, tsrepair.Refusal], gone: dict[str, str]
+) -> None:
+    """Refuse, as :func:`_refused` does, each of ``plans`` whose final range still reaches the
+    join of its ``refused`` recording. A guard: the tails, padding and speech pass stop at the
+    ``max_end`` set at the join, so none should; a clip that did is refused with its warning,
+    never exported wrong or dropped unsaid."""
+    plans[:] = [p for p in plans if not _refused(p.name, p.entry["source"], p.end, refused, gone)]
 
 
 def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
