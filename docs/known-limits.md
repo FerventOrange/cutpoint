@@ -19,6 +19,8 @@ limit is fixed.
 - After a reload, the workspace shows the cut-short reminder only in the warnings of the job that gave it, not from the saved `settings.discovery_cut_short`; a plain `rerank` copies that record without a warning. (#2162)
 - A game whose HUD is an opaque panel across most of the bottom of the picture (a Doom-style status bar, an RTS console) is taken for a news lower third, so `--style auto` can call it ambiguous. (#2215)
 - In Cutpoint lite the HUD text check is replaced by a screen-text cue without OCR, which makes a source ambiguous gameplay at most. With `--vision-detect-all` in lite, a sure gameplay source the answer calls no game becomes ambiguous gameplay (still `gaming`). (#2215)
+- On a recording whose discovered HUD map marks a webcam box, gameplay in which the picture stands still next to a menu (within 15 s), or beside on-screen hint text, can be marked as menu time, and its events are then left out. (#1875)
+- A still menu beside a moving webcam is found only when the game's discovered HUD map marks the webcam box (a vision model at discovery) and the marked boxes together cover at most a fifth of the picture; otherwise the webcam's movement can hide the menu, and its events count as gameplay. (#1875)
 
 ## Talk
 
@@ -26,6 +28,8 @@ limit is fixed.
 - A recording gets the same transcript on every fresh analysis only on the same machine with the same GPU driver and library versions, whatever else is analysed with it; another GPU, driver or faster-whisper/ctranslate2 version can give a different one. (#2081)
 - When Whisper runs on the CPU, another number of CPU threads (a different machine, or `OMP_NUM_THREADS`) can give a different transcript. The first fresh analysis after the #2081 fix can also differ once from a transcript cached before it. (#2081)
 - The overlay layer, which runs only with `cutpoint events <project> --layers overlay`, reads every keyframe of a long talk source, so it is slow where it finds nothing: 452 s on a 139-minute podcast (about 3.3 s per minute of footage). (#1775)
+- The `ads` step does not mark an ad shorter than 10 s, so a one-line pitch inside a moment stays in it. (#1862)
+- A sponsor that is only thanked or named, with no pitch and nothing the audience is asked to do, is not marked as an ad. (#1862)
 
 ## Analysis
 

@@ -679,10 +679,16 @@ candidate or become a new one.
 #### Ads reader
 
 The `ads` step, for every style with speech, has the same text model (one choice per run) read
-each source's whole transcript and mark ad and sponsor reads: a speaker promoting a product,
-service or sponsor someone paid for, or their own merchandise, membership or course. Each one is
-an `ad` row of `events.json` (`AD` in `events.txt`); in this version it changes no score or moment.
+each source's whole transcript and mark ad and sponsor reads. Each one is an `ad` row of
+`events.json` (`AD` in `events.txt`).
 
+- The ranking shortens a moment that overlaps an ad, keeping its longest part outside the ad, and
+  leaves a moment that is half or more ad out of the automatic picks (`ad_status` in
+  [reference.md](reference.md)).
+- An ad is a sponsor read (a speaker naming a sponsor that pays for the show and pitching it) or
+  the creator's own sales pitch (merchandise, a membership or a course), with an offer or a call
+  to act. Talk about a company, money or a recommendation, thanks to supporters and a short
+  like-and-subscribe line are not ads.
 - Its readings are cached per source, so a re-analysis with the same transcript asks nothing.
 - Speech with no usable text model or consent, or a source none of whose pieces the model
   answered, gives one `ads_not_checked` warning per run.
