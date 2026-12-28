@@ -778,6 +778,7 @@ function renderMoments() {
   const resume = $('#resumeBtn'); // a stopped run of progress.json (#109); before analysis the empty state has its own
   resume.hidden = !hl || !p.run?.resumable;
   if (!resume.hidden) resume.dataset.label = resumeLabel(p.run);
+  renderRefused(p);
   renderRankUndo(); // the last ranking change's Undo/Redo, above the list
   $('.moments').classList.toggle('bare', !hl);
   $('#filterWrap').hidden = !list.length;
@@ -1058,6 +1059,29 @@ function folderArt() {
   ], '0 0 158 80');
   for (const [k, v] of Object.entries({ width: 158, height: 80, preserveAspectRatio: 'xMidYMid meet' })) el.setAttribute(k, v);
   return el;
+}
+
+/** What the export refuses of a recording whose repaired copy could not be made (#2197): its
+ * ``refused`` (from when, all of it, times that occur again, why the copy failed). The file's name
+ * leads when the project has several; it goes in as text, like the rest. */
+const REFUSED_FIX = { no_space: 'Free space in the cache folder', ffmpeg: 'Check ffmpeg' };
+function refusedText(src, several) {
+  const r = src.refused;
+  const because = { no_space: ' because the cache folder has too little free space', ffmpeg: ' because ffmpeg failed' }[r.reason] ?? '';
+  const fix = REFUSED_FIX[r.reason] ?? 'Free space in the cache folder (or check ffmpeg)';
+  return `${several ? `${src.name}: ` : ''}${r.all ? 'Clips of this recording' : `Clips after ${hms(r.from_s)} of this recording`}`
+    + ` can't be exported yet: its timestamps ${r.repeats ? 'start over' : 'jump'} where two recordings were joined, and Cutpoint could not make a repaired copy${because}. ${fix}, then export again: the export tries the repaired copy again.`
+    + (r.repeats ? ' Until the copy exists the preview can show the wrong picture for this recording.' : '');
+}
+
+/** The notice above the moments about the sources the export refuses: one line each, redrawn only when a line changed (a proxy poll reads the sources every 2 s and the note is a live region). */
+function renderRefused(p) {
+  const note = $('#refusedNote');
+  const lines = (p?.sources ?? []).filter((s) => s.refused).map((s) => refusedText(s, p.sources.length > 1));
+  note.hidden = !lines.length;
+  if (note.dataset.key === JSON.stringify(lines)) return;
+  note.dataset.key = JSON.stringify(lines);
+  note.replaceChildren(...lines.map((t) => h('p', {}, t)));
 }
 
 /** Why the picked source folder lists no videos: it could not be read (``source_error``). */

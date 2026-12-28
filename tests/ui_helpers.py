@@ -320,6 +320,38 @@ def cli_project(
     return p, seg
 
 
+def ad_row_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ad: bool
+) -> tuple[Path, dict[str, Any]]:
+    """The project ``cli`` with one moment whose end an ad trims (when ``ad``) and the row of it
+    as saved before the trim, untouched; planning reads no footage."""
+    import numpy as np  # noqa: PLC0415
+
+    from cutpoint import clips  # noqa: PLC0415
+    from cutpoint.assistant import edges  # noqa: PLC0415
+    from cutpoint.events.ad_time import mark_ad_time  # noqa: PLC0415
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    p, seg = cli_project(tmp_path, style="gaming")
+    src = str(seg["source"])
+    monkeypatch.setattr(edges, "probe", lambda path: media_info(duration=100.0))
+    monkeypatch.setattr(
+        clips.sources,
+        "audio_window",
+        lambda s, i, t0, t1: (np.full(int((t1 - t0) * 16000), 1e-4, dtype=np.float32), t0),
+    )
+    hl = cache.load_json(p / "highlights.json")
+    hl["sources"] = [{"path": src, "duration": 100.0}]
+    hl["candidates"] = [{"id": "h001", "source": src, "start": 0.0, "end": 20.0, "score": 50.0}]
+    if ad:
+        ev = {"events": [{"source": src, "start": 12.0, "end": 30.0, "kind": "text",
+                          "type": "ad", "label": "ad", "description": "a paid read"}]}  # fmt: skip
+        mark_ad_time(hl, ev)
+    cache.save_json(p / "highlights.json", hl)
+    return p, {"id": moment_id(src, 0.0, 20.0), "source": src, "start": 0.0, "end": 20.0,
+               "label": "m"}  # fmt: skip
+
+
 class FakeProc:
     """A job process that stays alive until ``release`` is set, then prints ``lines``, exits ``code``."""
 
