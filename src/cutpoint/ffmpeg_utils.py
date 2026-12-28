@@ -1684,9 +1684,9 @@ def clip_window(
 
 
 # Containers (ffprobe's format_name, first name) besides the MPEG-TS/PS whose clips are placed by
-# the file's own timestamps (:func:`key_placed`, #2194): MP4, MOV, M4V and 3GP ("mov"), MKV and
-# WebM ("matroska"). Measured with H.264, HEVC and VP9, constant and variable rates, edit lists
-# and a start time that is not 0. Any other (AVI, FLV, ...) is not measured: plain seek
+# the file's own timestamps (:func:`key_placed`, #2194): MP4, MOV, M4V, 3GP, 3G2 and MJ2 ("mov"),
+# MKV and WebM ("matroska"). Measured with H.264, HEVC and VP9, constant and variable rates,
+# edit lists and a start time that is not 0. Any other (AVI, FLV, ...) is not measured: plain seek
 KEY_PLACED_CONTAINERS = frozenset({"mov", "matroska"})
 
 
