@@ -30,6 +30,7 @@ from cutpoint import (
     runstate,
     stage,
     state,
+    tsrepair,
     winvol,
 )
 from cutpoint.assemble import check_joins, sequence_joins
@@ -867,6 +868,46 @@ class MediaLookups:
         with self.lock:
             self.gen += 1
             self.kept = {k: v for k, v in self.kept.items() if v[1] != p}
+
+
+# How ``Refusal.why`` starts for each cause of a copy that could not be made
+# (tsrepair._make_copy), as the stable code the page words its notice from; any other: "unknown"
+_REFUSED_CAUSES = (
+    ("too little free space", "no_space"),
+    ("ffmpeg failed", "ffmpeg"),
+    ("ffprobe failed", "ffmpeg"),
+    ("the copy was wrong", "ffmpeg"),
+)
+
+# (source path, content key) -> (checked at, its refused view): the sources poll asks for every
+# source again and again, and each ask stats the source and reads a file of its cache folder
+_REFUSED_SEEN: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = (
+    state.register_container(__name__, "_REFUSED_SEEN", {})
+)
+
+
+def refused_view(path: str, key: str) -> dict[str, Any] | None:
+    """What the page shows of a source whose clips the export refuses (#2197), None when it
+    refuses none: from when (``from_s``), whether all of it (``all``), whether times before the
+    join occur again so a preview can show the wrong picture (``repeats``), and ``reason``
+    (``no_space`` | ``ffmpeg`` | ``unknown``). ``key``: its :meth:`Media.key`. Read for the
+    recorded ``path`` as the export reads it, kept ``MEDIA_LOOKUP_S``."""
+    now = time.monotonic()
+    hit = _REFUSED_SEEN.get((path, key))
+    if hit is not None and now - hit[0] < MEDIA_LOOKUP_S:
+        return hit[1]
+    found = tsrepair.refusal(Path(path))
+    view = None
+    if found is not None:
+        why = found.why
+        view = {
+            "from_s": found.from_s,
+            "all": found.from_s <= 0,
+            "repeats": found.repeats,
+            "reason": next((c for start, c in _REFUSED_CAUSES if why.startswith(start)), "unknown"),
+        }
+    _REFUSED_SEEN[path, key] = (now, view)
+    return view
 
 
 _REMOTE: dict[str, bool] = state.register_container(

@@ -5,11 +5,16 @@ sends exactly what it sent before."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from assistant_helpers import CANDS, SEQ, FakeProvider, call, durations, run
 from cutpoint.ad_mark import DROPPED, TRIMMED
-from cutpoint.assistant import context, session
+from cutpoint.assistant import context, ops, session
+from cutpoint.assistant.edges import EdgePlanner
+from ui_helpers import ad_row_project
 
 
 def _table(marks: dict[str, str]) -> context.MomentTable:
@@ -72,12 +77,20 @@ def test_a_project_without_ad_marks_sends_the_rows_it_sent_before() -> None:
     assert '\\"ad\\"' not in sent
 
 
-def test_a_row_planned_shorter_for_an_ad_sends_the_model_no_ad_cut_key() -> None:
+def test_a_row_planned_shorter_for_an_ad_sends_the_model_no_ad_cut_key(
+    ui_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The planner keeps the page's ``ad_cut`` flag apart from the ranges and reasons the table
-    is given: a sequence row planned shorter (a trimmed moment) reads as any shortened row."""
-    table = _table({"c2": TRIMMED})
-    table.planned = {"c2": (40.0, 46.0)}  # what EdgePlanner.plan returns: ranges only
-    assert _sequence(table)[0]["len"] == 6.0
+    is given: a sequence row planned shorter (a trimmed moment) reads as any shortened row.
+    The plan is the real planner's, on a project whose ad trims the moment."""
+    project, row = ad_row_project(tmp_path, monkeypatch, ad=True)
+    plan, _reasons = EdgePlanner(project).explain([row])  # two parts: ranges and reasons only
+    assert plan[row["id"]][1] < 12.0 + 1e-6  # planned shorter than the saved 20 s
+    cand = {**row, "score": 50, "transcript": "they talk", "ad_status": TRIMMED}
+    table = context.MomentTable([cand], [dict(row)])
+    table.durations = ops.Durations({row["source"]: 100.0}, lambda _p: None)
+    table.planned = plan
+    assert _sequence(table)[0]["len"] == pytest.approx(plan[row["id"]][1] - plan[row["id"]][0])
     sent = json.dumps(context.build_messages(table, [], "hi", context.budget(8192)))
     assert "ad_cut" not in sent and context.sequence_block(table).count("ad_cut") == 0
 
