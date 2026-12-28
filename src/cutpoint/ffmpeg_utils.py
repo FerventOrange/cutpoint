@@ -1321,17 +1321,38 @@ def _mkvmerge_tags(stream: dict[str, Any]) -> bool:
     return any(key.startswith("_STATISTICS_") for key in stream.get("tags") or {})
 
 
-def _probe(path: Path) -> MediaInfo:
-    """:func:`probe` without the memo."""
-    data = ffprobe_json(path, show_format=True, show_streams=True)
-    streams = data.get("streams", [])
-    videos = [s for s in streams if s.get("codec_type") == "video"]
-    # cover art (an attached picture) is not the video; fall back to it when it is all there is
+# ffprobe's longer look (:func:`_probe`) into a file whose picture size its default one does not
+# find: H.264 in an MPEG-TS at 1 or 2 fps came 0x0 at 90000 fps, sized from 45 s on (#2230)
+LONG_PROBE = ("-analyzeduration", "120000000", "-probesize", "50000000")
+
+
+def _video_stream(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The video stream of ffprobe's ``data``: cover art (an attached picture) is not the
+    video, but is when it is all there is; None without one."""
+    videos = [s for s in data.get("streams", []) if s.get("codec_type") == "video"]
     video = next((s for s in videos if not s.get("disposition", {}).get("attached_pic")), None)
-    video = video or next(iter(videos), None)
+    return video or next(iter(videos), None)
+
+
+def _sized(video: dict[str, Any]) -> bool:
+    """Whether ffprobe gave the picture size of its ``video`` stream."""
+    return bool(_number(video.get("width")) and _number(video.get("height")))
+
+
+def _probe(path: Path) -> MediaInfo:
+    """:func:`probe` without the memo. A video stream the first look gives no picture size is
+    probed once more with :data:`LONG_PROBE`; when that sizes it neither, it is an error."""
+    data = ffprobe_json(path, show_format=True, show_streams=True)
+    video = _video_stream(data)
+    if video is not None and not _sized(video):
+        data = ffprobe_json(path, show_format=True, show_streams=True, options=LONG_PROBE)
+        video = _video_stream(data)
+    streams = data.get("streams", [])
     audios = [s for s in streams if s.get("codec_type") == "audio"]
     if video is None:
         raise FFmpegError(f"No video stream in {path}")
+    if not _sized(video):
+        raise FFmpegError(f"Cannot read {path}: its picture size could not be read")
     rate = video.get("avg_frame_rate") or "0/0"
     if rate == "0/0":
         rate = video.get("r_frame_rate") or "30/1"
@@ -1673,10 +1694,21 @@ def keyframe_window(info: MediaInfo, start: float, dur: float, digits: int = 3) 
     return _placed(info, start, dur, key_seek(info, round(start, digits), 10**-digits), digits)
 
 
+def _seek_from(seek: float) -> list[str]:
+    """The ``-ss`` of an MPEG-TS/PS read that seeks to ``seek`` (s, from the file's start, 3
+    decimals), none when that is at the file's start: such a seek lands by the packets' dts a
+    little before the file's start time, after the first key frame's packet where its picture
+    is shown two frames after it is decoded (H.264 with B-frames, at 6.6 fps or less), and
+    nothing was decoded up to the next key frame (#2230). Without it the read starts at the
+    first packet."""
+    return ["-ss", f"{seek:.3f}"] if round(seek, 3) > 0 else []
+
+
 def _placed(info: MediaInfo, start: float, dur: float, seek: float, digits: int) -> ClipWindow:
     """A read of ``dur`` s from ``start`` by the file's own timestamps (``-copyts``) that seeks
-    to ``seek``. ``seek`` and ``start`` count from the file's start, as ``-ss`` does with
-    ``-copyts`` too; the filters count on the file's own clock, from ``info.fstart``."""
+    to ``seek`` (:func:`_seek_from`). ``seek`` and ``start`` count from the file's start, as
+    ``-ss`` does with ``-copyts`` too; the filters count on the file's own clock, from
+    ``info.fstart``."""
     length = start - seek + dur + PLACE_SLACK_S
     pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
     # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts
@@ -1684,7 +1716,7 @@ def _placed(info: MediaInfo, start: float, dur: float, seek: float, digits: int)
     # the clip is held when there is no other. ``tpad`` repeats the last one of the source once,
     # as ``fps`` gives none when all are at 0.
     return ClipWindow(
-        ["-copyts", "-ss", f"{seek:.3f}", "-t", f"{length:.3f}"],
+        ["-copyts", *_seek_from(seek), "-t", f"{length:.3f}"],
         f"setpts='max(0,{pts})',tpad=stop=1:stop_mode=clone,",
         f"asetpts={pts},atrim=0:{dur:.3f},",
     )
@@ -1695,6 +1727,10 @@ KEY_SCAN_TIMEOUT_S = 10.0
 # How far (s) before a clip :func:`key_seek` looks for a key frame when none is found within
 # PLACE_LEAD_S
 KEY_SCAN_WIDE_S = 60.0
+# How far (s) before a clip :func:`key_seek` looks at most (#2230): x264's 250 frames between key
+# frames down to under 1 fps. When none is found, a clip within it of the file's start is read from
+# the file's start (at most this much decoded); a later one from KEY_SCAN_WIDE_S before the clip
+KEY_SCAN_MAX_S = 300.0
 # A frame is shown at most this long (s) after it is decoded (its pts after its dts)
 KEY_REORDER_S = 0.5
 
@@ -1721,9 +1757,12 @@ def key_seek(info: MediaInfo, start: float, slack: float = 1e-3) -> float:
     the frame at ``start`` (same count) is decoded: :data:`PLACE_SLACK_S` before the last key
     frame at or before it (``slack``: the rounding of ``start``), as the seek lands on a packet
     before the time asked for, or that far off by version. Looked for in the
-    :data:`PLACE_LEAD_S` before ``start``, then in the :data:`KEY_SCAN_WIDE_S`; when none is
-    found there, or the read fails (DEBUG), the read starts that far before ``start``, or at the
-    file's start. Read in the file ffmpeg reads (a staged copy, which
+    :data:`PLACE_LEAD_S` before ``start``, then in the :data:`KEY_SCAN_WIDE_S`, then in twice
+    as much before that each time, up to :data:`KEY_SCAN_MAX_S` (key frames minutes apart,
+    #2230); when none is found there, the read starts :data:`KEY_SCAN_WIDE_S` before ``start``,
+    or at the file's start when that is within it (DEBUG). When a read fails (DEBUG), it starts
+    :data:`PLACE_LEAD_S` before ``start``, or at the file's start. Read in the file ffmpeg reads
+    (a staged copy, which
     :func:`cutpoint.stage.unrepaired` changes), as :func:`probe` does."""
     return key_frame(info, start, slack)[1]
 
@@ -1752,13 +1791,14 @@ def _key_frame(
     """:func:`key_frame`, memoised per file and its :func:`file_stamp`: a clip's export reads
     its window several times."""
     clock_at = fstart + start  # on the file's clock, as ffprobe's -read_intervals and pts_time
-    for lead in (PLACE_LEAD_S, KEY_SCAN_WIDE_S):
+    lead, until = PLACE_LEAD_S, clock_at + 0.5
+    while True:
         try:
             data = ffprobe_json(
                 path,
                 entries="packet=pts_time,dts_time,flags",
                 streams="V:0",
-                options=("-read_intervals", f"{clock_at - lead:.3f}%{clock_at + 0.5:.3f}"),
+                options=("-read_intervals", f"{clock_at - lead:.3f}%{until:.3f}"),
                 timeout=KEY_SCAN_TIMEOUT_S,
             )
         except (FFmpegError, OSError) as err:
@@ -1775,9 +1815,15 @@ def _key_frame(
             return key - fstart, max(0.0, key - fstart - PLACE_SLACK_S)
         if start <= lead:  # read from the file's start
             break
-    lead = min(start, KEY_SCAN_WIDE_S)
-    logger.debug("%s: no key frame %.0f s before %.3f s", path.name, lead, start)
-    return None, start - lead
+        if lead >= KEY_SCAN_MAX_S:
+            logger.debug("%s: no key frame %.0f s before %.3f s", path.name, lead, start)
+            return None, start - KEY_SCAN_WIDE_S
+        if lead >= KEY_SCAN_WIDE_S:  # further back, twice as far each time, only what is new
+            lead, until = min(2 * lead, KEY_SCAN_MAX_S), clock_at - lead + PLACE_SLACK_S
+        else:
+            lead = KEY_SCAN_WIDE_S
+    logger.debug("%s: no key frame before %.3f s; reading from the file's start", path.name, start)
+    return None, 0.0
 
 
 # Codecs whose key frames, decoded alone (``-skip_frame nokey``), come out of an MPEG-TS/PS under
@@ -1805,17 +1851,20 @@ def picture_seek(path: Path | str, start: float, keyframe: bool = False) -> tupl
       when no key frame was found. Only for :data:`NOKEY_CODECS`: the others are read as by
       default, from the frame nearest to ``start``.
 
-    Any other container is seeked plainly (with ``keyframe``, the key frame at or before
+    An MPEG-TS/PS read at or near the file's start is not seeked (:func:`_seek_from`). Any
+    other container is seeked plainly (with ``keyframe``, the key frame at or before
     ``start``), as is a source ffprobe cannot read, so ffmpeg reports it."""
     nokey = ["-skip_frame", "nokey", "-noaccurate_seek"] if keyframe else []
     plain = [*nokey, "-ss", f"{start:.3f}"]
-    info = _ts_source(path) if start > 0 else None
+    info = _ts_source(path)
     if info is None:
         return plain, ""
+    if round(start, 3) <= 0:  # from the first packet, unseeked (:func:`_seek_from`)
+        return nokey, ""
     at = round(start, 3)
     key, seek = key_frame(info, at)
     half = 0.5 / float(info.fps)
-    head = ["-copyts", "-ss", f"{seek:.3f}"]
+    head = ["-copyts", *_seek_from(seek)]
     if keyframe and info.vcodec in NOKEY_CODECS:
         return [*nokey, *head], "" if key is None else f"trim=start={info.fstart + key - half:.6f},"
     clock = info.fstart + at
@@ -1886,18 +1935,21 @@ def key_read(
     timestamps (``-copyts``; any key frame can be decoded where that seek lands) and drops
     what comes before ``start``. With ``timed`` (their times are used), a codec not in
     :data:`NOKEY_CODECS` decodes every frame and keeps its key frames (``select``): decoded
-    alone they come under another one's time. Any other container, and a source ffprobe
-    cannot read, is seeked plainly."""
+    alone they come under another one's time. An MPEG-TS/PS read at or near the file's start
+    is not seeked (:func:`_seek_from`). Any other container, and a source ffprobe cannot read,
+    is seeked plainly."""
     nokey = ["-skip_frame", "nokey"]
-    info = _ts_source(path) if start > 0 else None
+    info = _ts_source(path)
     if info is None:
         return nokey, ["-ss", f"{start:.3f}"], ""
+    if round(start, 3) <= 0:  # from the first packet, unseeked (:func:`_seek_from`)
+        return nokey, [], ""
     clock = info.fstart + round(start, 3)
     half = 0.5 / float(info.fps)
     head = f"trim=start={clock - half:.6f},setpts='max(0,PTS-({clock:.6f})/TB)',"
     if timed and info.vcodec not in NOKEY_CODECS:
         nokey, head = [], f"select='eq(pict_type\\,I)',{head}"
-    seek = ["-noaccurate_seek", "-copyts", "-ss", f"{max(0.0, start - PLACE_SLACK_S):.3f}"]
+    seek = ["-noaccurate_seek", "-copyts", *_seek_from(start - PLACE_SLACK_S)]
     return nokey, seek, head
 
 
@@ -3939,10 +3991,12 @@ def decode_pcm_args(
 ) -> list[str]:
     """ffmpeg arguments (without the executable) for :func:`decode_pcm`; the samples are on
     the container's clock (:data:`AUDIO_CLOCK`), as in the analysis WAV (#1290). ``video``:
-    also read the video and discard it (:func:`video_clock_args`, MPEG-TS/PS)."""
+    also read the video and discard it (:func:`video_clock_args`, MPEG-TS/PS); such a read
+    from the file's start is not seeked (:func:`_seek_from`: the sound came 2 s late from a
+    4 fps one)."""
     args = ["-hide_banner", "-v", "error"]
     if start is not None:
-        args += ["-ss", f"{start:.3f}"]
+        args += _seek_from(start) if video else ["-ss", f"{start:.3f}"]
     args += ["-i", str(path)]
     if duration is not None:
         args += ["-t", f"{duration:.3f}"]
