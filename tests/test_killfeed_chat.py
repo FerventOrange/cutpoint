@@ -19,6 +19,7 @@ from cutpoint.events import killfeed, ocr_raw, ocr_read
 from cutpoint.events.common import Source
 from cutpoint.events.feed_parser import FeedParser
 from cutpoint.events.killfeed import OcrParams, detect_ocr_events
+from cutpoint.events.menu_rules import _clear_cells
 from cutpoint.events.ocr_read import (
     CHAT_LINES_PER_HOUR,
     CHAT_MERGE_WITHIN_S,
@@ -943,10 +944,15 @@ def _still_run(
     items: Callable[[int], list[tuple[Any, str, float]]],
     thumb: Callable[[int], np.ndarray],
     hud_items: Callable[[int], list[tuple[Any, str, float]]] | None = None,
+    webcams: tuple[list[int], ...] = (),
 ) -> dict[str, Any]:
     """The stats of a discovered preset's pass: ``feed`` reads ``items(second)``, the HUD area
-    looks like ``thumb(second)`` and ``hud`` reads ``hud_items(second)`` (else only detects)."""
-    data = {"game": "tilefall", "source": "discovered", "regions": []}
+    looks like ``thumb(second)`` and ``hud`` reads ``hud_items(second)`` (else only detects).
+    ``webcams``: boxes its HUD map marked as a webcam, each in one frame (#1875)."""
+    data: dict[str, Any] = {"game": "tilefall", "source": "discovered", "regions": []}
+    if webcams:
+        marks = [_webcam_mark(b) for b in webcams]
+        data["discovery"] = {"hud_map": {"elements": marks}}
     (path := tmp_path / "tilefall.json").write_text(json.dumps(data), encoding="utf-8")
     stats: dict[str, Any] = {}
     interp = OcrInterpretation(
@@ -1032,3 +1038,153 @@ def test_a_log_band_under_chat_stays_in_the_still_test(tmp_path: Path) -> None:
     stats = _still_run(tmp_path, feed, FULL_HUD, items, thumb)
     assert [b["label"] for b in stats["feed_regions"]["chat_box"]["bands"]] == ["chat", "feed"]
     assert stats["static_frames"] == 0
+
+
+# ---------------------------------- a still menu beside the streamer's webcam (#1875)
+
+
+def _webcam_mark(box: list[int], seen: int = 1) -> dict[str, Any]:
+    """A ``webcam`` element of a HUD map as discovery saves it (marked in ``seen`` frames)."""
+    mark: dict[str, Any] = {"kind": "webcam", "box": box, "seen": seen, "confirmed": seen >= 2}
+    return mark | ({} if seen >= 2 else {"why": "marked in one frame"})
+
+
+WEBCAM = [0, 700, 520, 380]  # reference px, 9.5 % of the picture
+
+
+def _menu_text(n: int) -> list[tuple[Any, str, float]]:
+    """Two lines of menu text over STILL: the evidence a still screen needs since #1875."""
+    lines = ("Choose a map", "Start the next round")
+    return [(_box(600 + 40 * i), s, 0.95) for i, s in enumerate(lines)] if n in STILL else []
+
+
+def _moving_in(
+    boxes: tuple[list[int], ...], still: range | None = STILL, seed: int = 0
+) -> Callable[[int], np.ndarray]:
+    """Thumbnails of FULL_HUD whose cells under ``boxes`` change every second; the others
+    hold still over ``still`` and change every second outside it (all the time: None)."""
+    rng = np.random.default_rng(seed)
+    moving = ~_clear_cells((0, 0, 1920, 1080), [(x, y, x + w, y + h) for x, y, w, h in boxes])
+
+    def thumb(n: int) -> np.ndarray:
+        calm = still is not None and n in still
+        # moving frames stay well off the still level, so none joins the still run by chance
+        out = np.full((18, 32, 3), 90 if calm else rng.integers(130, 256), np.uint8)
+        out[moving] = rng.integers(256, size=(int(moving.sum()), 1))
+        return out
+
+    return thumb
+
+
+def _webcam_run(
+    tmp_path: Path, thumb: Callable[[int], np.ndarray], webcams: tuple[list[int], ...]
+) -> dict[str, Any]:
+    return _still_run(tmp_path, GAME_FEED, FULL_HUD, lambda _: [], thumb, _menu_text, webcams)
+
+
+def test_a_still_menu_beside_a_moving_webcam_is_menu_time(tmp_path: Path) -> None:
+    """The webcam's cells left the still run of the menu beside it every second; the box the
+    HUD map marked in one frame leaves the still test (#1875)."""
+    stats = _webcam_run(tmp_path, _moving_in((WEBCAM,)), (WEBCAM,))
+    assert stats["static_webcams"] == 1
+    assert stats["static_frames"] == stats["menu_frames"] == len(STILL)
+    assert stats["menu_spans"] == [[300.0, 360.0]]
+
+
+def test_without_a_webcam_mark_the_moving_webcam_ends_the_still_runs(tmp_path: Path) -> None:
+    """No mark, no change: the picture moves, so there is no still screen (as before #1875)."""
+    stats = _webcam_run(tmp_path, _moving_in((WEBCAM,)), ())
+    assert "static_webcams" not in stats
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
+@pytest.mark.parametrize(
+    "boxes",
+    [
+        ([0, 0, 1000, 700],),  # 34 % of the picture
+        ([0, 0, 900, 440], [1000, 0, 900, 440]),  # 19 % each, 38 % together
+    ],
+)
+def test_webcam_marks_over_a_fifth_of_the_picture_stay_in_the_still_test(
+    tmp_path: Path, boxes: tuple[list[int], ...]
+) -> None:
+    """Leaving that much out would hide the game's own motion: none of the boxes is left out."""
+    stats = _webcam_run(tmp_path, _moving_in(boxes), boxes)
+    assert "static_webcams" not in stats
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
+def test_a_webcam_mark_outside_the_picture_changes_nothing(tmp_path: Path) -> None:
+    """A mark wholly off the frame (a corrupted or hand-edited preset) masks no cell."""
+    off = [5000, 5000, 100, 100]
+    stats = _webcam_run(tmp_path, _moving_in((WEBCAM,)), (off,))
+    assert "static_webcams" not in stats
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
+def test_busy_gameplay_beside_a_webcam_stays_gameplay(tmp_path: Path) -> None:
+    stats = _webcam_run(tmp_path, _moving_in((WEBCAM,), still=None), (WEBCAM,))
+    assert stats["static_webcams"] == 1
+    assert stats["static_frames"] == 0
+    assert stats["menu_spans"] == []
+
+
+def test_a_discovered_preset_takes_the_webcam_marks_of_its_hud_map() -> None:
+    elements = [
+        _webcam_mark([10, 616, 589, 464]),
+        _webcam_mark([4, 753, 461, 326], seen=2),
+        _webcam_mark([10, 616, 589, 464]),  # the same box again
+        {"kind": "chat", "box": [1600, 0, 300, 200], "seen": 2, "confirmed": True},
+        {"kind": "webcam", "box": [1, 2, 3]},
+        {"kind": "webcam", "box": [0, 0, 0, 10]},
+        {"kind": "webcam", "box": ["a", 0, 10, 10]},
+        {"kind": "webcam", "box": [True, 0, 10, 10]},
+        {"kind": "webcam", "box": ["0", "0", "10", "10"]},
+        {"kind": "webcam", "box": "0, 0, 10, 10"},
+        {"kind": "webcam", "box": [0, 0, 10, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, -10, 10]},
+        {"kind": "webcam", "box": [float("nan"), 0, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, float("inf"), 10]},
+        {"kind": "webcam", "box": [float("-inf"), 0, 10, 10]},
+        {"kind": "webcam", "box": [1e308, 0, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, 1e308, 10]},
+        "not an element",
+    ]
+    data = {
+        "game": "tilefall",
+        "source": "discovered",
+        "regions": [],
+        "discovery": {"hud_map": {"elements": elements}},
+    }
+    preset = preset_from_dict(data)
+    assert preset.webcams == ((10, 616, 589, 464), (4, 753, 461, 326))
+    assert preset.key()["webcams"] == [[10, 616, 589, 464], [4, 753, 461, 326]]
+    assert preset_from_dict(data | {"source": ""}).webcams == ()  # only discovery's map
+
+
+@pytest.mark.parametrize(
+    "discovery",
+    [
+        None,
+        {},
+        {"hud_map": {"elements": [{"kind": "chat", "box": [0, 0, 400, 400], "seen": 2}]}},
+        {"hud_map": "not a map"},
+    ],
+)
+def test_a_preset_without_webcam_marks_keeps_its_cache_key(discovery: Any) -> None:
+    """Its cached results stay valid (#1875): the key is the one of the version before."""
+    data: dict[str, Any] = {"game": "tilefall", "source": "discovered", "regions": []}
+    if discovery is not None:
+        data["discovery"] = discovery
+    preset = preset_from_dict(data)
+    assert preset.webcams == ()
+    assert preset.key() == {
+        "phrases": list(preset.phrases),
+        "feed": {},
+        "bigtext": True,
+        "preset_tags": [],
+        "source": "discovered",
+    }
