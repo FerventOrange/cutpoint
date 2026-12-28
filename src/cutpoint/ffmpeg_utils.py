@@ -23,6 +23,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1190,6 +1191,12 @@ class MediaInfo:
     # Where each audio stream starts (s, from the container start), in track order; empty
     # without audio.
     astarts: tuple[float, ...] = ()
+    # Time base of the video stream (ffprobe's ``time_base``: 1/90000 in an MPEG-TS/PS, 1/1000 in
+    # a Matroska file); None when ffprobe gives none.
+    vtime_base: Fraction | None = None
+    # Whether the video's frame rate is constant: ffprobe's ``r_frame_rate`` (the rate its
+    # timestamps keep) is its ``avg_frame_rate``.
+    constant_rate: bool = False
 
     @property
     def stored_width(self) -> int:
@@ -1385,6 +1392,7 @@ def _probe(path: Path) -> MediaInfo:
     width, height = int(video["width"]), int(video["height"])
     if rotation in (90, 270):  # decoded frames come out turned: the displayed size
         width, height = height, width
+    r_rate = _fraction(video.get("r_frame_rate"))
     return MediaInfo(
         path=Path(path),
         duration=duration,
@@ -1412,7 +1420,18 @@ def _probe(path: Path) -> MediaInfo:
         vindex=int(video.get("index") or 0),
         rotation=rotation,
         mirrored=stream_mirrored(video),
+        vtime_base=_fraction(video.get("time_base")),
+        constant_rate=r_rate is not None and r_rate == _fraction(video.get("avg_frame_rate")),
     )
+
+
+def _fraction(value: Any) -> Fraction | None:
+    """ffprobe's ``value`` (``"1/1000"``) as a positive Fraction, or None (missing, ``0/0``)."""
+    try:
+        got = Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        return None
+    return got if got > 0 else None
 
 
 def stream_rotation(stream: dict[str, Any]) -> int:
@@ -1691,7 +1710,8 @@ def keyframe_window(info: MediaInfo, start: float, dur: float, digits: int = 3) 
     """The read of :func:`clip_window` of an MPEG-TS/PS (or its timeline copy) with the picture:
     as :func:`placed_window`, from just before the key frame at or before ``start``
     (:func:`key_seek`) instead of a fixed lead."""
-    return _placed(info, start, dur, key_seek(info, round(start, digits), 10**-digits), digits)
+    key, seek = key_frame(info, round(start, digits), 10**-digits)
+    return _placed(info, start, dur, seek, digits, key)
 
 
 def _seek_from(seek: float) -> list[str]:
@@ -1704,22 +1724,132 @@ def _seek_from(seek: float) -> list[str]:
     return ["-ss", f"{seek:.3f}"] if round(seek, 3) > 0 else []
 
 
-def _placed(info: MediaInfo, start: float, dur: float, seek: float, digits: int) -> ClipWindow:
+def _placed(
+    info: MediaInfo, start: float, dur: float, seek: float, digits: int, key: float | None = None
+) -> ClipWindow:
     """A read of ``dur`` s from ``start`` by the file's own timestamps (``-copyts``) that seeks
-    to ``seek`` (:func:`_seek_from`). ``seek`` and ``start`` count from the file's start, as
-    ``-ss`` does with ``-copyts`` too; the filters count on the file's own clock, from
-    ``info.fstart``."""
+    to ``seek`` (:func:`_seek_from`). ``seek``, ``start`` and ``key`` (the key frame before the
+    clip, :func:`key_frame`) count from the file's start, as ``-ss`` does with ``-copyts`` too;
+    the filters count on the file's own clock, from ``info.fstart``. A picture on a coarse clock
+    is put back on its frame grid from ``key`` (:func:`_on_grid`)."""
     length = start - seek + dur + PLACE_SLACK_S
-    pts = f"PTS-({info.fstart + round(start, digits):.6f})/TB"
+    clock = f"{info.fstart + round(start, digits):.6f}"
+    pts = f"PTS-({clock})/TB"
+    grid = frame_grid(info)
     # No picture is dropped: ``fps`` takes the last one at 0, the one shown when the clip starts
     # (the first one after it when that is less than half a frame later), and the first one after
     # the clip is held when there is no other. ``tpad`` repeats the last one of the source once,
     # as ``fps`` gives none when all are at 0.
+    if grid is None or key is None:
+        video = f"setpts='max(0,{pts})',"
+    else:
+        video = _on_grid(grid, Fraction(clock), grid_anchor(info, info.fstart + key, grid))
     return ClipWindow(
         ["-copyts", *_seek_from(seek), "-t", f"{length:.3f}"],
-        f"setpts='max(0,{pts})',tpad=stop=1:stop_mode=clone,",
+        f"{video}tpad=stop=1:stop_mode=clone,",
         f"asetpts={pts},atrim=0:{dur:.3f},",
     )
+
+
+# A video clock of this tick (s) or a coarser one cannot hold the frames of most rates: in a
+# Matroska file (1 ms) 60 fps frames are 16, 17 and 17 ms apart (#2200)
+COARSE_TICK_S = Fraction(1, 1000)
+# A frame of such a clock is put on its grid when it is at most this far (s) from it: the
+# clock's rounding moves a frame by half a tick; one farther off is not on that grid
+GRID_SNAP_S = Fraction(3, 2000)
+
+
+def frame_grid(info: MediaInfo) -> tuple[int, int] | None:
+    """``(ticks per second, frame duration in those ticks)`` of a fine clock on which the frames
+    of ``info``'s picture are put back on their grid (:func:`_on_grid`), or None: its clock is
+    fine (an MPEG-TS/PS: 90 kHz), its rate is not constant (:attr:`MediaInfo.constant_rate`: no
+    grid) or every frame is on a tick already (25 and 50 fps on 1 ms). The rate is
+    :attr:`MediaInfo.fps` (snapped: the ``19001/317`` of a 59.94 fps Matroska is 60000/1001), and
+    the clock both it and the file's clock count exactly in."""
+    tb, fps = info.vtime_base, info.fps
+    if tb is None or tb < COARSE_TICK_S or not info.constant_rate or fps <= 0:
+        return None
+    if (1 / (fps * tb)).denominator == 1:
+        return None
+    ticks = math.lcm(tb.denominator, fps.numerator)
+    return ticks, ticks * fps.denominator // fps.numerator
+
+
+# How long (s) from the key frame on :func:`grid_anchor` reads the frames' times
+GRID_READ_S = 1.0
+
+
+def grid_anchor(info: MediaInfo, key: float, grid: tuple[int, int]) -> int:
+    """Where (in the ticks of ``grid``, :func:`frame_grid`, on the file's clock) the frame grid of
+    ``info``'s picture runs through near its key frame at ``key`` (s, same clock): each frame's
+    time on the coarse clock is its time on the grid rounded, so the frames of the
+    :data:`GRID_READ_S` from ``key`` on that are on one grid (within :data:`GRID_SNAP_S`) tell
+    where it lies to a fraction of a tick, closer than the key frame's own time (off by up to
+    half a tick: a start that near the half point of a frame was put on the wrong one). The key
+    frame's time when the frames are not read (DEBUG) or tell nothing. Memoised as
+    :func:`key_frame`."""
+    from cutpoint.stage import staged_path  # noqa: PLC0415
+
+    ticks, step = grid
+    target = Path(staged_path(str(info.path)))
+    stamp = file_stamp(target)
+    tb = info.vtime_base
+    if stamp is None or tb is None:
+        return round(key * ticks)
+    return _grid_anchor(target, stamp, key, ticks, step, tb)
+
+
+@state.register_cache
+@lru_cache(maxsize=256)
+def _grid_anchor(
+    path: Path, _stamp: tuple[int, int, int], key: float, ticks: int, step: int, tb: Fraction
+) -> int:
+    """:func:`grid_anchor`, memoised per file and its :func:`file_stamp`."""
+    at = round(key * ticks)
+    try:
+        data = ffprobe_json(
+            path,
+            entries="packet=pts_time",
+            streams="V:0",
+            options=("-read_intervals", f"{key:.3f}%+{GRID_READ_S:g}"),
+            timeout=KEY_SCAN_TIMEOUT_S,
+        )
+    except (FFmpegError, OSError) as err:
+        logger.debug("%s: frame times not read; grid from the key frame: %s", path.name, err)
+        return at
+    half, near = tb * ticks / 2, GRID_SNAP_S * ticks
+    offsets = []  # each frame's time off the grid through the key frame (ticks)
+    for p in data.get("packets") or []:
+        t = _number(p.get("pts_time"))
+        if t is not None:
+            off = round(t * ticks) - at
+            off -= round(Fraction(off, step)) * step
+            if abs(off) <= near:
+                offsets.append(off)
+    lo, hi = max(offsets, default=0) - half, min(offsets, default=0) + half
+    return at + round((lo + hi) / 2) if lo <= hi else at
+
+
+def _on_grid(grid: tuple[int, int], clock: Fraction, anchor: int) -> str:
+    """Filters (ending in a comma) that put each frame of a picture on a coarse clock on its
+    frame grid (``grid``: :func:`frame_grid`) and the clip's start at 0, for :func:`_placed`'s
+    read from ``clock`` (s, on the file's clock), the grid running through the tick ``anchor``
+    (:func:`grid_anchor`).
+
+    On a millisecond clock a frame lands on the half point of an ``fps`` slot for about one start
+    in 25: it was rounded into the next slot, the one after it replaced it there and the emptied
+    slot repeated the frame before, every third frame of the whole clip at 60 fps (#2200). Here
+    each frame within :data:`GRID_SNAP_S` of the grid is put on it, in integer ticks of a fine
+    clock (no drift, 59.94 fps exact), and the start on the frame shown at it: the clip's frames
+    then sit on ``fps``'s slots. A frame farther off (after a join, of an uneven rate) keeps its
+    time, counted from that start too. The frame shown at the start is, as without the grid, the
+    last one less than half a frame after it."""
+    ticks, step = grid
+    first = math.ceil((clock * ticks - anchor) / step + Fraction(1, 2)) - 1
+    near = f"round((PTS-{anchor})/{step})*{step}"
+    limit = float(GRID_SNAP_S * ticks)
+    snapped = f"if(lte(abs(PTS-{anchor}-{near}),{limit:g}),{near},PTS-{anchor})"
+    return f"settb=1/{ticks},setpts='max(0,{snapped}-{first * step})',"
 
 
 # Limit (s) of each ffprobe read of :func:`key_seek`
