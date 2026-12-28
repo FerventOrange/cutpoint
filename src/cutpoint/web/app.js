@@ -214,7 +214,7 @@ function askEdges() {
       const from = new Map(body.segments.map((s) => [s.id, [s.start, s.end, JSON.stringify(rowFlags(s))]]));
       exportPlan.pid = pid;
       exportPlan.map = {};
-      for (const [id, e] of Object.entries(r.edges ?? {})) if (from.has(id)) exportPlan.map[id] = { start: e.start, end: e.end, reason: e.reason, from: from.get(id) };
+      for (const [id, e] of Object.entries(r.edges ?? {})) if (from.has(id)) exportPlan.map[id] = { start: e.start, end: e.end, reason: e.reason, ...(e.ad_cut ? { ad_cut: true } : {}), from: from.get(id) };
       renderSequence();
       // the rail and the length text show the export too; a trim error or Cut mode's reason just shown stays
       const m = $('#trimMsg');
@@ -994,15 +994,20 @@ function bitBadge(c) {
  * other moment (old projects have no ``ad_status``).
  */
 function adBadge(c) {
-  const tag = (word, why) => h('span', { class: 'tag ad', title: why }, word,
-    h('span', { class: 'vh', text: `, ${why.toLowerCase()}` }));
-  if (c.ad_status === 'dropped') return tag('Ad', 'Mostly an ad: not picked automatically');
+  if (c.ad_status === 'dropped') return adTag('Ad', 'Mostly an ad: not picked automatically');
   if (c.ad_status !== 'trimmed') return null;
   const was = c.ad_trimmed_from;
   const len = Number.isFinite(was?.start) && Number.isFinite(was?.end) ? was.end - was.start : null;
-  if (len == null) return tag('Ad cut', 'An ad was cut');
-  return tag('Ad cut', `Shortened from ${fmtLen(len)} to ${fmtLen(c.end - c.start)}: an ad was cut`);
+  if (len == null) return adTag('Ad cut', 'An ad was cut');
+  return adTag('Ad cut', `Shortened from ${fmtLen(len)} to ${fmtLen(c.end - c.start)}: an ad was cut`);
 }
+
+const adTag = (word, why) => h('span', { class: 'tag ad', title: why }, word,
+  h('span', { class: 'vh', text: `, ${why.toLowerCase()}` }));
+
+/** A sequence row planned shorter to leave an ad out (the route's ``ad_cut``): the same "Ad cut" mark. */
+const seqAdCut = (s) => (planned(s).ad_cut
+  ? adTag('Ad cut', 'Shortened to leave an ad out; the saved sequence is unchanged') : null);
 
 /**
  * "CRASH 0.91": a moment with a crash of crashes.json (util.js crashOf), with its confidence; a solid
@@ -3059,6 +3064,7 @@ const seqDur = (s, range) => {
     h('span', { class: 'vh', text: `, ${range}` }),
     tail ? h('span', { class: 'seq-tail', text: `cut ${(s.end - s.start).toFixed(1)} s + tail` }) : null,
     out ? h('span', { class: 'seq-tail', text: out }) : null,
+    seqAdCut(s),
     // a clip that is ready says nothing; one that is not gets the icon-only badge of the Moments tiles
     prepState(srcOf(s.source), s) === 'ready' ? null : prepBadge(srcOf(s.source), s, true));
 };

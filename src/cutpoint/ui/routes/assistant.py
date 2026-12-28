@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request
 
 from cutpoint import selfcheck
+from cutpoint.ad_mark import ad_bounds, ad_rows_by_id
 from cutpoint.assistant import context as ai_context
 from cutpoint.assistant import edges as ai_edges
 from cutpoint.assistant import intent_reader as ai_intent_reader
@@ -30,6 +31,7 @@ from cutpoint.config import (
 from cutpoint.events.dialogue import Line
 from cutpoint.pano import project as pano_project
 from cutpoint.projectfiles import EVENTS_JSON, TRANSCRIPT
+from cutpoint.segments import moment_id
 from cutpoint.ui.analysis import ProjectStyle, _color_after, _color_state, _flag, _seconds
 from cutpoint.ui.common import EVENT_TAILS, MAX_EXTEND_S, MAX_TIMING_S, REVERT, UI_DIR, bad, logger
 from cutpoint.ui.files import _highlights, _inside, _load, _own, _ui_folder, read_meta
@@ -211,9 +213,23 @@ def planned_edges(request: Request, pid: str, body: dict[str, Any]):
     segments = validate_segments(body.get("segments"), sources.entries(p), media)
     timing = _timing(body)
     planned, reasons = edge_planner(app, p).timed(timing).explain(segments)
+    # a row planned shorter to leave an ad out (#1862): only when true, so a project without
+    # ads answers as before; a row left at its raw range (planning failed) was not cut
+    by_ad = ad_rows_by_id((_highlights(p) or {}).get("candidates") or [], moment_id)
+    cut = {
+        s["id"]
+        for s in segments
+        if ad_bounds(s, by_ad).get("ad_cut")
+        and planned.get(s["id"], (s["start"], s["end"])) != (s["start"], s["end"])
+    }
     return {
         "edges": {
-            k: {"start": a, "end": b, **({"reason": reasons[k]} if k in reasons else {})}
+            k: {
+                "start": a,
+                "end": b,
+                **({"reason": reasons[k]} if k in reasons else {}),
+                **({"ad_cut": True} if k in cut else {}),
+            }
             for k, (a, b) in planned.items()
         }
     }
