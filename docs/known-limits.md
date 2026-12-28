@@ -32,6 +32,7 @@ limit is fixed.
 - A candidate that a must-include crash replaced does not come back when that crash goes away in a later `events` run; analyze the project again for that. (#2215)
 - A crash found from another transcript than the one cached now makes no crash moment, with a WARNING, until the crash step runs again. (#2215)
 - Out of memory in the background HUD OCR stops `analyze` with `low_memory`; `CUTPOINT_ANALYZE_OVERLAP=0` turns that overlap off. (#2215)
+- Each part of a source gets at most its style's count of candidates (`--max-candidates`; action-cam: one per 20 s, at least 4; no count for an open-list style) before ad reads are marked. A moment dropped as an ad keeps its slot, so the next best moment outside the ad is not listed in its place: a part that is mostly a sponsor read can list few pickable moments. (#1862)
 
 ## Vision
 

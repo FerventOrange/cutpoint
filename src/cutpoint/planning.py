@@ -54,6 +54,9 @@ MANIFEST_GENERATOR = "cutpoint"  # manifest ``generator``: written by clips / ex
 # the audio fade of an exact clip (``"exact": true``, a word splice of the AI Chat): only enough
 # against clicks, so a short word keeps its sound
 EXACT_AUDIO_FADE_S = 0.01
+# the least ad time in a ``--segments`` span that ``ad_in_pick`` names: a range that touches an
+# ad row by a rounding hair holds no second of the ad worth a warning
+MIN_AD_PICK_S = 0.1
 
 
 def select_moments(
@@ -119,6 +122,7 @@ def select_moments(
     pool = (
         [c for c in cands if pool_record.is_pool(c)] if visual_pool.project_has_pool(data) else []
     )
+    ranked: list[dict[str, Any]] = []  # the automatic ranking (none for ``ids``)
     if ids:
         by_id = {c["id"]: c for c in cands}
         missing = [i for i in ids if i not in by_id]
@@ -159,11 +163,12 @@ def select_moments(
         chosen = [c for c in chosen if c in fitted]
     if not ids and pool:
         chosen = _reserve(project, chosen, pool, len(chosen) if max_total else picks, max_total)
-    if not chosen and not ids and any(ad_mark.is_ad_dropped(c) for c in cands):
+    # the ad reason only when the ads rule left nothing to rank, not when a length cap did
+    if not chosen and not ids and not ranked and any(ad_mark.is_ad_dropped(c) for c in cands):
         raise ValueError(
             "No moments selected: every moment of the ranking lies in an ad or sponsor read. "
-            "Name moments with --ids (they are listed, marked as ads), or run the analysis "
-            "again with --skip ads to rank without the check"
+            "`cutpoint clips <project> --ids ID ...` exports one anyway (they are listed, "
+            "marked as ads), or run the analysis again with --skip ads to rank without the check"
         )
     if not chosen:
         raise ValueError("No moments selected")
@@ -175,11 +180,12 @@ def warn_ad_in_pick(
 ) -> None:
     """The run's one ``ad_in_pick`` WARNING for moments the user picked that lie in an ad or
     sponsor read (#1862): ``ids`` (the moments ``--ids`` named) for the ones the ads rule
-    dropped or trimmed, ``segments`` (the spans of a ``--segments`` file) for the ones over the
-    ad rows of events.json. Both are exported as they are; any other pick gets none (an
+    dropped (a trimmed one is stored outside its ads), ``segments`` (the spans of a
+    ``--segments`` file) for the ones over the ad rows of events.json by at least
+    :data:`MIN_AD_PICK_S`. Both are exported as they are; any other pick gets none (an
     automatic one leaves dropped moments out, a project's sequence is the user's)."""
     if ids:
-        named = sorted(f"{m['id']} ({m['ad_status']})" for m in moments if m.get("ad_status"))
+        named = sorted(f"{m['id']} (dropped)" for m in moments if ad_mark.is_ad_dropped(m))
         what = "--ids names", "exported as stored"
     elif segments:
         from cutpoint.events.ad_time import source_ad_spans, span_ad_share  # noqa: PLC0415
@@ -190,7 +196,11 @@ def warn_ad_in_pick(
             span_ad_share(by_src, m["source"], float(m["start"]), float(m["end"])) if by_src else 0
             for m in moments
         ]
-        named = [f"segment {i} ({s:.0%} ad)" for i, s in enumerate(shares, 1) if s > 0]
+        named = [
+            f"segment {i} ({f'{s:.0%}' if s >= 0.005 else 'under 1%'} ad)"
+            for i, (s, m) in enumerate(zip(shares, moments, strict=True), 1)
+            if s * (float(m["end"]) - float(m["start"])) >= MIN_AD_PICK_S
+        ]
         what = "--segments has", "not trimmed"
     else:
         return

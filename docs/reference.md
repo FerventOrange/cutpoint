@@ -132,7 +132,8 @@ command that `edit` runs gives it there too.
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision provider lacks the Vision consent. Nothing was sent | Allow vision in the Models tab of `cutpoint ui`, or add the key the message names to `vision_assistant.consent` |
 | `chat_consent_needed` | `analyze` (so `edit`) | The text model of the dialogue and ads steps (a hosted AI Chat model, or an Ollama on another machine) lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
 | `ads_not_checked` | `analyze` (so `edit`) | A source has speech but no ad check: no usable text model, no consent (beside `chat_consent_needed`), or no piece answered. Nothing new is marked there; earlier ad marks of that source, if any, are kept. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
-| `ad_in_pick` | `clips` (so `assemble`), `360 director` | `--ids` names moments marked as ads (`ad_status`), or a `--segments` span overlaps ad reads (its share in the message). They are exported as they are, not trimmed. Once per run | Tell the user which moments hold an ad; pick others if they did not mean it |
+| `ad_in_pick` | `clips` (so `assemble`), `360 director` | `--ids` or `--sequence` has moments dropped as ads (a trimmed one holds no ad), or a `--segments` span overlaps ad reads by 0.1 s or more (its share in the message). They are exported as they are. Once per run | Tell the user which moments hold an ad; pick others if they did not mean it |
+| `ad_cut_in_sequence` | `clips` / `assemble` `--sequence`, the workspace export's job log | A row saved before its moment was trimmed for an ad is exported with the trimmed edge, so the ad is left out (old and new range in the message). ui/review.json is not changed. Once per run | Tell the user the clip is shorter than the saved row and why |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
 | `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
@@ -676,6 +677,7 @@ saved sequence has no rows.
 | `smart_tail`, `speech_aware` | `false`: off for that clip; `true` otherwise. |
 | `sticky_start`, `sticky_end` | `true`: that edge stays where it was dragged, rolled or cut. |
 | `label` | The clip's label. |
+| `ad_cut` | Only when `true`: a row saved before its moment was trimmed for an ad is planned with the trimmed edge: only an edge not dragged (sticky), moved or `exact`; a clip with its smart edges off still follows. ui/review.json keeps the saved range. |
 
 The text table's `edges` column names the settings (`exact`, `no tail`, `no speech-aware`,
 `start sticky`, `end sticky`).
@@ -736,7 +738,8 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `ad_status` | The part of the moment outside the ad or sponsor reads is kept (`trimmed`): the longer side when the ad is in the middle, the longest stretch with several. A moment left shorter than its style's minimum, or covered by ads for half its length or more, is `dropped`: only `--ids` picks it. |
 | `ad_share` | The share (0-1) of its span in ad reads, when above 0 (its span before a trim). |
 | `ad_spans` | Up to 3 ad reads it overlaps: `start`, `end`, `reason`. |
-| `ad_trimmed_from` | A trimmed moment's span before: `start`, `end`, `transcript`, `transcript_unsure`. Each re-rank trims again from it. An action-cam moment keeps the score of that span: its grid scores are not rerun. |
+| `ad_trimmed_from` | A trimmed moment's span before: `start`, `end`, `transcript`, `transcript_unsure`, and its `min_start` / `max_end` if it had them. Each re-rank trims again from it. An action-cam moment keeps the score of that span: its grid scores are not rerun. |
+| `min_start`, `max_end` | A trimmed moment's edge at an ad: no lead-in, tail, padding (`--extend`, `extend`) or speech-aware move of its clip goes past it into the ad. Gone when the ad rows are. |
 
 | `settings` key | What it is |
 |---|---|

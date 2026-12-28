@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, jsonout
+from cutpoint.ad_mark import ad_bounds, ad_rows_by_id
 from cutpoint.assemble import check_joins
 from cutpoint.assistant import amounts, context, edges
 from cutpoint.assistant.ops import (
@@ -37,6 +38,7 @@ from cutpoint.errors import FFmpegError, StaleSequenceError
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.moments import moments_view
 from cutpoint.projectfiles import UI_DIR, load_highlights
+from cutpoint.segments import moment_id
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +175,7 @@ def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dic
     ``sticky_start``, ``sticky_end``, #1467)."""
     segs = state.segments if segments is None else segments
     planned = state.planner.plan(segs) if segs else {}
+    by_ad = ad_rows_by_id(state.highlights.get("candidates") or [], moment_id) if segs else {}
     out = []
     for pos, (s, (a, b)) in enumerate(zip(segs, amounts.edit_map(segs, planned), strict=True), 1):
         start, end = planned.get(s["id"], (s["start"], s["end"]))
@@ -196,6 +199,8 @@ def rows(state: State, segments: list[dict[str, Any]] | None = None) -> list[dic
                 "sticky_start": s.get("sticky_start") is True,  # kept where it was dragged
                 "sticky_end": s.get("sticky_end") is True,
                 "label": s.get("label", ""),
+                # planned shorter than saved, to leave an ad out (#1862); only when it is
+                **({"ad_cut": True} if ad_bounds(s, by_ad).get("ad_cut") else {}),
             }
         )
     return out
