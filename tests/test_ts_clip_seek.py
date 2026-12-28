@@ -1,6 +1,7 @@
 """A clip of an MPEG-TS/PS starts on the frame at its start (#2091): its read starts at the key
 frame before it (:func:`~cutpoint.ffmpeg_utils.key_seek`) and is cut by the file's own
-timestamps; a clip of any other container is read as before."""
+timestamps; so is one of an MP4, MOV or MKV since #2194, and a clip of any other container is
+read as before."""
 
 from __future__ import annotations
 
@@ -116,15 +117,20 @@ def test_a_clip_of_a_recording_read_through_its_copy_starts_on_the_frame_shown(
 
 
 def test_a_clip_of_another_container_is_read_as_before(monkeypatch, tmp_path):
-    """MP4, MOV, MKV and the like seek exactly: no key frame is looked for."""
+    """AVI, FLV and the like seek exactly: no key frame is looked for. The sound alone of an
+    MP4, MOV or MKV is read so too; their picture is placed by the timestamps since #2194
+    (tests/test_clip_start_frame.py)."""
 
     def probed(*_a, **_k):
         raise AssertionError("ffprobe was run")
 
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
-    for container in ("mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"):
-        info = media_info(tmp_path / "v.mp4", container=container, audio_streams=2)
-        for tracks, video in (((0, 1), True), ((1,), True), ((1,), False)):
+    src = tmp_path / "v.avi"
+    src.write_bytes(b"a")  # a file there: a key frame would be looked for in it
+    for container in ("avi", "flv", "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"):
+        info = media_info(src, container=container, audio_streams=2)
+        picture = container in ("avi", "flv")
+        for tracks, video in (((0, 1), picture), ((1,), picture), ((1,), False)):
             got = clip_window(info, 61.2345, 4.5, tracks, video)
             assert got == ClipWindow(["-ss", "61.234", "-t", "4.500"])
 

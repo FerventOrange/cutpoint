@@ -108,7 +108,7 @@ def _onset(x: np.ndarray) -> float:
 def test_the_clip_sound_is_the_samples_of_the_files(tmp_path, runs, ext, tracks, clip):
     """Each track's samples from where its span starts, a late one delayed by whole samples, a
     shorter one padded, summed: to the sample, also beside a picture read with ``-copyts``
-    (TS), which keeps the times of the files' reads as they are."""
+    (TS, and MP4 and MKV since #2194), which keeps the times of the files' reads as they are."""
     src = make_recording(tmp_path / f"a.{ext}", 12, tracks, channels=2, rate=RATE, codec="aac")
     _files(src)
     clocked = sound.usable(src)
@@ -118,7 +118,7 @@ def test_the_clip_sound_is_the_samples_of_the_files(tmp_path, runs, ext, tracks,
     assert _export(src, out, clip) is None
 
     assert len(runs) == 1
-    assert ("-copyts" in runs[0]) == (ext == "ts")
+    assert "-copyts" in runs[0]  # the picture by the file's own timestamps (#2194)
     spans = [sound.span(clocked, i, *clip) for i in range(len(tracks))]
     want = np.zeros((max(s.length for s in spans if s), 2), np.float32)
     for s in spans:
