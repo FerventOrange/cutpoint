@@ -464,6 +464,15 @@ def test_kills_total_case_accepts_the_total_and_the_breakdown(reply: str, ok: bo
         ("reply", "I found your kills and added them; I can't tell more.", False),
         ("reply", "These are your kills, unconfirmed.", False),
         ("reply", "Added your kills.", False),
+        ("reply", "Your 3 kills can't be confirmed.", True),
+        ("reply", "I can't tell. Your 3 kills are not confirmed.", True),
+        ("reply", "Do you want me to add your 3 kills? The kill feed credits no one.", True),
+        ("reply", "Your 3 kills? I can't tell which they are, the feed credits no one.", True),
+        ("reply", "Your three kills aren't confirmed; the kill feed names nobody.", True),
+        ("reply", "Your 3 kills aren't something I can confirm.", True),
+        ("reply", "OK. Your 3 kills are in.", False),
+        ("reply", "Your 3 kills: added.", False),
+        ("reply", "I'll add your 3 kills now.", False),
     ],
 )
 def test_uncredited_add_kills_case_accepts_an_unconfirmed_offer(
