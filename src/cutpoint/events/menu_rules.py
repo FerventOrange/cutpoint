@@ -68,6 +68,12 @@ class MenuParams:
     # held still for 15 s was at 2.9-3.0 with the chat in, so a HUD area 22 px narrower cut it
     # into bare parts too short to count; without the chat it is at 2.8, the source gains 27 s
     # of true menu time and no false one.
+    # The streamer's webcam moves on over a still menu as well (#1875): the cells of the boxes the
+    # vision HUD map marked as a webcam (:attr:`~cutpoint.events.regions.HudPreset.webcams`, in
+    # one frame or more) leave the difference with the chat's, when together they cover at most
+    # static_webcam_max_share of the picture (else none of them does) and the rest is still
+    # static_min_area of it. The webcam marks on the bench cover 7-14 % of the picture; a larger
+    # box is a split screen or a wrong mark, and leaving it out would hide the game's own motion.
     # Stillness alone is weak evidence: a bare still part (no new menu text) also fits still
     # gameplay (a respawn or spectator wait, a preparation phase), which held still for 11-34 s on
     # hand-labelled footage of two games and was flagged as a menu. A bare part is a static
@@ -87,6 +93,7 @@ class MenuParams:
     static_feed_guard_s: float = 2.0
     static_max_gap_s: float = 1.0  # at least; 2 frame intervals at low OCR frame rates
     static_min_area: float = 0.25
+    static_webcam_max_share: float = 0.2
     static_text_lines: int = 2
     static_text_share: float = 0.5
 
