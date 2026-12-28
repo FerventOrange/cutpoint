@@ -87,6 +87,7 @@ limit is fixed.
 - Time off inside a range with no end named ("cut 10 s out of 2:00 to 3:00") is shown as the assistant proposed it. (#2215)
 - Pressing Ctrl+C again while `cutpoint proxy` waits for its helper to stop starts that wait over, and a failure of it is only logged; a third press ends it before it knows the helper has stopped. The detached helper still stops CLIProxyAPI. (#2222)
 - A turn is saved to the chat history only when it ends: if Cutpoint stops while the assistant is asked for the answer after a proposal, that proposal is missing from the history. (#2204)
+- The chat's model is not shown moments that are mostly an ad, so asking for one by name makes it search, and it finds and adds one less reliably than a listed moment (12 of 16 runs against 16 of 16 on the local model). The moments list still shows it with its Ad badge, and you can add it from there. (#1862)
 
 ## Rerank
 

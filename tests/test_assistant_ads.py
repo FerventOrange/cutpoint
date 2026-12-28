@@ -192,9 +192,13 @@ def test_the_credited_list_leaves_out_a_hidden_moment_and_keeps_one_in_the_seque
     cands = _killing({"c1": 5, "c2": 2, "c5": 1})
     table = context.MomentTable(cands, [dict(s) for s in SEQ])
     assert context.credited(table) == ["c2", "c5"]
-    assert context.credited_block(table).startswith(
+    # c1's kills are credited too (a search shows them): no "only these" claim
+    assert "not confirmed" not in context.credited_block(table)
+    assert context.credited_block(table) == (
         "Kills credited to the user by analysis (user_kills): m2 2 kills, m5 1 kill. "
+        "find_moments with credited true lists them.\n"
     )
+    assert "user_kills (the credited list) are the user's kills" in context.rules(table)
     proj = session.Project(cands, [dict(s) for s in SEQ], durations(), "", "key0")
     fake = FakeProvider(
         [
@@ -219,7 +223,10 @@ def test_kills_credited_only_in_hidden_moments_offer_no_credited_list_and_no_fal
     table = context.MomentTable(cands, [dict(s) for s in SEQ])
     assert context.credited(table) == [] and context.credited_block(table) == ""
     rules = context.rules(table)
-    assert "user_kills (kills analysis credited to the user;" in rules
+    assert (
+        "user_kills (kills analysis credited to the user; only moments with user_kills are the "
+        "user's kills, a label or seen text saying kill is no credit)"
+    ) in rules  # no "(the credited list)": none is shown
     assert "No moment has a kill credited" not in rules
     proj = session.Project(cands, [dict(s) for s in SEQ], durations(), "", "key0")
     fake = FakeProvider([Reply("Done.")])
@@ -228,6 +235,36 @@ def test_kills_credited_only_in_hidden_moments_offer_no_credited_list_and_no_fal
     find = next(t for t in fake.requests[0]["tools"] if t["function"]["name"] == "find_moments")
     assert "credited" not in find["function"]["parameters"]["properties"]
     assert "Kills credited to the user" not in json.dumps(fake.requests[0]["messages"])
+
+
+MAIN_FIELD = (  # main's user_kills field line, word for word
+    "user_kills (kills analysis credited to the user; only moments with user_kills (the "
+    "credited list) are the user's kills, a label or seen text saying kill is no credit)"
+)
+
+
+def test_without_kills_in_a_hidden_moment_the_credited_texts_are_mains() -> None:
+    """No hidden moment has kills (an ad in the sequence does; or no ad at all, also past
+    MAX_CREDITED): the block keeps main's "only these" claim, the rules main's field line."""
+    table = context.MomentTable(_killing({"c2": 2, "c5": 1}), [dict(s) for s in SEQ])
+    assert context.credited_block(table) == (
+        "Kills credited to the user by analysis (user_kills): m2 2 kills, m5 1 kill. Only these "
+        "moments are the user's kills; a kill in any other moment is not confirmed as theirs. "
+        "find_moments with credited true lists them.\n"
+    )
+    assert MAIN_FIELD in context.rules(table)
+    many = [
+        _kills({"id": f"k{n}", "source": B, "start": n, "end": n + 1.0, "score": 50 - n}, 1)
+        for n in range(12)
+    ]
+    table = context.MomentTable(many, [])
+    block = context.credited_block(table)
+    assert block.endswith(
+        ", and 2 more. Only these and the 2 more that find_moments with credited true lists are "
+        "the user's kills; a kill in any other moment is not confirmed as theirs. find_moments "
+        "with credited true lists them.\n"
+    )
+    assert MAIN_FIELD in context.rules(table)
 
 
 def test_fit_to_removes_a_clip_mostly_in_an_ad_before_better_scored_clips() -> None:

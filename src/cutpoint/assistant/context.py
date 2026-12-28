@@ -999,9 +999,15 @@ def credited_block(table: MomentTable) -> str:
         if more <= 0
         else f"Only these and the {more} more that find_moments with credited true lists"
     )
+    # a moment left out of the moments block (#1862) with kills: they are credited all the same
+    ad = any(_player_kills(table.candidates[r]) for r in table.hidden())
+    claim = (
+        ""
+        if ad
+        else f"{only} are the user's kills; a kill in any other moment is not confirmed as theirs. "
+    )
     return (
-        f"Kills credited to the user by analysis (user_kills): {listed}. {only} are the user's "
-        "kills; a kill in any other moment is not confirmed as theirs. find_moments with "
+        f"Kills credited to the user by analysis (user_kills): {listed}. {claim}find_moments with "
         "credited true lists them.\n"
     )
 
@@ -1020,9 +1026,11 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     if heard:
         fields.append("heard (laughter or scream detected)")
     if any(_player_kills(c) for c in table.candidates.values()):
+        # no credited list is shown when every credited kill is in a hidden moment (#1862)
+        listed = " (the credited list)" if credited(table) or not table.hidden() else ""
         fields.append(
-            "user_kills (kills analysis credited to the user; only moments with user_kills (the "
-            "credited list) are the user's kills, a label or seen text saying kill is no credit)"
+            f"user_kills (kills analysis credited to the user; only moments with user_kills{listed}"
+            " are the user's kills, a label or seen text saying kill is no credit)"
         )
     if have:
         fields.append(
