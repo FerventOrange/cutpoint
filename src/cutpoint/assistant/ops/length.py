@@ -15,6 +15,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.assistant import amounts, cutmenu
 from cutpoint.assistant.ops.claims import LENGTH_EPS
 from cutpoint.assistant.ops.ranges import (
@@ -806,7 +807,9 @@ def _fit_units(
 
     def score(cid: str) -> float | None:
         v = (cands.get(cid) or {}).get("score")
-        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return None
+        return _fit_score(cands.get(cid))
 
     units: list[_Unit] = []
     groups: dict[str, list[int]] = {}
@@ -971,7 +974,7 @@ def _removable(
         and sizes[r["id"]] > 0
         and scored(r)
     ]
-    ok = {r["id"]: (i, _score(cands.get(r["id"]))) for i, r in able}
+    ok = {r["id"]: (i, _fit_score(cands.get(r["id"]))) for i, r in able}
     groups: list[tuple[str, ...]] = []
     taken: set[str] = set()
     for group in cutmenu.joined(rows, edges, planner):
@@ -1173,3 +1176,10 @@ def _snapped(row: dict[str, Any], snap: Snap, durations: Mapping[str, float | No
 def _score(cand: dict[str, Any] | None) -> float:
     v = (cand or {}).get("score")
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
+def _fit_score(cand: dict[str, Any] | None) -> float:
+    """:func:`_score` as ``fit_to`` weighs a clip: 0, the least, for a moment mostly in an ad
+    (#1862), so it is the first plain clip removed and a kept set does not count it; the
+    rules on exact, sticky and tightened clips stay as they are."""
+    return 0.0 if cand is not None and is_ad_dropped(cand) else _score(cand)

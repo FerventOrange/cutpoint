@@ -682,6 +682,14 @@ class MomentTable:
         probed = getattr(self.durations, "probed", None)
         return probed is None or source in probed
 
+    def hidden(self) -> set[str]:
+        """Real ids of the moments left out of the up-front list (:func:`build_messages`):
+        those mostly in an ad (``ad_status`` dropped, #1862) that are not in the sequence, so a
+        model choosing the best cannot take one. Each keeps its short id: a search
+        (find_moments, look_for), get_moment and a proposal still reach it."""
+        seq = {s["id"] for s in self.segments}
+        return {r for r in self.rank if r not in seq and ad_status(self.candidates[r]) == DROPPED}
+
     def label(self, real: str, label: Any) -> str:
         """``label`` of the moment ``real`` (its own, or a sequence row's) as the model sees it:
         its dialogue title or what the vision model saw when applicable (:func:`shown_label`)."""
@@ -962,8 +970,15 @@ MAX_CREDITED = 10  # moments the credited list names (credited_block)
 
 def credited(table: MomentTable) -> list[str]:
     """Real ids of the ranked moments with kills credited to the player (:func:`_player_kills`),
-    the most kills first, then by rank."""
-    got = [(-_player_kills(table.candidates[r]), i, r) for i, r in enumerate(table.rank)]
+    the most kills first, then by rank; not those left out of the moments block
+    (:meth:`MomentTable.hidden`, #1862). The rules' kill-credit note still reads every moment
+    (:func:`_kills_unattributed`): a kill credited only in an ad is still credited."""
+    hidden = table.hidden()
+    got = [
+        (-_player_kills(table.candidates[r]), i, r)
+        for i, r in enumerate(table.rank)
+        if r not in hidden
+    ]
     return [r for n, _, r in sorted(got) if n]
 
 
@@ -984,9 +999,15 @@ def credited_block(table: MomentTable) -> str:
         if more <= 0
         else f"Only these and the {more} more that find_moments with credited true lists"
     )
+    # a moment left out of the moments block (#1862) with kills: they are credited all the same
+    ad = any(_player_kills(table.candidates[r]) for r in table.hidden())
+    claim = (
+        ""
+        if ad
+        else f"{only} are the user's kills; a kill in any other moment is not confirmed as theirs. "
+    )
     return (
-        f"Kills credited to the user by analysis (user_kills): {listed}. {only} are the user's "
-        "kills; a kill in any other moment is not confirmed as theirs. find_moments with "
+        f"Kills credited to the user by analysis (user_kills): {listed}. {claim}find_moments with "
         "credited true lists them.\n"
     )
 
@@ -1005,9 +1026,11 @@ def seen_rules(table: MomentTable, *, images: bool = False) -> str:
     if heard:
         fields.append("heard (laughter or scream detected)")
     if any(_player_kills(c) for c in table.candidates.values()):
+        # no credited list is shown when every credited kill is in a hidden moment (#1862)
+        listed = " (the credited list)" if credited(table) or not table.hidden() else ""
         fields.append(
-            "user_kills (kills analysis credited to the user; only moments with user_kills (the "
-            "credited list) are the user's kills, a label or seen text saying kill is no credit)"
+            f"user_kills (kills analysis credited to the user; only moments with user_kills{listed}"
+            " are the user's kills, a label or seen text saying kill is no credit)"
         )
     if have:
         fields.append(
@@ -1167,9 +1190,11 @@ def build_messages(
     named = files_block(files or [], folder)
     credit = credited_block(table)
     room = plan.chars - len(text_rules) - len(text) - len(seq) - len(named) - len(credit)
-    # Moments in the sequence, then those matching the request's words, then the best ranked.
+    # Moments in the sequence, then those matching the request's words, then the best ranked;
+    # a moment mostly in an ad only from the sequence: a request's word can be in its ad words
+    hidden = table.hidden()
     picked = [s["id"] for s in table.segments if s["id"] in table.candidates]
-    picked += table.find(text) + table.rank
+    picked += [r for r in table.find(text) + table.rank if r not in hidden]
     lines = [_jsonl([table.row(real)]) for real in list(dict.fromkeys(picked))[: plan.moments]]
     # the first MIN_MOMENTS moments are listed whatever the room: earlier turns give way first;
     # not on the smaller retry after a cut-off reply (plan.tight), which must be smaller (#1478)
@@ -1201,7 +1226,7 @@ def build_messages(
             break
         rows.append(line)
         size += len(line) + 1
-    more = len(table.rank) - len(rows)
+    more = len(table.rank) - len(hidden) - len(rows)  # of the moments it may list
     note = f"\n{more} more moments are not listed: use find_moments." if more > 0 else ""
     scores = "score 0-100"
     if any(c.get("pool") == "visual" for c in table.candidates.values()):
