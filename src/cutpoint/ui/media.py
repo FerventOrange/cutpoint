@@ -146,8 +146,10 @@ def _ts_window(
     One key frame scan (about 10 ms to 0.3 s, memoised per file) on top of the probe, which the
     page's info call has already cached. When the scan itself fails, the helper logs it (DEBUG,
     "key frames not read") and the read starts 12 s before ``lo``: right for key frames up to
-    12 s apart. With no key frame within 60 s before ``lo``, up to about a minute of lead is
-    decoded (2.6 s instead of 0.76 s measured on a 1080p60 file)."""
+    12 s apart. The scan widens up to :data:`~cutpoint.ffmpeg_utils.KEY_SCAN_MAX_S` (5 minutes)
+    before ``lo``: with key frames that far apart, that much lead is decoded so that the window
+    starts on its picture. With none found within it, the read starts 60 s before ``lo`` as
+    before."""
     try:
         info = probe(real)
         if not ts_clock(info):
