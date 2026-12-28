@@ -216,8 +216,8 @@ saves your choices on that project as labels for Cutpoint's own ranking tests, i
   pairs with the neighbours that move put it beside, if they are still next to it at the export.
   A clip that comes between them later (a proposal, auto-fill, an add) ends that pair and gives
   none. Sort, an applied proposal, auto-fill, Undo, Redo and reorders saved with this setting off
-  give no pairs and drop those of earlier moves, and each export starts afresh: a move saved
-  while an export runs counts at the next one.
+  give no pairs; saved without a move of yours, they also drop those of earlier moves. Each
+  export starts afresh: a move saved while an export runs counts at the next one.
 
 Nothing is uploaded or sent to a model, and the file goes when the project is deleted. With
 `false`, no labels are saved, no choices are tracked, and a Discard sends nothing. Set in

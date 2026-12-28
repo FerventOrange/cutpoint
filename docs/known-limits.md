@@ -201,6 +201,9 @@ limit is fixed.
 - Temporary clips (`assemble <project>`, `edit --no-keep-clips`) keep no resume folder. (#2215)
 - `assemble <project>` checks before the export that the project's drive holds the clips, the final and its working copy (estimated at 20 Mb/s, scaled by frame size and by frame rate above 30 fps) plus 1 GB. (#2215)
 - With `--transition fade --audio-transition cut` the `.fcpxml` has no audio crossfade and leaves the audio cut to the editor; on the OTIO audio track a clip without audio leaves a gap. (#2215)
+- Labels from your edits (`ui_labels`): clips you moved or removed in the workspace while the setting was off, and saved only after you turned it on, count as your labels at the next "Export clips". (#1077)
+- Labels from your edits (`ui_labels`): when a save of the sequence lands while an "Export clips" is starting, that export can write no order pairs and forget the pending ones; keeps and skips are not affected. (#1077)
+- Labels from your edits (`ui_labels`): `ui/labels.json` holds the benchmark's fields (`video`, `keep`, `skip`) only when all its labelled moments are from one video; with moments of several videos it has none, and the benchmark does not read it yet. (#1077)
 
 ## 360
 
