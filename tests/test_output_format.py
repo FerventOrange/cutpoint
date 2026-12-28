@@ -77,8 +77,10 @@ def test_vertical_unchanged():
     assert _size(choose_format(infos, True)) == (1080, 1920)
 
 
-def test_fps_rule_unchanged():
+def test_mixed_rates_export_at_30_or_60():
+    """The rate of mixed sources is as before #2186 (the whole rule: test_export_rate_rule)."""
     assert choose_format([_src(1920, 1080, fps=60), _src(1080, 1920)], False).fps == 60
+    assert choose_format([_src(1920, 1080, fps=25), _src(1080, 1920)], False).fps == 30
     assert choose_format([_src(1920, 1080)], False).fps == 30
 
 

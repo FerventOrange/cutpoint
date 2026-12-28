@@ -176,6 +176,8 @@ limit is fixed.
 - In `cutpoint ui`, a source whose filmstrip stills fail 3 times gets no filmstrip until the page reloads; the rail keeps its ticks. (#2215)
 - `cutpoint events` skips footage that is not reachable (offline drive, moved file) with a `footage_unreachable` warning, and fails before writing anything when none is reachable. A skipped source has no events in `events.json` and the action-cam re-rank is skipped: rerun once the footage is back. (#2215)
 - Clips exported before keyframes were forced at each end, AMF exports and clips added by hand use the keyframes they have, so a fade join re-encodes more of them; a join that would need over 60 % re-encoded re-encodes the whole video. (#2215)
+- An export of moments from sources of different frame rates (25 with 29.97, even 29.97 with 59.94 or 23.976 with 24) is made at 30 fps, or 60 when a source is above 50 fps, so some source frames show twice or are left out. (#2186)
+- A source at another rate than 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60 fps (48, 100 or 120) is exported at 30 or 60 fps too, leaving out or repeating frames. (#2186)
 - In an `assemble` with mixed frame rates, the clips are joined at the first clip's rate (first by name), with a `mixed_frame_rates` warning; no clip is refused. (#2215)
 - An empty drive root or mount point is exported into directly with no resume folder, each clip under a temporary name until complete. A failed run there may keep the finished clips, with `export_workers` above 1 also clips after the failed one, some without `.srt`. (#2215)
 - A clips folder copied from another machine or exported with `clips --out` elsewhere gets its 360 path files under the clips folder's parent (`pano_paths\<out folder>`), never in the recorded project. (#2215)
