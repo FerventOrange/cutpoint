@@ -40,7 +40,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
-import math
 import os
 import re
 import time
@@ -605,6 +604,12 @@ def preset_from_dict(data: dict[str, Any], path: Path | None = None) -> HudPrese
     )
 
 
+# No picture is this many reference px across: a larger value in a preset's box (also NaN
+# or inf, which fail the comparison) is a damaged file, and scaling it to frame px would
+# overflow (#1875).
+BOX_MAX_PX = 1_000_000
+
+
 def _webcam_boxes(data: dict[str, Any]) -> tuple[tuple[int, int, int, int], ...]:
     """The ``webcam`` boxes of a discovered preset's ``discovery.hud_map`` elements (reference
     px), confirmed or not: the map seldom marks a webcam in two of its frames, and these boxes
@@ -617,7 +622,8 @@ def _webcam_boxes(data: dict[str, Any]) -> tuple[tuple[int, int, int, int], ...]
         if not isinstance(box, list) or len(box) != 4:
             continue
         if not all(
-            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) for v in box
+            isinstance(v, int | float) and not isinstance(v, bool) and abs(v) <= BOX_MAX_PX
+            for v in box
         ):
             continue
         x, y, w, h = (round(v) for v in box)

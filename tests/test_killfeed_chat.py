@@ -1149,6 +1149,8 @@ def test_a_discovered_preset_takes_the_webcam_marks_of_its_hud_map() -> None:
         {"kind": "webcam", "box": [float("nan"), 0, 10, 10]},
         {"kind": "webcam", "box": [0, 0, float("inf"), 10]},
         {"kind": "webcam", "box": [float("-inf"), 0, 10, 10]},
+        {"kind": "webcam", "box": [1e308, 0, 10, 10]},
+        {"kind": "webcam", "box": [0, 0, 1e308, 10]},
         "not an element",
     ]
     data = {
