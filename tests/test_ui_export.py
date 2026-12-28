@@ -975,3 +975,92 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     assert (p / "ui" / "review.json").read_bytes() == review or json.loads(text)["segments"] == [
         json.loads(review)["segments"][0]
     ]
+
+
+def _ad_row_project(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, ad: bool
+) -> tuple[Path, dict]:
+    """The project ``cli`` with one moment whose end an ad trims (when ``ad``), and the row of
+    it saved before the trim, untouched; planning reads no footage."""
+    import numpy as np  # noqa: PLC0415
+
+    from conftest import media_info  # noqa: PLC0415
+    from cutpoint.assistant import edges  # noqa: PLC0415
+    from cutpoint.events.ad_time import mark_ad_time  # noqa: PLC0415
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    p, seg = cli_project(tmp_path, style="gaming")
+    src = str(seg["source"])
+    monkeypatch.setattr(edges, "probe", lambda path: media_info(duration=100.0))
+    monkeypatch.setattr(
+        clips.sources,
+        "audio_window",
+        lambda s, i, t0, t1: (np.full(int((t1 - t0) * 16000), 1e-4, dtype=np.float32), t0),
+    )
+    hl = cache.load_json(p / "highlights.json")
+    hl["sources"] = [{"path": src, "duration": 100.0}]
+    hl["candidates"] = [{"id": "h001", "source": src, "start": 0.0, "end": 20.0, "score": 50.0}]
+    if ad:
+        ev = {"events": [{"source": src, "start": 12.0, "end": 30.0, "kind": "text",
+                          "type": "ad", "label": "ad", "description": "a paid read"}]}  # fmt: skip
+        mark_ad_time(hl, ev)
+    cache.save_json(p / "highlights.json", hl)
+    row = {"id": moment_id(src, 0.0, 20.0), "source": src, "start": 0.0, "end": 20.0, "label": "m"}
+    assert client.put("/api/projects/cli/review", json={"segments": [row]}).status_code == 200
+    return p, row
+
+
+@pytest.mark.parametrize("ad", [True, False])
+def test_the_edges_route_marks_a_row_planned_shorter_for_an_ad(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ad: bool
+) -> None:
+    """#1862: the page's preview of the sequence learns which row is planned shorter to leave an
+    ad out (``ad_cut``, only when true: a project without ads answers as it did)."""
+    _, row = _ad_row_project(client, monkeypatch, tmp_path, ad=ad)
+    res = client.post("/api/projects/cli/edges", json={"segments": [row]})
+    assert res.status_code == 200, res.text
+    edge = res.json()["edges"][row["id"]]
+    if ad:
+        assert edge["ad_cut"] is True and edge["end"] < 12.0 + 1e-6 and row["end"] == 20.0
+    else:
+        assert set(edge) <= {"start", "end", "reason"} and edge["end"] >= 20.0 - 1e-6
+
+
+def test_the_edges_route_takes_the_mark_from_the_planner_and_reads_no_file_itself(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1862: the flag is the planner's (kept with its plan); the route does not parse
+    highlights.json again for it, and the planner's chat-facing answers carry no flag."""
+    from cutpoint.ui.routes import assistant as routes  # noqa: PLC0415
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("the route read highlights.json itself")
+
+    _, row = _ad_row_project(client, monkeypatch, tmp_path, ad=True)
+    monkeypatch.setattr(routes, "_highlights", refuse)
+    body = {"segments": [row]}
+    first = client.post("/api/projects/cli/edges", json=body).json()["edges"][row["id"]]
+    again = client.post("/api/projects/cli/edges", json=body).json()["edges"][row["id"]]  # cached
+    assert first["ad_cut"] is True and again == first
+    planner = routes.edge_planner(client.app, ui.projects_dir() / "cli")
+    plan, reasons = planner.explain([row])
+    assert plan == planner.plan([row])  # what the chat's lengths read: ranges and reasons only
+    assert all(isinstance(v, tuple) for v in plan.values()) and "ad" not in str(reasons)
+    assert planner.explain_cut([row])[2] == {row["id"]}
+
+
+def test_the_export_job_lists_the_ad_cut_warning_with_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1862: the "rows were shortened for an ad" line reaches the job's warnings the page lists
+    after an export (coded ``ad_cut_in_sequence``), and the log, not the log alone."""
+    _ad_row_project(client, monkeypatch, tmp_path, ad=True)
+    spy = JobSpy(monkeypatch)
+    res = client.post("/api/projects/cli/jobs", json={"action": "clips"})
+    assert res.status_code == 200, res.text
+    job = ui.Job("cli", "clips")  # the command's own envelope has none of it
+    job.add_output(json.dumps({"schema": 1, "ok": True, "command": "clips", "warnings": []}))
+    spy.calls[0]["on_result"](job)
+    (shown,) = job.view()["warnings"]
+    assert shown["code"] == "ad_cut_in_sequence" and "shortened to leave an ad" in shown["message"]
+    assert any("shortened to leave an ad" in line for line in job.logs)
