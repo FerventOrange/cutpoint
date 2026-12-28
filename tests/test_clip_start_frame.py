@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from _tsmedia import CLICKS, NUMBERED, H, W, numbered, numbers
+from _tsmedia import CLICKS, NUMBERED, H, W, keys, numbered, numbers
 from conftest import media_info, needs_ffmpeg
 from cutpoint import encode, ffmpeg_utils
 from cutpoint.errors import FFmpegError
@@ -140,9 +140,16 @@ def test_an_mp4_with_an_edit_list_starts_on_the_frame_shown(tmp_path, monkeypatc
     assert _export(src, start, tmp_path / "clip.mp4", 30) == list(range(n, n + 30))
 
 
-def _window(monkeypatch, tmp_path: Path, answer, container: str = "mov,mp4,m4a,3gp,3g2,mj2"):
+def _window(
+    monkeypatch,
+    tmp_path: Path,
+    answer,
+    container: str = "mov,mp4,m4a,3gp,3g2,mj2",
+    tracks: tuple[int, ...] = (0, 1),
+):
     """:func:`clip_window` of 4.5 s from 61.2345 s of a file of ``container`` whose key frame
-    scan gets ``answer`` (ffprobe's packets, or an error to raise); ``(window, scans)``."""
+    scan gets ``answer`` (ffprobe's packets, or an error to raise), of which the audio
+    ``tracks`` are used; ``(window, scans)``."""
     tmp_path.mkdir(exist_ok=True)
     src = tmp_path / "v.mp4"
     src.write_bytes(b"a")
@@ -156,7 +163,7 @@ def _window(monkeypatch, tmp_path: Path, answer, container: str = "mov,mp4,m4a,3
 
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
     info = media_info(src, container=container, fps=Fraction(30), audio_streams=2)
-    return clip_window(info, 61.2345, 4.5, (0, 1)), scans
+    return clip_window(info, 61.2345, 4.5, tracks), scans
 
 
 KEY = {"packets": [{"pts_time": "60.000000", "flags": "K__"}]}
@@ -166,11 +173,45 @@ def test_an_mp4_clip_reads_from_its_key_frame_by_the_files_own_timestamps(monkey
     window, scans = _window(monkeypatch, tmp_path, KEY)
 
     assert window == ClipWindow(
-        ["-copyts", "-ss", "58.000", "-t", "9.734"],
+        ["-copyts", "-ss", "59.999999", "-t", "7.735"],
         "setpts='max(0,PTS-(61.234000)/TB)',tpad=stop=1:stop_mode=clone,",
         "asetpts=PTS-(61.234000)/TB,atrim=0:4.500,",
     )
     assert scans == [("-read_intervals", "49.234%61.734")]
+
+
+@pytest.mark.parametrize(
+    ("container", "key", "tracks", "seek"),
+    [
+        ("mov,mp4,m4a,3gp,3g2,mj2", "60.000000", (0, 1), ["-ss", "59.999999", "-t", "7.735"]),
+        ("matroska,webm", "60.000000", (0, 1), ["-ss", "59.999999", "-t", "7.735"]),
+        ("mov,mp4,m4a,3gp,3g2,mj2", "61.000000", (0, 1), ["-ss", "59.000", "-t", "8.734"]),
+        ("mov,mp4,m4a,3gp,3g2,mj2", "61.000000", (), ["-ss", "60.999999", "-t", "6.735"]),
+        ("mpegts", "60.000000", (0, 1), ["-ss", "58.000", "-t", "9.734"]),
+        ("mpegts", "61.000000", (), ["-ss", "59.000", "-t", "8.734"]),
+    ],
+    ids=[
+        "mp4 1.2 s after its key frame",
+        "mkv 1.2 s after its key frame",
+        "mp4 0.2 s after it, with its sound",
+        "mp4 0.2 s after it, without its sound",
+        "mpegts",
+        "mpegts without its sound",
+    ],
+)
+def test_an_indexed_clip_is_read_from_its_key_frame_not_the_one_before(
+    monkeypatch, tmp_path, container, key, tracks, seek
+):
+    """#2253: an MP4, MOV or MKV is seeked by its index to the key frame at or before the time
+    asked for, so the read from 2 s before its key frame decoded the whole group of frames
+    before it (a 2 s clip of a 4K 120 fps HEVC: 4.2 to 5.6 s against 2.4 s). It seeks to its
+    key frame, to the microsecond, unless its sound is read and the clip starts less than
+    KEY_SOUND_LEAD_S after it (the sound before is decoded first); an MPEG-TS is seeked by
+    position and keeps the 2 s."""
+    answer = {"packets": [{"pts_time": key, "flags": "K__"}]}
+    window, _ = _window(monkeypatch, tmp_path, answer, container, tracks)
+
+    assert window.seek == ["-copyts", *seek]
 
 
 @pytest.mark.parametrize("container", ["matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2"])
@@ -223,4 +264,82 @@ def test_a_60_fps_mkv_on_its_millisecond_clock_is_put_on_its_frame_grid(monkeypa
     window = clip_window(info, 11.0, 1.0, (0,))
 
     assert window.video.startswith("settb=1/3000,setpts='max(0,if(lte(abs(PTS-30000-")
-    assert window.seek == ["-copyts", "-ss", "8.000", "-t", "6.000"]
+    assert window.seek == ["-copyts", "-ss", "9.999999", "-t", "4.000"]
+
+
+def _toned(out: Path, *vargs: str) -> Path:
+    """A 6 s recording of numbered frames at 30 fps, key frames 2 s apart, without B-frames
+    (the sound is read from the key frame's own time), with a tone and a click every second as
+    its sound: AAC without noise substitution, which decodes to the same samples from any
+    start."""
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r=30:d=6"]
+    tone = CLICKS.replace("aevalsrc='", "aevalsrc='0.3*sin(2*PI*440*t)+")
+    args += ["-f", "lavfi", "-i", f"{tone}:d=6", "-vf", NUMBERED.format(n="N")]
+    args += ["-c:v", "libx264", "-g", "60", "-bf", "0", "-sc_threshold", "0", *vargs]
+    args += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-aac_pns", "0", str(out)]
+    subprocess.run(args, check=True, timeout=120)
+    return out
+
+
+def _sound(path: Path) -> np.ndarray:
+    """The samples of ``path``'s first audio track."""
+    args = [find_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0"]
+    args += ["-ac", "1", "-f", "f32le", "-"]
+    data = subprocess.run(args, check=True, capture_output=True, timeout=120).stdout
+    return np.frombuffer(data, np.float32)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mkv"])
+def test_a_clip_read_from_its_key_frame_has_the_frames_and_sound_of_the_read_before_it(
+    tmp_path, monkeypatch, ext
+):
+    """#2253: read from its key frame instead of 2 s before it, a clip 0.6 s after the key
+    frame shows the same frames and has the same sound: sample for sample in an MP4; in an MKV
+    within the 1 ms of its clock, by which the sound of any two reads from different starts
+    differs (8 samples between the reads from 2 and 4 s before, measured)."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = _toned(tmp_path / f"rec.{ext}")
+    info = probe(src)
+    key = next(k for k in keys(src) if k >= 3.9)
+    start = round(key + 0.6 + 0.002, 3)
+    window = clip_window(info, start, 1.0, (0,))
+    assert window.seek[:3] == ["-copyts", "-ss", f"{key - 1e-6:.6f}"]
+
+    got = _export(src, start, tmp_path / "clip.mp4", 30)
+    sound = _sound(tmp_path / "clip.mp4")
+    monkeypatch.setattr(ffmpeg_utils, "indexed_seek", lambda *_a, **_k: None)
+    assert clip_window(info, start, 1.0, (0,)).seek[2] == f"{key - 2:.3f}"
+    before = _export(src, start, tmp_path / "before.mp4", 30)
+    slack = _sound(tmp_path / "before.mp4")
+
+    assert got == before == _shown(_frame_times(src), start, 30, 30)
+    assert len(sound) == len(slack)
+    if ext == "mp4":
+        assert np.array_equal(sound, slack)
+    else:
+        click, was = (int(np.flatnonzero(np.abs(x) > 0.75)[0]) for x in (sound, slack))
+        assert abs(click - was) <= 48
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mkv"])
+@pytest.mark.parametrize("after", [0.0, 0.002], ids=["on the key frame", "2 ms after a frame"])
+def test_a_clip_read_from_its_key_frame_starts_on_the_frame_shown_at_its_start(
+    tmp_path, monkeypatch, ext, after
+):
+    """#2253: the read of a clip whose sound comes from elsewhere (the sound files) starts at
+    its key frame however close to it the clip starts: cut on a key frame of an H.264 with
+    B-frames, or 2 ms after the frame that follows it, the clip starts on that frame."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    monkeypatch.setattr(ffmpeg_utils, "KEY_SOUND_LEAD_S", 0.0)  # as without its sound
+    src = numbered(tmp_path / f"rec.{ext}", 30, 6.0, "-g", "60")
+    frames = _frame_times(src)
+    key = next(k for k in keys(src) if k >= 1.9)
+    n = next(i for i, (_, t) in enumerate(frames) if t >= key - 1e-4) + (1 if after else 0)
+    number, at = frames[n]
+    start = round(at + after, 3)
+    assert clip_window(probe(src), start, 1.0, (0,)).seek[2] == f"{key - 1e-6:.6f}"
+
+    assert _export(src, start, tmp_path / "clip.mp4", 30) == list(range(number, number + 30))
