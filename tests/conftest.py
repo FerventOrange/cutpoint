@@ -508,7 +508,11 @@ def set_config(home: Path, **data) -> None:
 
 
 def remap(home: Path, monkeypatch: pytest.MonkeyPatch, old, new, exclude=()) -> None:
-    """``source_remap`` from ``old`` to ``new``; paths compare as plain spellings, on any OS."""
+    """``source_remap`` from ``old`` to ``new``; paths compare as plain spellings, on any OS.
+
+    It also replaces ``config._prefix_forms``, so on a POSIX host a Windows-recorded prefix
+    (``D:\\Gone``) never matches. A test that needs one uses ``set_config(home, source_remap=...)``.
+    """
     data = {"source_remap": {str(old): str(new)}}
     if exclude:
         data["source_remap_exclude"] = list(exclude)
