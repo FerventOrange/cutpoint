@@ -169,7 +169,8 @@ command that `edit` runs gives it there too.
 | `transcript_fallback` | `analyze` (so `edit`) | Whisper ran `small` on the CPU instead of `medium` on the GPU | Close the programs using the GPU and run again |
 | `action_cam_no_telemetry` | `analyze` (so `edit`, `360 analyze`) | An action-cam style on footage without camera telemetry | Give `--style action` (or `auto`) |
 | `timeline_remuxed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | A joined MPEG-TS/PS recording was read through a stream copy in its cache folder | Nothing. The copy is about the recording's size |
-| `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy; footage after its first join may be left out | For too little space (the WARNING says which), free space in the cache folder and run again; report an ffmpeg failure or a copy that failed its check |
+| `timeline_remux_failed` | `analyze`, `detect`, `clips`, `events` (so `edit`, `assemble <project>`, `rerank --analyze`) | Such a recording got no stream copy; footage after its first join may be left out or wrong | For too little space (the WARNING says which), free space in the cache folder and run again; report an ffmpeg failure or a copy that failed its check |
+| `clip_after_join_refused` | `clips`, `extend` (so `edit`, `assemble <project>`) | A clip reaches the first join of a recording with no stream copy (`timeline_remux_failed`), or (after a jump back) the first time that occurs again, or the join is unknown. Left out (`extend` in place keeps it): it would freeze or have the wrong sound | Tell the user which; fix what `timeline_remux_failed` says |
 | `style_ambiguous` | `analyze`, `detect` (so `edit`) | `--style auto` could not tell the category; it used its best guess | Give `--style` |
 | `style_sources_disagree` | `analyze`, `detect` (so `edit`) | Over 10% of the footage looks like another category; the project still gets one style | Analyze them apart, or give `--style` |
 | `unknown_profile` | `style create`, `style validate` | A `profile` or `applies_to` profile is not in the [library](commands.md#profile) | Nothing: it is kept, but nothing matches it yet |
@@ -298,6 +299,7 @@ command that `edit` runs gives it there too.
 - `timeline_remuxed`: the copy is `timeline.mpg` for an MPEG program stream whose codecs a program stream can hold, otherwise `timeline.mkv`; kept until the cache is cleared.
 - `timeline_remux_failed`: less free space than 1.05 times the recording, ffmpeg failed, or the copy came out wrong (it failed its check); the WARNING says which. For a program stream whose Matroska copy failed too, after its `timeline.mpg`, it says why each failed.
   `clips` and `events` stop instead for a source the analysis read through a copy.
+- `clip_after_join_refused`: the join's time and why are kept with the recording's verdict in its cache folder; each new run tries the copy again, and a copy it makes ends the refusal. Without the recording's timing map, or when its times start over at the join, every clip of it is refused; when no clip is left, the run stops with an error and leaves the clips folder as it was.
 
 </details>
 

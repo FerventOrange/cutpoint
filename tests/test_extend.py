@@ -12,7 +12,7 @@ import pytest
 
 import test_case_blind_folder
 from conftest import media_info, remap, stamp_manifest, write
-from cutpoint import cache, extend, jsonout, planning, runstate, sources, srt
+from cutpoint import cache, extend, folders, jsonout, planning, runstate, sources, srt
 from cutpoint.boundaries import SpeechSettings
 from cutpoint.planning import Padding
 
@@ -792,3 +792,205 @@ def test_extend_passes_the_new_360_record_to_the_mixed_sources_check(tmp_path, m
     write(clips / "manifest.json", json.dumps(manifest))
     out = extend.extend_clips(clips, Padding(1.0, 1.0), speech=SpeechSettings(enabled=False))
     assert pano == [([("001_a.mp4", new_rec), ("002_b.mp4", None)], out)]
+
+
+def _joined_without_copy(monkeypatch, src: Path, join: float) -> None:
+    """``src`` as a joined recording whose stream copy fails (ffprobe and ffmpeg stubbed): its
+    verdict asks for a copy, its timing map has its first join ``join`` s into it (a jump
+    ahead: before it no time occurs twice)."""
+    from cutpoint import timing, tsrepair  # noqa: PLC0415
+
+    cdir = cache.source_dir(src)
+    verdict = tsrepair.Verdict(1, 30.0, 60.0, True, True)
+    cache.save_json(cdir / tsrepair.TIMELINE_FILE, verdict.to_json())
+    stream = {
+        "index": 0,
+        "kind": "video",
+        "start": 1.4,
+        "end": 31.4,
+        "jumps": [[1.4 + join, 31.4 + join]],
+    }
+    cache.save_json(cdir / timing.MAP_FILE, {"version": timing.VERSION, "streams": [stream]})
+    monkeypatch.setattr(tsrepair, "probe", lambda p: media_info(p, duration=30.0, fstart=1.4))
+
+    def fails(*a, **kw):
+        raise tsrepair.FFmpegError("boom")
+
+    monkeypatch.setattr(tsrepair, "run_progress", fails)
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["one before the join", "all refused"])
+def test_extend_refuses_a_clip_after_the_first_join_and_stops_padding_at_it(
+    home, tmp_path, monkeypatch, reads, early
+):
+    """#2197, as clips: a recording without the stream copy it needs keeps its clips before its
+    first join (20.5 s here) and their padding stops there; a clip that reaches it is not
+    re-exported (a ``clip_after_join_refused`` warning), and when none is left the run fails
+    before the folder is touched."""
+    src = write(tmp_path / "rec.ts")
+    _joined_without_copy(monkeypatch, src, 20.5)
+    clips = tmp_path / "proj" / "clips"
+    entries = []
+    for name, start, end in [("001_a.mp4", 10.0, 20.0), ("002_b.mp4", 25.0, 28.0)][1 - early :]:
+        write(clips / name)
+        entries.append({"file": name, "source": str(src), "start": start, "end": end,
+                        "pick": {"start": start, "end": end}})  # fmt: skip
+    write(clips / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
+    out = tmp_path / "proj" / "out"
+
+    with jsonout.run("extend") as session:
+        if not early:
+            with pytest.raises(ValueError, match="No clip could be exported: all 1 clip"):
+                extend.extend_clips(
+                    clips, Padding(1.0, 1.0), out_dir=out, speech=SpeechSettings(enabled=False)
+                )
+        else:
+            extend.extend_clips(
+                clips, Padding(1.0, 1.0), out_dir=out, speech=SpeechSettings(enabled=False)
+            )
+
+    refused = [w for w in session.warnings if w["code"] == "clip_after_join_refused"]
+    assert [w["message"].split(":")[0] for w in refused] == [
+        "Did not write 002_b.mp4 into the new folder"
+    ]
+    assert refused[0]["message"].endswith(
+        "so it was not re-exported: run again once the copy can be made"
+    )
+    assert "first join of rec.ts (at 20.50 s)" in refused[0]["message"]
+    if not early:
+        assert not out.exists() and not reads
+        return
+    (entry,) = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert (entry["file"], entry["start"], entry["end"]) == ("001_a.mp4", 9.0, 20.5)
+    assert sorted(p.name for p in out.glob("*.mp4")) == ["001_a.mp4"]
+
+
+def test_extend_in_place_leaves_a_clip_after_the_first_join_as_it_is(
+    home, tmp_path, monkeypatch, reads
+):
+    """#2197: ``extend --force`` in place removed a refused clip (listed, not written again, so
+    the swap dropped it). It stays as it is, with its .srt, listed as it was; the clip before
+    the join is extended, its padding stopping at the join (20.5 s)."""
+    src = write(tmp_path / "rec.ts")
+    _joined_without_copy(monkeypatch, src, 20.5)
+    clips = tmp_path / "proj" / "clips"
+    write(clips / "001_a.mp4", b"old a")
+    write(clips / "002_b.mp4", b"old b")
+    write(clips / "002_b.srt", "1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    entries = [
+        {"file": "001_a.mp4", "source": str(src), "start": 10.0, "end": 20.0,
+         "pick": {"start": 10.0, "end": 20.0}},
+        {"file": "002_b.mp4", "srt": "002_b.srt", "source": str(src), "start": 25.0,
+         "end": 28.0, "pick": {"start": 25.0, "end": 28.0}},
+    ]  # fmt: skip
+    write(clips / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
+    stamp_manifest(clips)
+    (was,) = [e for e in json.loads((clips / "manifest.json").read_bytes())["clips"]
+              if e["file"] == "002_b.mp4"]  # fmt: skip
+    files = {n: (clips / n).read_bytes() for n in ("002_b.mp4", "002_b.srt")}
+
+    with jsonout.run("extend") as session:
+        extend.extend_clips(
+            clips,
+            Padding(1.0, 1.0),
+            out_dir=clips,
+            force=True,
+            speech=SpeechSettings(enabled=False),
+        )
+
+    (refused,) = [w for w in session.warnings if w["code"] == "clip_after_join_refused"]
+    assert refused["message"].startswith("Left 002_b.mp4 as it is: it reaches the first join")
+    assert {n: (clips / n).read_bytes() for n in files} == files
+    a, b = json.loads((clips / "manifest.json").read_bytes())["clips"]
+    assert (a["file"], a["start"], a["end"]) == ("001_a.mp4", 9.0, 20.5)
+    assert (clips / "001_a.mp4").read_bytes() == b"encoded"
+    assert b == was
+    assert folders.recorded_stamps(clips)  # still Cutpoint's, the refused clip as recorded
+    assert not [w for w in session.warnings if w["code"] == "kept_clips"]
+
+
+def _refused_pair(tmp_path: Path, monkeypatch, b_file: bool = True) -> tuple[Path, Path]:
+    """``(clips folder, rec.ts)``: 001_a (pick 10-18, exported to 22 by a tail) and 002_b
+    (25-28) of a recording without its stream copy, first join at 20.5 s; stamped."""
+    src = write(tmp_path / "rec.ts")
+    _joined_without_copy(monkeypatch, src, 20.5)
+    clips = tmp_path / "proj" / "clips"
+    write(clips / "001_a.mp4", b"old a")
+    if b_file:
+        write(clips / "002_b.mp4", b"old b")
+    entries = [
+        {"file": "001_a.mp4", "source": str(src), "start": 10.0, "end": 22.0,
+         "pick": {"start": 10.0, "end": 18.0}},
+        {"file": "002_b.mp4", "source": str(src), "start": 25.0, "end": 28.0,
+         "pick": {"start": 25.0, "end": 28.0}},
+    ]  # fmt: skip
+    write(clips / "manifest.json", json.dumps({"format": FMT, "clips": entries}))
+    stamp_manifest(clips)
+    return clips, src
+
+
+def test_extend_refuses_on_the_picked_moment_and_stops_its_tail_at_the_join(
+    home, tmp_path, monkeypatch, reads
+):
+    """#2197, as clips: a clip whose picked moment (10-18 s) ends before the join (20.5 s) but
+    whose tail ran past it (to 22 s, exported before) is re-exported ending at the join, not
+    refused; only 002_b, whose moment reaches the join, is."""
+    clips, _ = _refused_pair(tmp_path, monkeypatch)
+    out = tmp_path / "proj" / "out"
+
+    with jsonout.run("extend") as session:
+        extend.extend_clips(
+            clips, Padding(1.0, 1.0), out_dir=out, speech=SpeechSettings(enabled=False)
+        )
+
+    refused = [w["message"].split(":")[0] for w in session.warnings
+               if w["code"] == "clip_after_join_refused"]  # fmt: skip
+    assert refused == ["Did not write 002_b.mp4 into the new folder"]
+    (entry,) = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert (entry["file"], entry["start"], entry["end"]) == ("001_a.mp4", 9.0, 20.5)
+
+
+@pytest.mark.parametrize("pattern", ["002_b.mp4", "009_*"])
+def test_a_clip_override_of_a_refused_clip_is_no_error(home, tmp_path, monkeypatch, reads, pattern):
+    """``--clip-override`` naming only a refused clip skips it (its warning names it); one that
+    matches no clip at all still stops the run."""
+    clips, _ = _refused_pair(tmp_path, monkeypatch)
+    out = tmp_path / "proj" / "out"
+
+    def run() -> None:
+        extend.extend_clips(
+            clips, Padding(1.0, 1.0), out_dir=out, speech=SpeechSettings(enabled=False),
+            clip_overrides={pattern: {"extend_end": 2.0}},
+        )  # fmt: skip
+
+    if pattern == "009_*":
+        with pytest.raises(ValueError, match="009_\\*: matches no clip in the folder"):
+            run()
+        return
+    run()
+    assert [p.name for p in out.glob("*.mp4")] == ["001_a.mp4"]
+
+
+def test_extend_in_place_leaves_out_a_refused_clip_whose_file_is_missing(
+    home, tmp_path, monkeypatch, reads
+):
+    """In place, a refused clip an interrupted run had finished but whose file is gone is not
+    "left as it is" listed with a stale stamp: it is left out with a ``missing_clips`` warning,
+    as any missing clip."""
+    clips, _ = _refused_pair(tmp_path, monkeypatch, b_file=False)
+    write(folders.resume_path(clips) / folders.RESUME_FILE, json.dumps({"clips": ["002_b.mp4"]}))
+
+    with jsonout.run("extend") as session:
+        extend.extend_clips(
+            clips,
+            Padding(1.0, 1.0),
+            out_dir=clips,
+            force=True,
+            speech=SpeechSettings(enabled=False),
+        )
+
+    codes = {w["code"]: w["message"] for w in session.warnings}
+    assert codes["clip_after_join_refused"].startswith("Did not make 002_b.mp4 again:")
+    assert "002_b.mp4" in codes["missing_clips"]
+    listed = json.loads((clips / "manifest.json").read_text(encoding="utf-8"))["clips"]
+    assert [e["file"] for e in listed] == ["001_a.mp4"]
