@@ -223,3 +223,12 @@ test('a stopped run waits for Resume: the empty preview points to it and has no 
   assert.equal($('#stageAnalyze'), null);
   assert.equal($('#stageEmpty p').textContent, 'Resume the analysis in the Moments column to find its best moments.');
 });
+
+test('a running analysis without a plan lists its 8 steps, the ads step among them (#1862)', async (t) => {
+  const job = { ...RUNNING, progress: { total: 8, steps: STEPS } };
+  const { page, $ } = await open(t, FRESH(), { 'GET /api/jobs': { jobs: [job] } });
+  t.mock.timers.tick(5000);
+  await page.settle();
+  const labels = [...$('#freshSteps').querySelectorAll('.step-list > .step .step-label')].map((s) => s.textContent);
+  assert.deepEqual(labels, ['Transcribe', 'Reactions', 'Keyframes', 'Crashes', 'Dialogue', 'Ads', 'Ranking', 'Vision rating']);
+});

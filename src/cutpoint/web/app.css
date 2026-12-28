@@ -663,6 +663,8 @@ select { max-width: 100%; }
 /* a crash (crashes.json) with its confidence: solid when always kept, dashed when ranked like any moment */
 .tag.crash { color: var(--crash-text); background: none; border: 1px solid var(--crash-text); line-height: 16px; font-family: var(--mono); }
 .tag.crash.weak { border-style: dashed; }
+/* an ad mark (#1862), "Ad" or "Ad cut": a quiet outline, the word says which */
+.tag.ad { color: var(--text); background: none; border: 1px solid var(--line); line-height: 16px; }
 /* a moment's place in its source, read-only (the preview's overview in small): --gold on --deep, 3:1 or more in every theme */
 .cand-strip { position: relative; display: block; height: 8px; margin: var(--space-0) 0; background: var(--deep); border: 1px solid var(--line); border-radius: var(--radius-xs); overflow: hidden; }
 .cand-strip-clip { position: absolute; top: 1px; bottom: 1px; min-width: 4px; background: var(--gold); }

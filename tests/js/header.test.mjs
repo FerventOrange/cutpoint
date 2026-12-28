@@ -588,7 +588,7 @@ test('choosing a style asks in the Analyze dialog, filled in, and posts the anal
 });
 
 test('the dialog is filled with the analysis options, and Auto and Other styles get their own titles', async (t) => {
-  const project = makeProject({ detected: detected({ auto: false, chosen: 'gaming' }), analyze_options: { model: 'large-v3', language: null, max_candidates: null, no_scenes: false, skip: ['dialogue'], must_include_crash: null, recover: false } });
+  const project = makeProject({ detected: detected({ auto: false, chosen: 'gaming' }), analyze_options: { model: 'large-v3', language: null, max_candidates: null, no_scenes: false, skip: ['dialogue', 'ads'], must_include_crash: null, recover: false } });
   const { page, $ } = await openRoutes(t, project, { 'GET /api/session': STYLES_SESSION });
   $('#styleBtn').click();
   $('#styleMenu [data-style=auto]').click();
@@ -596,6 +596,7 @@ test('the dialog is filled with the analysis options, and Auto and Other styles 
   assert.match($('#analyzeText').textContent, /in the style detected from it/);
   assert.equal($('#anModel').value, 'large-v3');
   assert.equal(page.document.querySelector('input[name=anSkip][value=dialogue]').checked, true);
+  assert.equal(page.document.querySelector('input[name=anSkip][value=ads]').checked, true); // #1862
   const d = $('#analyzeDialog');
   d.returnValue = '';
   d.removeAttribute('open');
