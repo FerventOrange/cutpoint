@@ -1757,10 +1757,6 @@ KEY_SEEK_DIGITS = 6
 # #2253): AAC, Vorbis and MP3 wrong or missing up to 10 to 80 ms after the key frame, Opus up to
 # 0.25 s; and on a real MP4 the decoded sound of a 4-channel AAC track changed 0.5 s and 7.7 s
 # after it (#2256), so no lead after the key frame is safe.
-# ffmpeg seeks a container that is not seeked by pts (Matroska, WebM) this much (s, 3/23 to the
-# microsecond) before the ``-ss`` when a stream has B-frames: a seek to just before the key frame
-# then landed on the one before it (#2256)
-DTS_SEEK_SHIFT_S = 0.130434
 
 
 def indexed_seek(
@@ -1773,18 +1769,17 @@ def indexed_seek(
     group of frames before the clip's (a 2 s clip of a 4K 120 fps HEVC: 4.2 to 5.6 s, 2.4 s
     seeked plainly). This seek is 1 us before the key frame: ffmpeg rounds it to the file's clock,
     on the key frame, and drops what is decoded before it (``-ss`` without ``-noaccurate_seek``),
-    the frames before the key frame in the order shown too. An MKV or WebM with B-frames is
-    seeked so to the key frame before (:data:`DTS_SEEK_SHIFT_S`): it seeks that much later, which
-    lands on the key frame with or without B-frames, when the frame shown at ``start`` comes
-    after it (a constant rate, a frame and 2 ms to spare). None for a read whose ``sound`` is
-    used (the sound of the clip is read from the recording, not from its sound files), for an
-    MPEG-TS/PS and its timeline copy, seeked by position, which may land after the time asked
-    for, and for a file whose key frame is not found."""
+    the frames before the key frame in the order shown too. Every clip of an MKV or WebM with
+    B-frames is read from the key frame before its own, so it is slower. None for a read whose
+    ``sound`` is used (the sound of the clip is read from the recording, not from its sound
+    files), for an MPEG-TS/PS and its timeline copy, seeked by position, which may land after the
+    time asked for, and for a file whose key frame is not found."""
     if sound or key is None or ts_clock(info) or timeline_read(info):
         return None
-    later = info.container.split(",")[0] == "matroska" and info.constant_rate and info.fps > 0
-    if later and start - key >= DTS_SEEK_SHIFT_S + 1 / float(info.fps) + 2e-3:
-        return key + DTS_SEEK_SHIFT_S - 1e-6
+    # No later seek: ffmpeg moves a Matroska seek 3/23 s earlier when a stream has B-frames, so
+    # such a file is read from the key frame before. Seeking that much later was tried and dropped:
+    # an MKV always probes as constant rate, and with uneven frames the frame shown at the cut can
+    # begin before the seek point and is trimmed away (#2256)
     return key - 1e-6
 
 

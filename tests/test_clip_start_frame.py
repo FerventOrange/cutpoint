@@ -190,7 +190,7 @@ def test_an_mp4_clip_reads_from_its_key_frame_by_the_files_own_timestamps(monkey
         ("mov,mp4,m4a,3gp,3g2,mj2", "61.000000", (), ["-ss", "60.999999", "-t", "6.735"]),
         ("mpegts", "60.000000", (0, 1), ["-ss", "58.000", "-t", "9.734"]),
         ("mpegts", "61.000000", (), ["-ss", "59.000", "-t", "8.734"]),
-        ("matroska,webm", "60.000000", (), ["-ss", "60.130433", "-t", "7.604"]),
+        ("matroska,webm", "60.000000", (), ["-ss", "59.999999", "-t", "7.735"]),
         ("matroska,webm", "61.150000", (), ["-ss", "61.149999", "-t", "6.585"]),
     ],
     ids=[
@@ -200,8 +200,8 @@ def test_an_mp4_clip_reads_from_its_key_frame_by_the_files_own_timestamps(monkey
         "mp4 0.2 s after it, without its sound",
         "mpegts",
         "mpegts without its sound",
-        "mkv without its sound, past ffmpeg's B-frame shift",
-        "mkv without its sound, within that shift and a frame",
+        "mkv 1.2 s after it, without its sound",
+        "mkv 0.08 s after it, without its sound",
     ],
 )
 def test_an_indexed_clip_is_read_from_its_key_frame_not_the_one_before(
@@ -213,9 +213,8 @@ def test_an_indexed_clip_is_read_from_its_key_frame_not_the_one_before(
     is not used (the sound files give it) seeks to its key frame, to the microsecond; one whose
     sound is used keeps the 2 s however far after its key frame the clip starts (#2256: an exact
     seek changed the sound of a real 4-channel AAC track 7.7 s after it), as does an MPEG-TS,
-    seeked by position. An MKV seeks DTS_SEEK_SHIFT_S later (ffmpeg moves the seek of one with
-    B-frames that much earlier) when the clip starts more than that and a frame after its key
-    frame."""
+    seeked by position. An MKV is seeked the same at any distance from its key frame (no later
+    seek for ffmpeg's B-frame shift of a Matroska seek: #2256)."""
     answer = {"packets": [{"pts_time": key, "flags": "K__"}]}
     window, _ = _window(monkeypatch, tmp_path, answer, container, tracks)
 
@@ -304,15 +303,22 @@ def test_a_clip_read_from_its_key_frame_starts_on_the_frame_shown_at_its_start(
     assert _export(src, start, tmp_path / "clip.mp4", 30) == list(range(number, number + 30))
 
 
+def _slack_export(src: Path, start: float, out: Path, monkeypatch) -> list[int]:
+    """The frame numbers of a clip of ``src`` from ``start`` read from 2 s before its key frame
+    (the read with the slack, :func:`~cutpoint.ffmpeg_utils.key_seek`)."""
+    with monkeypatch.context() as m:
+        m.setattr(ffmpeg_utils, "indexed_seek", lambda *_a, **_k: None)
+        return _export(src, start, out, 30)
+
+
 @needs_ffmpeg
 @pytest.mark.parametrize("after", [0.2, 0.6])
-def test_an_mkv_with_b_frames_read_without_its_sound_starts_at_its_own_key_frame(
+def test_an_mkv_with_b_frames_read_without_its_sound_starts_on_the_frame_shown_at_its_start(
     tmp_path, monkeypatch, after
 ):
     """#2256: ffmpeg moves a seek in an MKV with B-frames 3/23 s earlier, so the seek to just
-    before the key frame landed on the one before it and decoded its whole group of frames. The
-    read seeks that much later: it lands on the clip's key frame, and the clip still starts on
-    the frame shown at its start (ffmpeg drops the frames before the seek, all before it)."""
+    before the key frame lands on the key frame before it (slower). The clip still starts on the
+    frame shown at its start: its frames are those of the read from 2 s before."""
     monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
     raw = numbered(tmp_path / "raw.mkv", 30, 6.0, "-g", "60")
     src = _silent(raw, tmp_path / "rec.mkv")
@@ -320,13 +326,39 @@ def test_an_mkv_with_b_frames_read_without_its_sound_starts_at_its_own_key_frame
     assert info.audio_streams == 0
     key = next(k for k in keys(src) if k >= 3.9)
     start = round(key + after, 3)
-    seek = clip_window(info, start, 1.0, ()).seek
-    assert seek[1:3] == ["-ss", f"{key + ffmpeg_utils.DTS_SEEK_SHIFT_S - 1e-6:.6f}"]
-    args = [find_tool("ffmpeg"), "-hide_banner", "-copyts", "-noaccurate_seek", *seek[1:3]]
-    args += ["-i", str(src), "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-"]
-    shown = subprocess.run(args, capture_output=True, text=True, check=True, timeout=120).stderr
-    first = float(shown.split("pts_time:")[1].split()[0]) - info.fstart
+    assert clip_window(info, start, 1.0, ()).seek[1:3] == ["-ss", f"{key - 1e-6:.6f}"]
 
-    assert first == pytest.approx(key, abs=1e-3)  # its own key frame, not the one 2 s before
     got = _export(src, start, tmp_path / "clip.mp4", 30)
-    assert got == _shown(_frame_times(src), start, 30, 30)
+    before = _slack_export(src, start, tmp_path / "before.mp4", monkeypatch)
+    assert got == before == _shown(_frame_times(src), start, 30, 30)
+
+
+@needs_ffmpeg
+def test_an_mkv_with_uneven_frames_keeps_the_frame_on_screen_at_the_cut(tmp_path, monkeypatch):
+    """#2256: an MKV read without its sound was seeked 3/23 s after its key frame (to make up
+    for ffmpeg's earlier seek with B-frames) when the clip started that and a frame later. An
+    MKV always probes as constant rate, but its frames may be uneven: with the two frames at
+    key+0.133 and key+0.167 missing, the frame at key+0.100 is on screen at a cut at key+0.17,
+    began before that seek and was trimmed away: the clip opened on the next frame, twice
+    (``[66, 66, 67, ...]`` for ``[63, 66, 67, ...]``). It now starts as the read from 2 s
+    before."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = tmp_path / "rec.mkv"
+    vf = NUMBERED.format(n="N") + r",select='not(between(mod(n\,60)\,4\,5))'"
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r=30:d=6", "-vf", vf]
+    args += ["-fps_mode", "passthrough", "-c:v", "libx264", "-x264-params", "keyint=600:bframes=2"]
+    args += ["-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0"]
+    subprocess.run([*args, "-pix_fmt", "yuv420p", str(src)], check=True, timeout=120)
+    info = probe(src)
+    assert info.constant_rate and info.audio_streams == 0
+    key = next(k for k in keys(src) if k >= 1.9)
+    frames = _frame_times(src)
+    n = next(i for i, (_, t) in enumerate(frames) if t >= key - 1e-4)
+    after = [(number, round(t - key, 3)) for number, t in frames[n : n + 5]]
+    assert after == [(60, 0.0), (61, 0.033), (62, 0.067), (63, 0.1), (66, 0.2)]  # the gap
+    start = round(key + 0.17, 3)
+
+    got = _export(src, start, tmp_path / "clip.mp4", 30)
+    assert got[:2] == [63, 66]
+    assert got == _slack_export(src, start, tmp_path / "before.mp4", monkeypatch)
