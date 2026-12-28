@@ -64,7 +64,8 @@ Choosing the moments yourself:
    on-screen overlay layer (scoreboards, gauges, lower-thirds) is off by default: only
    `cutpoint events <project> --layers overlay` runs it; overlay events found earlier still count.
 2. Read `highlights.json` (ranked `candidates` with `id`, `start`, `end`, `score`, `label`,
-   `transcript`) and `transcript.txt` in the project folder.
+   `transcript`) and `transcript.txt` in the project folder. A moment with
+   `ad_status: "dropped"` is an ad or sponsor read: never picked automatically, only by `--ids`.
 3. Export: `cutpoint clips <project> --top 8`, `cutpoint clips <project> --ids h001 h004` or
    `cutpoint clips <project> --segments segments.json` (the format is in `cutpoint guide`).
 4. Review: tell the user which clips were exported. To drop, reorder or trim, edit the

@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from cutpoint import backends, cache, projectfiles, scorer
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.config import fingerprint_matches, path_key
+from cutpoint.events.ad_time import mark_ad_time, restore_ad_trim
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.events.scoring import is_nominated, number_candidates, restore_widened
 from cutpoint.pool_record import is_pool
@@ -300,6 +302,7 @@ def rebuild_crash_moments(project: Path) -> bool:
     if not parts:
         return False
     cands = hl.get("candidates", [])
+    restore_ad_trim(cands)  # first: an ad trim came after the widening
     restore_widened(cands)  # as analyze made the crash moments, before any widening
     before = copy.deepcopy(hl)
     rest: list[dict[str, Any]] = []
@@ -357,9 +360,19 @@ def rebuild_crash_moments(project: Path) -> bool:
         drop_menu_time(menu_hl, ev)
         fresh = menu_hl["candidates"]
     pool = [c for c in rest if is_pool(c)]
+    hl["candidates"] = [c for c in rest if not is_pool(c)] + kept + fresh + pool
+    # ad time marked again from the moments' own spans, as every re-rank does (the file compared
+    # against too, so an unchanged ranking is still not written)
+    for marked in (hl, before) if ev else ():
+        mark_ad_time(marked, ev)
     kept = sorted(
-        [c for c in rest if not is_pool(c)] + kept + fresh,
-        key=lambda c: (not c.get("must_include"), *scorer.rank_key(c), *scorer.tie_key(c)),
+        [c for c in hl["candidates"] if not is_pool(c)],
+        key=lambda c: (
+            not c.get("must_include"),
+            is_ad_dropped(c),
+            *scorer.rank_key(c),
+            *scorer.tie_key(c),
+        ),
     )
     hl["candidates"] = kept + pool
     number_candidates(hl)

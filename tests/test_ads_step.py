@@ -383,7 +383,8 @@ def test_ad_rows_add_no_points_and_nominate_nothing(tmp_path):
     results = []
     for events in (base, with_ads):
         hl = highlights([own("h001", 5.0, 25.0), own("h002", 190.0, 215.0)])
-        scoring.nominate(hl, events_of(copy.deepcopy(events)), tmp_path, [grid()])
+        # the nomination alone: nominate then marks ad time (#1862, tests/test_ad_time.py)
+        scoring._nominate(hl, events_of(copy.deepcopy(events)), tmp_path, [grid()])
         results.append(hl["candidates"])
     plain, marked = results
     assert [(c["start"], c["end"], c.get("score")) for c in marked] == [
@@ -620,39 +621,38 @@ def reasons(proj: Path) -> list[str]:
     return sorted(e["description"] for e in doc["events"] if report.is_ad(e))
 
 
-def unread_b(a: str, b: str):
-    """This run: a read again (a new read), b read in no piece."""
-    return lambda: ads.AdRows([ad_row(30, 70, a, "a new read in a")], unread=[b])
+def unread_b(a: str, b: str, b_read: bool = False):
+    """This run: a read again (a new read); b read in no piece, or (``b_read``) read with no
+    ad found in it."""
+    return lambda: ads.AdRows([ad_row(30, 70, a, "a new read in a")], unread=[] if b_read else [b])
 
 
-@pytest.mark.parametrize(
-    ("now", "kept"),
+KEPT_CASES = pytest.mark.parametrize(
+    ("now", "b_read", "kept"),
     [
-        (TWO_SAID, ["a new read in a", "an earlier read in b"]),
+        (TWO_SAID, False, ["a new read in a", "an earlier read in b"]),
         # b's transcript changed since: its earlier rows would be stale
-        (TWO_SAID.replace("and hello again", "something else"), ["a new read in a"]),
+        (TWO_SAID.replace("and hello again", "something else"), False, ["a new read in a"]),
+        # b was read and has no ad now: its earlier rows are replaced by nothing
+        (TWO_SAID, True, ["a new read in a"]),
     ],
-    ids=["same-transcript", "b-changed"],
+    ids=["same-transcript", "b-changed", "b-read-no-ads"],
 )
-def test_an_unread_source_keeps_its_earlier_ad_rows_alone(tmp_path, now, kept):
+
+
+@KEPT_CASES
+def test_an_unread_source_keeps_its_earlier_ad_rows_alone(tmp_path, now, b_read, kept):
     """G1, the lite path (the ads step alone): b's earlier rows are not lost."""
     proj, a, b = two_sources(tmp_path)
     steps = progress.Run(progress.ANALYZE_STEPS, active=False)
     hl = {"sources": [{"path": a}, {"path": b}]}
-    analyze._ads_alone(proj, hl, now, steps, unread_b(a, b), [a, b])
+    analyze._ads_alone(proj, hl, now, steps, unread_b(a, b, b_read), [a, b])
     assert reasons(proj) == kept
 
 
-@pytest.mark.parametrize(
-    ("now", "kept"),
-    [
-        (TWO_SAID, ["a new read in a", "an earlier read in b"]),
-        (TWO_SAID.replace("and hello again", "something else"), ["a new read in a"]),
-    ],
-    ids=["same-transcript", "b-changed"],
-)
+@KEPT_CASES
 def test_an_unread_source_keeps_its_earlier_ad_rows_in_the_events_run(
-    tmp_path, monkeypatch, now, kept
+    tmp_path, monkeypatch, now, b_read, kept
 ):
     """G1, the events path (``run_events`` writes events.json)."""
     from cutpoint.events import pipeline  # noqa: PLC0415
@@ -663,7 +663,7 @@ def test_an_unread_source_keeps_its_earlier_ad_rows_in_the_events_run(
     stub_run_events(monkeypatch, srcs)
     lines = lines_of(proj, now)
     monkeypatch.setattr(pipeline, "load_transcript_lines", lambda project: lines)
-    pipeline.run_events(proj, layers=(), ads=unread_b(a, b))
+    pipeline.run_events(proj, layers=(), ads=unread_b(a, b, b_read))
     assert reasons(proj) == kept
 
 

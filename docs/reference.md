@@ -131,7 +131,8 @@ command that `edit` runs gives it there too.
 | `vision_unavailable` | `analyze` | Vision rating was asked for but did not run, or stopped | Check the provider and model the message names |
 | `vision_consent_needed` | `analyze`, `detect`, `events`, `360 director` (so `edit`, `360 analyze`), `profile`, `crashes` | The Vision provider lacks the Vision consent. Nothing was sent | Allow vision in the Models tab of `cutpoint ui`, or add the key the message names to `vision_assistant.consent` |
 | `chat_consent_needed` | `analyze` (so `edit`) | The text model of the dialogue and ads steps (a hosted AI Chat model, or an Ollama on another machine) lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
-| `ads_not_checked` | `analyze` (so `edit`) | A source has speech but its ads were not checked: no usable text model, no consent (one short sentence beside `chat_consent_needed`), or the model answered none of a source's pieces. Nothing is marked there. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
+| `ads_not_checked` | `analyze` (so `edit`) | A source has speech but no ad check: no usable text model, no consent (beside `chat_consent_needed`), or no piece answered. Nothing new is marked there; earlier ad marks of that source, if any, are kept. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
+| `ad_in_pick` | `clips` (so `assemble`), `360 director` | `--ids` names moments marked as ads (`ad_status`), or a `--segments` span overlaps ad reads (its share in the message). They are exported as they are, not trimmed. Once per run | Tell the user which moments hold an ad; pick others if they did not mean it |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
 | `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
@@ -715,7 +716,7 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `timings` | Seconds per step, and `total_s`. |
 | `suggested_top` | The number of moments the default `clips` edit picks. |
 | `sources` | Per source: `path`, `duration`, `width`, `height`, `fps`, and `timeline` or `read_errors` when present. |
-| `candidates` | The moments, best first (below). |
+| `candidates` | The moments, best first (below); `dropped` ad moments after the others, before the visual pool. |
 
 | Candidate field | What it is |
 |---|---|
@@ -732,6 +733,10 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `crash`, `crash_confidence`, `crash_forced`, `must_include` | A crash moment: the crash, its confidence (0-1), and whether it is in every edit. |
 | `widened_from` | A candidate the dialogue reader widened: its earlier `start`, `end`, `transcript`, and `absorbed`. |
 | `dialogue_title` | The title of the dialogue stretch the moment was made or widened for. |
+| `ad_status` | The part of the moment outside the ad or sponsor reads is kept (`trimmed`): the longer side when the ad is in the middle, the longest stretch with several. A moment left shorter than its style's minimum, or covered by ads for half its length or more, is `dropped`: only `--ids` picks it. |
+| `ad_share` | The share (0-1) of its span in ad reads, when above 0 (its span before a trim). |
+| `ad_spans` | Up to 3 ad reads it overlaps: `start`, `end`, `reason`. |
+| `ad_trimmed_from` | A trimmed moment's span before: `start`, `end`, `transcript`, `transcript_unsure`. Each re-rank trims again from it. An action-cam moment keeps the score of that span: its grid scores are not rerun. |
 
 | `settings` key | What it is |
 |---|---|

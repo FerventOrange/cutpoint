@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.assistant import context
 from cutpoint.assistant.context import _GENERIC
 from cutpoint.assistant.ops import _in_order
@@ -312,6 +313,8 @@ def pace(
                 break
             cand = candidates[cid]
             rows = cur["after"] or []
+            if is_ad_dropped(cand):  # in an ad: code does not add it, a search hit or not
+                continue
             if kind_of(cand) != DIALOGUE or any(r["id"] == cid for r in rows):
                 continue
             if _overlaps(cand, rows):

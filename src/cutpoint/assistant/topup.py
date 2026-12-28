@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.assistant.ops import end_room
 from cutpoint.intervals import overlaps
 
@@ -74,10 +75,11 @@ def kind_groups(
 ) -> list[list[str]]:
     """Search-less groups for :func:`top_up`: per kind already in ``rows`` (in the order they
     first appear), the unused moments of that kind, best score first. When no unused moment has
-    such a kind, one group of all the unused ones."""
+    such a kind, one group of all the unused ones. A moment in an ad
+    (:func:`~cutpoint.ad_mark.is_ad_dropped`) is never one of them."""
     used = {r["id"] for r in rows}
     unused = sorted(
-        (c for c in candidates.values() if c["id"] not in used),
+        (c for c in candidates.values() if c["id"] not in used and not is_ad_dropped(c)),
         key=lambda c: -(c["score"] if isinstance(c.get("score"), (int, float)) else 0),
     )
     present = list(dict.fromkeys(kind_of(candidates.get(r["id"]) or r) for r in rows))
@@ -169,6 +171,8 @@ def top_up(
         for cid in hits:
             cand = candidates.get(cid)
             if cand is None or any(r["id"] == cid for r in cur["after"] or []):
+                continue
+            if is_ad_dropped(cand):  # a search found it, but code does not add an ad
                 continue
             if _overlaps(cand, cur["after"] or []):
                 continue

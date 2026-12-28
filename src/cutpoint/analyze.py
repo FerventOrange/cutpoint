@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from cutpoint import (
+    ad_mark,
     backends,
     cache,
     category,
@@ -60,6 +61,7 @@ from cutpoint.crash_moments import CrashPart, add_crash_candidates
 from cutpoint.dsp import conv_same, gauss_kernel, gauss_smooth
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import paths as event_paths
+from cutpoint.events.ad_time import mark_ad_time
 from cutpoint.events.menu_spans import drop_menu_time
 from cutpoint.events.scoring import (
     Seed,
@@ -3884,6 +3886,7 @@ def rank_parts(
     ev = cache.load_json(project / EVENTS_JSON)
     if style.kind == ACTION_CAM:  # the events are features of its scorer: no bonus stage
         scorer.record_overlays(hl, ev or {})  # ...which records them for the other styles (#1776)
+        mark_ad_time(hl, ev)  # the other styles' in the bonus stage (scoring.nominate)
         ev = None
     grids = [
         GridPart(r.source, i, r.offset, r.duration, r.signals)
@@ -3916,8 +3919,13 @@ def rank_parts(
 
     cands = hl["candidates"]
     cands.sort(
-        key=lambda c: (not c.get("must_include"), *scorer.rank_key(c), *scorer.tie_key(c))
-    )  # must-include first
+        key=lambda c: (
+            not c.get("must_include"),
+            ad_mark.is_ad_dropped(c),
+            *scorer.rank_key(c),
+            *scorer.tie_key(c),
+        )
+    )  # must-include first, moments in an ad last
     suggested = len(default_fit.fit_target(cands, style.target_total))
     if ids is None:
         hl["candidates"] = [{"id": f"h{rank:03d}", **c} for rank, c in enumerate(cands, 1)]
@@ -3926,7 +3934,7 @@ def rank_parts(
         given: set[str] = set()
         out = []
         for c in cands:
-            was = ids.get(reanalyze.span_key(c))
+            was = reanalyze.earlier_id(ids, c)
             if was is not None and was not in given:
                 given.add(was)
                 c = {"id": was, **c}

@@ -428,6 +428,9 @@ uv run cutpoint edit D:\footage\session --kind montage
 
 Every kind analyzes with `--style auto`; `funny-moments` always uses the `funny` style.
 
+- No kind picks a moment that lies in an ad or sponsor read (`ad_status: "dropped"`, see
+  [Candidates](#candidates)).
+
 | Option | Default | What it does |
 |---|---|---|
 | `--kind KIND` | `highlights` | What to make (table above). |
@@ -710,6 +713,11 @@ and never cut a word.
 - `action-cam`, `action` and `sport` list a few scenery and steady-motion moments last (`v001`,
   ...). They are not in `suggested_top` and not re-ranked by `events`.
 - Crash moments above the threshold are must-include and rank first ([Crash moments](#crash-moments)).
+- A moment with an ad or sponsor read (the `ads` step) keeps the part outside it
+  (`ad_status: "trimmed"`, same id): the longer side of an ad in the middle, the longest stretch
+  with several. One half or more in ads, or left under the style's minimum length, is
+  `dropped`: listed after the others and in no automatic pick. A crash moment that must be
+  included is never changed.
 - `--vision` never changes a label, and a rated moment never passes an unrated one.
 
 Reference: [candidate fields](reference.md#result-files).
@@ -917,6 +925,10 @@ uv run cutpoint clips projects/my-edit --top 8 --vertical
 | Your pick | `--top N`, `--ids h001 h004`, `--max-total S` | The top N, the named candidates in that order, or the best that fit in S seconds. |
 | Exact segments | `--segments FILE` | The listed segments as given, in the listed order (no `highlights.json` needed). |
 | Sequence | `--sequence` | The project's [sequence](#sequence) (`ui/review.json`) in its order. |
+
+- Moments marked `ad_status: "dropped"` ([Candidates](#candidates)) are never in the default
+  pick, `--top` or `--max-total`. `--ids` exports them as stored and `--segments` spans are
+  not trimmed; both give one `ad_in_pick` warning.
 
 **Writes:** `001_<label>.mp4`, `002_<label>.mp4`, ... with a `001_<label>.srt` each, and
 `manifest.json`, into `<project>/clips` (`clips_vertical` with `--vertical`).
@@ -1356,6 +1368,8 @@ one backup and one undo: the next save replaces it. Copy it back, or use Undo ra
 
 - Moment ids: a moment whose span is unchanged keeps its id, and an id never names another span.
   Read `highlights.json` again before you pass `--ids` to `clips`.
+- Ads: the moments in the ad reads of `events.json` are trimmed or dropped again from their own
+  spans, as in `analyze`; a trimmed moment keeps its id.
 - A feature the style needs is missing: `rerank` stops with `needs_analyze` (exit 1) and names
   the command to run. `--analyze` runs it instead (a 360 project: `cutpoint 360 analyze`).
 

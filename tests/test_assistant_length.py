@@ -2048,6 +2048,49 @@ def test_without_searches_the_fill_adds_best_scoring_moments_by_the_kinds_presen
     assert 34 <= event["length"] <= 46
 
 
+# a moment the ranking dropped for an ad or sponsor read (#1862), the best score of its kind
+AD_DROPPED = {**kinded("v0", "view", 99, 100.0), "ad_status": "dropped"}
+
+
+def test_kind_groups_leave_out_a_moment_dropped_for_an_ad() -> None:
+    cands = {c["id"]: c for c in [*KINDS, AD_DROPPED]}
+    assert topup.kind_groups(KSEQ, cands, lambda c: c["kind"]) == [["v1", "v2"], ["s1"]]
+
+
+def test_the_chat_fill_never_adds_a_moment_dropped_for_an_ad() -> None:
+    p = session.Project([*KINDS, AD_DROPPED], list(KSEQ), durations(), "", "key0")
+    short = propose("Lengthen the jump", {"op": "trim", "id": "m1", "end_delta": 1})
+    turn = run(FakeProvider([short] * 4), "make it 40 s", proj=p)
+    event = next(e for e in turn.view()["events"] if e["kind"] == "proposal")
+    assert event["auto"]["added"][:2] == ["v1", "s1"] and "v0" not in event["auto"]["added"]
+
+
+def test_topup_never_adds_a_searched_moment_dropped_for_an_ad() -> None:
+    gone = {**CANDS[0], "id": "d1", "score": 99, "ad_status": "dropped"}  # c1's span
+    cands = [*CANDS, gone]
+
+    def evaluate(op_list):
+        out = ops.apply_ops(SEQ, op_list, cands, durations())
+        if out.error:
+            return None
+        total = sum(r["end"] - r["start"] for r in out.after)
+        return {"ops": op_list, "after": out.after, "diff": out.diff, "length": total}
+
+    start = {"ops": [], "after": [dict(r) for r in SEQ], "diff": [], "length": 24.0}
+    got = topup.top_up(
+        start,
+        target=60,
+        low=51,
+        high=69,
+        evaluate=evaluate,
+        before=SEQ,
+        candidates={c["id"]: c for c in cands},
+        searched=[["d1", "c1"]],
+        durations=durations(),
+    )
+    assert got is not None and got.added == ["c1"]
+
+
 def test_with_searches_the_fill_still_goes_by_the_searches() -> None:
     laugh = [*KINDS[:-1], {**KINDS[-1], "label": "laugh"}]
     p = session.Project(laugh, list(KSEQ), durations(), "", "key0")
