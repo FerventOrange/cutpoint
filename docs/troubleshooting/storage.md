@@ -104,7 +104,7 @@ another) can have timestamps that jump back at each join, so it looks half as lo
 Cutpoint finds this and reads a stream copy remuxed into the cache instead (an INFO line naming
 the jumps, the `timeline_remuxed` warning). The copy needs free space of about the recording's
 size in the cache folder; without it a WARNING (`timeline_remux_failed`) says only part of the
-file may be read. Free space and run again, or delete the cache folder of sources you no longer
+file may be read, and no clip from its first join on (after a jump back, from the first time that occurs again) is exported. Free space and run again, or delete the cache folder of sources you no longer
 use (the copies are kept until the cache is cleared; `cutpoint stage --clear` does not remove
 them).
 

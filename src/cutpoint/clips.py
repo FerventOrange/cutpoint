@@ -842,6 +842,7 @@ def plan_edges(
     memo: PlanMemo | None = None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
     left_out: dict[str, str] | None = None,
+    refused: dict[str, tsrepair.Refusal] | None = None,
 ) -> list[ClipPlan]:
     """The in/out points of the clips of ``ordered`` moments as they export: tails, padding
     and the speech-aware pass of :func:`plan_clips`, without the crops (``crop`` is None).
@@ -860,7 +861,13 @@ def plan_edges(
     project's events grouped (:func:`load_events`) for the speech pass, from a caller that
     keeps them grouped (``events`` and these then take their digests from ``memo``); None:
     the pass reads events.json itself. ``left_out``: filled with ``{moment id: why}`` for each
-    moment left out beside a fixed edge (#1467; :func:`boundaries.separate`).
+    moment left out beside a fixed edge (#1467; :func:`boundaries.separate`). ``refused``: by
+    source, the refusal of a recording without its stream copy: a moment that reaches its first
+    join gets no plan (:func:`_refused`), and another one's tails, padding and speech-aware
+    moves stop at the join (its ``max_end``).
+
+    Raises:
+        ValueError: When every clip was refused so (:func:`cutpoint.tsrepair.all_refused`).
     """
     with sources.parts_memo():  # one look at each source's cached parts for every row
         return _plan_edges(
@@ -877,6 +884,7 @@ def plan_edges(
             memo=memo,
             speech_events=speech_events,
             left_out=left_out,
+            refused=refused,
         )
 
 
@@ -895,9 +903,19 @@ def _plan_edges(
     memo: PlanMemo | None,
     speech_events: dict[str, list[dict[str, Any]]] | None = None,
     left_out: dict[str, str] | None = None,
+    refused: dict[str, tsrepair.Refusal] | None = None,
 ) -> list[ClipPlan]:
-    ordered = _held_at_exact(ordered)  # a plain moment's edges stop at an exact one
+    refused = refused or {}
+    refused_clips: dict[str, str] = {}  # refused clip: its source
     names = [f"{i:03d}_{slugify(m.get('label', ''), 40)}.mp4" for i, m in enumerate(ordered, 1)]
+    # first (#2197): a refused exact clip neither holds nor swallows a plain moment
+    pairs = [
+        (n, m)
+        for n, m in zip(names, ordered, strict=True)
+        if not _refused(n, m["source"], m["end"], refused, refused_clips)
+    ]
+    names = [n for n, _ in pairs]
+    ordered = _held_at_exact([m for _, m in pairs])  # a plain moment's edges stop at an exact one
     inside = inside_exact(ordered)
     for i, j in inside.items():
         logger.warning(
@@ -918,6 +936,8 @@ def _plan_edges(
     plans: list[ClipPlan] = []
     limits = _tail_limits([m for _, m in kept])
     for (name, m), nxt in zip(kept, limits, strict=True):
+        if (refusal := refused.get(m["source"])) is not None:  # tails, padding, speech: to it
+            m = {**m, "max_end": min(m.get("max_end", refusal.from_s), refusal.from_s)}
         src = io_paths[m["source"]]
         info = infos[m["source"]]
         start, end = m["start"], min(m["end"], info.duration)
@@ -1011,7 +1031,36 @@ def _plan_edges(
             )
     _warn_sticky_overlap(plans)
     split_padding(plans)
+    _refuse_past_join(plans, refused, refused_clips)
+    if refused_clips and not plans:
+        raise tsrepair.all_refused(refused_clips)
     return plans
+
+
+def _refused(
+    name: str, source: str, end: float, refused: dict[str, tsrepair.Refusal], gone: dict[str, str]
+) -> bool:
+    """Whether the clip ``name`` of ``source`` that ends at ``end`` reaches the first join of a
+    recording with no stream copy (its ``refused`` entry, :func:`cutpoint.tsrepair.refusal`):
+    read as it is, from there it would show a frozen picture or the wrong sound (#2197). Then
+    it gets no plan, a ``clip_after_join_refused`` warning and an entry in ``gone``. One ending
+    at the join is kept."""
+    refusal = refused.get(source)
+    if refusal is None or end <= refusal.from_s:
+        return False
+    refusal.warn(name, source, logger)
+    gone[name] = source
+    return True
+
+
+def _refuse_past_join(
+    plans: list[ClipPlan], refused: dict[str, tsrepair.Refusal], gone: dict[str, str]
+) -> None:
+    """Refuse, as :func:`_refused` does, each of ``plans`` whose final range still reaches the
+    join of its ``refused`` recording. A guard: the tails, padding and speech pass stop at the
+    ``max_end`` set at the join, so none should; a clip that did is refused with its warning,
+    never exported wrong or dropped unsaid."""
+    plans[:] = [p for p in plans if not _refused(p.name, p.entry["source"], p.end, refused, gone)]
 
 
 def _warn_sticky_overlap(plans: list[ClipPlan]) -> None:
@@ -1073,11 +1122,18 @@ def plan_clips(
         language: Transcript language the analysis forced (None: the detected one).
 
     Returns:
-        One :class:`ClipPlan` per moment, in order.
+        One :class:`ClipPlan` per moment, in order; none for a moment that reaches the first
+        join of a recording whose stream copy could not be made (:func:`_refused`).
 
     Raises:
-        ValueError: If a moment is outside its source or a crop does not fit.
+        ValueError: If a moment is outside its source, a crop does not fit, or every clip was
+            refused so.
     """
+    refused = {  # the recordings without the stream copy they need (#2197)
+        s: found
+        for s in io_paths
+        if (found := tsrepair.refusal(cast("Path", source_path(s)))) is not None
+    }
     plans = plan_edges(
         ordered,
         project,
@@ -1089,6 +1145,7 @@ def plan_clips(
         speech=speech,
         padding=padding,
         language=language,
+        refused=refused,
     )
     detected: dict[Path, Crop | None] = {}
     for plan in plans:

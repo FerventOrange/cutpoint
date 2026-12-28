@@ -25,6 +25,7 @@ from _tsmedia import NUMBERED, PART_S, H, W, join_parts, make_part, numbers
 from conftest import StubTranscriber, ffmpeg_found, media_info
 from cutpoint import (
     analyze,
+    assemble,
     cache,
     cli,
     clips,
@@ -62,6 +63,8 @@ def media(tmp_path_factory) -> dict[str, Path]:
     )
     return {
         "back": join_parts(d / "back.ts", a, b),  # the second part starts over: 4 s read as 8
+        # the second part 30 s on: no time occurs twice, so the part before the join is safe
+        "ahead": join_parts(d / "ahead.ts", a, make_part(d, "b30.ts", off=30)),
         "ps": join_parts(d / "back.mpg", *mpg),
         "normal": a,
         "mp4": mp4,
@@ -1328,3 +1331,312 @@ def test_a_copy_of_another_kind_that_cannot_be_removed_goes_later(
     assert tsrepair.ensure_copy(src, verdict) == new
     assert not old.exists()
     assert not scans.calls
+
+
+# --- clips refused after the first join of a recording without its copy (#2197) ---------------
+
+
+def _first_join(src: Path) -> float:
+    """Where ``src``'s first join is on its clips' clock: the earliest first jump of its timing
+    map, from the file's start (the probe's start time)."""
+    known = timing.read(src)
+    assert all(j.size > 0 for s in known.streams for j in s.jumps)  # ahead: no time twice
+    with stage.unrepaired():
+        start = probe(src).fstart
+    return min(s.jumps[0].before for s in known.streams if s.jumps) - start
+
+
+def test_no_clip_is_refused_without_a_copy_to_make_or_with_one_made(media, scans, tmp_path):
+    never = tmp_path / "never.ts"
+    shutil.copyfile(media["back"], never)
+
+    assert tsrepair.prepare_sources([media["normal"], media["back"], media["mp4"]])
+
+    assert tsrepair.refused_from(media["normal"]) is None  # needs no copy
+    assert tsrepair.refused_from(media["mp4"]) is None  # never judged
+    assert tsrepair.refused_from(never) is None
+    assert tsrepair.refused_from(media["back"]) is None  # a usable copy
+
+
+@pytest.mark.parametrize("then", ["ffmpeg", "check"], ids=["ffmpeg fails", "fails its check"])
+def test_a_copy_that_cannot_be_made_refuses_clips_from_the_first_join_in_any_later_process(
+    media, scans, monkeypatch, tmp_path, then
+):
+    """#2197: no copy (ffmpeg failed, or the copy failed its check) is saved with the verdict:
+    the first join on the clips' clock and why. Another process reads it without any ffmpeg;
+    its next run tries the copy again, and the copy it makes lifts the refusal."""
+    src = tmp_path / "rec.ts"
+    shutil.copyfile(media["ahead"], src)
+    if then == "ffmpeg":
+        scans.fail = FFmpegError("Can't write packet with unknown timestamp")
+    else:  # written twice over: its timestamps still jump
+        scans.after = lambda part: part.write_bytes(part.read_bytes() * 2)
+
+    assert tsrepair.prepare_sources([src]) == {}
+
+    at = _first_join(src)
+    assert 0 < at < probe(src).duration  # inside the part the file says it has
+    found = tsrepair.refusal(src)
+    assert found is not None
+    assert found.from_s == pytest.approx(at, abs=1e-6)
+    want = {"ffmpeg": "ffmpeg failed: Can't write packet", "check": "the copy was wrong: its "}
+    assert found.why.startswith(want[then])
+    # a new process (the UI server): read from the saved verdict, no ffmpeg or ffprobe run
+    from cutpoint import state  # noqa: PLC0415
+
+    state.reset_state()
+    stage.reload_stage_index()
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail(f"a process ran: {a}"))
+        m.setattr(subprocess, "run", lambda *a, **kw: pytest.fail(f"a process ran: {a}"))
+        m.setattr(av, "open", lambda *a, **kw: pytest.fail("a file was read"))
+        assert tsrepair.refused_from(src) == pytest.approx(at, abs=1e-6)
+    # its next run makes the copy: nothing is refused any more
+    scans.fail, scans.after = None, None
+    assert tsrepair.prepare_sources([src])
+    assert tsrepair.refused_from(src) is None
+
+
+def test_the_first_join_is_named_in_the_warning_and_without_a_timing_map_all_is_refused(
+    media, scans, monkeypatch, tmp_path
+):
+    """Without a timing map where the first join is cannot be read: every clip of the recording
+    is refused (the owner's choice), and the warning names no time."""
+    src = tmp_path / "rec.ts"
+    shutil.copyfile(media["ahead"], src)
+    scans.fail = FFmpegError("boom")
+    runs = [jsonout.Result("test"), jsonout.Result("test")]
+    at = 0.0
+    for i, result in enumerate(runs):
+        monkeypatch.setattr(jsonout, "_active", result)
+        tsrepair._FAILED.clear()  # a later run
+        if i:
+            at = _first_join(src)
+            (cache.source_dir(src) / timing.MAP_FILE).unlink()
+        assert tsrepair.prepare_sources([src]) == {}
+
+    first, second = (r.warnings[0]["message"] for r in runs)
+    assert first.endswith(
+        f"footage after the first join may be left out or wrong, and no clip that reaches that "
+        f"join (at {at:.2f} s) is exported"
+    )
+    assert second.endswith(
+        "footage after the first join may be left out or wrong, and where that join is could not "
+        "be read, so no clip of it is exported"
+    )
+    assert tsrepair.refusal(src) == tsrepair.Refusal(0.0, "ffmpeg failed: boom", known=False)
+    assert tsrepair.refused_from(src) == 0.0
+
+
+@pytest.mark.parametrize(
+    "refused, at",
+    [(None, None), ("late", None), ({"why": "boom"}, 0.0), ({"from_s": "3.8"}, 0.0),
+     ({"from_s": True}, 0.0)],
+    ids=["none", "not a dict", "no time", "a string", "a bool"],
+)  # fmt: skip
+def test_a_verdict_saved_before_refusals_or_damaged_does_not_crash(media, scans, refused, at):
+    """One saved before refusals refuses nothing; a refusal without a readable time, all."""
+    src = media["back"]
+    verdict = tsrepair.check(src)
+    assert verdict is not None
+    data = verdict.to_json() if refused is None else {**verdict.to_json(), "refused": refused}
+    cache.save_json(cache.source_dir(src) / tsrepair.TIMELINE_FILE, data)
+
+    assert tsrepair.refused_from(src) == at
+
+
+def _no_copy_project(media, scans, tmp_path, labels: list[str]) -> tuple[Path, Path, Path]:
+    """``(recording, project, segments file)``: the joined recording of ``media`` whose stream
+    copy fails (its second part 30 s ahead), and segments of it: early (before its first
+    join), across it and late."""
+    src = tmp_path / "rec.ts"
+    shutil.copyfile(media["ahead"], src)
+    scans.fail = FFmpegError("boom")
+    project = tmp_path / "proj"
+    project.mkdir()
+    hl = {"style": "funny", "candidates": [], "sources": [{"path": str(src), "duration": 8.0}]}
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    ranges = {"early": (0.5, 2.5), "across": (3.0, 4.0), "late": (5.0, 7.0)}
+    segments = [{"source": str(src), "start": ranges[n][0], "end": ranges[n][1], "label": n}
+                for n in labels]  # fmt: skip
+    seg = tmp_path / "segments.json"
+    seg.write_text(json.dumps(segments), encoding="utf-8")
+    return src, project, seg
+
+
+def test_clips_after_the_first_join_of_a_recording_without_its_copy_are_refused(
+    media, scans, home, tmp_path, monkeypatch, capsys
+):
+    """#2197: a joined recording whose stream copy fails was read as it is, and its clips after
+    the first join stopped short or failed as outside it (a jump back), or froze with silent or
+    unrelated sound (ahead), with no error. A clip before the join is exported; one across it or
+    after it is refused, named in a ``clip_after_join_refused`` warning, and no file is
+    written for it."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src, project, seg = _no_copy_project(media, scans, tmp_path, ["early", "across", "late"])
+
+    code = cli.main(["clips", str(project), "--segments", str(seg), "--json"])
+
+    envelope = json.loads(capsys.readouterr().out)
+    assert code == 0, envelope["error"]
+    refused = [w for w in envelope["warnings"] if w["code"] == "clip_after_join_refused"]
+    names = ["002_across.mp4", "003_late.mp4"]
+    assert [w["message"].split(":")[0] for w in refused] == [f"Refused {n}" for n in names]
+    assert all(w["files"] == [str(src)] for w in refused)
+    assert f"first join of rec.ts (at {_first_join(src):.2f} s)" in refused[0]["message"]
+    assert "could be made (ffmpeg failed: boom)" in refused[0]["message"]
+    assert "timeline_remux_failed" in [w["code"] for w in envelope["warnings"]]
+    assert sorted(p.name for p in (project / "clips").glob("*.mp4")) == ["001_early.mp4"]
+    assert envelope["outputs"]["count"] == 1
+
+
+def test_a_run_whose_every_clip_is_refused_stops_and_keeps_the_clips_folder(
+    media, scans, home, tmp_path, monkeypatch, capsys
+):
+    """The owner's choice: when every clip is refused the run fails with that reason (the
+    warnings with it), and an existing clips folder stays as it was, also with ``--force``;
+    ``assemble <project>`` stops there too, with no final video."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src, project, seg = _no_copy_project(media, scans, tmp_path, ["across", "late"])
+    old = project / "clips"
+    old.mkdir()
+    (old / "001_old.mp4").write_bytes(b"an earlier clip")
+    (old / "manifest.json").write_text('{"clips": []}', encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
+
+    code = cli.main(["clips", str(project), "--segments", str(seg), "--force", "--json"])
+
+    envelope = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert envelope["error"]["message"].startswith(
+        "No clip could be exported: all 2 clip(s) reach the first join of a recording that got "
+        "no correct stream copy (rec.ts; see the clip_after_join_refused warnings)"
+    )
+    refused = [w for w in envelope["warnings"] if w["code"] == "clip_after_join_refused"]
+    assert [w["files"] for w in refused] == [[str(src)], [str(src)]]
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == before
+    assert not [p for p in project.iterdir() if p.name.startswith(".clips")]
+    with pytest.raises(ValueError, match="No clip could be exported"):
+        assemble.assemble_project(project, selection=clips.Selection(segments=seg))
+    assert not list(project.glob("*final*"))
+
+
+@pytest.mark.parametrize(
+    "jumps, want",
+    [
+        ([[[5.4, 35.4]]], (4.0, False)),  # ahead: from the join
+        ([[[5.4, 1.4]]], (0.0, True)),  # back to the start: all of it
+        ([[[21.4, 9.4]]], (8.0, True)),  # back to 8 s: from there
+        ([[[5.4, 35.4], [39.4, 3.4]]], (2.0, True)),  # ahead, later back below the join
+        ([[[5.4, 35.4], [39.4, 20.0]]], (4.0, False)),  # ahead, later back above it
+        ([[[21.4, 9.4]], [[11.4, 41.4]]], (8.0, True)),  # the sound joins first: earliest
+        ([[[21.4, 30.0]], [[25.4, 6.4]]], (5.0, True)),  # the sound's jump back counts too
+    ],
+    ids=["ahead", "back to start", "back to middle", "ahead then back below",
+         "ahead then back above", "earliest over streams", "back in another stream"],
+)  # fmt: skip
+def test_clips_are_refused_from_the_first_time_that_occurs_again(
+    tmp_path, monkeypatch, jumps, want
+):
+    """W1 (#2197): after a jump back the times before the join occur again after it, so a seek
+    to one can land in the footage after the join: the refusal starts at the earliest time a
+    later jump lands on below the first join (0: the whole recording), else at the join."""
+    src = tmp_path / "rec.ts"
+    src.write_bytes(b"x")
+    streams = [
+        {"index": i, "kind": "video" if i == 0 else "audio", "start": 1.4, "end": 60.0,
+         "jumps": js}
+        for i, js in enumerate(jumps)
+    ]  # fmt: skip
+    cdir = cache.source_dir(src)
+    cache.save_json(cdir / timing.MAP_FILE, {"version": timing.VERSION, "streams": streams})
+    monkeypatch.setattr(tsrepair, "probe", lambda p: media_info(p, duration=30.0, fstart=1.4))
+
+    at, repeats = tsrepair.first_join(cdir, src) or (None, None)
+
+    assert (at, repeats) == (pytest.approx(want[0]), want[1])
+
+
+def test_a_refusal_holds_for_the_run_when_its_save_fails(media, scans, tmp_path, monkeypatch):
+    """W3: the refusal was only in the saved verdict; with the cache disk full (what makes the
+    copy fail) its save failed unseen and the clips after the join went out wrong. It holds
+    for this run as well; a copy made later lifts it."""
+    src = tmp_path / "rec.ts"
+    shutil.copyfile(media["ahead"], src)
+    scans.fail = FFmpegError("No space left on device")
+    real = cache.save_json
+
+    def full(path, data, *a, **kw):
+        if Path(path).name == tsrepair.TIMELINE_FILE and "refused" in data:
+            raise OSError(28, "No space left on device")
+        return real(path, data, *a, **kw)
+
+    monkeypatch.setattr(cache, "save_json", full)
+    assert tsrepair.prepare_sources([src]) == {}
+
+    assert "refused" not in (cache.load_json(cache.source_dir(src) / tsrepair.TIMELINE_FILE) or {})
+    assert tsrepair.refused_from(src) == pytest.approx(_first_join(src), abs=1e-6)
+    tsrepair._FAILED.clear()  # a later try, in this process
+    scans.fail = None
+    assert tsrepair.prepare_sources([src])
+    assert tsrepair.refused_from(src) is None
+
+
+def _pieces(d: Path, again_at: float) -> Path:
+    """Two 20 s pieces of numbered pictures (the first from 0, the second from 1000), joined:
+    the second piece's times start ``again_at`` s into the first's, so from there they occur
+    twice."""
+    from _tsmedia import numbered  # noqa: PLC0415
+
+    first = numbered(d / "p1.ts", 10, 20.0, "-g", "10")
+    second = numbered(d / "p2.ts", 10, 20.0, "-g", "10", first=1000)
+    if again_at:
+        moved = d / "p2moved.ts"
+        subprocess.run([find_tool("ffmpeg"), "-v", "error", "-y", "-i", str(second), "-c", "copy",
+                        "-output_ts_offset", str(again_at), "-f", "mpegts", str(moved)],
+                       check=True, timeout=120)  # fmt: skip
+        second = moved
+    return join_parts(d / "rec.ts", first, second)
+
+
+@pytest.mark.parametrize("again_at", [0.0, 8.0], ids=["starts over", "back to 8 s"])
+def test_a_clip_before_a_jump_back_never_shows_the_footage_after_it(
+    scans, home, tmp_path, monkeypatch, capsys, again_at
+):
+    """W1 (#2197): without its stream copy a recording whose second piece starts over was read
+    as it is, and a clip before the join (15-18 s) was cut by timestamp: the seek landed in the
+    second piece, which has the same times. Every clip is refused when the times start over;
+    after a jump back to 8 s, a clip that ends before 8 s is exported with the first piece's
+    pictures only, and one from 8 s on is refused."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = _pieces(tmp_path, again_at)
+    scans.fail = FFmpegError("boom")
+    project = tmp_path / "proj"
+    project.mkdir()
+    hl = {"style": "funny", "candidates": [], "sources": [{"path": str(src), "duration": 40.0}]}
+    (project / "highlights.json").write_text(json.dumps(hl), encoding="utf-8")
+    segments = [{"source": str(src), "start": a, "end": b, "label": n}
+                for n, a, b in [("early", 2.0, 6.0), ("late", 15.0, 18.0)]]  # fmt: skip
+    seg = tmp_path / "segments.json"
+    seg.write_text(json.dumps(segments), encoding="utf-8")
+
+    code = cli.main(["clips", str(project), "--segments", str(seg), "--json"])
+
+    envelope = json.loads(capsys.readouterr().out)
+    refused = [w["message"] for w in envelope["warnings"] if w["code"] == "clip_after_join_refused"]
+    if not again_at:
+        assert code == 1
+        assert envelope["error"]["message"].startswith("No clip could be exported: all 2 clip")
+        assert refused[0].startswith(
+            "Refused 001_early.mp4: the timestamps of rec.ts start over at its first join, so no "
+            "place in it can be found reliably"
+        )
+        assert not list((project / "clips").glob("*.mp4"))  # none, if the folder is there at all
+        return
+    assert code == 0, envelope["error"]
+    assert [m.split(":")[0] for m in refused] == ["Refused 002_late.mp4"]
+    assert "whose timestamps from there on occur again after its first join" in refused[0]
+    (clip,) = (project / "clips").glob("*.mp4")
+    shown = numbers(clip)
+    assert shown and max(shown) < 1000  # the first piece's pictures, none of the second's
+    assert min(shown) >= 15 and max(shown) <= 65  # about 2-6 s of it

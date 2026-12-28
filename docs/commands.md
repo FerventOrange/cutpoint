@@ -1046,6 +1046,7 @@ the process that holds it. A lock left by a killed run is taken over once its pr
   no footage plays twice.
 - Speech-aware cuts run last, on the final in and out points. Clips of one source never overlap.
 - A clip wholly inside another clip of its source is dropped (`nested_clip_dropped`).
+- A clip that reaches the first join of a joined recording that got no stream copy is dropped (`clip_after_join_refused`), after a jump back from the first time that occurs again; the tails, padding and speech-aware moves of the others stop there.
 - With `--sequence`, the Export setting or `--no-speech-aware` decides for every row, and
   `--no-smart-tail` also turns off event tails.
 - A segment key `exact: true` cuts at exactly `start` and `end`; `assemble` joins it with hard cuts.
@@ -1182,7 +1183,8 @@ leaves it as it was (see [Resuming an export](#resuming-an-export)).
 - `--no-speech-aware` with no padding is refused. An `exact` clip gets no padding or move.
 - Each clip keeps the grade and peak compression its manifest entry records.
 - `--force` replaces only the clips and `.srt` files the target `manifest.json` lists, unchanged
-  since that export, once all clips are exported. Listed clips not re-exported are removed.
+  since that export, once all clips are exported. Listed clips not re-exported are removed,
+  except one refused at a join (`clip_after_join_refused`): it stays as it is, still listed.
 - Every other file stays; a WARNING names `.mp4` files left there. A name clash or a manifest
   Cutpoint did not write stops the run before any export.
 
