@@ -21,7 +21,8 @@ limit is fixed.
 - In Cutpoint lite the HUD text check is replaced by a screen-text cue without OCR, which makes a source ambiguous gameplay at most. With `--vision-detect-all` in lite, a sure gameplay source the answer calls no game becomes ambiguous gameplay (still `gaming`). (#2215)
 - On a recording whose discovered HUD map marks a webcam box, gameplay in which the picture stands still next to a menu (within 15 s), or beside on-screen hint text, can be marked as menu time, and its events are then left out. (#1875)
 - A still menu beside a moving webcam is found only when the game's discovered HUD map marks the webcam box (a vision model at discovery) and the marked boxes together cover at most a fifth of the picture; otherwise the webcam's movement can hide the menu, and its events count as gameplay. (#1875)
-- Analysis counts per moment the kills credited to you, your self-kills and, when the preset marks team colours, team kills; the kills of other players and the kills shown in a replay or killcam (marked `replay`, which clears their credit) are not counted. AI Chat's moment rows name only the kills credited to you (`user_kills`), so it cannot filter moments by the others. (#1072)
+- Analysis counts per moment the kills credited to you, your self-kills and, when the preset marks team colours, team kills; the kills of other players and the kills shown in a replay or killcam (marked `replay`, which clears their credit) are not counted. (#1072)
+- AI Chat lists the kills credited to you as `user_kills` and `find_moments` filters only on those (`credited`); a moment's team kills and self-kills show only in the signals `get_moment` returns, so AI Chat cannot filter moments by them. (#1072)
 - Team kills are counted only when the game's preset sets `feed.teamkills` (it trusts the feed's team colours); HUD discovery does not set it, so a moment's `teamkills` is 0 for a discovered layout. (#1072)
 
 ## Talk
