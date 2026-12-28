@@ -13,13 +13,14 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from cutpoint import cache, folders, insta360, projectdelete, runstate
-from cutpoint.config import projects_dir, remap_source
+from cutpoint.config import projects_dir, remap_source, ui_labels_on
 from cutpoint.errors import FolderBusyError
 from cutpoint.moments import moments_view, project_transcript
 from cutpoint.pano import x3
 from cutpoint.pano.project import default_style as pano_style
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS, MANIFEST, PANO
 from cutpoint.styles import AUTO
+from cutpoint.ui import labels
 from cutpoint.ui.analysis import (
     ProjectStyle,
     _action_cam_style,
@@ -426,6 +427,15 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
         if joins:
             review["joins"] = joins
         cache.save_json(file, review, remake=True)
+        if ui_labels_on():  # #1077: which moments left the sequence or moved, for the labels
+            before = saved.get("segments") if isinstance(saved, dict) else None
+            was = before if isinstance(before, list) else []
+            try:
+                # ``moved``: the [a, b] pairs the user's own moves made since the page's last
+                # save; track keeps only those side by side in this sequence
+                labels.record_save(p, was, segments, body.get("moved"))
+            except Exception as err:  # noqa: BLE001 - the sequence is saved: only a label is lost
+                logger.warning("the labels' save record was not updated: %s", err)
     return review
 
 

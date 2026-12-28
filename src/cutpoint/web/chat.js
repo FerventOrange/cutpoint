@@ -503,9 +503,16 @@ async function applyProposal() {
   }
 }
 
+/** Settings' local labels on (#1077): tell the server the user rejected proposal `id`. Fire-and-forget: the Discard is done whatever it answers. */
+function reportDiscard(id) {
+  if (!S.uiLabels) return;
+  api(aiUrl(`/proposals/${encodeURIComponent(id)}/discarded`), { method: 'POST' }).catch(() => {});
+}
+
 function discardProposal() {
   if (!S.proposal || S.applying) return;
   const id = S.proposal.id;
+  reportDiscard(id);
   S.proposal = null;
   chatError('');
   renderProposal();
@@ -531,6 +538,7 @@ function discardFromCard(ev) {
   chatError('');
   S.dismissed.add(ev.id);
   if (S.proposal?.id === ev.id) return discardProposal();
+  reportDiscard(ev.id);
   renderChat();
   $('#chatLive').textContent = 'Proposed change discarded';
   focusAfterChange(ev.id);

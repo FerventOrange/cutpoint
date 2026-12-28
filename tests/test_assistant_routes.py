@@ -298,6 +298,39 @@ def test_a_later_turn_learns_an_earlier_proposal_was_not_applied(
     assert earlier_reply().endswith("(changes: 1 added)")
 
 
+def test_a_discard_with_ui_labels_on_changes_nothing_the_chat_sends_or_shows(
+    ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj
+) -> None:
+    """#1077: a Discard reported for the local labels records the rejected moment, and the
+    model's requests, the chat's replies and the history are as with the setting off."""
+    p, seq, ids = proj
+    seen = []
+    for on in (False, True):
+        assert ui_client.put("/api/settings", json={"ui_labels": on}).status_code == 200
+        assert ui_client.delete("/api/projects/cli/assistant/chat").status_code == 200
+        add = call("propose_edit", summary="Add the fall", ops=[{"op": "add", "id": "m3"}])
+        plain = Reply("Fine.", [], {"role": "assistant", "content": "Fine."})
+        fake = use(monkeypatch, FakeProvider([add, plain]))
+        fake.context_tokens = 64000  # room for the earlier turns
+        first = ask(ui_client, "add the falls", seq)
+        (prop,) = [e for e in first["events"] if e["kind"] == "proposal"]
+        url = f"/api/projects/cli/assistant/proposals/{prop['id']}/discarded"
+        res = ui_client.post(url)
+        assert (res.status_code, res.content) == (204, b"")
+        second = ask(ui_client, "what next?", seq)
+        chat = ui_client.get("/api/projects/cli/assistant").json()
+        history = ui_client.get("/api/projects/cli/assistant/history").json()
+        shown = [
+            [{k: v for k, v in e.items() if k != "id"} for e in t["events"]]
+            for t in (first, second)
+        ]
+        seen.append(([r["messages"] for r in fake.requests], shown, len(chat["turns"]), history))
+        state = p / "ui" / "labels-state.json"
+        assert state.exists() is on
+    assert seen[0] == seen[1]
+    assert json.loads(state.read_text(encoding="utf-8"))["rejected"] == [ids[2]]
+
+
 def test_the_numbering_of_same_named_sources_is_saved_and_kept_over_turns(
     ui_client: TestClient, monkeypatch: pytest.MonkeyPatch, proj, tmp_path: Path
 ) -> None:
@@ -406,6 +439,7 @@ def test_assistant_routes_take_the_token_header_only(ui_client: TestClient, proj
     calls = [
         ("POST", "/turns", {"json": {"text": "hi", "segments": seq}}),
         ("POST", "/proposals/x/applied", {"json": {"segments": seq}}),
+        ("POST", "/proposals/x/discarded", {}),
         ("DELETE", "/chat", {}),
         ("GET", "", {}),
     ]

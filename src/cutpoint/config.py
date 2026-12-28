@@ -89,6 +89,7 @@ class Config:
     ocr_det_skip: bool = False  # HUD OCR skips the det gate of unchanged regions (#807)
     vision_detect_all: bool = False  # --style auto shows every source to the vision model (#1069)
     vision_detect: bool | None = None  # None: not set (the detection's vision is on)
+    ui_labels: bool = False  # cutpoint ui saves the user's keep/skip choices as labels (#1077)
     # cache size cap of the automatic pass, as written (#1058); cacheprune.run_configured
     # parses it and warns about a bad value instead of failing every command
     cache_max_size: object = None
@@ -214,6 +215,7 @@ def _load_config(path: Path) -> Config:
     _check_type(path, data, "ocr_det_skip", _is_bool, "true or false")
     _check_type(path, data, "vision_detect_all", _is_bool, "true or false")
     _check_type(path, data, "vision_detect", _is_bool, "true or false")
+    _check_type(path, data, "ui_labels", _is_bool, "true or false")
     skip = _analysis_skip(path, data)
     projects = resolve_projects_dir(data)
     remap = data.get("source_remap") or {}
@@ -264,6 +266,7 @@ def _load_config(path: Path) -> Config:
         vision_detect=data.get("vision_detect")
         if isinstance(data.get("vision_detect"), bool)
         else None,
+        ui_labels=data.get("ui_labels") is True,
         cache_max_size=data.get("cache_max_size"),
     )
 
@@ -497,6 +500,12 @@ def visual_index_default() -> bool:
     ``--visual-index`` nor ``--no-visual-index`` is given (``visual_index`` in ``config.json``;
     default False: only action, sport and action-cam footage has them)."""
     return get_config().visual_index
+
+
+def ui_labels_on() -> bool:
+    """Whether ``cutpoint ui`` saves the user's keep and skip choices of a project as local
+    benchmark labels (``ui_labels`` in ``config.json``; default False, #1077)."""
+    return get_config().ui_labels
 
 
 def ocr_det_skip_default() -> bool:

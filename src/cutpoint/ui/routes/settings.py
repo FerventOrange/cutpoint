@@ -190,15 +190,15 @@ def put_settings(request: Request, body: dict[str, Any]):
     sent to a hosted provider the user has not agreed to in AI Chat (#504): its check waits
     for the consent, and ``assistant_note`` says so."""
     jobs = request.app.state.jobs
-    keys = {"projects_dir", "vision", "vision_detect", "visual_index", "assistant"}
+    keys = {"projects_dir", "vision", "vision_detect", "visual_index", "ui_labels", "assistant"}
     if not {*keys, "vision_assistant"} & set(body):
         raise bad(
-            "send projects_dir, vision, vision_detect, visual_index, assistant and/or "
-            "vision_assistant"
+            "send projects_dir, vision, vision_detect, visual_index, ui_labels, assistant "
+            "and/or vision_assistant"
         )
     updates: dict[str, Any] = {}
     removals: tuple[str, ...] = ()
-    for flag in ("vision", "vision_detect", "visual_index"):
+    for flag in ("vision", "vision_detect", "visual_index", "ui_labels"):
         if flag in body:
             updates[flag] = _flag(body, flag)
     if updates.get("vision") is False:  # unticked: back to the default, not "vision": false

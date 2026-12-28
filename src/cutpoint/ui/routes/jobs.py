@@ -21,6 +21,7 @@ from cutpoint.config import (
     AUDIO_TRANSITIONS,
     OUTPUT_FORMATS,
     projects_dir,
+    ui_labels_on,
     vision_assistant_settings,
 )
 from cutpoint.kinds import KINDS
@@ -37,6 +38,7 @@ from cutpoint.projectfiles import (
 )
 from cutpoint.segments import moment_id, own_padding
 from cutpoint.styles import AUTO
+from cutpoint.ui import labels
 from cutpoint.ui.analysis import (
     ANALYZE_KEYS,
     ProjectStyle,
@@ -85,6 +87,7 @@ from cutpoint.ui.common import (
     UI_DIR,
     bad,
     cutpoint_cmd,
+    logger,
     number_in,
 )
 from cutpoint.ui.files import (
@@ -149,6 +152,8 @@ class _JobRequest:
     warnings: list[str] = field(default_factory=list)
     # ``(code, message)`` warnings the job's warnings panel shows too, as the CLI's do (#1862)
     coded: list[tuple[str, str]] = field(default_factory=list)
+    # the app's review lock: the labels written after an export update the record a save writes
+    review_lock: Any = None
 
 
 @dataclass
@@ -396,7 +401,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         raise bad("picks must be 'sequence' or 'auto'")
     if picks == "auto":  # the CLI picks from highlights.json (clips --top/--ids)
         selection = _auto_picks(body, hl)
-        segments = []
+        segments = picked = []
     else:
         if any(body.get(k) is not None for k in ("top", "ids", "max_total", "order")):
             raise bad("top, ids, max_total and order need automatic picks")
@@ -411,12 +416,21 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         # held out of their ads from the project's own candidates, as sequence show plans them
         # (#1862); the saved review.json is not changed
         by_ad = ad_rows_by_id((hl or {}).get("candidates") or [], moment_id)
-        saved, segments = segments, [{**s, **ad_bounds(s, by_ad)} for s in segments]
+        saved = picked = segments  # the user's own spans, also for the labels (#1077)
+        segments = [{**s, **ad_bounds(s, by_ad)} for s in segments]
         for s in segments:
             s.pop("ad_cut", None)
         # the rows dropped as ads: the export's own ad_in_pick (``clips --segments``) names them
         cuts = ad_row_warnings(saved, segments, by_ad)
         r.coded += [(code, message) for code, message in cuts if code == "ad_cut_in_sequence"]
+    # #1077: the record's move pairs as the export starts, the ones it writes and forgets: a save
+    # while it runs keeps its own for the next export; unreadable, it gives none
+    used = labels.state_of(None)
+    if picks == "sequence" and ui_labels_on():
+        try:
+            used = labels.state_of(labels.read_state(p))
+        except Exception as err:  # noqa: BLE001 - only the labels' pairs are lost
+            logger.warning("the labels' save record of %s was not read: %s", p.name, err)
     extend = body.get("extend", 0)
     if number_in(extend, 0, MAX_EXTEND_S) is None:
         raise bad(f"extend must be 0-{MAX_EXTEND_S:g} seconds")
@@ -491,6 +505,15 @@ def _clips_job(r: _JobRequest) -> JobSpec:
             p, out_name, "append", created=stamp, vertical=vertical, final=None
         ):
             r.warnings.append(why)
+        if picks == "sequence" and ui_labels_on():  # #1077: the exported sequence's labels
+            at = datetime.now().isoformat(timespec="seconds")
+            try:
+                with r.review_lock or contextlib.nullcontext():  # a save rewrites the record
+                    labels.write_labels(p, picked, hl, at, used)
+            # the export's result is its clips: any error of the labels fails only them
+            except Exception as err:  # noqa: BLE001
+                logger.warning("the labels of %s were not saved: %s", p.name, err)
+                r.warnings.append(f"the labels were not saved: {getattr(err, 'detail', err)}")
 
     return JobSpec(args, prepare=prepare, on_success=on_success, before=before, prune=True)
 
@@ -766,7 +789,9 @@ def start_job(request: Request, pid: str, body: dict[str, Any]):
             "action must be 'analyze', 'edit', 'clips', 'extend', 'assemble', 'crashes', "
             "'events' or 'resume'"
         )
-    r = _JobRequest(action, body, p, meta, hl, stamp, media, sources)
+    r = _JobRequest(
+        action, body, p, meta, hl, stamp, media, sources, review_lock=app.state.review_lock
+    )
     spec = build(r)
 
     def same_folder() -> None:

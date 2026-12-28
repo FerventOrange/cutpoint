@@ -95,6 +95,13 @@ What you can do:
 - **Models and AI Chat:** choose the Chat and Vision models, allow hosted requests, and ask the
   [AI Chat](#ai-chat) for edits.
 - **Settings:** projects folder, display choices, keyboard, and Delete this project.
+- **Labels (off by default):** Settings > Labels saves your keep and skip choices on this
+  computer as labels for Cutpoint's own ranking tests, in the project's `ui/labels.json` at each
+  Export clips ([`ui_labels`](configuration.md#ui_labels)). Nothing is uploaded or sent to a model.
+- **Labels and the AI Chat:** with Labels on, a moment the model of a proposal you Discard picked
+  is a skip, unless it is in the exported sequence; the moments auto-fill added give no label. A
+  proposal you do not discard gives no label. Order pairs come only from clips you moved
+  yourself.
 
 A camera folder or file of Insta360 X3 footage makes a 360 project, analyzed with `360 analyze
 --scan` (see [360 video](workflows/360.md#in-the-ui)); its moments preview through the director's

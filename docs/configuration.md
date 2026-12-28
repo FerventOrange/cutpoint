@@ -198,6 +198,31 @@ model files and a CUDA GPU. Without a CUDA GPU the same footage gets the light f
 `crashes.json` can differ; the ranking does not. Also set in `cutpoint ui` Settings > Analysis.
 Other values are rejected.
 
+### ui_labels
+
+`true` or `false` (default). With `true`, each "Export clips" of the sequence in `cutpoint ui`
+saves your choices on that project as labels for Cutpoint's own ranking tests, in the project's
+`ui/labels.json` (see [other files](reference.md#other-files)):
+
+- The moments you exported are keeps.
+- The moments that left the sequence are skips, however they left (a removal, Undo, Clear, an
+  applied proposal or auto-fill), unless they are back in it at the export.
+- A moment that the model of an AI Chat proposal you discarded (its Discard button) would have
+  added is a skip, unless you added it to the sequence before the export. The moments code added
+  to that proposal to fill it give no label. A proposal you did not discard (one a newer proposal
+  replaced, one you left alone, or one Clear chat removed) gives no label.
+- A moment you never had in the sequence and no discarded proposal offered gives no label.
+- A clip you moved yourself, by drag, a row's arrows or Alt+arrow keys, gives "this before that"
+  pairs with the neighbours that move put it beside, if they are still next to it at the export.
+  A clip that comes between them later (a proposal, auto-fill, an add) ends that pair and gives
+  none. Sort, an applied proposal, auto-fill, Undo, Redo and reorders saved with this setting off
+  give no pairs and drop those of earlier moves, and each export starts afresh: a move saved
+  while an export runs counts at the next one.
+
+Nothing is uploaded or sent to a model, and the file goes when the project is deleted. With
+`false`, no labels are saved, no choices are tracked, and a Discard sends nothing. Set in
+`cutpoint ui` Settings > Labels. Other values are rejected.
+
 ### ocr_det_skip
 
 `true` or `false` (default). With `true`, the HUD text reading (OCR) of gameplay in `analyze`,

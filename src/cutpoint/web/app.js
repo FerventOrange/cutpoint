@@ -72,6 +72,9 @@ const S = {
   canPick: false, // the server can show this machine's own open dialog
   savedOpts: {}, // the Export & Assembly Options this browser stored (initExportOptions)
   colorDefault: 'off', // config.json's color (GET /api/settings): Color's default when this browser saved none
+  uiLabels: false, // config.json's ui_labels (GET /api/settings): a Discard in the AI Chat is reported for the local labels (#1077)
+  userPairs: [], // [a, b]: a clip the user moved by drag, arrows or Alt+arrow and a neighbour that move gave it, still side by side, sent with the next save while uiLabels is on (#1077)
+  userOrder: [], // the sequence's ids right after the last of those moves: another reorder since then makes them stale
   projects: [],
   id: null,
   project: null,
@@ -709,6 +712,8 @@ function resetWorkspace(segments, joins = []) {
   S.undo = [];
   S.redo = [];
   S.undoTag = null;
+  S.userPairs = [];
+  S.userOrder = [];
   S.proposal = null;
   S.pendingProposal = null;
   S.chatNew.clear();
@@ -2349,13 +2354,44 @@ function moveSeg(id, to) {
   to = Math.max(0, Math.min(S.segments.length - 1, to));
   if (from < 0 || from === to) return;
   remember();
+  // every caller is the user's own move (a drop, a row's arrows, Alt+arrow keys): the clip and
+  // the neighbours this move put it beside are pairs for the local labels, taken now, not at the
+  // save; a reorder by anything else since the last move makes the earlier ones stale
+  if (!sameOrder(S.userOrder)) S.userPairs = [];
   const [seg] = S.segments.splice(from, 1);
   S.segments.splice(to, 0, seg);
+  const prev = S.segments[to - 1];
+  const next = S.segments[to + 1];
+  if (prev) S.userPairs.push([prev.id, id]);
+  if (next) S.userPairs.push([id, next.id]);
+  S.userOrder = S.segments.map((s) => s.id);
   $('#seqLive').textContent = `${seg.label || seg.id} moved to position ${to + 1} of ${S.segments.length}`;
   renderAfterSeqChange();
 }
 
+/** Whether the clips both in ``was`` (ids) and in the sequence are still in that order: an add or a removal keeps it, a Sort, Undo, applied proposal or auto-fill that reorders them does not. */
+function sameOrder(was) {
+  const now = S.segments.map((s) => s.id);
+  const inNow = new Set(now);
+  const both = new Set(was.filter((id) => inNow.has(id)));
+  const a = was.filter((id) => both.has(id));
+  return now.filter((id) => both.has(id)).every((id, i) => id === a[i]);
+}
+
+/** Drop the move pairs no longer side by side (an add between them, a removal, a later move), once each: a pair that comes back together by another edit is not the user's. */
+function pruneUserPairs() {
+  const next = new Map(S.segments.slice(1).map((s, i) => [S.segments[i].id, s.id]));
+  const seen = new Set();
+  S.userPairs = S.userPairs.filter(([a, b]) => {
+    const key = JSON.stringify([a, b]);
+    if (next.get(a) !== b || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function renderAfterSeqChange() {
+  pruneUserPairs();
   $('#cutRollMsg').textContent = ''; // about the clips as they were
   // the selected clip left the sequence: Cut mode stays where it was, on the cut that took its place
   if (S.cutMode && !S.segments.some((s) => s.id === S.focus)) S.focus = S.segments[Math.min(S.cutAt, S.segments.length - 1)]?.id ?? S.focus;
@@ -2411,6 +2447,9 @@ function restore(from, to, done) {
   S.drafts = s.drafts;
   S.joins = s.joins;
   S.chatNew.clear();
+  // the order of an Undo or a Redo gives no local label pairs (#1077): the user did not move now
+  S.userPairs = [];
+  S.userOrder = [];
   if (s.color) chooseColor(s.color);
   if (s.output) chooseOutput(s.output);
   S.undoTag = null;
@@ -4567,16 +4606,26 @@ let saveRun = null; // the review PUT in flight: a save asked meanwhile waits fo
  * answers after the page left its project leaves the new project's saved state alone. */
 async function saveReview() {
   while (saveRun) await saveRun.catch(() => {}); // its own caller reports its failure
-  if (!dirty()) return;
+  if (!dirty()) {
+    S.userPairs = []; // moved back to the saved order: nothing of them to send
+    return;
+  }
   const id = S.id;
   const sent = reviewKey();
+  // the pairs of the user's own moves since the last save (#1077), only while the order is still
+  // theirs and only those still side by side in the order saved
+  const stale = !sameOrder(S.userOrder);
+  pruneUserPairs();
+  const moved = S.uiLabels && !stale ? [...S.userPairs] : [];
   S.saving = true;
   renderSave();
-  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: JSON.parse(sent) });
+  saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: { ...JSON.parse(sent), ...(moved.length ? { moved } : {}) } });
   try {
     await saveRun;
     if (S.id !== id) return;
     S.savedKey = sent;
+    const done = new Set(moved); // the pairs of moves made while it was saved stay for the next
+    S.userPairs = stale || !S.uiLabels ? [] : S.userPairs.filter((x) => !done.has(x));
     banner('');
   } finally {
     saveRun = null;
@@ -5294,6 +5343,9 @@ async function openSettings() {
   const index = $('#setVisualIndex');
   index.checked = st.visual_index === true;
   index.dataset.saved = String(index.checked);
+  const labels = $('#setUiLabels');
+  labels.checked = S.uiLabels = st.ui_labels === true;
+  labels.dataset.saved = String(labels.checked);
   $('#setNerdStats').checked = S.nerdStats;
   S.nerdStatsWas = S.nerdStats; // Cancel or Escape goes back to this
   $('#setAdvExport').checked = S.advExport;
@@ -5324,6 +5376,8 @@ async function saveSettings() {
   }
   const index = $('#setVisualIndex');
   if (index.checked !== (index.dataset.saved === 'true')) body.visual_index = index.checked;
+  const labels = $('#setUiLabels');
+  if (labels.checked !== (labels.dataset.saved === 'true')) body.ui_labels = labels.checked;
   if (!Object.keys(body).length) return $('#settingsDialog').close();
   if (body.projects_dir && dirty() && !confirm('The project list will show the new folder. Discard the unsaved changes to this sequence?')) return;
   $('#settingsSave').disabled = true;
@@ -5339,6 +5393,7 @@ async function saveSettings() {
   }
   err.textContent = '';
   input.value = input.dataset.saved = st.projects_dir;
+  S.uiLabels = st.ui_labels === true;
   $('#settingsDialog').close();
   if (!body.projects_dir) return;
   try {
@@ -6029,6 +6084,7 @@ async function main() {
     if (!PEAK_STOPS.includes(S.savedOpts.compress_peaks) && st.compress_peaks_set) setPeaks(st.compress_peaks);
     // likewise config.json's color, applied as each project opens (startColor: Off for gaming)
     if (COLOR_STOPS.includes(st.color)) S.colorDefault = st.color;
+    S.uiLabels = st.ui_labels === true;
   } catch {
     // the project list has reported a config.json the server rejects
   }
