@@ -577,7 +577,7 @@
         <!-- Chat Role -->
         <fieldset class="panel models-section">
           <legend>Chat role</legend>
-          <p class="hint">Answers questions and proposes moments in the AI Chat, and reads transcripts for the dialogue step of analyze.</p>
+          <p class="hint">Answers questions and proposes moments in the AI Chat, and reads transcripts for the dialogue and ads steps of analyze.</p>
           <label class="field">Provider
             <select id="chatRoleProvider" aria-describedby="chatRoleProviderHint"></select>
           </label>
@@ -852,6 +852,7 @@
           <label class="check"><input type="checkbox" name="anSkip" value="keyframes"> Keyframes (game HUD text, camera view)</label>
           <label class="check"><input type="checkbox" name="anSkip" value="crashes"> Crashes (action-cam footage)</label>
           <label class="check"><input type="checkbox" name="anSkip" value="dialogue"> Dialogue (funny or heated talk, gaming)</label>
+          <label class="check"><input type="checkbox" name="anSkip" value="ads"> Ads (sponsor reads and sales pitches)</label>
         </fieldset>
         <p id="anSkipHint" class="hint">Leaves these steps out (--skip). None ticked: analysis.skip in config.json, else none.</p>
         <p class="hint">One-Click Edit repeats Skip steps, Show every video to the vision model and your in-game name; the other options turn it off for this project, as cutpoint edit does not take them.</p>

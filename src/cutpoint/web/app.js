@@ -815,7 +815,8 @@ function renderMoments() {
   for (const s of S.segments) if (!inSeq.has(s.id)) inSeq.set(s.id, s);
   const segOf = (c) => inSeq.get(c.id);
   const items = list
-    .map((c, i) => ({ c, rank: i + 1 }))
+    // a moment in an ad (#1862) has no rank: the file lists it after the ranked ones
+    .map((c, i) => ({ c, rank: c.ad_status === 'dropped' ? null : i + 1 }))
     .filter(({ c }) => {
       const seg = segOf(c);
       // the filter finds a moment by the label it shows, its analysis label and vision label
@@ -850,9 +851,10 @@ function renderMoments() {
           h('button', { type: 'button', class: 'cand-main', 'data-act': 'focus', 'aria-describedby': tip, title: [title, c.bit_description, c.transcript].filter(Boolean).join('\n'), onclick: () => focusMoment(c.id) },
             still,
             h('span', { class: 'cand-top' },
-              h('span', { class: 'rank tc', text: `#${rank}` }),
+              rank == null ? null : h('span', { class: 'rank tc', text: `#${rank}` }),
               h('span', { class: 'cand-title', text: title }),
               c.must_include && !crashOf(c) ? h('span', { class: 'tag', text: 'must include' }) : null,
+              adBadge(c),
               crashBadge(c),
               bitBadge(c),
               poolBadge(c)),
@@ -983,6 +985,23 @@ const filterLabel = (c) => [c.display_label, c.label, c.vision_label].filter(Boo
 function bitBadge(c) {
   if (!c.long_bit) return null;
   return h('span', { class: 'tag bit' }, 'Bit', h('span', { 'aria-hidden': 'true', text: ' · ' }), h('span', { class: 'vh', text: ', ' }), fmtLen(c.end - c.start));
+}
+
+/**
+ * The ads rule's mark (#1862): "Ad" on a moment mostly inside an ad or sponsor read (no automatic
+ * pick, still added by hand), "Ad cut" on one shortened to the part outside an ad, its title says
+ * from what length. Words in the title and for a screen reader, never colour alone. Null for any
+ * other moment (old projects have no ``ad_status``).
+ */
+function adBadge(c) {
+  const tag = (word, why) => h('span', { class: 'tag ad', title: why }, word,
+    h('span', { class: 'vh', text: `, ${why.toLowerCase()}` }));
+  if (c.ad_status === 'dropped') return tag('Ad', 'Mostly an ad: not picked automatically');
+  if (c.ad_status !== 'trimmed') return null;
+  const was = c.ad_trimmed_from;
+  const len = Number.isFinite(was?.start) && Number.isFinite(was?.end) ? was.end - was.start : null;
+  if (len == null) return tag('Ad cut', 'An ad was cut');
+  return tag('Ad cut', `Shortened from ${fmtLen(len)} to ${fmtLen(c.end - c.start)}: an ad was cut`);
 }
 
 /**
@@ -1758,13 +1777,15 @@ function drawEvents(c, lo, hi) {
       const at = ((Math.max(e.start, lo) - lo) / span) * 100;
       if (marks.length >= EVENTS_MAX || !room(at)) continue;
       const sure = e.confidence == null ? '' : `, confidence ${e.confidence}`;
-      const kind = EVENT_NAMES[e.kind] ?? e.kind;
+      // an ad or sponsor read (#1862) is a talk stretch named by its own word, not "Talk: ad"
+      const ad = e.kind === 'text' && e.type === 'ad';
+      const what = ad ? 'Ad' : `${EVENT_NAMES[e.kind] ?? e.kind}: ${e.label}`;
       // a stretch (talk) shows its length: to its end or the view's
       const wide = e.kind === 'text' ? ((Math.min(e.end, hi) - Math.max(e.start, lo)) / span) * 100 : 0;
       marks.push({
-        at, name: e.label, ev: e.kind, ...(wide > 0 ? { wide } : {}),
-        title: `${kind}: ${e.label}, ${fmt(e.start)}${wide > 0 ? ` to ${fmt(e.end)}` : ''}${sure}`,
-        said: `${kind}: ${e.label} at ${fmt(e.start)}${wide > 0 ? ` to ${fmt(e.end)}` : ''}`,
+        at, name: ad ? 'Ad' : e.label, ev: e.kind, ...(wide > 0 ? { wide } : {}),
+        title: `${what}, ${fmt(e.start)}${wide > 0 ? ` to ${fmt(e.end)}` : ''}${sure}`,
+        said: `${what} at ${fmt(e.start)}${wide > 0 ? ` to ${fmt(e.end)}` : ''}`,
       });
     }
   } else {
@@ -4698,18 +4719,18 @@ const STEP_TEXT = {
   cancelled: 'Cancelled', waiting: 'Waiting', notrun: 'Not run',
 };
 const STEP_ICON = { done: '✓', skipped: '–', failed: '✕', interrupted: '!', cancelled: '■', waiting: '○', notrun: '–' }; // running: a spinner
-// The CLI's step names, in order (a stable API): analyze sends the first 7, edit all 9. Labels for
-// steps not sent yet; a label the CLI sends wins.
+// The CLI's step names, in order (a stable API): analyze sends the first 8, edit all 10. Labels for
+// steps not sent yet; a label the CLI sends wins (cutpoint.progress.LABELS).
 const STEP_LABELS = {
   transcribe: 'Transcription', reactions: 'Reactions', keyframes: 'Keyframes', crashes: 'Crashes',
-  dialogue: 'Dialogue', ranking: 'Ranking', vision: 'Vision rating', clips: 'Clips', assemble: 'Assemble',
+  dialogue: 'Dialogue', ads: 'Ads', ranking: 'Ranking', vision: 'Vision rating', clips: 'Clips', assemble: 'Assemble',
 };
 const STEP_NAMES = Object.keys(STEP_LABELS);
 
 /**
  * The rows to show: the steps sent, plus the ones not sent yet, from the job's ``plan`` (the
- * server's list of the command's steps) or, without one, when ``total`` is a known step count (7
- * or 9): "waiting" while the job runs, "not run" after it ended (a cancel or fatal error).
+ * server's list of the command's steps) or, without one, when ``total`` is a known step count (8
+ * or 10): "waiting" while the job runs, "not run" after it ended (a cancel or fatal error).
  * Each row gets a display ``state``: a failed or interrupted step of a cancel reads "cancelled".
  */
 function stepRows(j) {
@@ -4720,7 +4741,7 @@ function stepRows(j) {
     state: (s.state === 'failed' || s.state === 'interrupted') && cancel(s) ? 'cancelled' : s.state,
     detail: s.detail === 'cancelled' ? null : s.detail, // the state says it
   }));
-  const planned = plan ?? (total === 7 || total === 9 ? STEP_NAMES.slice(0, total).map((step) => ({ step, label: STEP_LABELS[step] })) : null);
+  const planned = plan ?? (total === 8 || total === 10 ? STEP_NAMES.slice(0, total).map((step) => ({ step, label: STEP_LABELS[step] })) : null);
   if (planned) {
     const sent = new Set(steps.map((s) => s.step));
     planned.forEach(({ step, label }, i) => {
