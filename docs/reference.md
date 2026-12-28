@@ -877,7 +877,7 @@ record.
   and those the model's proposals you discarded would have added, kept across exports, the pairs
   of each clip you moved yourself (by drag, a row's arrows or Alt+arrow keys) and the neighbour
   that move put it beside, cleared by the "Export clips" of the sequence that wrote them and by
-  any other reorder, and `order`, the sequence at the last save it tracked. A field of another
+  a reorder saved without a move of yours, and `order`, the sequence at the last save it tracked. A field of another
   type, or a damaged file, reads as empty.
 
 ### Hidden folders and lock files
