@@ -72,6 +72,16 @@ def test_a_project_without_ad_marks_sends_the_rows_it_sent_before() -> None:
     assert '\\"ad\\"' not in sent
 
 
+def test_a_row_planned_shorter_for_an_ad_sends_the_model_no_ad_cut_key() -> None:
+    """The planner keeps the page's ``ad_cut`` flag apart from the ranges and reasons the table
+    is given: a sequence row planned shorter (a trimmed moment) reads as any shortened row."""
+    table = _table({"c2": TRIMMED})
+    table.planned = {"c2": (40.0, 46.0)}  # what EdgePlanner.plan returns: ranges only
+    assert _sequence(table)[0]["len"] == 6.0
+    sent = json.dumps(context.build_messages(table, [], "hi", context.budget(8192)))
+    assert "ad_cut" not in sent and context.sequence_block(table).count("ad_cut") == 0
+
+
 def test_a_marked_moment_says_so_in_its_row_and_its_sequence_row() -> None:
     """Dropped: "mostly an ad", in the sequence too (added knowingly, still shown); trimmed:
     "an ad was cut out"; full rows (get_moment) and the moments block carry the same."""

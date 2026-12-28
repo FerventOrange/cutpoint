@@ -1023,7 +1023,30 @@ def test_the_edges_route_marks_a_row_planned_shorter_for_an_ad(
     if ad:
         assert edge["ad_cut"] is True and edge["end"] < 12.0 + 1e-6 and row["end"] == 20.0
     else:
-        assert "ad_cut" not in edge and edge["end"] >= 20.0 - 1e-6
+        assert set(edge) <= {"start", "end", "reason"} and edge["end"] >= 20.0 - 1e-6
+
+
+def test_the_edges_route_takes_the_mark_from_the_planner_and_reads_no_file_itself(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1862: the flag is the planner's (kept with its plan); the route does not parse
+    highlights.json again for it, and the planner's chat-facing answers carry no flag."""
+    from cutpoint.ui.routes import assistant as routes  # noqa: PLC0415
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("the route read highlights.json itself")
+
+    _, row = _ad_row_project(client, monkeypatch, tmp_path, ad=True)
+    monkeypatch.setattr(routes, "_highlights", refuse)
+    body = {"segments": [row]}
+    first = client.post("/api/projects/cli/edges", json=body).json()["edges"][row["id"]]
+    again = client.post("/api/projects/cli/edges", json=body).json()["edges"][row["id"]]  # cached
+    assert first["ad_cut"] is True and again == first
+    planner = routes.edge_planner(client.app, ui.projects_dir() / "cli")
+    plan, reasons = planner.explain([row])
+    assert plan == planner.plan([row])  # what the chat's lengths read: ranges and reasons only
+    assert all(isinstance(v, tuple) for v in plan.values()) and "ad" not in str(reasons)
+    assert planner.explain_cut([row])[2] == {row["id"]}
 
 
 def test_the_export_job_lists_the_ad_cut_warning_with_its_code(

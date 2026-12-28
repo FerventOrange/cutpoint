@@ -191,8 +191,10 @@ class EdgePlanner:
         self.project = project
         self.resolve = resolve
         self._lock = threading.Lock()
-        self._plans: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons]] = OrderedDict()
-        self._alone: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons]] = OrderedDict()
+        self._plans: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons, set[str]]]
+        self._plans = OrderedDict()
+        self._alone: OrderedDict[tuple[Any, ...], tuple[Edges, Reasons, set[str]]]
+        self._alone = OrderedDict()
         # source -> its _version when its last probe failed: a record only (every plan probes
         # again); its WARNING is logged once per version. Used under _lock only
         self._unreadable: dict[str, tuple[str, int, int]] = {}
@@ -255,9 +257,23 @@ class EdgePlanner:
     ) -> tuple[Edges, Reasons]:
         """:meth:`plan` and, for each row whose range changed, why (``event tail``,
         ``smart tail``, ``speech-aware``, ``extend``; several joined by ``, ``)."""
+        return self.explain_cut(
+            rows, smart_tail=smart_tail, speech_aware=speech_aware, options=options
+        )[:2]
+
+    def explain_cut(
+        self,
+        rows: Sequence[dict[str, Any]],
+        *,
+        smart_tail: bool = True,
+        speech_aware: bool = True,
+        options: ExportOptions | None = None,
+    ) -> tuple[Edges, Reasons, set[str]]:
+        """:meth:`explain` and the ids of the rows planned shorter than saved to leave an ad
+        out (#1862), kept with the plan; for the page's mark, never shown to the model."""
         raw = {r["id"]: (float(r["start"]), float(r["end"])) for r in rows}
         if not rows:
-            return {}, {}
+            return {}, {}, set()
         opts = options or ExportOptions()
         ranges = tuple(
             (
@@ -286,23 +302,23 @@ class EdgePlanner:
                 )
                 if key in kept:
                     kept.move_to_end(key)
-                    edges, reasons = kept[key]
-                    return dict(edges), dict(reasons)
-                planned, reasons, whole, dropped = self._plan(
+                    edges, reasons, cut = kept[key]
+                    return dict(edges), dict(reasons), set(cut)
+                planned, reasons, whole, dropped, cut = self._plan(
                     rows, smart_tail, speech_aware, opts, hl, grouped
                 )
             except Exception as err:  # noqa: BLE001  the chat and preview go on with raw ranges
                 logger.warning("could not plan the exported edges (%s); using the raw ones", err)
-                return dict(raw), {}
+                return dict(raw), {}, set()
             out = {**raw, **planned}
             for rid in dropped:  # the export leaves a clip inside a longer one out
                 out[rid] = (raw[rid][0], raw[rid][0])
                 reasons.setdefault(rid, "inside another clip")  # or beside a fixed edge
             if whole:  # a source that could not be read may be back at the next ask
-                kept[key] = (out, reasons)
+                kept[key] = (out, reasons, cut)
                 while len(kept) > cap:
                     kept.popitem(last=False)
-            return dict(out), dict(reasons)
+            return dict(out), dict(reasons), set(cut)
 
     @contextmanager
     def steady(self) -> Iterator[None]:
@@ -459,11 +475,12 @@ class EdgePlanner:
         opts: ExportOptions,
         hl: dict[str, Any],
         grouped: dict[str, list[dict[str, Any]]] | None,
-    ) -> tuple[Edges, Reasons, bool, set[str]]:
-        """``(edges, reasons, whole, dropped)``: the planned rows (those of the sources that
-        can be read), why each moved, whether every source could be read and the ids the
-        export leaves out (inside a longer clip). ``hl``: highlights.json (:meth:`_highlights`)
-        and ``grouped`` its events (:meth:`_events`), as the plan's key was made from."""
+    ) -> tuple[Edges, Reasons, bool, set[str], set[str]]:
+        """``(edges, reasons, whole, dropped, cut)``: the planned rows (those of the sources
+        that can be read), why each moved, whether every source could be read, the ids the
+        export leaves out (inside a longer clip) and those planned shorter for an ad. ``hl``:
+        highlights.json (:meth:`_highlights`) and ``grouped`` its events (:meth:`_events`), as
+        the plan's key was made from."""
         try:  # a deleted user style degrades to its recorded base; none recorded: auto's
             style = analysis_style(hl)
         except ValueError as err:  # a deleted user style in an old file with no base
@@ -478,6 +495,7 @@ class EdgePlanner:
         held = getattr(self, "_ad_rows", None)
         if held is None or held[0] is not hl:
             held = self._ad_rows = (hl, ad_rows_by_id(hl.get("candidates") or [], moment_id))
+        bounds = {r["id"]: ad_bounds(r, held[1]) for r in rows}
         moments = [
             {
                 "id": r["id"],
@@ -493,7 +511,7 @@ class EdgePlanner:
                 # cut at its own edges; plain rows stop at it (clips.is_exact)
                 **({"exact": True, **EXACT_KEYS} if r.get("exact") is True else {}),
                 # held out of its ad, as clips --sequence and the workspace export (#1862)
-                **{k: v for k, v in ad_bounds(r, held[1]).items() if k != "ad_cut"},
+                **{k: v for k, v in bounds[r["id"]].items() if k != "ad_cut"},
             }
             for r in rows
         ]
@@ -512,7 +530,7 @@ class EdgePlanner:
                 self._unreadable[src] = version
         moments = [m for m in moments if m["source"] in infos]
         if not moments:
-            return {}, {}, False, set()
+            return {}, {}, False, set(), set()
         padding = Padding.from_args(None, opts.extend_start, opts.extend_end)
         left_out: dict[str, str] = {}  # why a row is left out beside a fixed edge (#1467)
         plans = plan_edges(
@@ -555,7 +573,15 @@ class EdgePlanner:
             != (float(p.entry["start"]), float(p.entry["end"]))
         } | left_out
         dropped = {m["id"] for m in moments} - {p.entry["id"] for p in plans}
-        return planned, reasons, len(infos) == len(io_paths), dropped
+        # rows planned shorter than saved to leave an ad out (#1862), for the page's mark only
+        cut = {
+            r["id"]
+            for r in rows
+            if bounds[r["id"]].get("ad_cut")
+            and planned.get(r["id"], (float(r["start"]), float(r["end"])))
+            != (float(r["start"]), float(r["end"]))
+        }
+        return planned, reasons, len(infos) == len(io_paths), dropped, cut
 
     def events(self, source: str) -> list[dict[str, Any]]:
         """The events of ``source`` as the export groups them (``_payoff`` / ``_tail_s`` of a
@@ -707,8 +733,11 @@ class TimedPlanner:
         return TimedPlanner(self.base, timing)
 
     def explain(self, rows: Sequence[dict[str, Any]]) -> tuple[Edges, Reasons]:
+        return self.explain_cut(rows)[:2]
+
+    def explain_cut(self, rows: Sequence[dict[str, Any]]) -> tuple[Edges, Reasons, set[str]]:
         t = self.timing
-        return self.base.explain(
+        return self.base.explain_cut(
             rows, smart_tail=t.smart_tail, speech_aware=t.speech_aware, options=t.options
         )
 
