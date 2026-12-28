@@ -682,6 +682,14 @@ class MomentTable:
         probed = getattr(self.durations, "probed", None)
         return probed is None or source in probed
 
+    def hidden(self) -> set[str]:
+        """Real ids of the moments left out of the up-front list (:func:`build_messages`):
+        those mostly in an ad (``ad_status`` dropped, #1862) that are not in the sequence, so a
+        model choosing the best cannot take one. Each keeps its short id: a search
+        (find_moments, look_for), get_moment and a proposal still reach it."""
+        seq = {s["id"] for s in self.segments}
+        return {r for r in self.rank if r not in seq and ad_status(self.candidates[r]) == DROPPED}
+
     def label(self, real: str, label: Any) -> str:
         """``label`` of the moment ``real`` (its own, or a sequence row's) as the model sees it:
         its dialogue title or what the vision model saw when applicable (:func:`shown_label`)."""
@@ -1167,9 +1175,11 @@ def build_messages(
     named = files_block(files or [], folder)
     credit = credited_block(table)
     room = plan.chars - len(text_rules) - len(text) - len(seq) - len(named) - len(credit)
-    # Moments in the sequence, then those matching the request's words, then the best ranked.
+    # Moments in the sequence, then those matching the request's words, then the best ranked;
+    # a moment mostly in an ad only from the sequence: a request's word can be in its ad words
+    hidden = table.hidden()
     picked = [s["id"] for s in table.segments if s["id"] in table.candidates]
-    picked += table.find(text) + table.rank
+    picked += [r for r in table.find(text) + table.rank if r not in hidden]
     lines = [_jsonl([table.row(real)]) for real in list(dict.fromkeys(picked))[: plan.moments]]
     # the first MIN_MOMENTS moments are listed whatever the room: earlier turns give way first;
     # not on the smaller retry after a cut-off reply (plan.tight), which must be smaller (#1478)
@@ -1201,7 +1211,7 @@ def build_messages(
             break
         rows.append(line)
         size += len(line) + 1
-    more = len(table.rank) - len(rows)
+    more = len(table.rank) - len(hidden) - len(rows)  # of the moments it may list
     note = f"\n{more} more moments are not listed: use find_moments." if more > 0 else ""
     scores = "score 0-100"
     if any(c.get("pool") == "visual" for c in table.candidates.values()):

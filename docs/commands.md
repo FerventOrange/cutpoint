@@ -339,9 +339,15 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   5 s") is not read as the video's length.
 - Themed picks for talk footage (`best_talk`) keep conversations whole, so the edit can be 25%
   longer than asked. The reply gives the real length.
-- The model sees which moments are mostly an ad or had an ad cut out, and a proposal's rows show
-  the same "Ad" / "Ad cut" badges as the moments list. Themed talk picks leave out a conversation
-  that is half or more in an ad, unless you ask for adverts.
+- Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
+  does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
+  name ("the sponsor read") or search for it, and the chat can still add it.
+- The model sees which of the moments it is shown are mostly an ad or had an ad cut out, and a
+  proposal's rows show the same "Ad" / "Ad cut" badges as the moments list.
+- Themed talk picks leave out a conversation that is half or more in an ad, unless you ask for
+  adverts.
+- Fitting the edit to a length removes a clip that is mostly an ad before any other clip, unless
+  you set its edges.
 
 </details>
 
