@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from cutpoint import cache, paths, sources
+from cutpoint.ad_mark import ad_bounds, ad_rows_by_id
 from cutpoint.boundaries import SpeechSettings, speech_map_stamps
 from cutpoint.clips import EXACT_KEYS, plan_edges
 from cutpoint.config import remap_source
@@ -43,7 +44,7 @@ from cutpoint.events.tails import EventTailSettings, group_events, is_payoff, pa
 from cutpoint.ffmpeg_utils import probe
 from cutpoint.planning import Padding, PlanMemo, source_inputs
 from cutpoint.projectfiles import EVENTS_JSON, HIGHLIGHTS
-from cutpoint.segments import own_padding
+from cutpoint.segments import moment_id, own_padding
 from cutpoint.styles import STYLES, analysis_style, style_name
 from cutpoint.tail import TailSettings
 from cutpoint.transcribe import is_laugh_marker, is_silence_marker
@@ -473,6 +474,10 @@ class EdgePlanner:
         events = grouped if opts.event_tails is not False else None
         off = {"smart_tail": False} if not smart_tail else {}
         off |= {"speech_aware": False} if not speech_aware else {}
+        # the rows of ad-trimmed moments, mapped once per parsed highlights.json: no file read
+        held = getattr(self, "_ad_rows", None)
+        if held is None or held[0] is not hl:
+            held = self._ad_rows = (hl, ad_rows_by_id(hl.get("candidates") or [], moment_id))
         moments = [
             {
                 "id": r["id"],
@@ -487,6 +492,8 @@ class EdgePlanner:
                 **off,
                 # cut at its own edges; plain rows stop at it (clips.is_exact)
                 **({"exact": True, **EXACT_KEYS} if r.get("exact") is True else {}),
+                # held out of its ad, as clips --sequence and the workspace export (#1862)
+                **{k: v for k, v in ad_bounds(r, held[1]).items() if k != "ad_cut"},
             }
             for r in rows
         ]
