@@ -198,6 +198,24 @@ model files and a CUDA GPU. Without a CUDA GPU the same footage gets the light f
 `crashes.json` can differ; the ranking does not. Also set in `cutpoint ui` Settings > Analysis.
 Other values are rejected.
 
+### ui_labels
+
+`true` or `false` (default). With `true`, each "Export clips" of the sequence in `cutpoint ui`
+saves your choices on that project as labels for Cutpoint's own ranking tests, in the project's
+`ui/labels.json` (see [other files](reference.md#other-files)):
+
+- The moments you exported are keeps.
+- The moments you removed from the sequence are skips, unless they are back in it at the export.
+- A moment that an AI Chat proposal you discarded (its Discard button) would have added is a
+  skip, unless you added it to the sequence before the export. A proposal you did not discard
+  (one a newer proposal replaced, one you left alone, or one Clear chat removed) gives no label.
+- A moment you never had in the sequence and no discarded proposal offered gives no label.
+- A clip you moved gives "this before that" pairs with its neighbours.
+
+Nothing is uploaded or sent to a model, and the file goes when the project is deleted. With
+`false`, no labels are saved, no choices are tracked, and a Discard sends nothing. Set in
+`cutpoint ui` Settings > Labels. Other values are rejected.
+
 ### ocr_det_skip
 
 `true` or `false` (default). With `true`, the HUD text reading (OCR) of gameplay in `analyze`,

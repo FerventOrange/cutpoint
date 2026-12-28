@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request, Response
 
 from cutpoint import selfcheck
 from cutpoint.assistant import context as ai_context
@@ -24,12 +24,14 @@ from cutpoint.config import (
     COLOR_MODES,
     load_config_data,
     remap_source,
+    ui_labels_on,
     update_section,
     vision_assistant_settings,
 )
 from cutpoint.events.dialogue import Line
 from cutpoint.pano import project as pano_project
 from cutpoint.projectfiles import EVENTS_JSON, TRANSCRIPT
+from cutpoint.ui import labels
 from cutpoint.ui.analysis import ProjectStyle, _color_after, _color_state, _flag, _seconds
 from cutpoint.ui.common import EVENT_TAILS, MAX_EXTEND_S, MAX_TIMING_S, REVERT, UI_DIR, bad, logger
 from cutpoint.ui.files import _highlights, _inside, _load, _own, _ui_folder, read_meta
@@ -504,6 +506,36 @@ def proposal_applied(request: Request, pid: str, prop: str, body: dict[str, Any]
     assistant_save(p, ai_store.HISTORY)
     ai_store.add_applied(p, entry)
     return entry
+
+
+@owned.post("/projects/{pid}/assistant/proposals/{prop}/discarded", status_code=204)
+def proposal_discarded(request: Request, pid: str, prop: str) -> Response:
+    """Record that the user discarded proposal ``prop`` (#1077): with ``ui_labels`` on, the
+    moments its ``add`` ops would have brought in are rejected, skips at the next export of the
+    sequence (:mod:`cutpoint.ui.labels`). The page sends only the id: the ops are the stored
+    proposal's. The setting off, an unknown proposal or one already applied records nothing;
+    the reply is the same empty 204 (the page never waits on it). Nothing here reaches the
+    chat: no turn, proposal or history is changed."""
+    turns, review_lock = request.app.state.assistant, request.app.state.review_lock
+    p = project_dir(pid)
+    done = Response(status_code=204)
+    if not ui_labels_on() or any(e.get("proposal") == prop for e in ai_store.history(p)):
+        return done  # an applied proposal's moments are in the sequence: never skips
+    found = next((hit for t in turns.of(str(p)) if (hit := t.proposal(prop)) is not None), None)
+    if found is None and (saved := ai_store.find_proposal(p, prop)) is not None:
+        found = saved[1]
+    ops = (found or {}).get("ops")
+    # only an add brings a moment of the analysis in (an add_range is a range of no moment)
+    ids = [
+        op["id"]
+        for op in (ops if isinstance(ops, list) else [])
+        if isinstance(op, dict) and op.get("op") == "add" and isinstance(op.get("id"), str)
+    ]
+    if ids:
+        _ui_folder(p)  # a command-line project has no ui folder yet
+        with review_lock:  # put_review rewrites the same record
+            labels.record_rejected(p, ids)
+    return done
 
 
 @owned.delete("/projects/{pid}/assistant/chat")

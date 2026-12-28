@@ -122,6 +122,7 @@ def settings_view(data: dict[str, Any]) -> dict[str, Any]:
         # the detection's vision (--vision-detect): on unless config.json says false
         "vision_detect": data.get("vision_detect") is not False,
         "visual_index": data.get("visual_index") is True,
+        "ui_labels": data.get("ui_labels") is True,
         "vision_model": default_model(),
         "compress_peaks": peaks if peaks in COMPRESS_PEAKS else "off",
         # whether config.json sets it: the page's Compress peaks then starts from it, else Light

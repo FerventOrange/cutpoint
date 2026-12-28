@@ -72,6 +72,7 @@ const S = {
   canPick: false, // the server can show this machine's own open dialog
   savedOpts: {}, // the Export & Assembly Options this browser stored (initExportOptions)
   colorDefault: 'off', // config.json's color (GET /api/settings): Color's default when this browser saved none
+  uiLabels: false, // config.json's ui_labels (GET /api/settings): a Discard in the AI Chat is reported for the local labels (#1077)
   projects: [],
   id: null,
   project: null,
@@ -5294,6 +5295,9 @@ async function openSettings() {
   const index = $('#setVisualIndex');
   index.checked = st.visual_index === true;
   index.dataset.saved = String(index.checked);
+  const labels = $('#setUiLabels');
+  labels.checked = S.uiLabels = st.ui_labels === true;
+  labels.dataset.saved = String(labels.checked);
   $('#setNerdStats').checked = S.nerdStats;
   S.nerdStatsWas = S.nerdStats; // Cancel or Escape goes back to this
   $('#setAdvExport').checked = S.advExport;
@@ -5324,6 +5328,8 @@ async function saveSettings() {
   }
   const index = $('#setVisualIndex');
   if (index.checked !== (index.dataset.saved === 'true')) body.visual_index = index.checked;
+  const labels = $('#setUiLabels');
+  if (labels.checked !== (labels.dataset.saved === 'true')) body.ui_labels = labels.checked;
   if (!Object.keys(body).length) return $('#settingsDialog').close();
   if (body.projects_dir && dirty() && !confirm('The project list will show the new folder. Discard the unsaved changes to this sequence?')) return;
   $('#settingsSave').disabled = true;
@@ -5339,6 +5345,7 @@ async function saveSettings() {
   }
   err.textContent = '';
   input.value = input.dataset.saved = st.projects_dir;
+  S.uiLabels = st.ui_labels === true;
   $('#settingsDialog').close();
   if (!body.projects_dir) return;
   try {
@@ -6029,6 +6036,7 @@ async function main() {
     if (!PEAK_STOPS.includes(S.savedOpts.compress_peaks) && st.compress_peaks_set) setPeaks(st.compress_peaks);
     // likewise config.json's color, applied as each project opens (startColor: Off for gaming)
     if (COLOR_STOPS.includes(st.color)) S.colorDefault = st.color;
+    S.uiLabels = st.ui_labels === true;
   } catch {
     // the project list has reported a config.json the server rejects
   }

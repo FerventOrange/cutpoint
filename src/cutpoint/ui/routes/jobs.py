@@ -21,6 +21,7 @@ from cutpoint.config import (
     AUDIO_TRANSITIONS,
     OUTPUT_FORMATS,
     projects_dir,
+    ui_labels_on,
     vision_assistant_settings,
 )
 from cutpoint.kinds import KINDS
@@ -37,6 +38,7 @@ from cutpoint.projectfiles import (
 )
 from cutpoint.segments import moment_id, own_padding
 from cutpoint.styles import AUTO
+from cutpoint.ui import labels
 from cutpoint.ui.analysis import (
     ANALYZE_KEYS,
     ProjectStyle,
@@ -396,7 +398,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         raise bad("picks must be 'sequence' or 'auto'")
     if picks == "auto":  # the CLI picks from highlights.json (clips --top/--ids)
         selection = _auto_picks(body, hl)
-        segments = []
+        segments = picked = []
     else:
         if any(body.get(k) is not None for k in ("top", "ids", "max_total", "order")):
             raise bad("top, ids, max_total and order need automatic picks")
@@ -411,7 +413,8 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         # held out of their ads from the project's own candidates, as sequence show plans them
         # (#1862); the saved review.json is not changed
         by_ad = ad_rows_by_id((hl or {}).get("candidates") or [], moment_id)
-        saved, segments = segments, [{**s, **ad_bounds(s, by_ad)} for s in segments]
+        saved = picked = segments  # the user's own spans, also for the labels (#1077)
+        segments = [{**s, **ad_bounds(s, by_ad)} for s in segments]
         for s in segments:
             s.pop("ad_cut", None)
         # the rows dropped as ads: the export's own ad_in_pick (``clips --segments``) names them
@@ -491,6 +494,11 @@ def _clips_job(r: _JobRequest) -> JobSpec:
             p, out_name, "append", created=stamp, vertical=vertical, final=None
         ):
             r.warnings.append(why)
+        if picks == "sequence" and ui_labels_on():  # #1077: the exported sequence's labels
+            try:
+                labels.write_labels(p, picked, hl, datetime.now().isoformat(timespec="seconds"))
+            except (OSError, HTTPException) as err:  # the export is done: only the labels fail
+                r.warnings.append(f"the labels were not saved: {getattr(err, 'detail', err)}")
 
     return JobSpec(args, prepare=prepare, on_success=on_success, before=before, prune=True)
 

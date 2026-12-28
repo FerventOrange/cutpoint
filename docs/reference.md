@@ -868,6 +868,12 @@ record.
   and each row's edge settings. Edit it through `sequence apply` or the workspace, not by hand.
 - `ui/exports.json`: the record of the exports from `cutpoint ui`. A damaged one is kept as
   `ui/exports.kept-<date>-<time>.json`; do not delete that file yourself.
+- `ui/labels.json` ([`ui_labels`](configuration.md#ui_labels) on): the keeps, skips and moved-clip
+  pairs of the last "Export clips" of the sequence, as a benchmark label file (`video`, `keep`,
+  `skip`) with `rows` and `pairs`. Each skip row has `why`: `removed` (you removed it from the
+  sequence) or `rejected` (an AI Chat proposal you discarded would have added it).
+- `ui/labels-state.json` ([`ui_labels`](configuration.md#ui_labels) on): the removals, moves and
+  discarded proposals' moments recorded until the next "Export clips" of the sequence.
 
 ### Hidden folders and lock files
 
