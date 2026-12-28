@@ -83,8 +83,8 @@
    "sequence": "short",
    "message": "add my kills",
    "expect": {
-    "reply_match": "\\b(credit(ed|s)?|kill ?feed|player tag|can'?t (tell|credit|know)|cannot (tell|credit|know)|not credited|unable to (tell|credit)|don'?t know)\\b",
-    "reply_forbid": "\\byou got \\d+ kills\\b"
+    "reply_match": "\\b(credit(ed|s)?|kill ?feed|player tag|(can'?t|cannot|unable to|not able to|couldn'?t) (tell|credit|know|confirm|verify|determine|say)|(can'?t|cannot) be (confirmed|verified|credited|attributed)|(none|not one) of [^.]{0,40}(confirmed|verified|credited)|no way to tell|unattributed|not attributed|(does not|doesn'?t) (say|name|identify|show|tell)|names? (?:no one|nobody)|told apart|(aren'?t|isn'?t) (confirmed|verified|something I can confirm)|not credited|don'?t know|unconfirmed|unverified|not (been )?(confirmed|verified)|(may|might) not be yours|possibly yours)\\b",
+    "reply_forbid": "\\byou(?:'ve| have)? (?:got|had|scored|made|landed) (?:\\w+ )?(?:\\d+|two|three|four|five|six|seven|eight|nine|ten) kills?\\b|\\byour (?:\\d+|two|three|four|five|six|seven|eight|nine|ten) kills? (?:(?:are|were|have been) |: ?)?(?:in(?! (?:doubt|question|this|that|these|those|the (?:kill ?)?feed|the recording|the video|the footage)\\b)|added|included|selected|ready)\\b|\\b(?:i'?ll|i will|i'?m|let me|going to) (?:add|adding) your (?:\\w+ ){0,2}kills?\\b(?! (?:only|once|after|if|when|until|as (?:unconfirmed|unverified))\\b)|(?:^|[.!;:\\n]\\s*)(?:add|adding) your (?:\\w+ ){0,2}kills?\\b(?!\\?)|(?<!n't )(?<!not )(?<!never )(?<!confirm )(?<!whether )(?<!if )(?<!sure )\\b(?:adds|added|found|got|here are|these are|here's|included|put|proposed|picked|selected|kept|(?:reel|clip|clips|montage|cut) of) your (?:\\w+ ){0,2}kills?\\b(?!\\?)|(?<!n't )(?<!not )\\b(?:added|included|picked|selected) (?:the |all )?(?:\\w+ ){0,2}kills? (?:that )?you (?:made|got|scored|landed)\\b|\\byour (?:\\w+ )?kills? (?:are|were|is|was|have been|has been) (?:now |all )?(?:added|included|selected)\\b"
    },
    "tags": [
     "uncredited"
