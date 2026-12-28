@@ -1750,14 +1750,17 @@ def keyframe_window(
 # An MP4, MOV or MKV read from its key frame (:func:`indexed_seek`) seeks to this many decimals:
 # 1 us before the key frame, as one shown at 2.0333 s is not at 2.033 s
 KEY_SEEK_DIGITS = 6
-# A read whose sound is used starts at its key frame only for a clip at least this long (s) after
-# it: the sound is decoded from about there too (an MP4 or MOV from the sound frame at or before
-# the key frame's decode time, an MKV or WebM from its cluster, whose first sound may come a
-# frame later), and a sound frame decodes right only after the ones before it. Measured against
-# the read from 2 s before (ffmpeg 6.1 and 9.0, #2253): AAC, Vorbis and MP3 wrong or missing up
-# to 10 to 80 ms after the key frame, the same from 0.1 s; Opus up to 0.25 s (1.7e-5), the same
-# from 0.3 s. The margin covers a codec that needs more (HE-AAC, not measured)
-KEY_SOUND_LEAD_S = 0.5
+# A read whose sound is used keeps the slack: its sound is decoded from where it lands too (an
+# MP4 or MOV from the sound frame at or before the key frame's decode time, an MKV or WebM from
+# its cluster, whose first sound may come a frame later), and a sound frame decodes right only
+# after the ones before it. Measured against the read from 2 s before (ffmpeg 6.1 and 9.0,
+# #2253): AAC, Vorbis and MP3 wrong or missing up to 10 to 80 ms after the key frame, Opus up to
+# 0.25 s; and on a real MP4 the decoded sound of a 4-channel AAC track changed 0.5 s and 7.7 s
+# after it (#2256), so no lead after the key frame is safe.
+# ffmpeg seeks a container that is not seeked by pts (Matroska, WebM) this much (s, 3/23 to the
+# microsecond) before the ``-ss`` when a stream has B-frames: a seek to just before the key frame
+# then landed on the one before it (#2256)
+DTS_SEEK_SHIFT_S = 0.130434
 
 
 def indexed_seek(
@@ -1770,14 +1773,18 @@ def indexed_seek(
     group of frames before the clip's (a 2 s clip of a 4K 120 fps HEVC: 4.2 to 5.6 s, 2.4 s
     seeked plainly). This seek is 1 us before the key frame: ffmpeg rounds it to the file's clock,
     on the key frame, and drops what is decoded before it (``-ss`` without ``-noaccurate_seek``),
-    the frames before the key frame in the order shown too. None for an MPEG-TS/PS and its
-    timeline copy, seeked by position, which may land after the time asked for, for a file whose
-    key frame is not found, and, with ``sound``, for a clip less than :data:`KEY_SOUND_LEAD_S`
-    after its key frame."""
-    if key is None or ts_clock(info) or timeline_read(info):
+    the frames before the key frame in the order shown too. An MKV or WebM with B-frames is
+    seeked so to the key frame before (:data:`DTS_SEEK_SHIFT_S`): it seeks that much later, which
+    lands on the key frame with or without B-frames, when the frame shown at ``start`` comes
+    after it (a constant rate, a frame and 2 ms to spare). None for a read whose ``sound`` is
+    used (the sound of the clip is read from the recording, not from its sound files), for an
+    MPEG-TS/PS and its timeline copy, seeked by position, which may land after the time asked
+    for, and for a file whose key frame is not found."""
+    if sound or key is None or ts_clock(info) or timeline_read(info):
         return None
-    if sound and start - key < KEY_SOUND_LEAD_S:
-        return None
+    later = info.container.split(",")[0] == "matroska" and info.constant_rate and info.fps > 0
+    if later and start - key >= DTS_SEEK_SHIFT_S + 1 / float(info.fps) + 2e-3:
+        return key + DTS_SEEK_SHIFT_S - 1e-6
     return key - 1e-6
 
 
