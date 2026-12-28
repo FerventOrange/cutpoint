@@ -212,10 +212,12 @@ saves your choices on that project as labels for Cutpoint's own ranking tests, i
   to that proposal to fill it give no label. A proposal you did not discard (one a newer proposal
   replaced, one you left alone, or one Clear chat removed) gives no label.
 - A moment you never had in the sequence and no discarded proposal offered gives no label.
-- A clip you moved yourself, by drag or by keyboard, gives "this before that" pairs with the
-  neighbours it had after the move, if they are still next to it at the export. Sort, an applied
-  proposal, auto-fill and Undo give no pairs and drop those of earlier moves, and each export
-  starts the pairs afresh.
+- A clip you moved yourself, by drag, a row's arrows or Alt+arrow keys, gives "this before that"
+  pairs with the neighbours that move put it beside, if they are still next to it at the export.
+  A clip that comes between them later (a proposal, auto-fill, an add) ends that pair and gives
+  none. Sort, an applied proposal, auto-fill, Undo, Redo and reorders saved with this setting off
+  give no pairs and drop those of earlier moves, and each export starts afresh: a move saved
+  while an export runs counts at the next one.
 
 Nothing is uploaded or sent to a model, and the file goes when the project is deleted. With
 `false`, no labels are saved, no choices are tracked, and a Discard sends nothing. Set in

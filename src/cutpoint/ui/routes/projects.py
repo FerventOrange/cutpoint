@@ -431,8 +431,8 @@ def put_review(request: Request, pid: str, body: dict[str, Any]):
             before = saved.get("segments") if isinstance(saved, dict) else None
             was = before if isinstance(before, list) else []
             try:
-                # ``moved``: the clips the user dragged or moved by key since the page's last
-                # save; track takes from it only ids of this sequence, and only as moves
+                # ``moved``: the [a, b] pairs the user's own moves made since the page's last
+                # save; track keeps only those side by side in this sequence
                 labels.record_save(p, was, segments, body.get("moved"))
             except Exception as err:  # noqa: BLE001 - the sequence is saved: only a label is lost
                 logger.warning("the labels' save record was not updated: %s", err)

@@ -54,8 +54,8 @@ def project(tmp_path: Path, n: int = 4) -> tuple[Path, list[dict[str, Any]]]:
 
 
 def save(client: TestClient, rows: list[dict[str, Any]], moved: Any = None) -> dict[str, Any]:
-    """Save ``rows`` as the page does; ``moved``: the clips the user moved by hand since its
-    last save (the page sends them only then)."""
+    """Save ``rows`` as the page does; ``moved``: the [a, b] pairs the user's own moves made
+    since its last save (the page sends them only then)."""
     body: dict[str, Any] = {"segments": rows}
     if moved is not None:
         body["moved"] = moved
@@ -271,6 +271,11 @@ def pairs_of(p: Path) -> list[tuple[float, float]]:
     return [(x["first"]["start"], x["then"]["start"]) for x in read(p)["pairs"]]
 
 
+def mv(*pairs: tuple[dict[str, Any], dict[str, Any]]) -> list[list[str]]:
+    """The page's ``moved``: the pairs its user's own moves made, by id."""
+    return [[x["id"], y["id"]] for x, y in pairs]
+
+
 def test_a_users_move_gives_pairs_with_its_neighbours_once(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,7 +283,7 @@ def test_a_users_move_gives_pairs_with_its_neighbours_once(
     turn_on(client)
     a, b, c, d = rows
     save(client, [a, b, c, d])
-    save(client, [a, d, b, c], moved=[d["id"]])  # the user dragged d up
+    save(client, [a, d, b, c], moved=mv((a, d), (d, b)))  # the user dragged d up
     export(client, monkeypatch)
     assert pairs_of(p) == [(0.0, 30.0), (30.0, 10.0)]
     assert all(x["labelled_by"] == "ui" for x in read(p)["pairs"])
@@ -299,7 +304,7 @@ def test_a_reorder_that_is_no_users_move_gives_no_pairs(
     a, b, c, d = rows
     save(client, [a, b, c, d])
     if how == "undo":  # a move of the user's, saved, then undone
-        save(client, [a, d, b, c], moved=[d["id"]])
+        save(client, [a, d, b, c], moved=mv((a, d), (d, b)))
         save(client, [a, b, c, d])
     else:  # Sort by time backwards, or an applied proposal's order: no move named
         save(client, [d, c, b, a] if how == "sort" else [c, a, d, b])
@@ -314,18 +319,102 @@ def test_a_later_reorder_by_anything_else_drops_the_earlier_moves(
     turn_on(client)
     a, b, c, d = rows
     save(client, [a, b, c, d])
-    save(client, [a, d, b, c], moved=[d["id"]])
+    save(client, [a, d, b, c], moved=mv((a, d), (d, b)))
     save(client, [a, d, c])  # a removal keeps them
-    save(client, [a, d, c], moved=["nosuch", 5, b["id"]])  # ids not in the sequence: no move
+    # pairs not side by side in the sequence, or not pairs of ids: no move
+    save(client, [a, d], moved=[["nosuch", a["id"]], [d["id"], b["id"]], 5, [a["id"]]])
     export(client, monkeypatch)
     assert pairs_of(p) == [(0.0, 30.0)]  # d's other neighbour then (b) is gone
-    save(client, [a, d, b, c], moved=[d["id"]])
+    save(client, [a, d, b, c], moved=mv((d, b)))
     save(client, [c, a, d, b])  # an auto-fill or proposal that reorders the rest
     export(client, monkeypatch)
     assert pairs_of(p) == []
 
 
-@pytest.mark.parametrize("moved", [5, "id", {"x": 1}, [["x"]], True])
+def test_a_pair_is_the_moves_own_neighbour_never_one_that_came_after(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1: a clip added between the moved clip and its neighbour (a proposal, auto-fill), in
+    the move's save or a later one, ends that pair; it never pairs with the moved clip."""
+    p, rows = project(tmp_path, n=5)
+    turn_on(client)
+    a, b, c, d, x = rows
+    save(client, [a, b, c, d])
+    save(client, [b, a, c, d], moved=mv((b, a)))  # b dropped at the very start: one pair
+    save(client, [b, x, a, c, d])  # x added between them: (b, a) goes, (b, x) is none
+    save(client, [b, x, a, d, c], moved=mv((d, c)))  # c moved to the very end
+    export(client, monkeypatch)
+    assert pairs_of(p) == [(30.0, 20.0)]
+    # the page sends the move's pair, but an add put x between them in the same save
+    order = {"order": [s["id"] for s in (a, b, c, d)]}
+    after = [b, x, a, c, d]
+    assert labels.track(order, [a, b, c, d], after, mv((b, a)))["moved_pairs"] == []
+    assert labels.track(order, [a, b, c, d], after, mv((x, a)))["moved_pairs"] == mv((x, a))
+
+
+def test_a_second_move_that_separates_an_earlier_pair_ends_it(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p, rows = project(tmp_path)
+    turn_on(client)
+    a, b, c, d = rows
+    save(client, [a, b, c, d])
+    save(client, [b, a, c, d], moved=mv((b, a)))
+    save(client, [b, c, d, a], moved=mv((d, a)))  # a moved to the end: away from b
+    export(client, monkeypatch)
+    assert pairs_of(p) == [(30.0, 0.0)]
+
+
+@pytest.mark.parametrize("how", ["export", "save", "old file"])
+def test_pairs_stored_before_untracked_saves_are_dropped(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """G3: a reorder saved while the setting was off (or a record without its ``order``, an
+    older file) drops the pairs stored before it, at the next save or export."""
+    p, rows = project(tmp_path)
+    turn_on(client)
+    a, b, c, d = rows
+    save(client, [a, b, c, d])
+    save(client, [b, a, c, d], moved=mv((b, a)))
+    if how == "old file":
+        st = json.loads((p / STATE_FILE).read_text(encoding="utf-8"))
+        del st["order"]
+        (p / STATE_FILE).write_text(json.dumps(st), encoding="utf-8")
+    else:
+        assert client.put("/api/settings", json={"ui_labels": False}).status_code == 200
+        save(client, [c, b, a, d])  # Sort, not tracked: b, a still side by side
+        turn_on(client)
+        if how == "save":
+            save(client, [c, b, a])  # a removal, tracked again
+    export(client, monkeypatch)
+    assert pairs_of(p) == []
+
+
+def test_an_export_forgets_only_the_pairs_it_started_with(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G2: a move saved while an export runs is paired by the next export."""
+    p, rows = project(tmp_path)
+    turn_on(client)
+    a, b, c, d = rows
+    save(client, [a, b, c, d])
+    save(client, [b, a, c, d], moved=mv((b, a)))
+    spy = JobSpy(monkeypatch, check=False)
+    res = client.post("/api/projects/cli/jobs", json={"action": "clips"})
+    assert res.status_code == 200, res.text
+    save(client, [d, b, a, c], moved=mv((d, b)))  # while it runs
+    out = Path(_after(spy.args[-1], "--out"))
+    out.mkdir()
+    cache.save_json(out / "manifest.json", {"clips": []})
+    hook = spy.on_success[-1]
+    assert hook is not None
+    hook()
+    assert pairs_of(p) == [(10.0, 0.0)]  # the exported order's pair
+    export(client, monkeypatch)
+    assert pairs_of(p) == [(30.0, 10.0)]
+
+
+@pytest.mark.parametrize("moved", [5, "id", {"x": 1}, [["x"]], True, ["h001"], [[1, 2]]])
 def test_a_moved_flag_of_another_shape_is_no_move(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: Any
 ) -> None:
@@ -342,7 +431,7 @@ def test_off_a_moved_flag_is_ignored(
 ) -> None:
     p, rows = project(tmp_path)
     save(client, rows[:3])
-    save(client, [rows[2], rows[0], rows[1]], moved=[rows[2]["id"]])
+    save(client, [rows[2], rows[0], rows[1]], moved=mv((rows[2], rows[0])))
     assert not (p / STATE_FILE).exists()
     turn_on(client)
     export(client, monkeypatch)

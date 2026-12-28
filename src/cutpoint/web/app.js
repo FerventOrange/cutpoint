@@ -73,7 +73,7 @@ const S = {
   savedOpts: {}, // the Export & Assembly Options this browser stored (initExportOptions)
   colorDefault: 'off', // config.json's color (GET /api/settings): Color's default when this browser saved none
   uiLabels: false, // config.json's ui_labels (GET /api/settings): a Discard in the AI Chat is reported for the local labels (#1077)
-  userMoved: new Set(), // ids the user moved by drag or key since the last save, sent with it while uiLabels is on (#1077)
+  userPairs: [], // [a, b]: a clip the user moved by drag, arrows or Alt+arrow and a neighbour that move gave it, still side by side, sent with the next save while uiLabels is on (#1077)
   userOrder: [], // the sequence's ids right after the last of those moves: another reorder since then makes them stale
   projects: [],
   id: null,
@@ -712,7 +712,7 @@ function resetWorkspace(segments, joins = []) {
   S.undo = [];
   S.redo = [];
   S.undoTag = null;
-  S.userMoved.clear();
+  S.userPairs = [];
   S.userOrder = [];
   S.proposal = null;
   S.pendingProposal = null;
@@ -2354,12 +2354,16 @@ function moveSeg(id, to) {
   to = Math.max(0, Math.min(S.segments.length - 1, to));
   if (from < 0 || from === to) return;
   remember();
-  // every caller is the user's own move (a drop, a row's arrows, Alt+arrow keys): the clip is
-  // named for the local labels; a reorder by anything else since the last one makes those stale
-  if (!sameOrder(S.userOrder)) S.userMoved.clear();
+  // every caller is the user's own move (a drop, a row's arrows, Alt+arrow keys): the clip and
+  // the neighbours this move put it beside are pairs for the local labels, taken now, not at the
+  // save; a reorder by anything else since the last move makes the earlier ones stale
+  if (!sameOrder(S.userOrder)) S.userPairs = [];
   const [seg] = S.segments.splice(from, 1);
   S.segments.splice(to, 0, seg);
-  S.userMoved.add(id);
+  const prev = S.segments[to - 1];
+  const next = S.segments[to + 1];
+  if (prev) S.userPairs.push([prev.id, id]);
+  if (next) S.userPairs.push([id, next.id]);
   S.userOrder = S.segments.map((s) => s.id);
   $('#seqLive').textContent = `${seg.label || seg.id} moved to position ${to + 1} of ${S.segments.length}`;
   renderAfterSeqChange();
@@ -2374,7 +2378,20 @@ function sameOrder(was) {
   return now.filter((id) => both.has(id)).every((id, i) => id === a[i]);
 }
 
+/** Drop the move pairs no longer side by side (an add between them, a removal, a later move), once each: a pair that comes back together by another edit is not the user's. */
+function pruneUserPairs() {
+  const next = new Map(S.segments.slice(1).map((s, i) => [S.segments[i].id, s.id]));
+  const seen = new Set();
+  S.userPairs = S.userPairs.filter(([a, b]) => {
+    const key = JSON.stringify([a, b]);
+    if (next.get(a) !== b || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function renderAfterSeqChange() {
+  pruneUserPairs();
   $('#cutRollMsg').textContent = ''; // about the clips as they were
   // the selected clip left the sequence: Cut mode stays where it was, on the cut that took its place
   if (S.cutMode && !S.segments.some((s) => s.id === S.focus)) S.focus = S.segments[Math.min(S.cutAt, S.segments.length - 1)]?.id ?? S.focus;
@@ -2430,6 +2447,9 @@ function restore(from, to, done) {
   S.drafts = s.drafts;
   S.joins = s.joins;
   S.chatNew.clear();
+  // the order of an Undo or a Redo gives no local label pairs (#1077): the user did not move now
+  S.userPairs = [];
+  S.userOrder = [];
   if (s.color) chooseColor(s.color);
   if (s.output) chooseOutput(s.output);
   S.undoTag = null;
@@ -4587,14 +4607,16 @@ let saveRun = null; // the review PUT in flight: a save asked meanwhile waits fo
 async function saveReview() {
   while (saveRun) await saveRun.catch(() => {}); // its own caller reports its failure
   if (!dirty()) {
-    S.userMoved.clear(); // moved back to the saved order: nothing of them to send
+    S.userPairs = []; // moved back to the saved order: nothing of them to send
     return;
   }
   const id = S.id;
   const sent = reviewKey();
-  // the user's own moves since the last save (#1077), only while the order is still theirs
+  // the pairs of the user's own moves since the last save (#1077), only while the order is still
+  // theirs and only those still side by side in the order saved
   const stale = !sameOrder(S.userOrder);
-  const moved = S.uiLabels && !stale ? [...S.userMoved] : [];
+  pruneUserPairs();
+  const moved = S.uiLabels && !stale ? [...S.userPairs] : [];
   S.saving = true;
   renderSave();
   saveRun = api(`/api/projects/${encodeURIComponent(id)}/review`, { method: 'PUT', body: { ...JSON.parse(sent), ...(moved.length ? { moved } : {}) } });
@@ -4602,8 +4624,8 @@ async function saveReview() {
     await saveRun;
     if (S.id !== id) return;
     S.savedKey = sent;
-    if (stale || !S.uiLabels) S.userMoved.clear();
-    else for (const m of moved) S.userMoved.delete(m);
+    const done = new Set(moved); // the pairs of moves made while it was saved stay for the next
+    S.userPairs = stale || !S.uiLabels ? [] : S.userPairs.filter((x) => !done.has(x));
     banner('');
   } finally {
     saveRun = null;

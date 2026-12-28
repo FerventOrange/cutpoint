@@ -874,9 +874,11 @@ record.
   `removed` (you removed it from the sequence) or `rejected` (an AI Chat proposal you discarded
   would have added it).
 - `ui/labels-state.json` ([`ui_labels`](configuration.md#ui_labels) on): the moments you removed
-  and those the model's proposals you discarded would have added, kept across exports, and the
-  neighbours of the clips you moved yourself, cleared at each "Export clips" of the sequence and
-  by any other reorder. A damaged or hand-edited file reads as empty.
+  and those the model's proposals you discarded would have added, kept across exports, the pairs
+  of each clip you moved yourself (by drag, a row's arrows or Alt+arrow keys) and the neighbour
+  that move put it beside, cleared by the "Export clips" of the sequence that wrote them and by
+  any other reorder, and `order`, the sequence at the last save it tracked. A field of another
+  type, or a damaged file, reads as empty.
 
 ### Hidden folders and lock files
 

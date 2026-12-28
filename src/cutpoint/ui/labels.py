@@ -9,9 +9,10 @@ from the exported sequence and that record (:func:`document`): a snapshot of a f
 decision, not a log of every click. A moment in the exported sequence is a keep; a moment of the
 analysis removed from the sequence, or one a discarded proposal would have added, and not in the
 exported sequence is a skip; a moment never looked at gives no label. "This before that" pairs
-come only from the user's own drag or keyboard moves, which the page names with the save: a
-moved clip and a neighbour it had then, still side by side at the export. Another reorder
-(Sort, an applied proposal, auto-fill, Undo) forgets them, and so does each export.
+come only from the user's own moves (drag, a row's arrows, Alt+arrow keys), which the page
+marks as it makes them: a moved clip and the neighbour that move put it beside, still side by
+side at the export. Another reorder (Sort, an applied proposal, auto-fill, Undo, Redo, a save
+with the setting off) forgets them, and so does the export that wrote them.
 
 The file is a :mod:`moment_eval` label file (``scripts/``) when the project has one video: its
 ``video`` (the file name only, as those files hold it), ``duration``, ``keep`` and ``skip``;
@@ -46,8 +47,11 @@ class State(NamedTuple):
 
     removed: set[str]
     rejected: set[str]
-    # (a, b): clip a right before clip b after a move of one of them by the user
+    # (a, b): clip a right before clip b, the user's move of one of them put them side by side
     pairs: set[tuple[str, str]]
+    # the sequence's ids at the last save tracked (None: unknown, as in an older file): a
+    # reorder not tracked since then (the setting off) makes ``pairs`` stale
+    order: list[str] | None = None
 
 
 def video_name(source: str) -> str:
@@ -65,20 +69,28 @@ def _strs(raw: Any) -> set[str]:
     return {x for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
 
 
+def _pairs(raw: Any) -> set[tuple[str, str]]:
+    """The 2-string lists of ``raw`` (a list), as pairs; anything else is left out."""
+    return {
+        (x[0], x[1])
+        for x in (raw if isinstance(raw, list) else [])
+        if isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) for v in x)
+    }
+
+
 def state_of(raw: Any) -> State:
     """The save record ``raw`` as read: a field of another type, a row of another type and
-    anything but an object read as empty (old ``moved`` ids included), so a damaged or
-    hand-edited file never fails a save or an export."""
+    anything but an object read as empty (old ``moved`` ids included), an ``order`` with
+    anything but strings as unknown, so a damaged or hand-edited file never fails a save or an
+    export."""
     raw = raw if isinstance(raw, dict) else {}
-    pairs = raw.get("moved_pairs")
+    order = raw.get("order")
+    ok = isinstance(order, list) and all(isinstance(v, str) for v in order)
     return State(
         _strs(raw.get("removed")),
         _strs(raw.get("rejected")),
-        {
-            (x[0], x[1])
-            for x in (pairs if isinstance(pairs, list) else [])
-            if isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) for v in x)
-        },
+        _pairs(raw.get("moved_pairs")),
+        list(order) if ok else None,
     )
 
 
@@ -87,6 +99,7 @@ def _dump(st: State) -> dict[str, list[Any]]:
         "removed": sorted(st.removed),
         "rejected": sorted(st.rejected),
         "moved_pairs": sorted([a, b] for a, b in st.pairs),
+        **({} if st.order is None else {"order": list(st.order)}),
     }
 
 
@@ -101,20 +114,25 @@ def track(
 ) -> dict[str, list[Any]]:
     """``state`` (any shape, :func:`state_of`) after a save that turned the sequence ``before``
     into ``after``: a moment back in the sequence is no longer removed, nor rejected (the user
-    added it anyway). ``moved`` is the page's word for the clips the user moved by drag or key
-    since its last save; only its ids in ``after`` count, and only for their neighbours."""
+    added it anyway). ``moved`` is the page's word for the pairs ``[a, b]`` its user's own moves
+    (drag, a row's arrows, Alt+arrow keys) made since its last save: a moved clip and the
+    neighbour that move put it beside; only those side by side in ``after`` count."""
     st = state_of(state)
     was, now = _ids(before), _ids(after)
     # a tightened moment leaves as its pieces come in: it is not removed
     pieces = {str(s["piece_of"]) for s in after if s.get("piece_of")}
     removed = (st.removed | set(was)) - set(now) - pieces
     rejected = st.rejected - set(now) - pieces
-    mine = _strs(moved) & set(now)
-    # the other clips reordered too (Sort, an applied proposal, auto-fill, Undo): the order the
-    # earlier moves made is no longer the user's
-    pairs = set() if _reordered(was, now, mine) else st.pairs
-    pairs |= {(a, b) for a, b in pairwise(now) if a in mine or b in mine}
-    return _dump(State(removed, rejected, pairs))
+    beside = set(pairwise(now))
+    made = _pairs(moved) & beside
+    mine = {i for pair in made for i in pair}
+    # the earlier moves' pairs go when the order they were made in is unknown (an older file),
+    # was changed by saves not tracked (the setting off), or the other clips reordered now
+    # (Sort, an applied proposal, auto-fill, Undo); one no longer side by side goes too, so a
+    # removal and an add that bring the two back together give no pair
+    stale = st.order is None or _reordered(st.order, was, set()) or _reordered(was, now, mine)
+    pairs = (set() if stale else st.pairs & beside) | made
+    return _dump(State(removed, rejected, pairs, now))
 
 
 def reject(state: Any, ids: Sequence[str]) -> dict[str, list[Any]]:
@@ -231,12 +249,25 @@ def record_rejected(p: Path, ids: Sequence[str]) -> None:
     cache.save_json(file, reject(read_state(p), ids), remake=True)
 
 
-def write_labels(p: Path, segments: Sequence[dict[str, Any]], hl: Any, exported_at: str) -> None:
+def write_labels(
+    p: Path,
+    segments: Sequence[dict[str, Any]],
+    hl: Any,
+    exported_at: str,
+    used: State | None = None,
+) -> None:
     """Rewrite project ``p``'s ``ui/labels.json`` for an export of ``segments``, then forget the
-    record's moves: the next export pairs only the moves made after this one (the caller holds
-    the review lock, as a save rewrites the same record)."""
+    record's moves of ``used`` (the record as the export started, read now when None): the next
+    export pairs only the moves saved after it started (the caller holds the review lock, as a
+    save rewrites the same record). Its pairs are ``used``'s, none when the order ``used`` was
+    tracked at is unknown or not the exported one."""
     st = state_of(read_state(p))
-    doc = document(segments, hl, _dump(st), exported_at=exported_at)
+    snap = st if used is None else used
+    ids = _ids(segments)
+    stale = snap.order is None or _reordered(snap.order, ids, set())
+    mine = st._replace(pairs=set() if stale else snap.pairs)
+    doc = document(segments, hl, _dump(mine), exported_at=exported_at)
     cache.save_json(_own(p, LABELS), doc, remake=True)
-    if st.pairs:
-        cache.save_json(_own(p, STATE), _dump(st._replace(pairs=set())), remake=True)
+    if st.pairs & snap.pairs:
+        left = st._replace(pairs=st.pairs - snap.pairs)
+        cache.save_json(_own(p, STATE), _dump(left), remake=True)

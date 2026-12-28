@@ -423,6 +423,14 @@ def _clips_job(r: _JobRequest) -> JobSpec:
         # the rows dropped as ads: the export's own ad_in_pick (``clips --segments``) names them
         cuts = ad_row_warnings(saved, segments, by_ad)
         r.coded += [(code, message) for code, message in cuts if code == "ad_cut_in_sequence"]
+    # #1077: the record's move pairs as the export starts, the ones it writes and forgets: a save
+    # while it runs keeps its own for the next export; unreadable, it gives none
+    used = labels.state_of(None)
+    if picks == "sequence" and ui_labels_on():
+        try:
+            used = labels.state_of(labels.read_state(p))
+        except Exception as err:  # noqa: BLE001 - only the labels' pairs are lost
+            logger.warning("the labels' save record of %s was not read: %s", p.name, err)
     extend = body.get("extend", 0)
     if number_in(extend, 0, MAX_EXTEND_S) is None:
         raise bad(f"extend must be 0-{MAX_EXTEND_S:g} seconds")
@@ -501,7 +509,7 @@ def _clips_job(r: _JobRequest) -> JobSpec:
             at = datetime.now().isoformat(timespec="seconds")
             try:
                 with r.review_lock or contextlib.nullcontext():  # a save rewrites the record
-                    labels.write_labels(p, picked, hl, at)
+                    labels.write_labels(p, picked, hl, at, used)
             # the export's result is its clips: any error of the labels fails only them
             except Exception as err:  # noqa: BLE001
                 logger.warning("the labels of %s were not saved: %s", p.name, err)
