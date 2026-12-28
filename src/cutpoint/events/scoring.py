@@ -41,7 +41,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from cutpoint import cache, projectfiles, repeats, scorer, selfcheck, sources, state
+from cutpoint.ad_mark import is_ad_dropped
 from cutpoint.dialogue_mark import has_dialogue_nomination, is_nominated_dialogue
+from cutpoint.events.ad_time import mark_ad_time, restore_ad_trim
 from cutpoint.events.audio_events import CHEERING, DEFAULT_GROUPS, LAUGHTER, SCREAM
 from cutpoint.events.eventtypes import (
     DEFAULT_EVENT_TYPES,
@@ -853,6 +855,21 @@ def widen_for_dialogue(
 def nominate(
     hl: dict[str, Any], ev: dict[str, Any], project: Path, parts: list[GridPart] | None = None
 ) -> int:
+    """:func:`_nominate`, then the candidates in the ad rows of ``ev`` trimmed or dropped
+    (:func:`~cutpoint.events.ad_time.mark_ad_time`; every style): after the widening, so a
+    widened moment is trimmed too, and before the scores, so they and a vision rating count the
+    span that is kept. The marks of an earlier pass (the vision step rescores) are undone first
+    (:func:`~cutpoint.events.ad_time.restore_ad_trim`, before :func:`_nominate` undoes the
+    widening). Returns :func:`_nominate`'s count."""
+    restore_ad_trim(hl.get("candidates", []))
+    n = _nominate(hl, ev, project, parts)
+    mark_ad_time(hl, ev)
+    return n
+
+
+def _nominate(
+    hl: dict[str, Any], ev: dict[str, Any], project: Path, parts: list[GridPart] | None = None
+) -> int:
     """Nominate candidates for the events of ``ev`` that can score (:func:`seeds`) and that no
     candidate of ``hl`` covers: none with the event inside ``[start, end]``. An event just
     after a clip counts for that clip too (:func:`event_boost`, ``LOOKAHEAD_S``), but gets a
@@ -1114,6 +1131,8 @@ def number_candidates(hl: dict[str, Any]) -> None:
 def rescore_highlights(project: Path) -> int:
     """Rescore ``<project>/highlights.json`` from ``events.json``, after the candidates in
     menu time are dropped or trimmed (:func:`~cutpoint.events.menu_spans.drop_menu_time`).
+    Those in ad time are dropped or trimmed from their own spans again (:func:`nominate`), and
+    the dropped ones go after the other scored ones.
 
     The project's ``style`` (its name or, for a learned style, its base) gates
     event types limited to some styles. For a source with an event type whose
@@ -1127,8 +1146,9 @@ def rescore_highlights(project: Path) -> int:
     ev = cache.load_json(project / projectfiles.EVENTS_JSON)
     if not hl or not ev:
         return 0
-    # widened spans back to their own first: the menu check below sees the real candidates,
-    # and nominate widens them again
+    # ad trims undone, then widened spans back to their own: the menu check below sees the real
+    # candidates, and nominate widens and trims them again
+    restore_ad_trim(hl.get("candidates", []))
     restore_widened(hl.get("candidates", []))
     from cutpoint.backends import saved_settings  # noqa: PLC0415 (requests: off the CLI import)
 
@@ -1138,6 +1158,11 @@ def rescore_highlights(project: Path) -> int:
         cache.save_json(backup, saved_settings(copy.deepcopy(hl)), durable=True)
     drop_menu_time(hl, ev)
     changed = rescore(hl, ev, project)
+    cands = hl.get("candidates", [])
+    if any(is_ad_dropped(c) for c in cands):  # after the scored ones, before the visual pool
+        cands[:] = sorted((c for c in cands if not is_pool(c)), key=is_ad_dropped) + [
+            c for c in cands if is_pool(c)
+        ]
     number_candidates(hl)
     selfcheck.apply(hl, ev)  # warns; changes no score (#1073)
     cache.save_json(project / HIGHLIGHTS, saved_settings(hl), durable=True)

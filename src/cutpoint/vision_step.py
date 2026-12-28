@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cutpoint import default_fit, jsonout, pool_record, progress, scorer
+from cutpoint import ad_mark, default_fit, jsonout, pool_record, progress, scorer
 from cutpoint.config import remap_source
 from cutpoint.events.scoring import heard_laughter, rescore
 from cutpoint.styles import ACTION_CAM, ACTION_STYLES, Style
@@ -346,7 +346,13 @@ def vision_step(
     else:
         # the default edit and the band below its cut, from the ranking before vision
         ranked = sorted(
-            (c for c in cands if not c.get("must_include") and not pool_record.is_pool(c)),
+            (
+                c
+                for c in cands
+                if not c.get("must_include")
+                and not pool_record.is_pool(c)
+                and not ad_mark.is_ad_dropped(c)  # no edit takes it: not worth a rating
+            ),
             key=scorer.edit_rank_key,
         )
         picks = default_fit.fit_target(

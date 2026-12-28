@@ -91,6 +91,7 @@ from cutpoint.planning import (
     source_inputs,
     speech_pass,
     split_padding,
+    warn_ad_in_pick,
     warn_kept,
     warn_nested,
     warn_pano_sources,
@@ -1831,6 +1832,8 @@ def _ordered_moments(
         )
         order = order or style.default_order
         ordered = order_moments(chosen, order)
+    file = selection.segments is not None and not isinstance(selection.segments, list)
+    warn_ad_in_pick(project, ordered, ids=bool(selection.ids), segments=file)
     return ordered, order
 
 

@@ -330,15 +330,43 @@ def test_a_cached_result_logs_its_disabled_slots(
     assert lines == ["rec.mp4: score readout off for score@135 (a counter, not a score)"]
 
 
-def test_score_region_reads_make_no_text_event_and_are_not_learned() -> None:
-    """A counter box misread as a CJK character and a number is no big text: the tracker
-    sees it, the announcement learner never does."""
-    reads = [
-        (float(t), [(_box(20.0), f"\u6708{t % 5 + 1}", 0.95)])
-        for t in range(0, 3000, 240)
-        for t in (t, t + 1)
+# 12 times about 4 min apart, uneven as play makes them (even ones are a timer, no announcement)
+UNEVEN_TIMES = [60, 230, 540, 740, 1000, 1210, 1480, 1700, 1990, 2170, 2410, 2680]
+
+
+def _counter_reads() -> list:
+    """A counter box misread as a word and a number, twice a second at each of the times."""
+    return [
+        (float(t + d), [(_box(20.0), f"RELAYS {k % 5 + 1}", 0.95)])
+        for k, t in enumerate(UNEVEN_TIMES)
+        for d in (0, 1)
     ]
-    events, _ = _interpret(reads)
+
+
+def test_the_same_reads_as_text_are_learned() -> None:
+    """The control of the test below: in a big-text region these reads are an announcement."""
+    # unknown text must be 1.4 times min_text_h tall to count: the 40 px reads are
+    region = Region("big", 100, 20, 80, 60, "bigtext", gate="read", every=1, min_text_h=24)
+    interp = OcrInterpretation(
+        "rec.mp4",
+        OcrParams(game="tilefall", fps=1.0),
+        preset_from_dict({"game": "tilefall", "regions": []}, None),
+        (region,),
+        (1920, 1080),
+        {},
+    )
+    by_t = dict(_counter_reads())
+    for n in range(int(max(by_t)) + 1):
+        items = by_t.get(float(n), [])
+        interp.add(FrameRec(n=n, t=float(n), regions={"big": {"g": "read", "items": items}}))
+    flagged = [e["t"] for e in interp.finish() if e.get("announce")]
+    assert len(flagged) == len(UNEVEN_TIMES)
+
+
+def test_score_region_reads_make_no_text_event_and_are_not_learned() -> None:
+    """The reads of the control above in a score box: the tracker sees them, the announcement
+    learner never does."""
+    events, _ = _interpret(_counter_reads())
     assert not any(e["type"] in ("bigtext", "notice", "banner") for e in events)
     assert not any(e.get("announce") for e in events)
 

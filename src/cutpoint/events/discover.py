@@ -1843,6 +1843,8 @@ def notice_proposals(
         static_texts[s] = {k for k, c in seen.items() if c >= NOTICE_STATIC_SHARE * len(fs)}
     busy: set[str] = set()  # frames with a box-count jump (partial scoreboards)
     pics: dict[str, Picture] = {}  # frame id -> its picture
+    fixed = bigtext_region()  # as ``covered`` carries it: HudPreset.all_regions() is unplaced
+    placed: dict[Picture, tuple[Region, ...]] = {}  # picture -> ``covered`` read on it
     lines: list[dict[str, Any]] = []
     order = sorted(game_frames, key=lambda f: (_src(f), int(f["burst"]), int(f.get("k", 0))))
     for f in order:
@@ -1850,11 +1852,15 @@ def notice_proposals(
         if median[src] > 0 and len(f["boxes"]) >= params.menu_jump * median[src]:
             busy.add(str(f["id"]))
         pic = pics[str(f["id"])] = _picture(f)
+        if pic not in placed:
+            # the generic big-text check is read on each source's own picture (#1949)
+            placed[pic] = tuple(bigtext_region(pic) if r == fixed else r for r in covered)
+        cover = placed[pic]
         left = []
         for b in f["boxes"]:
             h = b["y1"] - b["y0"]
             if not NOTICE_MIN_H * pic.scale <= h <= NOTICE_MAX_H * pic.h or _is_covered(
-                b, covered, pic.scale
+                b, cover, pic.scale
             ):
                 continue
             if _static_key(b["text"]) in static_texts[src]:
@@ -2356,6 +2362,7 @@ def discover_regions(
     where = f"discovery {game}"
     regions = guard_regions(proposals_to_regions(proposals), where)
     game_frames = gameplay_frames(frames, params)
+    # unplaced: notice_proposals places it on each frame's own picture, as the reader does
     cover = covered if covered is not None else (*regions, bigtext_region())
     # score popups are not read, but their labels are no notices either
     cover += tuple(_padded(p, "notice") for p in proposals if p["kind"] == "popup")

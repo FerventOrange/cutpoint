@@ -59,6 +59,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "script: tests a development script in scripts/, not the product"
     )
+    # tests/test_dialogue: tests of the text-model choice itself (:func:`no_text_model`)
+    config.addinivalue_line(
+        "markers", "text_model: the real dialogue.choose_backend (the test fakes the network)"
+    )
 
     # Windows DLL load order (#215, see transcribe._load_torch_first): once a test has loaded the
     # transcription stack's CUDA/cuDNN DLLs (ctranslate2), the first `import torch` in that
@@ -136,6 +140,31 @@ def no_real_models(request: pytest.FixtureRequest):
     _real_models = request.node.get_closest_marker("hardware") is not None
     yield
     _real_models = False
+
+
+NO_TEXT_MODEL = "no text model is available (AI Chat model or a local Ollama)"
+
+
+@pytest.fixture(autouse=True)
+def no_text_model(request: pytest.FixtureRequest):
+    """No test reaches a real text model through the dialogue or ads steps (#1862): the
+    backend choice (:func:`cutpoint.events.dialogue.choose_backend`) answers as on a machine
+    without one, with :data:`NO_TEXT_MODEL`, whatever the host runs (an Ollama, a configured
+    AI Chat model). A test with a fake backend patches ``choose_backend`` over this one; a test
+    of the choice itself is marked ``text_model`` and fakes the network.
+
+    It patches through a context of its own, as ``no_host_probes`` does (#1607)."""
+    if request.node.get_closest_marker("text_model") is not None:
+        yield
+        return
+    from cutpoint.events import dialogue  # noqa: PLC0415
+
+    def no_model(*_args, **_kwargs) -> dialogue.Choice:
+        return dialogue.Choice(reason=NO_TEXT_MODEL)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(dialogue, "choose_backend", no_model)
+        yield
 
 
 def _resolve_ffmpeg() -> dict[str, str]:

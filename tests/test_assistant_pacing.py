@@ -478,6 +478,36 @@ def test_dialogue_with_no_auto_filled_clip_to_swap_is_not_added() -> None:
     assert got is not None and got.added == ["k14"] and got.replaced == []
 
 
+def test_dialogue_is_never_a_moment_dropped_for_an_ad() -> None:
+    action = [moment(i, FAST, length=8.0, score=10 + i) for i in range(12)]
+    ad = moment(14, "ski-moment", length=8.0, said=SAID, score=90, ad_status="dropped")
+    talk = moment(15, "ski-moment", length=8.0, said=SAID, score=60)
+    cands = [*action, ad, talk]
+
+    def evaluate(op_list):
+        out = ops.apply_ops([], op_list, cands, durations())
+        if out.error:
+            return None
+        length = sum(r["end"] - r["start"] for r in out.after)
+        return {"ops": op_list, "after": out.after, "diff": out.diff, "length": length}
+
+    def kind_of(item):
+        row = next(c for c in cands if c["id"] == item["id"])
+        return pacing.moment_kind(row["label"], row, {}, lambda: bool(row.get("transcript")))
+
+    got = pacing.pace(
+        evaluate([{"op": "add", "id": c["id"]} for c in action]),
+        kind_of=kind_of,
+        evaluate=evaluate,
+        candidates={c["id"]: c for c in cands},
+        searched=[["k14"]],  # a search found it too
+        dialogue=True,
+        upper=200.0,
+        removable=(),
+    )
+    assert got is not None and got.added == ["k15"]
+
+
 def test_the_fifteen_percent_cap_is_never_exceeded() -> None:
     action = [moment(i, FAST, length=8.0, score=10 + i) for i in range(12)]
     talk = [moment(12 + i, "ski-moment", length=40.0, said=SAID) for i in range(3)]

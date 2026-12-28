@@ -248,10 +248,30 @@ def test_a_letterboxed_read_of_the_big_text_region_at_fixed_coordinates_is_not_r
 ):
     """#1949: a non-16:9 source's raw read made before the big-text region followed the picture
     (geometry 2) is read again; a 16:9 source's key is the same as before (the test above)."""
-    got = _store(tmp_path, monkeypatch, LB_SIZE).key
-    before = got | {"geometry": 2}
-    assert got["geometry"] == 3
-    assert ocr_raw.RawStore(tmp_path, got).folder != ocr_raw.RawStore(tmp_path, before).folder
+    src = _src(tmp_path)
+    _probe(monkeypatch, LB_SIZE)
+    got = killfeed._raw_store(src, _key(), can_read=True).key
+    old = ocr_raw.RawStore(src.cdir, got | {"geometry": 2})
+    old.start(0, {"width": LB_SIZE[0], "height": LB_SIZE[1], "duration": 5.0})
+    old.finish({})
+    assert (old.meta() or {}).get("complete")
+    found = killfeed._raw_store(src, _key(), can_read=False)
+    assert found.folder != old.folder
+    assert not (found.meta() or {}).get("complete")
+
+
+def test_a_16x9_read_is_reused_below_1080p(tmp_path, monkeypatch):
+    """The key of a 16:9 source holds no geometry, so its existing read is found."""
+    _probe(monkeypatch, (1280, 720))
+    src = _src(tmp_path)
+    key = killfeed._raw_store(src, _key(), can_read=True).key
+    assert "geometry" not in key
+    old = ocr_raw.RawStore(src.cdir, key)
+    old.start(0, {"width": 1280, "height": 720, "duration": 5.0})
+    old.finish({})
+    found = killfeed._raw_store(src, _key(), can_read=False)
+    assert found.folder == old.folder
+    assert (found.meta() or {}).get("complete")
 
 
 def test_sizes_have_their_own_raw_reads(tmp_path, monkeypatch):

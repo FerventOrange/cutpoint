@@ -162,6 +162,14 @@ def test_only_a_ts_or_ps_read_reads_the_video_too(monkeypatch, tmp_path):
     )
 
 
+def test_a_sound_read_from_zero_on_the_video_clock_of_a_ts_is_not_seeked():
+    """#2230: a sound read from 0 on the video clock of a TS is not seeked, so sound before the
+    first picture is kept; another container keeps its seek."""
+    assert "-ss" not in decode_pcm_args("v.ts", sr=16000, start=0.0, duration=2.0, video=True)
+    mkv = decode_pcm_args("v.mkv", sr=16000, start=0.0, duration=2.0)
+    assert mkv[mkv.index("-ss") : mkv.index("-ss") + 2] == ["-ss", "0.000"]
+
+
 def test_a_seeked_extract_is_as_long_as_the_rest_of_the_file(media, tmp_path):
     start = 10.0  # past the gap
     wav, probed = _extract(media["gap5"], tmp_path, start=start)

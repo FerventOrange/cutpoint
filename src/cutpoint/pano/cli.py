@@ -570,11 +570,13 @@ def cmd_status(a: argparse.Namespace) -> None:
 
 def _selected_segments(project: Path, a: argparse.Namespace) -> list[dict[str, Any]]:
     from cutpoint.clips import load_segments  # noqa: PLC0415
-    from cutpoint.planning import select_moments  # noqa: PLC0415
+    from cutpoint.planning import select_moments, warn_ad_in_pick  # noqa: PLC0415
 
     if a.segments:
-        return load_segments(_segments_file(project, a.segments))
-    chosen, _ = select_moments(project, top=a.top, ids=a.ids)
+        chosen = load_segments(_segments_file(project, a.segments))
+    else:
+        chosen, _ = select_moments(project, top=a.top, ids=a.ids)
+    warn_ad_in_pick(project, chosen, ids=bool(a.ids) and not a.segments, segments=bool(a.segments))
     return chosen
 
 

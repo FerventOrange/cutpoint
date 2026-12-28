@@ -33,6 +33,7 @@ from cutpoint.config import source_fingerprint
 from cutpoint.errors import LowMemoryError
 from cutpoint.events import explosions, paths
 from cutpoint.events import regions as hud
+from cutpoint.events.ads import AD_TYPE, unread_of
 from cutpoint.events.audio_events import (
     AudioParams,
     PannsDetector,
@@ -58,7 +59,7 @@ from cutpoint.events.menu_spans import ocr_stats_key
 from cutpoint.events.ocr_engine import OcrEngine, clear_engines, engine_cache
 from cutpoint.events.ocr_prefetch import OcrPrefetch
 from cutpoint.events.regions import game_key_for_path, load_preset
-from cutpoint.events.report import kept_dialogue, normalize, write_outputs
+from cutpoint.events.report import kept_dialogue, kept_text, normalize, write_outputs
 from cutpoint.events.setup import COMPONENTS, EVENTS_MODULES
 from cutpoint.events.tracker import derive_streaks, link_teamkills
 from cutpoint.events.vlm_windows import (
@@ -235,6 +236,28 @@ def preflight(layers: tuple[str, ...]) -> None:
     _require_model_files(layers)
 
 
+def _warn_force_not_run(layers: tuple[str, ...], force: tuple[str, ...], only: bool) -> None:
+    """One ``force_layer_not_run`` warning for the forced layers this run does not run: the ones
+    outside ``layers``, and ``crash`` with ``only`` (it ranks all sources: see ``crash_run``)."""
+    idle = tuple(dict.fromkeys(x for x in force if x not in layers))
+    notes = []
+    if idle:
+        one = len(idle) == 1
+        notes.append(
+            f"--force {' '.join(idle)}: this run does not run "
+            f"{'that layer' if one else 'those layers'}"
+            f" (it runs {' '.join(layers)}), so {'it is' if one else 'they are'} not run again;"
+            f" add {'it' if one else 'them'} with --layers"
+        )
+    if only and "crash" in force and "crash" in layers:
+        notes.append(
+            "--force crash: the crash layer ranks all sources, so it is not run with --only;"
+            " run without --only"
+        )
+    if notes:
+        jsonout.log_warn("force_layer_not_run", "; ".join(notes), logger=logger)
+
+
 def run_events(
     project: Path,
     *,
@@ -262,6 +285,7 @@ def run_events(
     dialogue: Callable[[dict[str, list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     context: str | None = None,
     vision_detect: bool | None = None,
+    ads: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> tuple[Path, Path]:
     """Run the event layers on every source of ``project``.
 
@@ -324,6 +348,9 @@ def run_events(
             with the layer-1 events per source path (before they are normalized) after the
             VLM layer; returns events.json entries (:func:`cutpoint.events.dialogue.to_events`)
             that replace the earlier dialogue events. None: the earlier ones are kept.
+        ads: ``cutpoint analyze``'s ads reader: called, as the ``ads`` stage, after the
+            dialogue reader; returns events.json entries (:func:`cutpoint.events.ads.to_rows`)
+            that replace the earlier ad events. None: the earlier ones are kept.
         vision_detect: ``--no-vision-detect`` / ``"vision_detect": false`` (False): no frames
             go to a vision model for the HUD map, its top-up, the feed labels or the overlays
             (:func:`vision_detect_off`); None: as the analysis recorded it
@@ -343,6 +370,8 @@ def run_events(
     is_cam = project_kind(hl) == ACTION_CAM
     if layers is None:
         layers = ACTION_CAM_LAYERS if is_cam else DEFAULT_LAYERS
+    # --force only ignores the cache of a layer that runs: a layer left out is not added (#1228)
+    _warn_force_not_run(layers, force, bool(only))
     if cached_ocr is None:
         cached_ocr = not is_cam
     preflight(layers)
@@ -444,6 +473,14 @@ def run_events(
             talk = dialogue(run.layer1)
     else:  # not read by this run: what an earlier one marked stays
         talk = kept_dialogue(project, [str(s.path) for s in sources], transcript)
+    if ads is not None:
+        with run.stage("ads"):
+            found = ads()
+        # the sources it could not read keep their earlier rows, as with --skip ads
+        unread = unread_of(found)
+        talk = talk + found + (kept_text(project, unread, transcript, AD_TYPE) if unread else [])
+    else:  # as the dialogue events
+        talk = talk + kept_text(project, [str(s.path) for s in sources], transcript, AD_TYPE)
     with run.stage("write"):
         return _write_events(run, results, talk, transcript, vlm, cam_prompts, audio, boom, ocr)
 
