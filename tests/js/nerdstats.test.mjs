@@ -35,3 +35,19 @@ test('a moment with no laughter shows neither line', async (t) => {
   const lines = await open(t, { loudness: 0.4, events: { boost: 0 } });
   assert.ok(!lines.some((l) => /^Laughter/.test(l)), lines.join('|'));
 });
+
+test('a moment in an ad is not ranked, and the ranks count only the others (#1862)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const project = makeProject();
+  project.highlights.candidates[2] = { ...project.highlights.candidates[2], ad_status: 'dropped', ad_share: 0.8 };
+  const page = await boot({ project, storage: { [KEY]: '1' } });
+  t.after(() => page.close());
+  const first = async (id) => {
+    page.document.querySelector(`#candList li.cand[data-id="${id}"] .cand-main`).click();
+    await page.settle();
+    return page.document.querySelector('#signals').textContent.split('\n')[0];
+  };
+  assert.equal(await first('h003'), 'Score 0.50, not ranked (in an ad)');
+  assert.equal(await first('h002'), 'Score 0.70, rank 2 of 2');
+  page.assertNoUnhandled();
+});

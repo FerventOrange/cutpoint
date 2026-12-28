@@ -1620,10 +1620,17 @@ class Proposing(Offers):
     def _numbered(self, kind: str, summary: str, checked: dict[str, Any]) -> dict[str, Any]:
         self._proposals += 1
         edges = self.project.edges
+        cands = self.table.candidates
+        # a row's ad mark for the page's badge (#1862); the model is never sent the diff rows
+        marked = [
+            {**r, "ad": status} if (status := context.ad_status(cands.get(r["id"]))) else r
+            for r in checked.get("diff") or []
+        ]
         return {
             "id": f"{self.id}-{kind}{self._proposals}",
             "summary": summary[:MAX_SUMMARY],
             **checked,
+            **({"diff": marked} if "diff" in checked else {}),
             "base_key": self.project.base_key,
             # the settings it was planned with: Apply plans it again under others (#1385)
             "timing": (edges.timing if edges is not None else Timing()).to_json(),

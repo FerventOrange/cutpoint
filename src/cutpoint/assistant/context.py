@@ -37,6 +37,7 @@ from pathlib import PurePath
 from typing import Any
 
 from cutpoint import state
+from cutpoint.ad_mark import DROPPED, TRIMMED
 from cutpoint.assistant import amounts
 from cutpoint.config import source_path
 from cutpoint.events.scoring import LAUGH_STRONG
@@ -64,6 +65,9 @@ SNIPPET_CHARS = 160  # transcript of a moment in the table
 SEEN_CHARS = 100  # what the vision model saw of a moment, in the table
 SEEN_FULL_CHARS = 600  # ... in get_moment
 TABLE_CUES = 6  # strongest cues of a moment in the table (get_moment lists all)
+# A moment's ``ad`` as the model sees it, by the ranking's ``ad_status`` (#1862): words that say
+# it without a legend; a moment without the mark has no ``ad`` at all
+AD_NOTES = {DROPPED: "mostly an ad", TRIMMED: "an ad was cut out"}
 CUE_MATCH = 5  # a cue this strong (0-10) is found by its name
 MAX_FOUND = 20  # moments find_moments lists
 MAX_ROOM_S = 10.0  # room_before / room_after: a trim moves an edge out by at most this (ops)
@@ -707,6 +711,8 @@ class MomentTable:
             out["label"] = label
         if cand is not None and isinstance(cand.get("kind"), str) and cand["kind"]:
             out["kind"] = cand["kind"]
+        if status := ad_status(cand):  # in the sequence too: the model still sees it
+            out["ad"] = AD_NOTES[status]
         said = (cand or {}).get("transcript")
         if isinstance(said, str) and said.strip():
             said = " ".join(said.split())
@@ -905,12 +911,21 @@ def sequence_block(table: MomentTable) -> str:
         if duration is not None:
             row["room_after"] = round(min(MAX_ROOM_S, max(0.0, duration - end)), 1)
         row["label"] = table.label(s["id"], s.get("label", ""))
+        if status := ad_status(table.candidates.get(s["id"])):
+            row["ad"] = AD_NOTES[status]
         if s.get("exact"):  # an add_range row: cut at its own edges
             row["exact"] = True
         rows.append(row)
     if rows:
         rows.append({"total": {"clips": len(rows), "len": round(sequence_length(table), 1)}})
     return data_block("sequence", _jsonl(rows) if rows else "(empty)")
+
+
+def ad_status(cand: Mapping[str, Any] | None) -> str | None:
+    """The ads rule's mark on ``cand`` (``dropped`` or ``trimmed``, :mod:`cutpoint.ad_mark`);
+    None for an unmarked moment, a range or a piece."""
+    status = (cand or {}).get("ad_status")
+    return status if isinstance(status, str) and status in AD_NOTES else None
 
 
 def _player_kills(cand: dict[str, Any]) -> int:

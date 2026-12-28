@@ -10,7 +10,9 @@ theme best, by weighing them against each other (#1870), for the chat's ``best_t
   Without a theme it also says what the part is about. Each part's reading is cached
   (``<project>/ui/assistant/talk/``).
 * join: what two neighbouring parts both found becomes one, and so does an exchange that runs
-  to the end of one part and goes on in the next (:func:`join`).
+  to the end of one part and goes on in the next (:func:`join`). Unless adverts are asked for,
+  an exchange mostly in the ad rows of events.json goes (#1862): it is neither compared nor
+  picked.
 * themes: only without a theme, one request names the talk's main themes from what the parts are
   about. There is no list of themes anywhere.
 * compare: the nominated exchanges' text side by side in one request, in a seeded shuffled order;
@@ -55,8 +57,10 @@ from cutpoint.assistant.providers import (
     endpoint,
 )
 from cutpoint.assistant.words import _UNSPACED
+from cutpoint.events.ad_time import AD_DROP_SHARE, source_ad_spans, span_ad_share
 from cutpoint.events.dialogue import HOSTED_WORKERS, Line, _line_id, clean_title, split_pieces
 from cutpoint.intervals import merge, overlap
+from cutpoint.projectfiles import EVENTS_JSON
 from cutpoint.utils import data_block, footage_context, json_object
 
 logger = logging.getLogger(__name__)
@@ -608,9 +612,11 @@ class _Reader:
         on_progress: Callable[[Progress], None] | None,
         cancelled: Callable[[], bool] | None,
         there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
+        ads: dict[str, list[tuple[float, float, str]]] | None = None,
     ) -> None:
         self.project, self.talk, self.provider = project, talk, provider
         self.there = there or {}
+        self.ads = {} if adverts else ads or {}  # adverts asked for: ad time is talk like any
         self.theme, self.adverts = theme, adverts
         self.on_progress, self.cancelled = on_progress, cancelled
         self.over = threading.Event()  # the run ended: requests still in flight stop
@@ -1026,6 +1032,12 @@ class _Reader:
         played = sum(overlap(start, end, e.start, e.end) for start, end in spans)
         return played > COVERED * e.seconds
 
+    def in_ad(self, x: Nominee) -> bool:
+        """Whether ad rows of events.json cover ``x`` for half its length or more, the share
+        that drops a moment from the ranking's picks (#1862); one with less is offered whole."""
+        e = self.exchange(x)
+        return span_ad_share(self.ads, e.source, e.start, e.end) >= AD_DROP_SHARE
+
     def lengths(self, ranked: Sequence[Nominee]) -> list[tuple[Fit | None, float]]:
         """What :func:`pick` takes: ``(fit, seconds)`` of each; a :meth:`covered` one does not
         fit."""
@@ -1070,7 +1082,11 @@ class _Reader:
                 part = replace(
                     x, first=x.first + a, last=x.first + b, title=title, reason=reason, open=False
                 )
-                if _seconds(self.talk, part) <= limit and not self.covered(part):
+                if (
+                    _seconds(self.talk, part) <= limit
+                    and not self.covered(part)
+                    and not self.in_ad(part)
+                ):
                     return part
             return None
 
@@ -1111,7 +1127,8 @@ class _Reader:
         missed = tuple(skipped)
         if parts and len(skipped) == parts:
             return TalkPick("failed", skipped=missed)
-        nominees = join(self.talk, raw)
+        # an exchange mostly in an ad is neither compared nor picked
+        nominees = [x for x in join(self.talk, raw) if not self.in_ad(x)]
         self.nominated = len(nominees)
         if not nominees:
             return TalkPick("none", skipped=missed)
@@ -1172,6 +1189,7 @@ def read_talk(
     on_progress: Callable[[Progress], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     there: Mapping[str, Sequence[tuple[float, float]]] | None = None,
+    ads: dict[str, list[tuple[float, float, str]]] | None = None,
 ) -> TalkPick:
     """The whole exchanges of a project's talk that fit ``theme`` best (see the module doc).
 
@@ -1190,12 +1208,19 @@ def read_talk(
         cancelled: Looked at before and during each request.
         there: ``(start, end)`` of the clips the edit keeps, per source: an exchange they have
             already (:data:`COVERED`) is not picked.
+        ads: The ad rows per source (:func:`cutpoint.events.ad_time.source_ad_spans`); None:
+            those of the project's events.json, read once here. Without ``adverts``, an
+            exchange they cover for :data:`~cutpoint.events.ad_time.AD_DROP_SHARE` of its length
+            or more is not offered (one with less is kept whole).
 
     Raises:
         CancelledError: ``cancelled()`` turned true. Parts read until then stay cached.
         ProviderError: The provider cannot be reached, or has no such model; or its requests
             failed before any part was read, or while the exchanges were compared.
     """
+    if ads is None and not adverts:
+        ev = cache.load_json(project / EVENTS_JSON)
+        ads = source_ad_spans(ev) if isinstance(ev, dict) else {}
     reader = _Reader(
         project,
         Talk.of(transcripts),
@@ -1205,6 +1230,7 @@ def read_talk(
         on_progress,
         cancelled,
         there,
+        ads,
     )
     try:
         return reader.run(length, target, most)
