@@ -15,6 +15,7 @@ from assistant_helpers import CANDS, SEQ, B, FakeProvider, call, durations, run
 from cutpoint.ad_mark import DROPPED, TRIMMED
 from cutpoint.assistant import context, ops, session
 from cutpoint.assistant.edges import EdgePlanner
+from cutpoint.assistant.providers import Reply
 from test_assistant_fit_to import fit
 from test_assistant_fit_to import world as fit_world
 from ui_helpers import ad_row_project
@@ -171,6 +172,62 @@ def test_a_hidden_moment_is_found_by_words_got_by_id_and_added_marked() -> None:
     prop = next(e for e in turn.view()["events"] if e["kind"] == "proposal")
     assert prop["after"][0]["id"] == "c1"
     assert {r["id"]: r.get("ad") for r in prop["diff"]}["c1"] == DROPPED
+
+
+def _kills(cand: dict[str, Any], n: int) -> dict[str, Any]:
+    return {**cand, "signals": {"events": {"player_kills": n}}}
+
+
+def _killing(kills: dict[str, int]) -> list[dict[str, Any]]:
+    """:func:`_hiding`'s moments (c1 and c2 mostly an ad, c2 in the sequence) with ``kills``
+    credited to the player."""
+    cands = list(_hiding().candidates.values())
+    return [_kills(c, kills[c["id"]]) if c["id"] in kills else c for c in cands]
+
+
+def test_the_credited_list_leaves_out_a_hidden_moment_and_keeps_one_in_the_sequence() -> None:
+    """Kills credited in c1 (an ad, not in the sequence), c2 (an ad in it) and c5: the credited
+    block names m2 and m5 only, and find_moments with credited true returns them only; a word
+    search still finds c1, marked, with its kills (#1862)."""
+    cands = _killing({"c1": 5, "c2": 2, "c5": 1})
+    table = context.MomentTable(cands, [dict(s) for s in SEQ])
+    assert context.credited(table) == ["c2", "c5"]
+    assert context.credited_block(table).startswith(
+        "Kills credited to the user by analysis (user_kills): m2 2 kills, m5 1 kill. "
+    )
+    proj = session.Project(cands, [dict(s) for s in SEQ], durations(), "", "key0")
+    fake = FakeProvider(
+        [
+            call("find_moments", query="", credited=True),
+            call("find_moments", query="big laugh"),
+            Reply("Done."),
+        ]
+    )
+    turn = run(fake, "my kills", proj=proj)
+    assert turn.status == "done", turn.error
+    own, found = (str(fake.requests[n]["messages"][-1]["content"]) for n in (1, 2))
+    assert [json.loads(x)["id"] for x in own.splitlines()[1:-1]] == ["m2", "m5"], own
+    row = next(json.loads(x) for x in found.splitlines()[1:-1] if '"m1"' in x)
+    assert row["ad"] == "mostly an ad" and row["user_kills"] == 5
+
+
+def test_kills_credited_only_in_hidden_moments_offer_no_credited_list_and_no_false_note() -> None:
+    """Every credited kill is in c1, an ad not in the sequence: no credited block and the plain
+    find_moments; the rules still name the user_kills field and never say that no kill is
+    credited (one is, in an ad)."""
+    cands = _killing({"c1": 5})
+    table = context.MomentTable(cands, [dict(s) for s in SEQ])
+    assert context.credited(table) == [] and context.credited_block(table) == ""
+    rules = context.rules(table)
+    assert "user_kills (kills analysis credited to the user;" in rules
+    assert "No moment has a kill credited" not in rules
+    proj = session.Project(cands, [dict(s) for s in SEQ], durations(), "", "key0")
+    fake = FakeProvider([Reply("Done.")])
+    turn = run(fake, "my kills", proj=proj)
+    assert turn.status == "done", turn.error
+    find = next(t for t in fake.requests[0]["tools"] if t["function"]["name"] == "find_moments")
+    assert "credited" not in find["function"]["parameters"]["properties"]
+    assert "Kills credited to the user" not in json.dumps(fake.requests[0]["messages"])
 
 
 def test_fit_to_removes_a_clip_mostly_in_an_ad_before_better_scored_clips() -> None:

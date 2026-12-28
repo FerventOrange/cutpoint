@@ -970,8 +970,15 @@ MAX_CREDITED = 10  # moments the credited list names (credited_block)
 
 def credited(table: MomentTable) -> list[str]:
     """Real ids of the ranked moments with kills credited to the player (:func:`_player_kills`),
-    the most kills first, then by rank."""
-    got = [(-_player_kills(table.candidates[r]), i, r) for i, r in enumerate(table.rank)]
+    the most kills first, then by rank; not those left out of the moments block
+    (:meth:`MomentTable.hidden`, #1862). The rules' kill-credit note still reads every moment
+    (:func:`_kills_unattributed`): a kill credited only in an ad is still credited."""
+    hidden = table.hidden()
+    got = [
+        (-_player_kills(table.candidates[r]), i, r)
+        for i, r in enumerate(table.rank)
+        if r not in hidden
+    ]
     return [r for n, _, r in sorted(got) if n]
 
 
