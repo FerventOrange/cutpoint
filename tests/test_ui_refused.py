@@ -13,7 +13,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient
 
-from conftest import media_info, patch_ui, remap
+from conftest import media_info, patch_ui, set_config
 from cutpoint import cache, tsrepair
 from cutpoint.ui import projects as ui_projects
 
@@ -120,8 +120,10 @@ def test_the_lookup_is_the_export_s_own_path_so_both_reach_one_cache_folder(
     folder = tmp_path / "reached"
     folder.mkdir()
     (folder / "rec.ts").write_bytes(b"x" * 100)
-    old = spelling.rsplit("rec.ts", 1)[0].rstrip("\\/")
-    remap(home, monkeypatch, old, folder)
+    # the real remap, as the product reads it: a Windows prefix is compared the Windows way on
+    # any host (conftest's ``remap`` swaps that for plain spellings, which on POSIX never match)
+    old = "\\\\nas\\share\\Gone" if spelling.startswith("\\\\") else "D:\\Gone"
+    set_config(home, source_remap={old: str(folder)})
     exports = source_path(spelling)  # what clips.plan_clips passes to tsrepair.refusal
     _refuse(exports, from_s=5.0, why="ffmpeg failed: boom")
     asked: list[object] = []
@@ -133,6 +135,30 @@ def test_the_lookup_is_the_export_s_own_path_so_both_reach_one_cache_folder(
 
     assert found is not None
     assert asked == [exports] and type(asked[0]) is type(exports)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["/nowhere/mounted/rec.ts", "Q:\\Gone\\rec.ts", "Q:/Gone/rec.ts", "\\\\nas\\gone\\rec.ts"],
+)
+def test_a_source_that_is_not_reachable_has_no_notice_and_raises_nothing(spelling: str) -> None:
+    """A drive that is not mounted (a Windows-recorded project on Linux, an unplugged disk): the
+    lookup finds no notice; the export reports the missing source itself."""
+    assert ui_projects.refused_view(spelling, "key") is None
+
+
+def test_the_route_answers_for_a_source_that_went_missing_without_a_notice(
+    client, tmp_path
+) -> None:
+    pid, source = _project(client, tmp_path)
+    _refuse(source, from_s=5.0, why="ffmpeg failed: boom")
+    assert "refused" in _view(client, pid)
+    source.unlink()
+    ui_projects._REFUSED_SEEN.clear()
+    res = client.get(f"/api/projects/{pid}")
+    assert res.status_code == 200, res.text
+    assert not any("refused" in s for s in res.json()["sources"])
+    assert client.get(f"/api/projects/{pid}/sources").status_code == 200
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="drive letters")
