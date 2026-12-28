@@ -598,6 +598,41 @@ def test_nothing_fits(tmp_path: Path) -> None:
     assert (got.status, got.picks, len(got.nominated)) == ("none", (), 1)
 
 
+def _ads(folder: Path, rows: list[tuple[float, float]]) -> Path:
+    """``folder`` with an events.json of ad rows (``kind`` text, ``type`` ad) of :data:`SRC`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    events = [{"kind": "text", "type": "ad", "source": SRC, "start": a, "end": b} for a, b in rows]
+    (folder / "events.json").write_text(json.dumps({"events": events}), encoding="utf-8")
+    return folder
+
+
+def test_an_exchange_mostly_in_an_ad_is_neither_compared_nor_picked(tmp_path: Path) -> None:
+    """Ad rows over 40 of the 60 s of one exchange: it goes before the comparison (#1862); one
+    with 20 of 60 s in an ad is offered whole; with adverts asked for, all are."""
+    spans = [(5, 10), (20, 25), (40, 45)]  # 50-110 s, 200-260 s, 400-460 s
+    folder = _ads(tmp_path / "a", [(200.0, 240.0), (400.0, 420.0)])
+    model = Model(spans)
+    got = read(folder, model, length=120.0)
+    assert times(got.picks) == [(50, 110), (400, 460)]
+    assert len(got.nominated) == 2
+    compared = "".join(model.bodies("compare"))
+    assert "word20 and" not in compared and "word40 and" in compared
+    every = read(_ads(tmp_path / "b", [(200.0, 240.0)]), Model(spans), adverts=True)
+    assert times(every.picks) == [(50, 110), (200, 260), (400, 460)]
+
+
+def test_a_shorter_exchange_inside_is_not_one_mostly_in_an_ad(tmp_path: Path) -> None:
+    """All too long: of the shorter ones the model names inside, the one in an ad is passed
+    over for the next."""
+
+    def inside(_body: str) -> dict[str, Any]:
+        return {"exchanges": [entry(10, 15), entry(30, 35)]}  # 100-160 s and 300-360 s
+
+    folder = _ads(tmp_path, [(100.0, 150.0)])
+    got = read(folder, Model([(10, 59)], inside=inside), length=60.0)
+    assert times(got.picks) == [(300, 360)]
+
+
 # --------------------------------------------------------------------------- what is sent
 def test_a_fake_end_marker_stays_inside_its_block(tmp_path: Path) -> None:
     """Transcript text that closes its block and gives orders stays data in every request."""

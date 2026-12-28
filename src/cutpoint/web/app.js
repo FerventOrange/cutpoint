@@ -8,7 +8,7 @@ import { bindPlayer, BUFFERING, cancelResume, clearStall, drop, els, ensureVideo
 import { ADV, initKindFilter, initMomentFilters, initMomentOrder, initSideTabs, initSplitters, initCaptions, initTheme, initVolume, KEYS, NERD, previewVolume, renderAdvInUse, setTheme, showAdvExport, syncFilterMenu, theme, VERBOSE } from './prefs.js';
 import { initStyleMenu, renderStyleMenu } from './style.js';
 // what chat.js, models.js, prefs.js, player.js and style.js use from here
-export { addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, drawStoryboard, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
+export { adBadge, addSeg, analyzeAgain, askDirector, banner, blend, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, cued, current, cutPlay, dip, directed, directorBad, drawGhost, drawRail, drawSbHead, drawStoryboard, durOf, exportedLen, fail, filterLabel, focusMoment, follow, FRAME, heldElsewhere, holdsClip, icon, inLoaded, keepDraft, key, loaded, offsetOf, ofSource, OPT_FIELDS, OPT_SELECTS, outputChoice, planned, planTiming, playable, playhead, pollSources, popOpen, precueCut, preserveFocus, readyFor, refreshProject, remember, renderAfterSeqChange, renderMoments, renderNerdStats, renderPanoNote, revealFolder, revealRow, S, sentence, seqCheck, seqClock, seqGo, seqHome, seqNow, seqSeg, seqStop, setCaptions, shownName, showCaptions, showTab, srcOf, tenths };
 
 const MIN_CLIP = 0.1; // seconds
 const MARGIN = 10; // seconds: the least rail context around a moment; playback and trims use the whole source
@@ -1437,9 +1437,11 @@ function renderNerdStats(c = current()) {
   const laugh = (n) => (typeof n === 'number' && n > 0 ? n.toFixed(2) : '');
   const written = laugh(sig?.laughter);
   const heard = laugh(sig?.events?.laughter);
-  const all = cands();
+  // a moment in an ad has no rank, as in the list, and is not counted (#1862)
+  const ranked = cands().filter((x) => x.ad_status !== 'dropped');
+  const score = `Score ${cand.score.toFixed(2)}`;
   el.textContent = [
-    `Score ${cand.score.toFixed(2)}, rank ${all.indexOf(cand) + 1} of ${all.length}`,
+    cand.ad_status === 'dropped' ? `${score}, not ranked (in an ad)` : `${score}, rank ${ranked.indexOf(cand) + 1} of ${ranked.length}`,
     `Analyzed ${fmt(cand.start)} to ${fmt(cand.end)}`,
     bits.length ? `Signals: ${bits.join(', ')}` : '',
     written ? `Laughter in the transcript: ${written}` : '',

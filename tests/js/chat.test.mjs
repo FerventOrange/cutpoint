@@ -601,6 +601,22 @@ test('rows the code filled in to reach the asked length are marked Auto-filled',
   assert.match(m.$('#propSummary').textContent, /Auto-filled to reach ~4:00/);
 });
 
+test('a proposal row of a moment in an ad has the moments list\'s badge; others have none (#1862)', async (t) => {
+  const project = makeProject();
+  project.highlights.candidates[0] = { ...project.highlights.candidates[0], ad_status: 'dropped', ad_share: 0.8 };
+  const rows = diff(AFTER).map((r, i) => (i === 0 ? { ...r, ad: 'dropped' } : r));
+  const m = await chatPage(t, { project, routes: turnRoutes([proposal({ n: 0, diff: rows })]) });
+  await m.send('add the best two');
+  await m.tick(1000);
+  const [ad, plain] = m.d.querySelectorAll('#propList > li');
+  const badge = ad.querySelector('.tag.ad');
+  assert.equal(badge.firstChild.textContent, 'Ad');
+  assert.equal(badge.title, 'Mostly an ad: not picked automatically');
+  assert.equal(badge.querySelector('.vh').textContent, ', mostly an ad: not picked automatically');
+  assert.equal(plain.querySelector('.tag.ad'), null);
+  m.page.assertNoUnhandled();
+});
+
 test('rows the code moved or added to spread the kinds are marked Auto-spread', async (t) => {
   const rows = diff(AFTER).map((r, i) => ({ ...r, auto: i === 0 ? 'spread' : i === 1 }));
   const m = await chatPage(t, { routes: turnRoutes([proposal({ n: 0, diff: rows, summary: 'Add two. Spread 2 funny clips between the action clips.' })]) });

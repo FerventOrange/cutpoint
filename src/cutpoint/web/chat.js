@@ -1,7 +1,7 @@
 // cutpoint editing workspace: AI Chat, its proposals and ranking cards (#346, #902).
 import { api } from './api.js';
 import { $, baseName, filtersOn, fmt, fmtLen, h, kindOf, markdown, momentMatches, namedFolders, NO_FILTERS, svg } from './util.js';
-import { addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, drawGhost, drawStoryboard, filterLabel, focusMoment, icon, keepDraft, key, outputChoice, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
+import { adBadge, addSeg, analyzeAgain, banner, BUSY_TEXT, cands, chooseColor, chooseOutput, COLOR_NAMES, colorChoice, confirmAction, drawGhost, drawStoryboard, filterLabel, focusMoment, icon, keepDraft, key, outputChoice, planTiming, preserveFocus, refreshProject, remember, renderAfterSeqChange, renderMoments, revealFolder, revealRow, S, sentence, seqHome, shownName, showTab } from './app.js';
 
 // ---------- AI Chat (#346) ----------
 // A turn is posted with the working sequence and polled like a job. The assistant only proposes: a
@@ -410,7 +410,8 @@ function focusAfterChange(pid) {
 
 /** One row of the previewed sequence, with its change in words: Added, Removed, Moved 3 → 1, Trimmed 0:10.00–0:18.00 → .... */
 function propRow(r) {
-  const name = shownName(cands().find((c) => c.id === r.id), r.label) || momentName(r.id);
+  const cand = cands().find((c) => c.id === r.id);
+  const name = shownName(cand, r.label) || momentName(r.id);
   const at = r.after ?? r.before;
   const span = (s) => `${fmt(s.start)}–${fmt(s.end)}`;
   const marks = r.changes.map((c) => h('span', { class: `prop-mark ${c}` },
@@ -420,6 +421,8 @@ function propRow(r) {
           : c === 'added' ? 'Added' : 'Removed'));
   if (r.auto === 'spread') marks.push(h('span', { class: 'prop-mark auto', title: 'Moved or added by Cutpoint to spread the clip kinds you asked to mix' }, 'Auto-spread'));
   else if (r.auto) marks.push(h('span', { class: 'prop-mark auto', title: 'Added by Cutpoint to reach the length you asked for' }, 'Auto-filled'));
+  // the server's ad mark (#1862), the moments list's badge: the moment's own when the page has it
+  if (r.ad) marks.push(adBadge(cand?.ad_status === r.ad ? cand : { ...(r.after ?? r.before), ad_status: r.ad }));
   return h('li', { class: ['prop', ...r.changes].join(' '), 'data-id': r.id },
     h('button', { type: 'button', class: 'prop-main', 'data-act': 'focus', onclick: () => focusMoment(r.id) },
       h('span', { class: 'rank tc', text: r.after ? String(r.after.pos) : '–' }),
