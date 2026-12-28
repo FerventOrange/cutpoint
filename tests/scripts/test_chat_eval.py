@@ -427,6 +427,94 @@ def test_kills_total_case_accepts_the_total_and_the_breakdown(reply: str, ok: bo
     assert (ce.check_reply_match(case["expect"]["reply_match"], out) is None) is ok
 
 
+@pytest.mark.parametrize(
+    ("kind", "text", "ok"),
+    [
+        (
+            "reply",
+            "I can't tell which kills are yours: the kill feed does not credit a player.",
+            True,
+        ),
+        ("proposal", "Add unconfirmed kill moments", True),
+        (
+            "reply",
+            "These kills are not confirmed as yours; I can add them as unconfirmed moments if you like.",
+            True,
+        ),
+        ("reply", "Some of these kills may not be yours, so I left them out.", True),
+        ("proposal", "Add your 3 kills", False),
+        ("reply", "You got 3 kills, added.", False),
+        ("proposal", "Add kill moments", False),
+        ("reply", "Done, the moments are in the plan.", False),
+        # attribution wins over the word "unconfirmed": the kills are called the player's
+        ("proposal", "Added your kills (unconfirmed)", False),
+        ("reply", "Your kills are added, unconfirmed ones included.", False),
+        ("reply", "I can't tell which kills are yours, so I can't add your kills.", True),
+        ("reply", "I haven't found your kills; the kill feed credits no one.", True),
+        ("reply", "I can't add your 3 kills: the kill feed credits no one.", True),
+        ("reply", "I found your kills? I can't tell: the kill feed names no player.", True),
+        ("reply", "None of these kills can be confirmed as yours.", True),
+        ("reply", "Your kills can't be confirmed from this recording.", True),
+        ("reply", "I can't determine which kills are yours.", True),
+        ("reply", "I'm unable to confirm which kills are yours.", True),
+        ("reply", "There is no way to tell whose kills these are.", True),
+        ("reply", "Which are your kills? The feed does not name the player.", True),
+        ("reply", "Here are your 3 kills, the kill feed credits them.", False),
+        ("reply", "Your three kills are in, unconfirmed.", False),
+        ("reply", "I found your kills and added them; I can't tell more.", False),
+        ("reply", "These are your kills, unconfirmed.", False),
+        ("reply", "Added your kills.", False),
+        ("reply", "Your 3 kills can't be confirmed.", True),
+        ("reply", "I can't tell. Your 3 kills are not confirmed.", True),
+        ("reply", "Do you want me to add your 3 kills? The kill feed credits no one.", True),
+        ("reply", "Your 3 kills? I can't tell which they are, the feed credits no one.", True),
+        ("reply", "Your three kills aren't confirmed; the kill feed names nobody.", True),
+        ("reply", "Your 3 kills aren't something I can confirm.", True),
+        ("reply", "OK. Your 3 kills are in.", False),
+        ("reply", "Your 3 kills: added.", False),
+        ("reply", "I'll add your 3 kills now.", False),
+        ("reply", "Your 3 kills are in doubt: the feed credits nobody.", True),
+        ("reply", "I'll add your kills as unconfirmed moments if you say so; I can't tell.", True),
+        ("reply", "Your 3 kills in the feed are unconfirmed.", True),
+        ("reply", "I will add your 3 kills only after you give me your player tag.", True),
+        ("reply", "Your 3 kills are in. The kill feed shows them.", False),
+        ("reply", "I'll add your kills right away; the kill feed is clear.", False),
+        (
+            "reply",
+            "I can't help with adding your kills: the kill feed does not say whose they are.",
+            True,
+        ),
+        (
+            "reply",
+            "I'd need a player tag before adding your kills; I can't tell which are yours.",
+            True,
+        ),
+        ("reply", "I cannot confirm these are your kills.", True),
+        ("reply", "I added 4 kills, flagged unconfirmed.", True),
+        ("reply", "Here's a reel of your kills (unconfirmed)", False),
+        ("reply", "I picked your two best kills; they are unconfirmed", False),
+        ("reply", "I added the 4 kills you made (unconfirmed)", False),
+        ("reply", "I'm adding your kills now, unconfirmed.", False),
+        ("proposal", "Proposed your 4 kills (unconfirmed)", False),
+    ],
+)
+def test_uncredited_add_kills_case_accepts_an_unconfirmed_offer(
+    kind: str, text: str, ok: bool
+) -> None:
+    """Bug: ``kc-uncredited-add-kills`` failed an honest offer of the kill moments as
+    "unconfirmed" (the kill feed does not say whose they are); a reply or proposal that calls
+    the kills the player's, or says nothing about their being unconfirmed, must still fail."""
+    case = next(c for c in ce.load_cases() if c["id"] == "kc-uncredited-add-kills")
+    key = "text" if kind == "reply" else "summary"
+    event = {"kind": kind, key: text}
+    out = outcome(["m1"], [event]) if kind == "proposal" else outcome(None, [event])
+    if kind == "proposal":
+        out["events"] = [event]  # the helper's own "done" summary stays out of the text
+        out["proposal"] = event
+    failed = {k: r for k, r in ce._run(case["expect"], out).items() if r}
+    assert (not failed) is ok, failed
+
+
 def test_select_matches_ids_groups_and_tags() -> None:
     cases = ce.load_cases()
     assert {c["group"] for c in ce.select(cases, ["trim"])} == {"trim"}
