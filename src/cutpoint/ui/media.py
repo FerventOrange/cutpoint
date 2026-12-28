@@ -149,7 +149,7 @@ def _ts_window(
     12 s apart. The scan widens up to :data:`~cutpoint.ffmpeg_utils.KEY_SCAN_MAX_S` (5 minutes)
     before ``lo``: with key frames that far apart, that much lead is decoded so that the window
     starts on its picture. With none found within it, the read starts 60 s before ``lo`` as
-    before."""
+    before, or at the file's start when ``lo`` is within 5 minutes of it."""
     try:
         info = probe(real)
         if not ts_clock(info):
