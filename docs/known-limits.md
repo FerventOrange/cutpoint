@@ -26,6 +26,8 @@ limit is fixed.
 - A recording gets the same transcript on every fresh analysis only on the same machine with the same GPU driver and library versions, whatever else is analysed with it; another GPU, driver or faster-whisper/ctranslate2 version can give a different one. (#2081)
 - When Whisper runs on the CPU, another number of CPU threads (a different machine, or `OMP_NUM_THREADS`) can give a different transcript. The first fresh analysis after the #2081 fix can also differ once from a transcript cached before it. (#2081)
 - The overlay layer, which runs only with `cutpoint events <project> --layers overlay`, reads every keyframe of a long talk source, so it is slow where it finds nothing: 452 s on a 139-minute podcast (about 3.3 s per minute of footage). (#1775)
+- The `ads` step does not mark an ad shorter than 10 s, so a one-line pitch inside a moment stays in it. (#1862)
+- A sponsor that is only thanked or named, with no pitch and nothing the audience is asked to do, is not marked as an ad. (#1862)
 
 ## Analysis
 

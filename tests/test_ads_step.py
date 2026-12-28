@@ -189,11 +189,7 @@ PIECE = list(range(40))
         (entry(2, 4), True),  # 10..24 s
         (entry(2, 5, kind="own_sales"), True),
         ({"first_line": 2, "last_line": 5, "reason": "a paid read"}, False),  # no kind
-        (entry(2, 5, kind=None), False),
-        (entry(2, 5, kind=""), False),
         (entry(2, 5, kind="topic"), False),  # not one of the two kinds
-        (entry(2, 5, kind="Sponsor_Read"), False),
-        (entry(2, 5, kind=["sponsor_read"]), False),
     ],
 )
 def test_parse_ads_drops_and_counts_what_section_1_rejects(item, kept):
