@@ -1655,14 +1655,17 @@ def clip_window(
 ) -> ClipWindow:
     """How to read ``dur`` s from ``start`` of ``info``, of which the audio ``tracks`` are used,
     and the picture if ``video``, seeking to ``digits`` decimals: a plain seek, which drops every
-    frame before ``start``, so the clip starts on the first one at or after it, but in an
-    MPEG-TS/PS (or its timeline copy) by the file's own timestamps when:
+    frame before ``start``, so the clip starts on the first one at or after it, but by the file's
+    own timestamps when:
 
-    - the picture is read: a seek there lands on any packet, and nothing is decoded up to the
-      next key frame, which ``-fps_mode cfr`` then shows from the clip's start (#2091). The read
-      starts at the key frame before the clip (:func:`keyframe_window`).
-    - only the sound is, and a track is left out while no track in use starts as early as the
-      file: ffmpeg puts such a seek up to 1.4 s off, by version (#1968).
+    - the picture is read of a source :func:`key_placed` takes: the read starts at the key frame
+      before the clip (:func:`keyframe_window`). In an MPEG-TS/PS a seek lands on any packet,
+      and nothing is decoded up to the next key frame, which ``-fps_mode cfr`` then shows from
+      the clip's start (#2091). In an MP4, MOV or MKV a plain seek started the clip a frame
+      late, that frame shown twice, for half of all starts (#2194). One of these in which no key
+      frame is found is read plainly.
+    - only the sound is of an MPEG-TS/PS, and a track is left out while no track in use starts
+      as early as the file: ffmpeg puts such a seek up to 1.4 s off, by version (#1968).
 
     ``-copyts`` holds for every input of the command, and ffmpeg does not follow a jump of the
     timestamps with it: a recording whose timestamps jump is read from a copy (tsrepair). Its
@@ -1671,11 +1674,31 @@ def clip_window(
     starts on the frame shown at ``start`` and its frame count follows :func:`_placed`: a length
     that is not a whole number of frames gives one frame more or less at the end than a plain
     seek would, and at the recording's end the last frame is held once (``tpad``)."""
-    if video and (ts_clock(info) or timeline_read(info)):
-        return keyframe_window(info, start, dur, digits)
+    if video and key_placed(info):
+        window = keyframe_window(info, start, dur, digits)
+        if window is not None:
+            return window
     if ts_placed(info, tracks, video):
         return placed_window(info, start, dur, video, digits)
     return ClipWindow(["-ss", f"{start:.{digits}f}", "-t", f"{dur:.3f}"])
+
+
+# Containers (ffprobe's format_name, first name) besides the MPEG-TS/PS whose clips are placed by
+# the file's own timestamps (:func:`key_placed`, #2194): MP4, MOV, M4V and 3GP ("mov"), MKV and
+# WebM ("matroska"). Measured with H.264, HEVC and VP9, constant and variable rates, edit lists
+# and a start time that is not 0. Any other (AVI, FLV, ...) is not measured: plain seek
+KEY_PLACED_CONTAINERS = frozenset({"mov", "matroska"})
+
+
+def key_placed(info: MediaInfo) -> bool:
+    """Whether a clip of ``info`` with the picture is read from the key frame before it by the
+    file's own timestamps (:func:`keyframe_window`), so that it starts on the frame shown at its
+    start: an MPEG-TS/PS or its timeline copy, and :data:`KEY_PLACED_CONTAINERS`. The one place
+    that decides it: a kind of file left out here (another container, a condition on ``info``
+    such as its :attr:`~MediaInfo.constant_rate`) keeps the plain seek of :func:`clip_window`."""
+    if ts_clock(info) or timeline_read(info):
+        return True
+    return info.container.split(",")[0] in KEY_PLACED_CONTAINERS
 
 
 def timeline_read(info: MediaInfo) -> bool:
@@ -1706,21 +1729,27 @@ def placed_window(
     return _placed(info, start, dur, first, digits)
 
 
-def keyframe_window(info: MediaInfo, start: float, dur: float, digits: int = 3) -> ClipWindow:
-    """The read of :func:`clip_window` of an MPEG-TS/PS (or its timeline copy) with the picture:
-    as :func:`placed_window`, from just before the key frame at or before ``start``
-    (:func:`key_seek`) instead of a fixed lead."""
+def keyframe_window(
+    info: MediaInfo, start: float, dur: float, digits: int = 3
+) -> ClipWindow | None:
+    """The read of :func:`clip_window` with the picture of a source :func:`key_placed` takes: as
+    :func:`placed_window`, from just before the key frame at or before ``start``
+    (:func:`key_seek`) instead of a fixed lead. None when no key frame is found in a file that
+    is not an MPEG-TS/PS or its copy (a broken index, a scan that fails): it is read plainly."""
     key, seek = key_frame(info, round(start, digits), 10**-digits)
+    if key is None and not (ts_clock(info) or timeline_read(info)):
+        logger.debug("%s: no key frame found before %.3f s; read plainly", info.path.name, start)
+        return None
     return _placed(info, start, dur, seek, digits, key)
 
 
 def _seek_from(seek: float) -> list[str]:
-    """The ``-ss`` of an MPEG-TS/PS read that seeks to ``seek`` (s, from the file's start, 3
-    decimals), none when that is at the file's start: such a seek lands by the packets' dts a
-    little before the file's start time, after the first key frame's packet where its picture
-    is shown two frames after it is decoded (H.264 with B-frames, at 6.6 fps or less), and
-    nothing was decoded up to the next key frame (#2230). Without it the read starts at the
-    first packet."""
+    """The ``-ss`` of a read by the file's own timestamps that seeks to ``seek`` (s, from the
+    file's start, 3 decimals), none when that is at the file's start: such a seek of an
+    MPEG-TS/PS lands by the packets' dts a little before the file's start time, after the first
+    key frame's packet where its picture is shown two frames after it is decoded (H.264 with
+    B-frames, at 6.6 fps or less), and nothing was decoded up to the next key frame (#2230).
+    Without it the read starts at the first packet."""
     return ["-ss", f"{seek:.3f}"] if round(seek, 3) > 0 else []
 
 
