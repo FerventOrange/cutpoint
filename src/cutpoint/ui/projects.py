@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException
 
@@ -45,6 +45,7 @@ from cutpoint.config import (
     norm_path,
     projects_dir,
     remap_source,
+    source_path,
     unc_path,
 )
 from cutpoint.pano import x3
@@ -896,7 +897,10 @@ def refused_view(path: str, key: str) -> dict[str, Any] | None:
     hit = _REFUSED_SEEN.get((path, key))
     if hit is not None and now - hit[0] < MEDIA_LOOKUP_S:
         return hit[1]
-    found = tsrepair.refusal(Path(path))
+    # the same expression as the export's (clips.plan_clips): the cache folder is named from
+    # the path's stem, which a Windows-recorded path has on a POSIX host only as source_path
+    # parses it, so both must reach one folder
+    found = tsrepair.refusal(cast("Path", source_path(path)))
     view = None
     if found is not None:
         why = found.why

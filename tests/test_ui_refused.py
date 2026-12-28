@@ -13,7 +13,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient
 
-from conftest import media_info, patch_ui
+from conftest import media_info, patch_ui, remap
 from cutpoint import cache, tsrepair
 from cutpoint.ui import projects as ui_projects
 
@@ -34,7 +34,7 @@ def _project(client: TestClient, tmp_path: Path) -> tuple[str, Path]:
     return res.json()["id"], source
 
 
-def _refuse(source: Path, **entry: Any) -> None:
+def _refuse(source: Any, **entry: Any) -> None:
     """What ``tsrepair`` saves with the verdict of a recording whose copy could not be made."""
     verdict = tsrepair.Verdict(1, 10.0, 20.0, True, True).to_json()
     cache.save_json(
@@ -102,6 +102,37 @@ def test_the_sources_poll_carries_it_and_reads_one_file_per_source_for_a_while(
         assert got["refused"]["from_s"] == 5.0
     assert len(calls) == 1  # the poll repeats every 2 s: not a read of the cache each time
     assert calls[0] == Path(source)  # the path the project records, as the export asks
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["D:\\Gone\\rec.ts", "d:\\Gone\\rec.ts", "D:/Gone/rec.ts", "\\\\nas\\share\\Gone\\rec.ts"],
+    ids=["backslash", "lower drive", "forward slashes", "UNC"],
+)
+def test_the_lookup_is_the_export_s_own_path_so_both_reach_one_cache_folder(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """#2249 F1: the cache folder is named from the path's stem, and a path recorded on Windows
+    has a different stem as a POSIX path than as the export reads it (``source_path``): with
+    ``source_remap`` reaching the files, the notice must be found where the export refuses."""
+    from cutpoint.config import source_path  # noqa: PLC0415
+
+    folder = tmp_path / "reached"
+    folder.mkdir()
+    (folder / "rec.ts").write_bytes(b"x" * 100)
+    old = spelling.rsplit("rec.ts", 1)[0].rstrip("\\/")
+    remap(home, monkeypatch, old, folder)
+    exports = source_path(spelling)  # what clips.plan_clips passes to tsrepair.refusal
+    _refuse(exports, from_s=5.0, why="ffmpeg failed: boom")
+    asked: list[object] = []
+    real = tsrepair.refusal
+    monkeypatch.setattr(tsrepair, "refusal", lambda p: asked.append(p) or real(p))
+    ui_projects._REFUSED_SEEN.clear()
+
+    found = ui_projects.refused_view(spelling, "key")
+
+    assert found is not None
+    assert asked == [exports] and type(asked[0]) is type(exports)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="drive letters")

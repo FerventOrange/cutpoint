@@ -125,7 +125,8 @@ when no text field, menu, dialog or splitter has the focus.
   sub-folders" adds `--recursive`; "Skip files matching" takes `--exclude` patterns, one per line.
 - A folder that mixes 360 and regular video is refused, as is a project with no video left.
 - A joined `.ts` or `.mpg` recording whose stream copy could not be made shows a notice above the
-  moments, before any export, saying from when its clips are refused and what to fix.
+  moments, before any export, saying from when its clips are refused and what to fix; the next
+  export tries the copy again, and the notice goes once a copy exists.
 - "Analyze footage" runs with no options; "Analysis options…" maps each control to one `analyze`
   flag. A blank field or unticked box passes no flag, so the CLI default applies.
 - The options start with what the last analysis used, so "Analyze again" repeats it.

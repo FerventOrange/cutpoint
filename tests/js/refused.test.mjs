@@ -28,7 +28,7 @@ test('clips after the first join are named with their time, the cause and the wa
     note.textContent,
     "Clips after 1:02:05 of this recording can't be exported yet: its timestamps jump where two recordings were joined, "
       + 'and Cutpoint could not make a repaired copy because the cache folder has too little free space. '
-      + 'Free space in the cache folder, then restart the workspace.',
+      + 'Free space in the cache folder, then export again: the export tries the repaired copy again.',
   );
 });
 
@@ -37,8 +37,8 @@ test('a recording refused as a whole whose times occur again warns about the pre
   assert.equal(
     note.textContent,
     "Clips of this recording can't be exported yet: its timestamps start over where two recordings were joined, "
-      + 'and Cutpoint could not make a repaired copy because ffmpeg failed. Check ffmpeg, then restart the workspace. '
-      + 'Until then the preview can show the wrong picture for this recording.',
+      + 'and Cutpoint could not make a repaired copy because ffmpeg failed. Check ffmpeg, then export again: the export tries the repaired copy again. '
+      + 'Until the copy exists the preview can show the wrong picture for this recording.',
   );
 });
 
@@ -48,6 +48,7 @@ test('an unknown cause keeps both ways out, and a file name leads only with seve
   const lines = [...note.querySelectorAll('p')].map((p) => p.textContent);
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^<b>a\.ts: Clips after 1:02:05 /);
-  assert.match(lines[0], /repaired copy\. Free space in the cache folder \(or check ffmpeg\), then restart/);
+  assert.match(lines[0], /repaired copy\. Free space in the cache folder \(or check ffmpeg\), then export again/);
+  assert.ok(!/restart/.test(note.textContent), 'no restart is needed: an export is a new process');
   assert.equal(note.querySelector('b'), null, 'a name is text, never markup');
 });

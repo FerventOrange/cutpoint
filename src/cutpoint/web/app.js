@@ -1070,8 +1070,8 @@ function refusedText(src, several) {
   const because = { no_space: ' because the cache folder has too little free space', ffmpeg: ' because ffmpeg failed' }[r.reason] ?? '';
   const fix = REFUSED_FIX[r.reason] ?? 'Free space in the cache folder (or check ffmpeg)';
   return `${several ? `${src.name}: ` : ''}${r.all ? 'Clips of this recording' : `Clips after ${hms(r.from_s)} of this recording`}`
-    + ` can't be exported yet: its timestamps ${r.repeats ? 'start over' : 'jump'} where two recordings were joined, and Cutpoint could not make a repaired copy${because}. ${fix}, then restart the workspace.`
-    + (r.repeats ? ' Until then the preview can show the wrong picture for this recording.' : '');
+    + ` can't be exported yet: its timestamps ${r.repeats ? 'start over' : 'jump'} where two recordings were joined, and Cutpoint could not make a repaired copy${because}. ${fix}, then export again: the export tries the repaired copy again.`
+    + (r.repeats ? ' Until the copy exists the preview can show the wrong picture for this recording.' : '');
 }
 
 /** The notice above the moments about the sources the export refuses: one line each, redrawn only when a line changed (a proxy poll reads the sources every 2 s and the note is a live region). */
