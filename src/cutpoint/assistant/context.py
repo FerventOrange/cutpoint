@@ -512,6 +512,14 @@ def _jsonl(rows: list[dict[str, Any]]) -> str:
     return "\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows)
 
 
+def _cut_off(was: Mapping[str, Any], lo: Any, hi: Any) -> list[tuple[float, float]]:
+    """The ad a trim cut off a moment whose span before it was ``was``: before its ``min_start``
+    ``lo`` and past its ``max_end`` ``hi`` (each where given), as ``(start, end)``, empty ones
+    too. Raises KeyError / TypeError / ValueError on a span edited by hand."""
+    spans = [(float(was["start"]), float(lo))] if isinstance(lo, int | float) else []
+    return spans + ([(float(hi), float(was["end"]))] if isinstance(hi, int | float) else [])
+
+
 class MomentTable:
     """Short ids for the analysis moments (in rank order) and then for sequence rows that are
     not moments (kept from an earlier analysis or added by hand). Each moment's :class:`Look`
@@ -725,13 +733,29 @@ class MomentTable:
                 if r in hidden:
                     spans = [(float(c["start"]), float(c["end"]))]
                 elif isinstance(was, Mapping):  # the ad before min_start and past max_end
-                    spans = [(float(was["start"]), lo)] if isinstance(lo, int | float) else []
-                    spans += [(hi, float(was["end"]))] if isinstance(hi, int | float) else []
+                    spans = _cut_off(was, lo, hi)
                 else:
                     continue
             except (KeyError, TypeError, ValueError):  # edited by hand: nothing left out
                 continue
             out.setdefault(str(c.get("source")), []).extend(s for s in spans if s[1] > s[0])
+        return out
+
+    def cut_off(self, text: str) -> dict[str, list[tuple[float, float]]]:
+        """By real id, the cut-off ad of each trimmed moment (#1862), as :meth:`ad_spans` has
+        it, but none of a moment the user's message ``text`` names (:meth:`named`). Empty
+        without trimmed moments."""
+        out: dict[str, list[tuple[float, float]]] = {}
+        for r, c in self.candidates.items():
+            was = c.get("ad_trimmed_from")
+            if ad_status(c) != TRIMMED or not isinstance(was, Mapping) or self.named(r, text):
+                continue
+            try:
+                spans = _cut_off(was, c.get("min_start"), c.get("max_end"))
+            except (KeyError, TypeError, ValueError):  # edited by hand: nothing left out
+                continue
+            if spans := [s for s in spans if s[1] > s[0]]:
+                out[r] = spans
         return out
 
     def left_out(self, query: str, text: str) -> set[str]:
