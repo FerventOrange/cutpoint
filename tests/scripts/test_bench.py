@@ -1547,6 +1547,19 @@ def test_a_malformed_events_json_neither_stops_the_bench_nor_leaks_its_content(
     assert "QxStartG" not in json.dumps(out)
 
 
+def test_a_missing_events_json_is_named_without_the_project_path(tmp_path):
+    """The problem line of a project without events.json holds no path (a --reuse folder is the
+    user's own and may be named after the footage)."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    labels = {"covered": [(0.0, 600.0)], "kills": []}
+    src = bench.Source("a", tmp_path / "none", "gameplay", "gameplay-kills", False, kills=labels)
+    out = bench.score_source(src, project, 1, 7, 0.5)
+    assert out["kills"] is None
+    kills = [e for e in out["errors"] if e.startswith("kills:")]
+    assert kills == ["kills: events.json not readable (FileNotFoundError, errno 2)"]
+
+
 def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
     tmp_path, capsys, caplog
 ):

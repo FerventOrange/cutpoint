@@ -1893,7 +1893,7 @@ def score_source(
     """Detection, (with labels) ranking, (with menu labels) menu time and (in a ``gameplay-*``
     bucket or with kill labels) kill credit of one analyzed project. Without kill labels a
     project without a readable events.json gets ``kills`` None and no problem line; with them
-    the problem line names no content of the file (only an OSError's message, a path)."""
+    the problem line names the error's type (and errno) only: no content of the file, no path."""
     out: dict[str, Any] = {"detection": None, "ranking": None, "errors": []}
     if source.menus is not None:
         out["menus"] = None
@@ -1915,8 +1915,10 @@ def score_source(
             found = kill_events(project, videos)
         except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
             if source.kills is not None:
-                why = str(err) if isinstance(err, OSError) else "events.json not readable"
-                out["errors"].append(f"kills: {why} ({type(err).__name__})")
+                code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+                out["errors"].append(
+                    f"kills: events.json not readable ({type(err).__name__}{code})"
+                )
         if found is not None:
             out["kills"] = score_kills(found, source.kills, kill_tolerance)
     try:
