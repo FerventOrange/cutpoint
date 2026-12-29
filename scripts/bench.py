@@ -3952,6 +3952,19 @@ def sampler_ollama_url() -> str | None:
         return None
 
 
+class _LogFile(logging.FileHandler):
+    """The run's log file; a failed write (a full disk) drops it with one warning, so the run
+    goes on with stderr only and the failure is not printed again for every line."""
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        logging.getLogger().removeHandler(self)
+        err = sys.exc_info()[1]
+        logger.warning(
+            "Log file write failed (%s); logging to stderr only",
+            _err_kind(err) if isinstance(err, Exception) else "error",
+        )
+
+
 @contextlib.contextmanager
 def run_log(bench: Path, level: int) -> Iterator[Path | None]:
     """Also write the log of a run to ``<bench>/logs/<UTC time>.log`` (local diagnostics: full
@@ -3962,7 +3975,7 @@ def run_log(bench: Path, level: int) -> Iterator[Path | None]:
     handler = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(path, encoding="utf-8")
+        handler = _LogFile(path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
         handler.setLevel(level)
     except OSError as err:
@@ -3980,8 +3993,9 @@ def run_log(bench: Path, level: int) -> Iterator[Path | None]:
             logger.info("Log: %s", path)
         if handler:
             root.removeHandler(handler)
-            handler.close()
             root.setLevel(before)
+            with contextlib.suppress(OSError):  # closing flushes: a full disk must not end the run
+                handler.close()
 
 
 def main(argv: list[str] | None = None) -> int:

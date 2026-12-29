@@ -1097,6 +1097,39 @@ def test_the_log_handler_and_level_are_cleaned_up_when_the_run_raises(tmp_path):
     assert seen[0].stream is None  # closed
 
 
+def test_a_log_file_that_cannot_be_written_never_ends_the_run(
+    tmp_path, fake_run, monkeypatch, capsys, caplog
+):
+    """A full disk: the write or flush fails, once warned, and results, report and exit code stand."""
+
+    class FullDisk:
+        def write(self, text):
+            return len(text)
+
+        def flush(self):
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(logging.FileHandler, "_open", lambda self: FullDisk())
+    manifest = write_manifest(tmp_path, [source("a"), source("b")])
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)
+    try:
+        assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
+    assert len(results_files(manifest)) == 1
+    assert list((manifest.parent / "results").glob("*-report.md"))
+    assert caplog.text.count("Log file write failed") == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "No space left" not in err  # no logging error per line
+
+
 def test_git_state_hashes_untracked_files(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "REPO", tmp_path)
     (tmp_path / "src").mkdir()
