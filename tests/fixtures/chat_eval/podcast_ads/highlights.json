@@ -291,8 +291,8 @@
      "dialogue": 0.968
     }
    },
-   "label": "evil-twin-fan-questions",
-   "transcript": "That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which parent took more cash, or were they equal? Here is another one. Your recent films feel cool, artsy, and independent. If you wan",
+   "label": "bad-roommate-fan-questions",
+   "transcript": "That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which roommate paid more rent, or were they equal? Here is another one. Your recent films feel cool, artsy, and independent. If you w",
    "score_pre_events": 27.6,
    "vision_skipped": [
     2097.59,
@@ -303,9 +303,9 @@
     "end": 2113.2,
     "label": "wow",
     "title_conf": 0.968,
-    "title_label": "evil-twin-fan-questions"
+    "title_label": "bad-roommate-fan-questions"
    },
-   "dialogue_title": "Evil Twin Fan Questions",
+   "dialogue_title": "Bad Roommate Fan Questions",
    "ad_share": 0.21,
    "ad_spans": [
     {
@@ -318,7 +318,7 @@
    "ad_trimmed_from": {
     "start": 2097.59,
     "end": 2160.06,
-    "transcript": "This next part is presented by Bramblecove socks, use code SOCKS10 for ten percent off. That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which parent took more cash, or were they equ",
+    "transcript": "This next part is presented by Bramblecove socks, use code SOCKS10 for ten percent off. That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which roommate paid more rent, or were they e",
     "transcript_unsure": null
    },
    "min_start": 2110.7
@@ -444,7 +444,7 @@
     }
    },
    "label": "all-laughing",
-   "transcript": "your big part in a horror comedy. Who cares? (all la",
+   "transcript": "your big part in a pirate musical. Who cares? (all la",
    "score_pre_events": 30.2,
    "vision_label": "unrelated commentary",
    "vision_rated": {
@@ -769,17 +769,17 @@
      "dialogue": 0.2
     }
    },
-   "label": "the-dead-twin-theory",
-   "transcript": "film I adore him Twins are gone Oh, twins are gone Twins are gone Oh, nope Alright Gone twins Gone twins Let's discuss... Let's discuss deceased siblings. That actor. a new film, they portrayed twins. One passed and turned into a beast. Dea",
+   "label": "the-dead-rival-theory",
+   "transcript": "film I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, nope Alright Gone rivals Gone rivals Let's discuss... Let's discuss deceased rivals. That actor. a new film, they portrayed rivals. One passed and turned into a beast.",
    "score_pre_events": 25.3,
    "widened_from": {
     "start": 3034.29,
     "end": 3040.4,
     "label": "oh-no",
     "title_conf": 0.2,
-    "title_label": "the-dead-twin-theory"
+    "title_label": "the-dead-rival-theory"
    },
-   "dialogue_title": "The Dead Twin Theory"
+   "dialogue_title": "The Dead Rival Theory"
   },
   {
    "id": "h068",
@@ -815,7 +815,7 @@
     }
    },
    "label": "same-actor-at-every-audition",
-   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that actor three hundred times. The secret agent child. The secret agent child. I feel like I saw that actor three hundred times. And it's since many of those rooms wer",
+   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that actor three hundred times. The cereal ad child. The cereal ad child. I feel like I saw that actor three hundred times. And it's since many of those rooms were alik",
    "dialogue_title": "Same Actor At Every Audition",
    "grid_score": 13.7,
    "score_pre_events": 23.939999999999998

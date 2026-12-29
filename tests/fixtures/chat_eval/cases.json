@@ -576,11 +576,11 @@
    }
   },
   {
-   "id": "tk-podcast-add-dead-twin",
+   "id": "tk-podcast-add-dead-rival",
    "group": "talk",
    "fixture": "podcast_talk",
    "sequence": "mix",
-   "message": "add the dead twin theory",
+   "message": "add the dead rival theory",
    "expect": {
     "outcome": "proposal",
     "picked_any": [
