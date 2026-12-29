@@ -1343,6 +1343,7 @@ def test_a_banner_nominee_is_named_after_its_words_and_a_vlm_window_after_that(t
     run_rescore(hl, ev, tmp_path, [grid()])
     labels = {round(c["start"]): c["label"] for c in nominees(hl)}
     assert sorted(labels.values()) == ["player-kills", "won-round"]  # a kill: its type's name
+    assert {c["label_source"] for c in nominees(hl)} == {"event"}
     nom = next(c for c in nominees(hl) if c["label"] == "won-round")
     window = vlm_win(nom["start"] - 1, nom["end"] + 1, "Clutch Win")
     run_rescore(
@@ -1362,9 +1363,10 @@ def test_a_nominee_named_in_ascii_after_an_accented_type_takes_the_banners_words
     run_rescore(hl, ev, tmp_path, [grid()])
     (nom,) = nominees(hl)
     nom["signals"]["events"]["nominated"] = ["r\u00e9ussite"]
-    nom["label"] = "reussite"
+    nom["label"], nom["label_source"] = "reussite", "keyword"  # the stale label's own source
     scoring.nominate(hl, ev, tmp_path, [grid()])
     assert [c["label"] for c in nominees(hl)] == ["won-round"]
+    assert [c["label_source"] for c in nominees(hl)] == ["event"]  # the banner's source too
 
 
 def test_a_weak_laugh_follows_the_detectors_relative_flag():

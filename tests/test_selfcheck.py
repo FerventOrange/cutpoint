@@ -518,6 +518,17 @@ def test_label_dominates_reads_a_keyword_label_from_its_source() -> None:
     assert codes(selfcheck.label_dominates(hl_of(old))) == ["label_dominates"]  # as before
 
 
+@pytest.mark.parametrize("bad", ["foo", None, 3, [], {}])
+def test_label_dominates_ignores_an_unknown_label_source(bad: Any) -> None:
+    """A hand-edited or later value is judged like a file without the field, and never raises."""
+    others = [f"phrase {c}" for c in "bcdef"]
+    for words in (others, ["phrase a"]):  # not said (no warning on main) and said
+        plain = sourced("phrase-a", "keyword", words)
+        old = [{k: v for k, v in c.items() if k != "label_source"} for c in plain]
+        odd = [c | {"label_source": bad} if c["label"] == "phrase-a" else c for c in old]
+        assert selfcheck.label_dominates(hl_of(odd)) == selfcheck.label_dominates(hl_of(old))
+
+
 @pytest.mark.parametrize(
     ("source", "extra"),
     [

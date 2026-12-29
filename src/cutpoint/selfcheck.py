@@ -87,6 +87,7 @@ REACTION_LABELS = frozenset(
 # The ``label_source`` values (analyze.candidate_record) of a label a detection named: an events
 # nominee's and a crash moment's; ``keyword`` and ``analysis`` name none.
 DETECTION_SOURCES = frozenset({"event", "crash"})
+LABEL_SOURCES = frozenset({"keyword", "analysis"}) | DETECTION_SOURCES  # all four values
 
 
 def _finding(code: str, message: str, hint: str, files: Iterable[str] = ()) -> dict[str, Any]:
@@ -693,12 +694,13 @@ def _detected_label(c: dict[str, Any]) -> bool:
         return False
     if GENERIC_LABEL.fullmatch(label) or label in REACTION_LABELS:
         return False
-    if "label_source" in c:
+    source = c.get("label_source")
+    if isinstance(source, str) and source in LABEL_SOURCES:  # else judged as an older file
         title = c.get("dialogue_title")
         return (
             label == c.get("label_vlm")
             or (isinstance(title, str) and label == title_slug(title, default=""))
-            or c["label_source"] in DETECTION_SOURCES
+            or source in DETECTION_SOURCES
         )
     words = _dict(c.get("signals")).get("keywords") or []
     slugs = {slug(k) for k in words if isinstance(k, str) for slug in (slugify, ascii_slug)}
