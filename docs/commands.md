@@ -364,6 +364,12 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
 - A chat edge the model marks exact inside the ad cut out of a moment stays there only when your
   message gives a time ("35:05", "2105 s", "from 12 minutes"); otherwise the export holds it out
   of the ad and warns of the shortened row. Dragged edges and `sequence apply` are unchanged.
+- The same holds for a chat trim of such a moment's clip: without a time in your message, an edge
+  it moves out into or past the cut-out ad stops at the ad's edge (an edge you dragged into the ad
+  stays, moved no further). A trim that then changes nothing goes back to the model.
+- A chat range (`add_range`) that lies half or more inside the ad cut out of a moment goes back to
+  the model once and is then left out, as a range in a moment that is mostly an ad, unless your
+  message gives a time or names that moment.
 - A time here is a position, not a length: a clock time ("35:05") always counts, and a number
   with a unit ("2105 s") counts unless the chat reads it as the length you ask for ("make it 60
   seconds long", "5 seconds longer").

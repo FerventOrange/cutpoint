@@ -1,0 +1,214 @@
+"""The AI Chat's trim of a trimmed moment's clip into the ad cut out of it, and its add_range
+inside that ad (#1862): without a time in the user's message the trim's edge is held at the
+moment's bound and the range is sent back once, then left out; with a time, or for the CLI's
+``sequence apply`` and the workspace's own edges, they are as before.
+
+The moments, sources and ops are invented.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from assistant_helpers import CANDS, SEQ, FakeProvider, run
+from conftest import run_json, write
+from cutpoint.ad_mark import TRIMMED
+from cutpoint.assistant import edges, proposing, session
+from test_assistant_unseen_ad import _kinds, _planned, _project, _proposal, _propose
+
+A = CANDS[0]["source"]
+NO_TIME = "begin it a little earlier so the question gets a lead-in"
+CLOCK = "begin it at 0:10 so the question gets a lead-in"
+ADD = {"op": "add", "id": "m1"}
+# the page's line on the range left out, and what the model is sent back (as for a hidden ad)
+SENT = (
+    "m1 is not one of the moments you were shown; "
+    "choose from the listed moments, or search for it first"
+)
+LEFT = (
+    "The assistant added m1, a moment that is mostly an ad, unasked; Cutpoint left that out. "
+    "To add it anyway, name m1 in your message."
+)
+
+
+def _start_cut(row: dict[str, Any] | None = None) -> session.Project:
+    """c1 (m1) trimmed to 12-20 s, its ad at 10-12 s cut out; ``row`` its clip, if any."""
+    proj = _project(marks=False, segments=[*SEQ, row] if row else None)
+    proj.candidates[0].update(
+        start=12.0, ad_status=TRIMMED, min_start=12.0, ad_trimmed_from={"start": 10.0, "end": 20.0}
+    )
+    return proj
+
+
+def _end_cut(row: dict[str, Any] | None = None) -> session.Project:
+    """c1 (m1) trimmed to 10-18 s, its ad at 18-20 s cut out."""
+    proj = _project(marks=False, segments=[*SEQ, row] if row else None)
+    proj.candidates[0].update(
+        end=18.0, ad_status=TRIMMED, max_end=18.0, ad_trimmed_from={"start": 10.0, "end": 20.0}
+    )
+    return proj
+
+
+def _row(start: float = 12.0, end: float = 20.0, **more: Any) -> dict[str, Any]:
+    return {"id": "c1", "source": A, "start": start, "end": end, "label": "big laugh", **more}
+
+
+def _c1(proj: session.Project, text: str, *ops: dict[str, Any]) -> dict[str, Any]:
+    """The c1 row of the proposal of a turn on ``proj`` whose model proposes ``ops``."""
+    turn = run(FakeProvider([_propose(*ops)]), text, proj=proj)
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
+    return next(s for s in _proposal(turn)["after"] if s["id"] == "c1")
+
+
+@pytest.mark.parametrize(
+    "trim",
+    [
+        {"op": "trim", "id": "m1", "start_delta": -5},
+        {"op": "trim", "id": "m1", "start": 10.5},
+        {"op": "trim", "id": "m1", "start": 8.0},  # past the whole ad
+    ],
+)
+def test_a_trim_into_the_ad_without_a_time_starts_at_the_bound(trim: dict[str, Any]) -> None:
+    """The measured shape: a plain trim's moved edge is sticky, which the export leaves."""
+    row = _c1(_start_cut(_row(14.0)), NO_TIME, trim)
+    assert row["start"] == 12.0
+    planned, codes = _planned(_start_cut(), row)
+    assert planned["start"] == 12.0 == planned["min_start"]
+    assert codes == []  # the saved row is out of the ad: no ad_cut_in_sequence warning
+
+
+def test_an_add_then_a_trim_into_the_ad_is_held() -> None:
+    row = _c1(_start_cut(), NO_TIME, ADD, {"op": "trim", "id": "m1", "start_delta": -7})
+    assert row["start"] == 12.0 and row["end"] == 20.0
+    assert _planned(_start_cut(), row)[0]["start"] == 12.0
+
+
+def test_the_other_edge_of_a_held_trim_moves_as_asked() -> None:
+    trim = {"op": "trim", "id": "m1", "start_delta": -5, "end": 18.0}
+    row = _c1(_start_cut(_row(14.0)), NO_TIME, trim)
+    assert (row["start"], row["end"]) == (12.0, 18.0)
+
+
+def test_an_end_trim_into_an_ad_past_max_end_is_held() -> None:
+    row = _c1(_end_cut(_row(10.0, 16.0)), "end it a little later", {
+        "op": "trim", "id": "m1", "end_delta": 3,
+    })  # fmt: skip
+    assert row["end"] == 18.0
+    assert _planned(_end_cut(), row)[0]["end"] == 18.0
+
+
+@pytest.mark.parametrize(
+    ("trim", "start"),
+    [
+        ({"op": "trim", "id": "m1", "start_delta": 2}, 16.0),  # later
+        ({"op": "trim", "id": "m1", "start_delta": -1}, 13.0),  # earlier, short of the ad
+    ],
+)
+def test_a_trim_that_stays_out_of_the_ad_is_as_asked(trim: dict[str, Any], start: float) -> None:
+    assert _c1(_start_cut(_row(14.0)), NO_TIME, trim)["start"] == start
+
+
+@pytest.mark.parametrize(
+    "trim",
+    [{"op": "trim", "id": "m1", "start_delta": -3.5}, {"op": "trim", "id": "m1", "start": 10.5}],
+)
+def test_with_a_time_in_the_message_the_trim_goes_where_asked(trim: dict[str, Any]) -> None:
+    row = _c1(_start_cut(_row(14.0)), CLOCK, trim)
+    assert row["start"] == 10.5 and row["sticky_start"] is True
+    assert _planned(_start_cut(), row)[0]["start"] == 10.5
+
+
+def test_a_trim_held_to_no_change_is_sent_back_as_any_trim_that_changes_nothing() -> None:
+    """The clip already starts at the bound: the held trim leaves the sequence as it is, which
+    the model is told as for any proposal that changes nothing."""
+    trim = {"op": "trim", "id": "m1", "start_delta": -5}
+    other = {"op": "trim", "id": "m1", "end_delta": -2}
+    fake = FakeProvider([_propose(trim), _propose(other)])
+    turn = run(fake, NO_TIME, proj=_start_cut(_row()))
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert "these ops leave the sequence as it is" in turn.view()["events"][0]["text"]
+
+
+def test_a_dragged_start_in_the_ad_is_moved_no_further_but_stays() -> None:
+    """The workspace's sticky edge in the ad is the user's: kept, and not moved deeper."""
+    proj = _start_cut(_row(10.5, sticky_start=True))
+    row = _c1(proj, NO_TIME, {"op": "trim", "id": "m1", "start_delta": -0.3, "end": 19.0})
+    assert row["start"] == 10.5 and row["sticky_start"] is True
+    assert _c1(_start_cut(_row(10.5, sticky_start=True)), NO_TIME, {
+        "op": "trim", "id": "m1", "start_delta": 0.5,
+    })["start"] == 11.0  # fmt: skip
+
+
+def test_the_cli_trim_into_the_ad_stays_sticky_inside_it(
+    home: Path, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``sequence apply`` has no message: its trim is the user's own edge."""
+    monkeypatch.setattr(edges, "probe", lambda path: (_ for _ in ()).throw(OSError(path)))
+    p = home / "projects" / "p"
+    src = str(write(home / "v" / "a.mp4"))
+    one = {"id": "h001", "source": src, "start": 12.0, "end": 20.0, "score": 90, "label": "one"}
+    one |= {
+        "ad_status": TRIMMED,
+        "min_start": 12.0,
+        "ad_trimmed_from": {"start": 10.0, "end": 20.0},
+    }
+    hl = {"sources": [{"path": src, "duration": 100.0}], "candidates": [one]}
+    write(p / "highlights.json", json.dumps(hl))
+    write(p / "ui" / "review.json", json.dumps({"segments": [], "updated": "x"}))
+    ops = [{"op": "add", "id": "h001"}, {"op": "trim", "id": "h001", "start": 10.5}]
+    path = write(tmp_path / "ops.json", json.dumps(ops))
+    code, doc = run_json(capsys, ["sequence", "apply", "p", str(path)])
+    assert code == 0, json.dumps(doc)
+    saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
+    assert saved[0]["start"] == 10.5 and saved[0]["sticky_start"] is True
+
+
+# -- an add_range inside a trimmed moment's cut-out ad -------------------------------------------
+IN_CUT = {"op": "add_range", "file": A, "start": 10.2, "end": 11.8, "exact": True}
+
+
+def test_an_add_range_inside_the_cut_out_ad_is_sent_back_then_left_out() -> None:
+    fake = FakeProvider([_propose(IN_CUT), _propose(IN_CUT)])
+    turn = run(fake, "add the lead-in before the laugh", proj=_start_cut())
+    assert _kinds(turn) == ["rejected", "reply"]
+    assert turn.view()["events"][0]["text"] == SENT
+    assert turn.view()["events"][-1]["text"] == LEFT
+    assert len(fake.requests) == 2
+
+
+def test_an_add_range_sent_back_then_dropped_keeps_the_rest() -> None:
+    move = {"op": "move", "id": "m3", "to": 1}
+    fake = FakeProvider([_propose(IN_CUT, move), _propose(IN_CUT, move)])
+    turn = run(fake, NO_TIME, proj=_start_cut())
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert all(s.get("start") != 10.2 for s in _proposal(turn)["after"])
+
+
+@pytest.mark.parametrize(
+    ("op", "text"),
+    [
+        (IN_CUT, "open on the big laugh"),  # the moment named
+        (IN_CUT, "open from 0:10"),  # a time
+        ({**IN_CUT, "start": 11.0, "end": 19.0}, NO_TIME),  # 1 of 8 s in the ad
+    ],
+)
+def test_an_add_range_named_timed_or_mostly_outside_goes_through(
+    op: dict[str, Any], text: str
+) -> None:
+    turn = run(FakeProvider([_propose(op)]), text, proj=_start_cut())
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
+
+
+def test_a_project_without_ad_marks_reaches_no_new_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(*_a: Any) -> Any:
+        raise AssertionError("new ad code reached")
+
+    monkeypatch.setattr(proposing, "_held_trim", never)
+    monkeypatch.setattr(proposing, "_says_time", never)
+    ops = [{"op": "trim", "id": "m3", "start_delta": -1}, {**IN_CUT, "exact": True}]
+    turn = run(FakeProvider([_propose(*ops)]), NO_TIME, proj=_project(marks=False))
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
