@@ -346,6 +346,10 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   5 s") is not read as the video's length.
 - Themed picks for talk footage (`best_talk`) keep conversations whole, so the edit can be 25%
   longer than asked. The reply gives the real length.
+- A themed request ("a video about their work") gets the themed picker even when the model
+  answers without asking for it: the chat runs it with the subject of your message. A message
+  that names a subject keeps the picker on offer, and a filled edit that cannot set the export
+  settings you named says so.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
   name ("the sponsor read") and the chat can still add it.

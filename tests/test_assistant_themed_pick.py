@@ -1,0 +1,207 @@
+"""A themed request on talk footage reaches ``best_talk`` by code (#2278): code calls it with
+the subject the reader read when the model answers in text, a call written in the text is taken
+as one, a subject read keeps it offered, and the code's fill says the settings it did not set."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from assistant_helpers import SEQ, FakeProvider, call
+from cutpoint.assistant import best_talk, intent_reader, session
+from cutpoint.assistant.intent_reader import IntentReader
+from cutpoint.assistant.providers import Capabilities, Reply
+from test_assistant_best_talk import JSON_ONLY, PICK, _Reader, edit, found, project, rows
+
+NOTHING = "I read the talk and found no conversation that fits what you asked for."
+
+
+def reader(**fields: Any) -> IntentReader:
+    """The real reader, its model answering every message with the reply ``fields``."""
+    reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **fields}
+    return IntentReader(FakeProvider([Reply(json.dumps(reply), [], {})] * 4))
+
+
+def turn_of(
+    fake: FakeProvider, text: str, read: Any, proj: session.Project | None = None
+) -> session.Turn:
+    fake.context_tokens = 50_000
+    turn = session.Turn(fake, proj, text, reader=read)
+    turn.start()
+    assert turn.done.wait(10)
+    return turn
+
+
+def tools(turn: session.Turn) -> list[dict[str, Any]]:
+    return [e for e in turn.events if e["kind"] == "tool"]
+
+
+def said(turn: session.Turn) -> list[str]:
+    return [e["text"] for e in turn.events if e["kind"] == "reply"]
+
+
+THEMED = {"subject": "their work", "subject_is": "topic", "clips": "new"}
+TEXT = [Reply("None of the moments is about that.", [], {}), Reply("Still none.", [], {})]
+
+
+# -- (A) code calls the picker ------------------------------------------------------------------
+def test_code_calls_the_picker_with_the_subject_and_the_model_works_from_it(
+    tmp_path: Path,
+) -> None:
+    rest = edit({"op": "set_output", "vertical": True})
+    fake = FakeProvider([*TEXT, *PICK, rest])
+    text = "a video about their work, vertical"
+    turn = turn_of(fake, text, reader(output=True, **THEMED), project(tmp_path, segments=SEQ))
+    assert [(e["name"], e["theme"]) for e in tools(turn)] == [(best_talk.NAME, "their work")]
+    event = next(e for e in turn.events if e["kind"] == "proposal")
+    assert [r[1:] for r in rows(event)] == [(120.0, 240.0, "A title 2")]
+    assert event["output"] == {"vertical": True}
+    # the result is in the conversation the model built the rest from, as JSON mode sends one
+    last = fake.requests[-1]["messages"]
+    assert last[-1]["role"] == "user"
+    assert last[-1]["content"].startswith(f"{best_talk.NAME} result:\n")
+    assert "The user also asked for the export settings" in last[-1]["content"]
+
+
+def test_json_mode_gets_the_code_s_call_too(tmp_path: Path) -> None:
+    text = [Reply(json.dumps({"tool": "reply", "text": t}), [], {}) for t in ("No.", "None.")]
+    fake = FakeProvider([*text, *PICK], JSON_ONLY)
+    turn = turn_of(fake, "a film about their work", reader(**THEMED), project(tmp_path))
+    assert [e["theme"] for e in tools(turn)] == ["their work"]
+    assert len(rows(next(e for e in turn.events if e["kind"] == "proposal"))) == 1
+
+
+def test_nothing_fitting_is_said_as_when_the_model_calls_it(tmp_path: Path) -> None:
+    answer = Reply("Ask for another subject.", [], {})
+    fake = FakeProvider([*TEXT, found(), answer, answer])
+    turn = turn_of(fake, "the scary stories only", reader(**THEMED), project(tmp_path))
+    assert len(tools(turn)) == 1  # at most one call of code's a turn
+    assert said(turn) == [NOTHING, answer.text]
+    assert not [e for e in turn.events if e["kind"] == "proposal"]
+
+
+def test_without_a_subject_the_turn_is_as_before(tmp_path: Path) -> None:
+    fake = FakeProvider([Reply("Nothing like that.", [], {}), Reply("No.", [], {})])
+    read = reader(subject=None, subject_is="talk", clips="new")
+    turn = turn_of(fake, "the best talk", read, project(tmp_path))
+    assert not tools(turn) and said(turn) == ["No."] and len(fake.requests) == 2
+
+
+def test_no_code_call_once_the_model_called_it(tmp_path: Path) -> None:
+    answer = Reply("Ask for another subject.", [], {})
+    fake = FakeProvider([call("best_talk", theme="its own"), found(), answer, answer])
+    turn = turn_of(fake, "talk on work", reader(**THEMED), project(tmp_path))
+    assert [e["theme"] for e in tools(turn)] == ["its own"]
+
+
+def test_no_code_call_on_a_turn_not_read_as_by_talk(tmp_path: Path) -> None:
+    fake = FakeProvider([Reply("Here is what I see.", [], {})] * 3)
+    read = reader(subject="their work", subject_is="topic", clips="none")
+    turn = turn_of(fake, "what do they say about work?", read, project(tmp_path))
+    assert not tools(turn)
+
+
+# -- (B) a call written in the text -------------------------------------------------------------
+WRITTEN = '{"op": "best_talk", "theme": "scary talk"}'
+
+
+@pytest.mark.parametrize(
+    ("text", "args"),
+    [
+        (f"I will call it now.\n\n```json\n{WRITTEN}\n```", {"theme": "scary talk"}),
+        (WRITTEN, {"theme": "scary talk"}),
+        ('```\n{"op": "best_talk", "seconds": 60, "add": true}\n```', {"seconds": 60, "add": True}),
+        ('{"op": "best_talk"}', {}),
+        ('{"op": "best_talk", "theme": 3}', None),
+        ('{"op": "best_talk", "seconds": true}', None),
+        ('{"op": "best_talk", "seconds": NaN}', None),
+        ('{"op": "best_talk", "theme": "a", "limit": 2}', None),
+        ('{"op": "find_moments", "query": "a"}', None),
+        ('{"tool": "best_talk", "arguments": {}}', None),
+        ('{"op": "best_talk", "theme": "a"', None),
+        (f"```json\n{WRITTEN}\n```\n```json\n{WRITTEN}\n```", None),
+        (f"Call best_talk with {WRITTEN} if you like.", None),
+        ("No such talk.", None),
+    ],
+)
+def test_only_a_well_formed_call_in_the_text_is_taken(text: str, args: Any) -> None:
+    got = session._written_call(text)
+    want = None if args is None else (best_talk.NAME, args)
+    assert (None if got is None else (got.name, got.arguments)) == want
+
+
+def test_the_written_arguments_are_the_tool_s_own() -> None:
+    names = set(best_talk.TOOL["function"]["parameters"]["properties"])
+    assert set(session._WRITTEN_ARGS) == names
+
+
+def test_a_call_written_in_the_text_is_made(tmp_path: Path) -> None:
+    written = Reply(f"Sure.\n```json\n{WRITTEN}\n```", [], {})
+    fake = FakeProvider([written, *PICK])
+    turn = turn_of(fake, "only the scary talk", reader(**THEMED), project(tmp_path))
+    assert [e["theme"] for e in tools(turn)] == ["scary talk"]
+    assert len(fake.requests) == 1 + len(PICK)  # no nudge: it was a call
+    assert next(e for e in turn.events if e["kind"] == "proposal")
+
+
+def test_a_call_written_where_the_tool_is_not_offered_stays_text(tmp_path: Path) -> None:
+    written = Reply(WRITTEN, [], {})
+    fake = FakeProvider([written, written])
+    read = reader(subject=None, subject_is="none", clips="none", edit=True)
+    turn = turn_of(fake, "tidy it", read, project(tmp_path))
+    assert not tools(turn) and said(turn) == [WRITTEN]
+
+
+# -- (C) a subject read keeps the tool offered --------------------------------------------------
+def offered(tmp_path: Path, **fields: Any) -> set[str]:
+    fake = FakeProvider([Reply("hi", [], {})] * 3)
+    turn = turn_of(fake, "x " + json.dumps(fields), reader(edit=True, **fields), project(tmp_path))
+    assert turn.status == "done"
+    return {t["function"]["name"] for t in fake.requests[0]["tools"]}
+
+
+@pytest.mark.parametrize(
+    ("fields", "has"),
+    [
+        ({"subject": "their work", "subject_is": "topic", "clips": "none"}, True),
+        ({"subject": None, "subject_is": "talk", "clips": "none"}, True),
+        ({"subject": "the crash", "subject_is": "event", "clips": "none"}, False),
+        ({"subject": "funny", "subject_is": "quality", "clips": "none"}, False),
+        ({"subject": "their work", "subject_is": "topic", "clips": "kept"}, False),
+        ({"subject": "the dog", "subject_is": "topic", "clips": "add_one"}, False),
+        ({"subject": None, "subject_is": "none", "clips": "none"}, False),
+    ],
+    ids=str,
+)
+def test_the_tool_stays_offered_for_a_subject_to_pick_by(
+    fields: dict[str, Any], has: bool, tmp_path: Path
+) -> None:
+    names = offered(tmp_path, **fields)
+    assert "propose_edit" in names and (best_talk.NAME in names) is has
+
+
+def test_a_turn_without_a_subject_sends_what_it_sent_before(tmp_path: Path) -> None:
+    """The same reading from a reader that keeps no subject: byte-identical requests."""
+    fields = {"subject": None, "subject_is": "none", "clips": "none", "edit": True}
+    bodies = []
+    for read in (reader(**fields), _Reader(**fields)):
+        fake = FakeProvider([Reply("Nothing like that.", [], {}), Reply("No.", [], {})])
+        turn_of(fake, "make it nicer", read, project(tmp_path, segments=SEQ))
+        bodies.append(json.dumps(fake.requests, sort_keys=True, default=str))
+    assert bodies[0] == bodies[1]
+
+
+# -- (D) the code's fill and the settings read --------------------------------------------------
+@pytest.mark.parametrize("settings", [["captions", "vertical"], []])
+def test_the_fill_says_the_settings_it_did_not_set(settings: list[str], tmp_path: Path) -> None:
+    fake = FakeProvider([Reply("Here you go.", [], {})] * 3, Capabilities(True, True))
+    read = reader(target_seconds=300, output=bool(settings), settings=settings, edit=True)
+    turn = turn_of(fake, f"make it 5 minutes {settings}", read, project(tmp_path, segments=SEQ))
+    event = next(e for e in turn.events if e["kind"] == "proposal")
+    assert "Auto-filled" in event["summary"]
+    not_done = "Not done yet: the export settings. Ask for that next."
+    assert event["summary"].endswith(not_done) is bool(settings)
+    assert "output" not in event

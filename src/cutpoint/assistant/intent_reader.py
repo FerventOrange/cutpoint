@@ -274,9 +274,33 @@ ONE_SCHEMA: dict[str, Any] = {
 }
 ONE_JSON_ONLY = '\nReply with JSON only, no other text, in this shape: {"wants":"several"}'
 
-# (provider name, endpoint, model, INTENT_VERSION, text) -> the reading, most recently used last
-_CACHE: OrderedDict[tuple[str, str, str, int, str], Intent] = state.register_container(
-    __name__, "_CACHE", OrderedDict()
+
+@dataclasses.dataclass(frozen=True)
+class Subject:
+    """What a message's clips are to be about as the model read it, which :class:`Intent` does
+    not keep: ``words`` (``subject``, the message's own; None when it names none), ``kind``
+    (``subject_is``) and ``clips``. The chat calls ``best_talk`` with ``words`` itself when the
+    model does not (#2278)."""
+
+    words: str | None
+    kind: str
+    clips: str
+
+
+def subject_of(reply: Any) -> Subject | None:
+    """The :class:`Subject` of a ``reply`` :func:`parse` takes; None when it leaves
+    ``subject_is`` or ``clips`` out (not read)."""
+    if not isinstance(reply, dict) or "subject_is" not in reply or "clips" not in reply:
+        return None
+    words = reply.get("subject")
+    words = words.strip() if isinstance(words, str) and words.strip() else None
+    return Subject(words, str(reply["subject_is"]), str(reply["clips"]))
+
+
+# (provider name, endpoint, model, INTENT_VERSION, text) -> the reading and its subject, most
+# recently used last
+_CACHE: OrderedDict[tuple[str, str, str, int, str], tuple[Intent, Subject | None]] = (
+    state.register_container(__name__, "_CACHE", OrderedDict())
 )
 _LOCK = threading.Lock()
 
@@ -436,6 +460,10 @@ class IntentReader:
     def __init__(self, provider: Provider, deadline: float | None = None) -> None:
         self.provider = provider
         self.deadline = _deadline(provider) if deadline is None else deadline
+        # the text of the last reading :meth:`read` gave and its subject: a turn takes it only
+        # for its own text
+        self.last: tuple[str, Subject] | None = None
+        self._subject: Subject | None = None
 
     def read(self, text: str, cancelled: Callable[[], bool] | None = None) -> Intent | None:
         """The model's :class:`Intent` of ``text``, or None (logged) when the request fails, its
@@ -444,6 +472,15 @@ class IntentReader:
         answer holds the turn up for the deadline only; it is closed soon after. When the
         deadline passes during the question of :meth:`_one`, the reading without its answer is
         given, not cached (F19 of #1967)."""
+        self.last = None
+        found = self._read(text, cancelled)
+        if found is not None and (subject := self._subject) is not None:
+            self.last = (text, subject)
+        return found
+
+    def _read(self, text: str, cancelled: Callable[[], bool] | None) -> Intent | None:
+        """:meth:`read`; the subject of the reading it gives is :attr:`_subject`."""
+        self._subject = None
         done = threading.Event()
         stop = threading.Event()  # the read was given up: the request stops at its next chance
         box: dict[str, Any] = {}
@@ -475,6 +512,7 @@ class IntentReader:
                         self.provider.model,
                         self.deadline,
                     )
+                    self._subject = box.get("subject")
                     return first
                 logger.info(
                     "assistant: %s gave no intent within %g s; reading the message with the "
@@ -489,6 +527,7 @@ class IntentReader:
                 box["error"],
             )
             return None
+        self._subject = box.get("subject")
         return box.get("intent")
 
     def _ask(self, text: str, stopped: Callable[[], bool], box: dict[str, Any]) -> Intent | None:
@@ -507,7 +546,8 @@ class IntentReader:
         with _LOCK:
             if (hit := _CACHE.get(key)) is not None:
                 _CACHE.move_to_end(key)
-                return hit
+                box["subject"] = hit[1]
+                return hit[0]
         schema = SCHEMA if caps.json_schema else None
         messages = [
             {"role": "system", "content": PROMPT if schema else PROMPT + JSON_ONLY},
@@ -516,13 +556,15 @@ class IntentReader:
         # temperature 0, no presence penalty; the same model and context (no reload)
         reply = self.provider.chat(messages, schema=schema, cancelled=stopped, deterministic=True)
         # a thinking model's answer may be in its reasoning field (#986)
-        found = parse(json_object(reply.text or reply.reasoning))
+        got = json_object(reply.text or reply.reasoning)
+        found = parse(got)
         if found is None:
             logger.info(
                 "assistant: %s gave no valid intent; reading the message with the regexes alone",
                 self.provider.model,
             )
             return None
+        box["subject"] = subject = subject_of(got)
         if found.by_talk == "add":
             box["first"] = found
             one = self._one(text, schema is not None, stopped)
@@ -531,7 +573,7 @@ class IntentReader:
             if one:
                 found = dataclasses.replace(found, by_talk=None)
         with _LOCK:
-            _CACHE[key] = found
+            _CACHE[key] = (found, subject)
             while len(_CACHE) > MAX_CACHED:
                 _CACHE.popitem(last=False)
         return found
