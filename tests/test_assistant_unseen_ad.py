@@ -18,7 +18,7 @@ import pytest
 from assistant_helpers import CANDS, SEQ, B, FakeProvider, call, durations, run
 from conftest import run_json, write
 from cutpoint.ad_mark import DROPPED, TRIMMED, ad_bounds, ad_row_warnings, ad_rows_by_id
-from cutpoint.assistant import context, edges, proposing, session
+from cutpoint.assistant import context, edges, intent, proposing, session
 
 # the refusal of an add of c1 (m1), the moment mostly in an ad that is not in the sequence
 SENT = (
@@ -353,10 +353,19 @@ def test_an_exact_op_that_touches_no_ad_stays_exact() -> None:
 @pytest.mark.parametrize(
     ("text", "said"),
     [("at 35:05", True), ("1:02:03", True), ("2105 s", True), ("from 12 minutes", True),
-     ("add m3", False), ("the top 5 clips", False), ("at 35 05", False)],
+     ("add m3", False), ("the top 5 clips", False), ("at 35 05", False),
+     # positions, not lengths: a length the intent reads gives no permission (Q2)
+     ("make it 60 seconds long", False), ("a 30 s edit", False), ("5 seconds longer", False),
+     ("make it 4 min 30 s long", False), ("from 35:05", True), ("start at 2105 s", True),
+     ("a 60 s edit starting at 35:05", True), ("a 60 s edit from 2105 s", True)],
 )  # fmt: skip
 def test_what_counts_as_a_time_in_the_message(text: str, said: bool) -> None:
-    assert proposing._says_time(text) is said
+    assert proposing._says_time(text, intent.Intent.from_regex(text)) is said
+
+
+def test_a_length_asked_holds_the_exact_edge_out_of_the_ad() -> None:
+    row = _exact_add("make it 60 seconds long", INTO_AD)
+    assert row["start"] == 10.5 and not row.get("exact")
 
 
 def test_a_dragged_edge_in_the_ad_is_unchanged() -> None:
@@ -388,3 +397,117 @@ def test_the_cli_keeps_an_exact_add_into_an_ad(
     assert code == 0, doc
     saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
     assert saved[0]["start"] == 10.5 and saved[0]["exact"] is True
+
+
+# -- review cycle 1 of #2276 ---------------------------------------------------------------------
+LEFT = (
+    "The assistant added m1, a moment that is mostly an ad, unasked; Cutpoint left that out. "
+    "To add it anyway, name m1 in your message."
+)
+
+
+def test_an_insisting_model_with_only_the_ad_ends_the_turn_with_the_line() -> None:
+    """F1: asked again with nothing but the ad, the turn ends with one reply, no third round."""
+    fake = FakeProvider([_propose(ADD_AD), _propose(ADD_AD)])
+    turn = run(fake, proj=_project())
+    assert _kinds(turn) == ["rejected", "reply"]
+    assert turn.view()["events"][-1]["text"] == LEFT
+    assert len(fake.requests) == 2
+
+
+def test_an_earlier_turn_of_another_ranking_lets_no_ad_in() -> None:
+    """F3: after a re-analysis the stored id may be another moment."""
+    proj = _project()
+    proj.ranking_key = "rank0"
+    first = run(FakeProvider([call("get_moment", id="m1"), _propose(MOVE)]), proj=proj)
+    record = {**first.record(), "ranking_key": "rank9"}
+    fake = FakeProvider([_propose(ADD_AD), _propose(MOVE)])
+    later = session.Turn(fake, proj, "tidy up", earlier=[record])
+    later.start()
+    assert later.done.wait(10)
+    assert _kinds(later) == ["rejected", "proposal"]
+
+
+def test_the_shown_dialogue_title_names_the_moment() -> None:
+    """F4: the user types the title the workspace shows."""
+    proj = _project()
+    proj.candidates[0]["dialogue_title"] = "Soup Crate Promo"
+    turn = run(FakeProvider([_propose(ADD_AD)]), "open on the soup crate promo", proj=proj)
+    assert _kinds(turn) == ["proposal"]
+
+
+def _spoken(*words: tuple[str, float]) -> Any:
+    """A words_of of source A saying each ``(word, start)`` for 0.4 s."""
+    said = [{"word": w, "start": t, "end": t + 0.4} for w, t in words]
+    return {CANDS[0]["source"]: said}.get
+
+
+def _words_result(proj: session.Project, query: str, text: str = "tidy up") -> tuple[str, Any]:
+    fake = FakeProvider([call("find_words", query=query), _propose(MOVE)])
+    turn = run(fake, text, proj=proj)
+    event = next(e for e in turn.events if e.get("name") == "find_words")
+    return fake.requests[1]["messages"][-1]["content"], event
+
+
+AD_WORDS = (("buy", 12.0), ("now", 12.5), ("hello", 13.0), ("there", 13.5))
+OUT_WORDS = (("hello", 60.0), ("there", 60.5))
+
+
+def test_find_words_leaves_out_a_hit_in_a_hidden_ad() -> None:
+    """F2: c1 (10-20 s of A) is hidden; the same words said at 60 s are found."""
+    proj = _project()
+    proj.words = _spoken(*AD_WORDS, *OUT_WORDS)
+    result, event = _words_result(proj, "hello there")
+    assert '"start": 60.0' in result and '"start": 13.0' not in result
+    assert event["found"] == 1 and [h["start"] for h in event["hits"]] == [60.0]
+
+
+def test_find_words_all_in_the_ad_reads_as_nobody_says_it() -> None:
+    """F2: the same text as a true no-hit, the words-alone counts too."""
+    proj = _project()
+    proj.words = _spoken(*AD_WORDS, *OUT_WORDS)
+    plain = _project()
+    plain.words = _spoken(*OUT_WORDS)
+    got, event = _words_result(proj, "buy now")
+    want, _ = _words_result(plain, "buy now")
+    assert got == want and "nobody says 'buy now'" in got
+    assert event["found"] == 0 and event["hits"] == []
+
+
+def test_find_words_finds_the_ad_the_message_names() -> None:
+    proj = _project()
+    proj.words = _spoken(*AD_WORDS)
+    result, _ = _words_result(proj, "buy now", text="open on the big laugh")
+    assert '"start": 12.0' in result
+
+
+def test_find_words_leaves_out_the_cut_off_ad_of_a_trimmed_moment() -> None:
+    """c1 trimmed to 12-20 s: its ad at 10-12 s is left out, its kept part is found."""
+    proj = _trimmed_project()
+    proj.words = _spoken(("hello", 10.5), ("hello", 13.0))
+    _, event = _words_result(proj, "hello")
+    assert [h["start"] for h in event["hits"]] == [13.0]
+
+
+RANGE_AD = {"op": "add_range", "file": CANDS[0]["source"], "start": 11.0, "end": 19.0}
+
+
+def test_an_add_range_mostly_in_an_unseen_ad_is_sent_back_then_left_out() -> None:
+    fake = FakeProvider([_propose(RANGE_AD), _propose(RANGE_AD)])
+    turn = run(fake, proj=_project())
+    assert _kinds(turn) == ["rejected", "reply"]
+    assert turn.view()["events"][0]["text"] == SENT
+    assert turn.view()["events"][-1]["text"] == LEFT
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("op", "text"),
+    [
+        ({**RANGE_AD, "start": 18.0, "end": 30.0}, "tidy up"),  # 2 of 12 s in the ad
+        (RANGE_AD, "open on the big laugh"),  # named
+    ],
+)
+def test_an_add_range_mostly_outside_or_named_goes_through(op: dict[str, Any], text: str) -> None:
+    turn = run(FakeProvider([_propose(op)]), text, proj=_project())
+    assert _kinds(turn) == ["proposal"], turn.error

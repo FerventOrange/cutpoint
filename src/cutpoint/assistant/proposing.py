@@ -54,6 +54,7 @@ from cutpoint.assistant.ops import (
 )
 from cutpoint.assistant.topup import STOP_SHARE, kind_groups, top_up
 from cutpoint.assistant.window import TOLERANCE, length_window
+from cutpoint.events.ad_time import AD_DROP_SHARE
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,11 @@ _SNAP_IDLE = re.compile(r"op \d+ \(snap\b[^)]*\): .+; tell the user", re.S)
 # The snap fields a model's snap loses (_model_snaps): it read "the end of a sentence" as edges
 # "end" and added a reach unasked; the chat's snap keeps only its clips (sequence apply keeps all)
 _SNAP_DEFAULTS = ("to", "edges", "direction", "max_move")
+# The start of _checked's "why" when the add of an unseen ad left out was all the proposal held
+# (_unseen_ads): never sent to the model, the rest is the page's reply that ends the turn
+UNSEEN_ONLY = "\x00unseen only\x00"
+# A clock time in the user's message ("35:05", "1:02:03"): always a position (_says_time)
+_CLOCK = re.compile(r"(?<![\w:.])\d{1,2}(?::\d\d){1,2}(?![\w:])")
 # An op's words to the model at the end of its error (snap's, tighten's): not for the page
 _TO_MODEL = re.compile(r"; tell the user\b.*\Z", re.S)
 
@@ -184,6 +190,8 @@ class Proposing(Offers):
             mapped, unseen = self._unseen_ads(mapped)
             if mapped is None:
                 return None, unseen
+            if unseen and not mapped:  # only the ad left out: the turn ends with its line
+                return None, UNSEEN_ONLY + unseen
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
@@ -223,16 +231,20 @@ class Proposing(Offers):
         """``(ops, line)``: the model's ``mapped`` ops (real ids) as they go on, or ``(None,
         why)`` to send them back. An add of a moment left out of the up-front list as mostly an
         ad (:meth:`context.MomentTable.hidden`, #1862) that the model was not given
-        (:meth:`_shown_ads`) is sent back once a turn; asked again, the add is left out and
-        ``line`` tells the page. An order on an empty sequence counts as its adds
-        (:func:`_orders_as_adds`, as :meth:`_repaired` reads it). Without such a moment, or
-        with the check off, ``mapped`` goes on as it is."""
+        (:meth:`_shown_ads`), or an add_range mostly inside one (:func:`_range_in`), is sent
+        back once a turn; asked again, the add is left out and ``line`` tells the page (with how
+        to add it on purpose when nothing else is left). An order on an empty sequence counts as
+        its adds (:func:`_orders_as_adds`, as :meth:`_repaired` reads it). Without such a
+        moment, or with the check off, ``mapped`` goes on as it is."""
         hidden = self.table.hidden() if isinstance(mapped, list) else set()
         if not hidden or "unseen_ad" in SEND_BACK_OFF:
             return mapped, ""
         ops = _orders_as_adds(mapped, bool(self.project.segments))
         unseen = hidden - self._shown_ads(hidden)
-        bad = list(dict.fromkeys(r for op in ops if (r := _added_id(op)) and r in unseen))
+        cands = self.table.candidates
+        # each op's unseen ad: an add's id, or the moment an add_range lies mostly inside
+        hits = [_added_id(op) or _range_in(op, cands, unseen) for op in ops]
+        bad = list(dict.fromkeys(r for r in hits if r and r in unseen))
         if not bad:
             return mapped, ""
         self._fires("unseen_ad", {"ops": mapped})
@@ -245,9 +257,12 @@ class Proposing(Offers):
                 f"choose from the listed moments, or search for {'it' if one else 'them'} first"
             )
         logger.info("assistant: an add of an ad moment the model was not shown is left out")
-        rest = [op for op in ops if _added_id(op) not in bad]
+        rest = [op for op, r in zip(ops, hits, strict=True) if r not in bad]
         what = "a moment that is mostly an ad" if one else "moments that are mostly ads"
-        return rest, f"The assistant added {names}, {what}, unasked; Cutpoint left that out."
+        line = f"The assistant added {names}, {what}, unasked; Cutpoint left that out."
+        if not rest:  # the turn ends with this line alone: how to add it on purpose too
+            line += f" To add {'it' if one else 'them'} anyway, name {names} in your message."
+        return rest, line
 
     def _shown_ads(self, hidden: Collection[str]) -> set[str]:
         """Of the ``hidden`` moments, those the model was given in this conversation: found by
@@ -275,7 +290,7 @@ class Proposing(Offers):
         with its ``ad_cut_in_sequence`` warning). Without a trimmed moment, as they are."""
         cands = self.table.candidates
         trimmed = [c for c in cands.values() if c.get("ad_status") == TRIMMED]
-        if not trimmed or not isinstance(mapped, list) or _says_time(self.text):
+        if not trimmed or not isinstance(mapped, list) or _says_time(self.text, self.intent):
             return mapped
         return [_plain_in_ad(op, cands, trimmed) for op in mapped]
 
@@ -877,6 +892,12 @@ class Proposing(Offers):
             self._unanswered = self._left_out_pending = None
             logger.info("assistant: the snap has nothing to move: %s", problem)
             self._emit({"kind": "reply", "text": snap_said(problem)})
+            return "", True
+        if proposed is None and problem.startswith(UNSEEN_ONLY):
+            # asked again, the add of an unseen ad was all: left out, the turn ends with the
+            # page's line, so an insisting model does not loop to the round limit (#1862)
+            self._unanswered = self._left_out_pending = None
+            self._emit({"kind": "reply", "text": problem.removeprefix(UNSEEN_ONLY)})
             return "", True
         if proposed is None and problem == CLEAR_OFFERED and self._clear_alone(args.get("ops")):
             # the model's clear is what code offers: show code's now, not a send-back that
@@ -1861,12 +1882,59 @@ def _added_id(op: Any) -> str | None:
 _NUMBER_AT = re.compile(r"(?<![^\W_])\d")
 
 
-def _says_time(text: str) -> bool:
-    """Whether the user's message ``text`` gives a time: a clock ("35:05", "1:02:03") or a
-    number with a unit of time ("2105 s", "12 minutes"), as :func:`intent.named_seconds` reads
-    one, read from where each number starts, so "from 12 minutes" (which that reading of a
-    summary skips as a length before a change) counts too. It only switches a permission on."""
-    return any(intent.named_seconds(text[m.start() :]) for m in _NUMBER_AT.finditer(text))
+def _says_time(text: str, read: intent.Intent) -> bool:
+    """Whether the user's message ``text`` gives a time, a position and not a length: a clock
+    ("35:05", "1:02:03") always, or a number with a unit of time ("2105 s", "12 minutes") as
+    :func:`intent.named_seconds` reads one from where the number starts (so "from 12 minutes",
+    which that reading of a summary skips as a length before a change, counts too), unless it is
+    a length the turn's intent ``read`` reads ("make it 60 seconds long", "5 s longer"). It only
+    switches a permission on."""
+    if _CLOCK.search(text):
+        return True
+    lengths = {
+        round(abs(v), 1)
+        for v in (
+            read.target_seconds,
+            read.max_seconds,
+            read.length_change,
+            read.cut_seconds,
+            read.clip_seconds,
+        )
+        if v is not None
+    }
+    starts = [m.start() for m in _NUMBER_AT.finditer(text)]
+    joined = False  # the number before was one length with this one ("4 min 30 s")
+    for i, at in enumerate(starts):
+        nxt = starts[i + 1] if i + 1 < len(starts) else len(text)
+        if joined:
+            joined = False
+            continue
+        whole, alone = intent.named_seconds(text[at:]), intent.named_seconds(text[at:nxt])
+        if not alone:  # no unit of its own: a later number is read at its own start
+            continue
+        joined = alone[0] != whole[0]
+        if round(whole[0], 1) not in lengths:
+            return True
+    return False
+
+
+def _range_in(op: Any, cands: Mapping[str, Mapping[str, Any]], ids: Iterable[str]) -> str | None:
+    """The moment of ``ids`` (real ids of ``cands``, hidden ones) an ``add_range`` ``op`` (real
+    source) lies mostly inside: its span covers at least :data:`AD_DROP_SHARE` of the range, the
+    share that drops a moment as mostly an ad; None for any other op or range."""
+    if not isinstance(op, dict) or op.get("op") != "add_range":
+        return None
+    a, b = op.get("start"), op.get("end")
+    if not isinstance(a, int | float) or not isinstance(b, int | float) or b <= a:
+        return None
+    for r in ids:
+        c = cands[r]
+        if c.get("source") != op.get("source"):
+            continue
+        inside = min(b, float(c["end"])) - max(a, float(c["start"]))
+        if inside >= AD_DROP_SHARE * (b - a):
+            return r
+    return None
 
 
 def _plain_in_ad(

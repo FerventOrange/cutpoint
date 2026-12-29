@@ -44,6 +44,7 @@ limit is fixed.
 - A crash found from another transcript than the one cached now makes no crash moment, with a WARNING, until the crash step runs again. (#2215)
 - Out of memory in the background HUD OCR stops `analyze` with `low_memory`; `CUTPOINT_ANALYZE_OVERLAP=0` turns that overlap off. (#2215)
 - The AI Chat's model finds a moment that is mostly an ad when its search query happens to hold two short words of that moment's title ("read the room" finds "The Promo Read") or one of 5 or more letters, and `get_moment` with its id returns it (marked as an ad); an add by an id it was never given is still sent back. (#1862)
+- The AI Chat's model cannot find such a moment by a one-word title of fewer than 3 letters or of digits only, or by a title written without spaces, unless its query holds that title whole. (#1862)
 - An exact chat `cut_range` / `keep_range` whose cut ends inside a trimmed moment's ad stays exact there, even when your message gives no time; an exact chat add, trim or `add_range` is held out of the ad. (#1862)
 - Each part of a source gets at most its style's count of candidates (`--max-candidates`; action-cam: one per 20 s, at least 4; no count for an open-list style) before ad reads are marked. A moment dropped as an ad keeps its slot, so the next best moment outside the ad is not listed in its place: a part that is mostly a sponsor read can list few pickable moments. (#1862)
 - `cutpoint mix` builds its own moments from the action-cam features and does not read the ad marks, so a mix clip can contain a sponsor read. (#1862)

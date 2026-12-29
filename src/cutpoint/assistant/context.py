@@ -699,12 +699,40 @@ class MomentTable:
 
     def named(self, real: str, text: str) -> bool:
         """Whether ``text`` (the user's message) names the moment ``real``: its id (the chat's
-        short one or its own) or its title, each as a whole phrase in any case."""
+        short one or its own) or its title, its own or the one the workspace and the searches
+        show (:meth:`label`), each as a whole phrase in any case."""
         label = (self.candidates.get(real) or {}).get("label")
         said = [real, self.name(real)]
-        if isinstance(label, str) and label.strip():
-            said.append(label.strip())
+        for s in dict.fromkeys([label, self.label(real, label)]):
+            if isinstance(s, str) and s.strip():
+                said.append(s.strip())
         return any(re.search(rf"(?<!\w){re.escape(s)}(?!\w)", text, re.IGNORECASE) for s in said)
+
+    def ad_spans(self, text: str) -> dict[str, list[tuple[float, float]]]:
+        """Per source, the stretches a word search leaves out (#1862): the span of each
+        :meth:`hidden` moment and the cut-off ad of each trimmed one (its span before the trim
+        outside ``min_start`` / ``max_end``), each ``(start, end)``, but none of a moment the
+        user's message ``text`` names (:meth:`named`). Empty without ad marks."""
+        out: dict[str, list[tuple[float, float]]] = {}
+        hidden = self.hidden()
+        for r, c in self.candidates.items():
+            if (r not in hidden and ad_status(c) != TRIMMED) or self.named(r, text):
+                continue
+            was = c.get("ad_trimmed_from")
+            lo, hi = c.get("min_start"), c.get("max_end")
+            spans: list[tuple[float, float]]
+            try:
+                if r in hidden:
+                    spans = [(float(c["start"]), float(c["end"]))]
+                elif isinstance(was, Mapping):  # the ad before min_start and past max_end
+                    spans = [(float(was["start"]), lo)] if isinstance(lo, int | float) else []
+                    spans += [(hi, float(was["end"]))] if isinstance(hi, int | float) else []
+                else:
+                    continue
+            except (KeyError, TypeError, ValueError):  # edited by hand: nothing left out
+                continue
+            out.setdefault(str(c.get("source")), []).extend(s for s in spans if s[1] > s[0])
+        return out
 
     def left_out(self, query: str, text: str) -> set[str]:
         """The :meth:`hidden` moments a search for ``query`` leaves out (#1862): all but those

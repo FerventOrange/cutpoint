@@ -249,11 +249,12 @@ class Turn(Prompting, ToolCalls, Proposing):
         ]
         # how many of the edges are the earlier turns' (the rest are this turn's find_words)
         self._earlier_words = len(self._word_edges)
-        # the ad moments the earlier turns gave the model or named (Proposing._unseen_ads)
+        # the ad moments the earlier turns gave the model or named (Proposing._unseen_ads), of
+        # this ranking only: after a re-analysis a stored id may be another moment
         self._earlier_ads = frozenset(
             x
-            for t in earlier
-            if isinstance(ads := t.get("shown_ads"), list)
+            for t, e in zip(earlier, self.earlier, strict=True)
+            if not e["ids_changed"] and isinstance(ads := t.get("shown_ads"), list)
             for x in ads
             if isinstance(x, str)
         )
