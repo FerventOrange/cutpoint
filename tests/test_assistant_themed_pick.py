@@ -14,7 +14,18 @@ from assistant_helpers import SEQ, FakeProvider, call
 from cutpoint.assistant import best_talk, intent_reader, session
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.providers import Capabilities, Reply
-from test_assistant_best_talk import JSON_ONLY, PICK, _Reader, edit, found, project, rows
+from test_assistant_best_talk import (
+    EDGES,
+    JSON_ONLY,
+    PICK,
+    _Reader,
+    edit,
+    found,
+    project,
+    ranked,
+    rows,
+    themes,
+)
 
 NOTHING = "I read the talk and found no conversation that fits what you asked for."
 
@@ -153,6 +164,72 @@ def test_a_call_written_where_the_tool_is_not_offered_stays_text(tmp_path: Path)
     read = reader(subject=None, subject_is="none", clips="none", edit=True)
     turn = turn_of(fake, "tidy it", read, project(tmp_path))
     assert not tools(turn) and said(turn) == [WRITTEN]
+
+
+CUT = {"subject": "money", "subject_is": "topic", "clips": "none", "edit": True}
+
+
+def test_a_call_described_on_a_turn_the_tool_does_not_lead_stays_text(tmp_path: Path) -> None:
+    """F1 of #2279: "cut out the part where they talk about money" got a themed pick for a
+    reply that described the call and asked first."""
+    text = f"I can run the picker:\n```json\n{WRITTEN}\n```\nShall I?"
+    fake = FakeProvider([Reply(text, [], {})] * 2)
+    turn = turn_of(fake, "cut out the money talk", reader(**CUT), project(tmp_path, segments=SEQ))
+    assert not tools(turn) and said(turn) == [text]
+    assert not [e for e in turn.events if e["kind"] == "proposal"]
+
+
+def test_a_call_that_is_the_whole_reply_is_made_where_the_tool_does_not_lead(
+    tmp_path: Path,
+) -> None:
+    fake = FakeProvider([Reply(f"```json\n{WRITTEN}\n```", [], {}), *PICK])
+    turn = turn_of(fake, "the money talk, cut", reader(**CUT), project(tmp_path))
+    assert [e["theme"] for e in tools(turn)] == ["scary talk"]
+
+
+def fenced(body: str) -> str:
+    return f"Here it is.\n```json\n{body}\n```"
+
+
+# replies and reader subjects of every malformed kind: (reply, subject, whether it is a call)
+MALFORMED = [
+    (fenced('{"op": "best_talk", "theme": 5}'), None, False),
+    (fenced('{"op": "best_talk", "theme": ["a", "b"]}'), None, False),
+    (fenced('{"op": "best_talk", "theme": null}'), None, False),
+    (fenced('{"op": "best_talk", "theme": true}'), None, False),
+    (fenced('{"op": "best_talk", "theme": ""}'), None, True),
+    (fenced(json.dumps({"op": "best_talk", "theme": "x" * 5000})), None, True),
+    (fenced('{"theme": "work"}'), None, False),
+    (fenced('{"op": "best_talk"} {"op": "best_talk"}'), None, False),
+    (fenced('{"op": "best_talk", "theme": "work"'), None, False),
+    ("[" * 100_000 + "]" * 100_000, None, False),
+    (fenced("[" * 100_000), None, False),
+    ("No such talk.", "", False),
+    ("No such talk.", "   ", False),
+    ("No such talk.", 5, False),
+]
+
+
+@pytest.mark.parametrize(("text", "subject", "is_call"), MALFORMED, ids=range(len(MALFORMED)))
+def test_malformed_calls_and_subjects_fail_nothing(
+    text: str, subject: Any, is_call: bool, tmp_path: Path
+) -> None:
+    """A malformed op crashed new code on another PR's bench: nothing here raises, and what is
+    no call ends as a text answer does on main (the nudge, then the answer)."""
+    # a blank theme is no theme: the talk's own themes are asked for first, as for a model's call
+    blank = [found((2, 3)), found(), themes("work"), ranked({2: "strong"}), EDGES]
+    after = (blank if '"theme": ""' in text else PICK) if is_call else [Reply(text, [], {})]
+    fake = FakeProvider([Reply(text, [], {}), *after])
+    fields = {**THEMED, "subject": subject}
+    message = f"talk about work {len(text)} {subject!r}"
+    turn = turn_of(fake, message, reader(**fields), project(tmp_path))
+    assert turn.status == "done" and turn.error is None
+    if is_call:
+        assert len(tools(turn)) == 1 and len(tools(turn)[0]["theme"] or "") < 5000
+        assert next(e for e in turn.events if e["kind"] == "proposal")
+    else:
+        assert not tools(turn) and said(turn) == [text.strip()]
+        assert fake.requests[1]["messages"][-1]["content"] == best_talk.NUDGE
 
 
 # -- (C) a subject read keeps the tool offered --------------------------------------------------

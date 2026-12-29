@@ -722,7 +722,7 @@ class Turn(Prompting, ToolCalls, Proposing):
                 not calls
                 and not closing
                 and self._talks
-                and (written := _written_call(text)) is not None
+                and (written := _written_call(text, alone=not self._leads())) is not None
             ):
                 calls, by_code = [written], True
             if not calls:
@@ -994,18 +994,20 @@ def _no_constant(name: str) -> Any:
     raise ValueError(name)
 
 
-def _written_call(text: str) -> ToolCall | None:
+def _written_call(text: str, alone: bool = False) -> ToolCall | None:
     """A ``best_talk`` call the model wrote in its text instead of making it
     (``{"op": "best_talk", "theme": "..."}``, as the whole text or in one fenced block):
     taken only as one well-formed object of ``op`` and best_talk's own arguments, each of its
-    type, and only when the text has no other such block. Anything else is text (#2278)."""
+    type, and only when the text has no other such block. ``alone``: only when the object or
+    its block is the whole text, as on a turn the tool does not lead, where a reply that
+    describes the call and asks the user first is an answer. Anything else is text (#2278)."""
     stripped = text.strip()
     blocks = _WRITTEN.findall(stripped)
-    if len(blocks) > 1:
+    if len(blocks) > 1 or (alone and blocks and not _WRITTEN.fullmatch(stripped)):
         return None
     try:
         data = json.loads(blocks[0] if blocks else stripped, parse_constant=_no_constant)
-    except ValueError:
+    except (ValueError, RecursionError):  # a nesting too deep for the parser is no call
         return None
     if not isinstance(data, dict) or data.get("op") != best_talk.NAME:
         return None
