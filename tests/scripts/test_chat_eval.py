@@ -1031,14 +1031,13 @@ def test_a_run_whose_reader_is_asked_records_its_reply(
     assert note["parsed"] is True and note["subject"] == "s" and note["subject_is"] == "topic"
 
 
-def test_a_run_without_a_reader_call_records_none(
-    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_reader_reply_that_is_no_json_object_records_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A turn whose reader is off in config (``read_intent`` false) has ``reader`` empty."""
+    """A turn whose reader is asked and answers with no JSON object has ``reader`` empty."""
     from cutpoint.assistant import intent_reader  # noqa: PLC0415
 
     monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
-    set_config(home, assistant={"read_intent": False})
     data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
     assert data["cases"]["t-remove-2"]["runs"][0]["reader"] == []
 
