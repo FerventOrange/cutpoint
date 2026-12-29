@@ -223,7 +223,8 @@ seconds and take the ratios of the sums. A source with menu labels whose project
 
 ## Kill labels
 
-Every source in a `gameplay-*` bucket, and every source with a kill label file (`kills`), is reported on the kills in its project's `events.json`. A kill label file adds how well the player's kills were credited. Kill credit is reported only: it never fails the gate or changes the exit code.
+- Every source in a `gameplay-*` bucket, and every source with a kill label file (`kills`), is reported on the kills in its project's `events.json`; a kill label file adds how well the player's kills were credited.
+- Kill credit is reported only: it never fails the gate or changes the exit code.
 
 ```json
 {"schema": 1, "video": "match-3.mp4", "duration": 600.0, "labelled_by": "draft", "reviewed": false,
@@ -234,7 +235,7 @@ Every source in a `gameplay-*` bucket, and every source with a kill label file (
 - `video` is the source's file name; the input must be one file (a folder input is refused).
 - `kills` are the player's kills, at `t`: when the kill's row first shows in the kill feed, in seconds or `"mm:ss"` / `"h:mm:ss"`, within `duration` when it is given, and inside a `covered` stretch. `replay` is true for a kill shown again in a killcam or replay.
 - `covered` lists the sorted `[start, end]` stretches where every kill of the player is listed; credit precision counts only there.
-- `unsure` is true or false and scored like the others; `frame_sha256`, `labelled_by`, `reviewed` and a kill's `note` (one line of text, never copied into the results) are for the labeller. The file holds no names.
+- `unsure` is true or false and scored like the others; `frame_sha256`, `labelled_by`, `reviewed` and a kill's `note` (one line of text, never copied into the results) are for the labeller. The file holds no names, and a key not shown above is refused.
 - `kills_sha256` in the manifest is the file's sha256; a manifest whose hash does not match is refused, and the error prints the hash to store.
 
 Per source, from `events.json` (events of type `kill` of the source's file; a `multikill` is not a kill):
@@ -253,9 +254,10 @@ Per source, from `events.json` (events of type `kill` of the source's file; a `m
 | `replay_credited` | With labels: replay labels matched to a credited kill no live label took (should be 0) |
 
 - A label and a kill match one to one when they are at most 1.5 s apart (`--kill-tolerance`); the results file records it as `kill_tolerance_s`.
-- Buckets sum the counts and take the shares of the sums. A source with kill labels whose project has no readable `events.json` gets a problem line and no score; one without kill labels is left out silently.
+- Buckets sum the counts and take the shares of the sums. A source with kill labels whose project has no readable `events.json` gets a problem line that quotes nothing of the file, and no score; one without kill labels is left out silently.
 - No tag, killer, victim, event label or description is written to the results, the logs or the report: only counts, times and yes/no.
-- `kills_sha256` is not one of the fields that make a source labelled differently: a comparison leaves out only the kill labels of a source whose kill file or tolerance differs, and lists it.
+- `kills_sha256` is not one of the fields that make a source labelled differently: a comparison leaves out only the kill labels of a source whose kill file or tolerance differs, and names it in a WARNING.
+- Events are matched to a file input by file name, also for a symlinked input (its target's name) and for a project made on Windows.
 
 ## Holdout
 
@@ -300,7 +302,7 @@ Per source and variant, one job at a time:
   of the bench home), and the size and time of the input files. `--rerun` analyzes again. A
   variant that points at another checkout records only its version, so use `--rerun` after
   changing that checkout.
-- `CUTPOINT_CONFIG` is cleared for the bench and its runs, so they read `config.json` of the bench home.
+- `CUTPOINT_CONFIG` is cleared for the bench and its runs, so they read `config.json` of the bench home; when it was set, the bench logs a WARNING that it is ignored (without its value).
 - Put `player_tags` in `<bench>/home/config.json` to measure kill credit; the bench reports only whether tags were set, never the names. Adding it re-runs every source once.
 - `--reuse ID=DIR` scores an existing project folder for that source instead of running it
   (for every variant).

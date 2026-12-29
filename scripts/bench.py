@@ -323,6 +323,18 @@ def load_menu_file(path: Path, video: str) -> list[dict[str, Any]]:
     return out
 
 
+#: The keys a kill file (:func:`load_kill_file`) and each of its kills may have.
+KILL_FILE_KEYS = ("schema", "video", "duration", "labelled_by", "reviewed", "covered", "kills")
+KILL_KEYS = ("t", "replay", "unsure", "note", "frame_sha256")
+
+
+def _unknown_key(data: dict[str, Any], known: Sequence[str], where: str) -> None:
+    """A ValueError naming (cut to 40 characters) the first key of ``data`` not in ``known``."""
+    extra = next((k for k in data if k not in known), None)
+    if extra is not None:
+        raise ValueError(f"{where}: unknown key {extra[:40]!r} (known: {', '.join(known)})")
+
+
 def load_kill_file(path: Path, video: str) -> dict[str, Any]:
     """A kill label file (``"schema": 1``, ``video`` the source's file name ``video``,
     ``covered`` the sorted ``[start, end]`` stretches whose kills are all listed, ``kills`` the
@@ -338,6 +350,7 @@ def load_kill_file(path: Path, video: str) -> dict[str, Any]:
         raise ValueError(f'{path}: expected a JSON object with "schema": 1')
     if data.get("video") != video:
         raise ValueError(f"{path}: video {data.get('video')!r} is not the source's file {video!r}")
+    _unknown_key(data, KILL_FILE_KEYS, str(path))
     if not isinstance(data.get("reviewed", False), bool):
         raise ValueError(f"{path}: 'reviewed' must be true or false")
     duration = _time(data["duration"], f"{path}: duration") if "duration" in data else None
@@ -364,6 +377,7 @@ def load_kill_file(path: Path, video: str) -> dict[str, Any]:
         where = f"{path}: kills {i}"
         if not isinstance(k, dict):
             raise ValueError(f"{where}: not an object")
+        _unknown_key(k, KILL_KEYS, where)
         t = _time(k.get("t"), f"{where}: t")
         if duration is not None and t > duration:
             raise ValueError(f"{where}: t {t:g} is after the duration {duration:g}")
@@ -1731,22 +1745,27 @@ def detected_menu_spans(project: Path) -> list[tuple[float, float]]:
     return [(float(a), float(b)) for s in source_menu_spans(ev).values() for a, b in s]
 
 
-def kill_events(project: Path, video: str | None) -> dict[str, Any]:
+def _file_name(path: Any) -> str:
+    """The file name of a path of any system (a project made on Windows has ``\\``)."""
+    return re.split(r"[\\/]", str(path))[-1]
+
+
+def kill_events(project: Path, videos: Collection[str] | None) -> dict[str, Any]:
     """The kills of the project's ``events.json`` (``type`` ``kill``; a ``multikill`` is no
-    kill) of the source file named ``video`` (None: every source), without names: each
+    kill) of the source files named one of ``videos`` (None: every source), without names: each
     ``{"t", "credited", "popup", "replay"}`` in time order. ``credited`` is the player's kill
     (``player_kill``, never on a replay kill), ``popup`` a credit the player's popup gave
     (``credit`` or ``entry`` ``"popup"``). Also its replay markers that count as replays
-    (:func:`cutpoint.events.tracker.replay_spans`) and whether the run had player tags
-    (``settings.ocr.tags``; None without OCR settings), never the tags.
+    (:func:`cutpoint.events.tracker.replay_spans`), a list of spans per source, and whether
+    the run had player tags (``settings.ocr.tags``; None without OCR settings), never the tags.
 
     Raises:
-        OSError, ValueError, KeyError: No events.json, or not one.
+        Exception: No events.json, or not one (any error of a malformed file).
     """
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     if not isinstance(ev, dict) or not isinstance(ev.get("events"), list):
         raise ValueError("events.json has no events list")
-    events = [e for e in ev["events"] if video is None or Path(str(e.get("source"))).name == video]
+    events = [e for e in ev["events"] if videos is None or _file_name(e.get("source")) in videos]
     kills = []
     for e in events:
         if e.get("type") != "kill":
@@ -1761,20 +1780,21 @@ def kill_events(project: Path, video: str | None) -> dict[str, Any]:
                 "replay": replay,
             }
         )
-    markers = [
-        {
-            "type": "replay",
-            "t": e["start"],
-            "end": e["end"],
-            "sightings": (e.get("details") or {}).get("sightings", 1),
-        }
-        for e in events
-        if e.get("type") == "replay"
-    ]
+    markers: dict[str, list[dict[str, Any]]] = {}  # per source: each has a timeline of its own
+    for e in events:
+        if e.get("type") == "replay":
+            markers.setdefault(str(e.get("source")), []).append(
+                {
+                    "type": "replay",
+                    "t": e["start"],
+                    "end": e["end"],
+                    "sightings": (e.get("details") or {}).get("sightings", 1),
+                }
+            )
     ocr = (ev.get("settings") or {}).get("ocr")
     return {
         "kills": sorted(kills, key=lambda k: k["t"]),
-        "replay_spans": replay_spans(markers),
+        "replay_spans": [replay_spans(m) for m in markers.values()],
         "tags_set": bool(ocr.get("tags")) if isinstance(ocr, dict) else None,
     }
 
@@ -1813,7 +1833,8 @@ def score_kills(
 ) -> dict[str, Any]:
     """Kill counts of :func:`kill_events` ``found``: ``kills_read`` (not replays),
     ``credited`` (``credited_popup`` of them by the popup, ``credited_tags`` the rest),
-    ``replay_kills``, ``replay_spans`` and ``replay_s`` (the replay markers, merged seconds),
+    ``replay_kills``, ``replay_spans`` and ``replay_s`` (the replay markers, and their seconds
+    merged per source),
     ``tags_set``. With kill ``labels`` (:func:`load_kill_file`), ``labels`` holds the counts
     of :data:`KILL_LABEL_COUNTS` and their shares: ``credit_recall`` = live labels matched to a
     credited kill / live labels; ``credit_precision`` = credited kills inside ``covered``
@@ -1824,15 +1845,14 @@ def score_kills(
     kills = found["kills"]
     credited = [k for k in kills if k["credited"]]
     replays = [k for k in kills if k["replay"]]
-    spans = merge(found["replay_spans"])
     out: dict[str, Any] = {
         "kills_read": len(kills) - len(replays),
         "credited": len(credited),
         "credited_tags": sum(not k["popup"] for k in credited),
         "credited_popup": sum(k["popup"] for k in credited),
         "replay_kills": len(replays),
-        "replay_spans": len(found["replay_spans"]),
-        "replay_s": round(_length(spans), 2),
+        "replay_spans": sum(len(s) for s in found["replay_spans"]),
+        "replay_s": round(sum(_length(merge(s)) for s in found["replay_spans"]), 2),
         "tags_set": found["tags_set"],
         "tolerance_s": tolerance,
         "labels": None,
@@ -1844,14 +1864,16 @@ def score_kills(
     times = [k["t"] for k in credited]
     hits = match_times(live, times, tolerance)
     taken = {j for _, j in hits}
-    inside = [any(a <= t <= b for a, b in labels["covered"]) for t in times]
+    # precision matches on its own: the recall matching may take a kill just outside
+    # ``covered`` and leave the one inside unmatched
+    inside = [t for t in times if any(a <= t <= b for a, b in labels["covered"])]
     rest = [t for j, t in enumerate(times) if j not in taken]
     out["labels"] = _kill_ratios(
         {
             "live_labels": len(live),
             "credit_hits": len(hits),
-            "credited_covered": sum(inside),
-            "credited_covered_hits": sum(inside[j] for j in taken),
+            "credited_covered": len(inside),
+            "credited_covered_hits": len(match_times(live, inside, tolerance)),
             "replay_labels": len(again),
             "replay_hits": len(match_times(again, [k["t"] for k in replays], tolerance)),
             "replay_credited": len(match_times(again, rest, tolerance)),
@@ -1870,7 +1892,8 @@ def score_source(
 ) -> dict[str, Any]:
     """Detection, (with labels) ranking, (with menu labels) menu time and (in a ``gameplay-*``
     bucket or with kill labels) kill credit of one analyzed project. Without kill labels a
-    project without a readable events.json gets ``kills`` None and no problem line."""
+    project without a readable events.json gets ``kills`` None and no problem line; with them
+    the problem line names no content of the file (only an OSError's message, a path)."""
     out: dict[str, Any] = {"detection": None, "ranking": None, "errors": []}
     if source.menus is not None:
         out["menus"] = None
@@ -1880,13 +1903,20 @@ def score_source(
             out["errors"].append(f"menus: {err}")
     if source.kills is not None or source.bucket.startswith("gameplay-"):
         out["kills"] = None
-        video = source.input.name if source.input.is_file() else None
+        # events.json names a linked input's target (analyze resolves links); a --reuse project
+        # may have been made from the input's own name
+        videos = (
+            {source.input.name, Path(os.path.realpath(source.input)).name}
+            if source.input.is_file()
+            else None
+        )
         try:
-            found = kill_events(project, video)
+            found = kill_events(project, videos)
             out["kills"] = score_kills(found, source.kills, kill_tolerance)
-        except (OSError, ValueError, KeyError) as err:
+        except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
             if source.kills is not None:
-                out["errors"].append(f"kills: {err}")
+                why = str(err) if isinstance(err, OSError) else "events.json not readable"
+                out["errors"].append(f"kills: {why} ({type(err).__name__})")
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
@@ -2839,6 +2869,11 @@ def compare_results(
     ]
     pairs = _split_pairs(a, b, False, list(skip))
     tune = split_delta(pairs)
+    if tune["kills"]["relabelled"]:  # the tune split only: no holdout id is named
+        warnings.append(
+            "kill labels not compared (another kill file or tolerance): "
+            + ", ".join(tune["kills"]["relabelled"])
+        )
     tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
@@ -3772,7 +3807,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with stop_signals_as_interrupt(), bench_lock(machine_lock()):
             os.environ.update(bench_env(bench, args.home, args.cache))
-            os.environ.pop("CUTPOINT_CONFIG", None)  # the bench home's config.json, not yours
+            if os.environ.pop("CUTPOINT_CONFIG", None):  # the bench home's config.json, not yours
+                logger.warning(
+                    "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
+                    "home's config.json"
+                )
             reset_state()  # the config of the bench home from here on
             results = run_bench(
                 m,

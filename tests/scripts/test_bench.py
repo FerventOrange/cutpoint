@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from conftest import load_script
+from conftest import link_file, load_script
 
 pytestmark = pytest.mark.script
 bench = load_script("bench")
@@ -377,7 +377,7 @@ def test_sampler_thread_samples_while_the_run_goes(monkeypatch):
 # -- runner ------------------------------------------------------------------------------------
 
 
-def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run, monkeypatch):
+def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run, monkeypatch, caplog):
     monkeypatch.setenv("CUTPOINT_CONFIG", str(tmp_path / "own-config.json"))
     manifest = write_manifest(tmp_path, [source("a")])
     root = manifest.parent
@@ -394,6 +394,7 @@ def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run, monkeypatch):
     assert env["CUTPOINT_CACHE_DIR"] == str(root / "cache")
     assert env["CUTPOINT_MODELS_DIR"]
     assert "CUTPOINT_CONFIG" not in env  # the bench home's config.json, not the user's
+    assert "CUTPOINT_CONFIG is set and ignored" in caplog.text and "own-config" not in caplog.text
     assert (project.parent / "a.stamp.json").is_file()
     (res,) = results_files(manifest).values()
     assert res["sources"][0]["run"]["warnings"] == ["style_ambiguous"]
@@ -1416,8 +1417,10 @@ def kill_source(sid: str, data: dict, **over) -> tuple[dict, dict]:
     return source(sid, kills=name, kills_sha256=digest, **over), {name: data}
 
 
-def ocr_event(t: float, kind: str = "kill", end: float | None = None, **details) -> dict:
-    return {"source": f"D:/Videos/{VIDEO}", "start": t, "end": t + 1 if end is None else end,
+def ocr_event(
+    t: float, kind: str = "kill", end: float | None = None, video: str = VIDEO, **details
+) -> dict:
+    return {"source": f"D:/Videos/{video}", "start": t, "end": t + 1 if end is None else end,
             "kind": "ocr", "type": kind, "label": LABEL, "description": DESC,
             "details": {"killer": KILLER, "victim": VICTIM, **details}}  # fmt: skip
 
@@ -1431,7 +1434,7 @@ def write_kill_events(project: Path, events: list[dict], tags: list | None = Non
 
 def found_kills(tmp_path: Path, events: list[dict], tags: list | None = None) -> dict:
     write_kill_events(tmp_path / "p", events, tags)
-    return bench.kill_events(tmp_path / "p", VIDEO)
+    return bench.kill_events(tmp_path / "p", {VIDEO})
 
 
 @pytest.mark.parametrize(
@@ -1481,6 +1484,67 @@ def test_kill_credit_precision_counts_only_credited_kills_inside_covered(tmp_pat
     assert (lab["credit_hits"], lab["live_labels"], lab["credit_recall"]) == (1, 2, 0.5)
     assert (lab["credited_covered_hits"], lab["credited_covered"]) == (1, 2)
     assert lab["credit_precision"] == 0.5  # 1 of 3 if the kill at 200 counted
+    # the label at 10.2 may take the kill at 9.0 for recall; precision pairs it with 11.0 inside
+    edge = {"covered": [(10.0, 100.0)], "kills": [{"t": 10.2, "replay": False}]}
+    events = [ocr_event(t, player_kill=True) for t in (9.0, 11.0)]
+    assert bench.score_kills(found_kills(tmp_path, events), edge)["labels"]["credit_precision"] == 1
+
+
+def test_replay_seconds_of_a_folder_input_add_up_per_video(tmp_path):
+    """Replays of two videos are not merged on one timeline."""
+    events = [ocr_event(10, "replay", end=20, video=v, sightings=3) for v in ("a.mp4", "b.mp4")]
+    events[1] |= {"start": 12, "end": 22}
+    write_kill_events(tmp_path / "p", events)
+    k = bench.score_kills(bench.kill_events(tmp_path / "p", None), None)
+    assert (k["replay_spans"], k["replay_s"]) == (2, 20.0)
+
+
+@pytest.mark.parametrize("path", [f"D:/Videos/{VIDEO}", f"C:\\clips\\{VIDEO}"])
+def test_kills_are_matched_by_file_name_on_any_system(tmp_path, path):
+    """A project made on Windows names its source with backslashes."""
+    write_kill_events(tmp_path / "p", [ocr_event(10, player_kill=True) | {"source": path}])
+    assert len(bench.kill_events(tmp_path / "p", {VIDEO})["kills"]) == 1
+
+
+def test_kills_of_a_linked_input_are_those_of_its_target(tmp_path):
+    """events.json names the target of a symlinked input, which may have another name."""
+    target = tmp_path / "store" / VIDEO
+    target.parent.mkdir()
+    target.write_bytes(b"x")
+    link = tmp_path / "a.mp4"
+    link_file(link, target)
+    write_kill_events(tmp_path / "p", [ocr_event(10, player_kill=True)])
+    src = bench.Source("a", link, "gameplay", "gameplay-kills", False)
+    assert bench.score_source(src, tmp_path / "p", 1, 7, 0.5)["kills"]["credited"] == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"start": None}, "TypeError"),
+        ({"start": "QxStartG"}, "ValueError"),
+        ({"details": ["QxStartG"]}, "AttributeError"),
+        ({"settings": ["QxStartG"]}, "AttributeError"),
+        ({"events": [7]}, "AttributeError"),
+    ],
+)
+def test_a_malformed_events_json_neither_stops_the_bench_nor_leaks_its_content(
+    tmp_path, change, error
+):
+    """A malformed events.json gives a fixed problem line and no kill score."""
+    event = ocr_event(10, player_kill=True)
+    top = {k: v for k, v in change.items() if k in ("settings", "events")}
+    event |= {k: v for k, v in change.items() if k not in top}
+    project = tmp_path / "p"
+    write_kill_events(project, [event])
+    doc = json.loads((project / "events.json").read_text(encoding="utf-8")) | top
+    (project / "events.json").write_text(json.dumps(doc), encoding="utf-8")
+    labels = {"covered": [(0.0, 600.0)], "kills": []}
+    src = bench.Source("a", tmp_path / "none", "gameplay", "gameplay-kills", False, kills=labels)
+    out = bench.score_source(src, project, 1, 7, 0.5)
+    assert out["kills"] is None
+    assert out["errors"][0] == f"kills: events.json not readable ({error})"
+    assert "QxStartG" not in json.dumps(out)
 
 
 def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
@@ -1507,10 +1571,18 @@ def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
     report = bench.render_report([a, b], [old, same])
     assert "## B: kill credit (tune)" in report and "| a | yes | 1 | 1 | 1 | 0 | 1 |" in report
     assert "Kill credit (sources with kills in both" in report
+    c = bench.compare_results(
+        b, run_result("C", [entry_b | {"kills_sha256": "0" * 64}]), bench.GateRules()
+    )
+    assert c["refusals"] == [] and c["gate"]["verdict"] == "pass"
+    assert "kill labels not compared (another kill file or tolerance): a" in c["warnings"]
+    assert "Kill labels not compared" in bench.render_report([b, b], [c])
     for name, r in (("a.json", a), ("b.json", b)):
         (tmp_path / name).write_text(json.dumps(r), encoding="utf-8")
-    assert bench.main(["--compare", str(tmp_path / "a.json"), str(tmp_path / "b.json")]) == 0
-    seen = json.dumps(b) + report + capsys.readouterr().out + caplog.text
+    files = [str(tmp_path / "a.json"), str(tmp_path / "b.json")]
+    assert bench.main(["--compare", *files]) == bench.main(["--compare", *files[::-1]]) == 0
+    captured = capsys.readouterr()
+    seen = json.dumps([b, old, same, c]) + report + captured.out + captured.err + caplog.text
     assert [s for s in (TAG, KILLER, VICTIM, LABEL, DESC, NOTE) if s in seen] == []
 
 
@@ -1520,6 +1592,8 @@ def test_kill_file_errors(tmp_path):
     for i, (data, over, message) in enumerate(
         [
             (kills_file(kills=[{"t": "1:75"}]), {}, "mm:ss"),
+            (kills_file(kills=[{"t": 9, "replya": True}]), {}, "kills 1: unknown key 'replya'"),
+            (kills_file(killers=[]), {}, "unknown key 'killers'"),
             (kills_file(kills=[{"t": 9}, {"t": 301}]), {}, "kills 2: t 301 is outside every"),
             (kills_file(kills=[{"t": 9, "note": 3}]), {}, "'note' must be text of one line"),
             (kills_file(kills=[{"t": 9, "note": "a\nb"}]), {}, "'note' must be text of one line"),
