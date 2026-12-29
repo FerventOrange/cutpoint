@@ -986,6 +986,43 @@ def test_stubs_are_put_back(work: Path) -> None:
     assert after == before
 
 
+def test_the_reader_s_reply_is_noted_and_parse_is_put_back(work: Path) -> None:
+    """A reply parse is given is noted with what it returned; parse is put back afterwards."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    original = intent_reader.parse
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"v": intent_reader.INTENT_VERSION, "subject": "x" * 100, "subject_is": "topic"}
+    with runner.session():
+        found = intent_reader.parse(reply)
+        assert found == original(reply)
+    assert intent_reader.parse is original
+    (note,) = runner.reads
+    assert note["subject"] == "x" * 80 and note["subject_is"] == "topic"
+    assert note["clips"] is None and note["parsed"] is True
+    assert note["by_talk"] is None and "clips" in note["unread"] and "by_talk" in note["unread"]
+
+
+def test_a_reply_of_another_shape_is_not_noted_and_parse_answers_as_before(work: Path) -> None:
+    """A reply that is no object, or that parse refuses, leaves no free text and no error."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse("not an object") is None
+        assert intent_reader.parse(None) is None
+        assert intent_reader.parse({"v": 99, "subject": "s", "clips": "free text " * 10}) is None
+    assert len(runner.reads) == 1
+    note = runner.reads[0]
+    assert note["parsed"] is False and note["unread"] == [] and len(note["clips"]) == 20
+
+
+def test_a_run_without_a_reader_call_records_none(work: Path) -> None:
+    """A turn whose reader was not asked has ``reader`` as an empty list."""
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["reader"] == []
+
+
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
     """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
     have too little room, so Auto-fill adds moments, up to 15% over the length and not past

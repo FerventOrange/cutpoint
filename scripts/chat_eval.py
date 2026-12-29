@@ -44,7 +44,14 @@ with ``--runs`` over 1, the cases whose result changed between runs; the median 
 turn; and the requests sent. ``--json`` also writes every turn's events, ops and lengths, and
 per exact op whether the model sent ``exact`` or code added it (``exact_by``).
 Each run also records the send-backs of its turn (``send_backs``: the check's key and the ops it
-sent back), and the report says how many runs each key fired in. ``--without KEY`` (repeatable)
+sent back), and the report says how many runs each key fired in. It records too what the intent
+reader's model answered (``reader``, JSON only: per reply that
+:func:`cutpoint.assistant.intent_reader.parse` was given, its ``subject`` (80 characters at
+most), ``subject_is`` and ``clips``, whether it ``parsed``, and the ``by_talk`` and ``unread``
+it returned; empty when no reader was asked, a cached
+reading included). Not seen from here: a reader that failed or timed out, and the ``by_talk``
+that :class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
+(``intent`` has the final one). ``--without KEY`` (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
 ``fit_to`` send-back, so ``--without fit_to`` stops it too. The same keys name code's repairs
@@ -909,6 +916,24 @@ def _plain(obj: Any) -> Any:
     return asdict(obj) if is_dataclass(obj) and not isinstance(obj, type) else obj
 
 
+def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
+    """What to keep of an intent reader's ``reply`` and its :func:`parse` result ``found`` (None
+    for a reply it does not take): the short fields that say what was read, no other text."""
+
+    def short(name: str, size: int) -> str | None:
+        value = reply.get(name)
+        return value[:size] if isinstance(value, str) else None
+
+    return {
+        "subject": short("subject", 80),
+        "subject_is": short("subject_is", 20),
+        "clips": short("clips", 20),
+        "parsed": found is not None,
+        "by_talk": getattr(found, "by_talk", None),
+        "unread": list(getattr(found, "unread", ())),
+    }
+
+
 def _row(seg: dict[str, Any], cli: dict[str, str]) -> dict[str, Any]:
     return {
         "id": cli.get(seg["id"], seg["id"]),
@@ -962,6 +987,7 @@ class Runner:
         self.provider, self.budget, self.work = provider, budget, work
         self.without = frozenset(without)  # send-back checks switched off (proposing.SEND_BACKS)
         self.send_backs: list[dict[str, Any]] = []  # the turn's, as the hook is told of them
+        self.reads: list[dict[str, Any]] = []  # the turn's intent reader replies, as parsed
         self.projects_dir, self.fixtures, self.timeout = projects_dir, fixtures, timeout
         self.project_map = project_map or {}
         self.staged: dict[str, Path | None] = {}
@@ -974,7 +1000,7 @@ class Runner:
         from fastapi.testclient import TestClient  # noqa: PLC0415
 
         from cutpoint import ui  # noqa: PLC0415
-        from cutpoint.assistant import proposing  # noqa: PLC0415
+        from cutpoint.assistant import intent_reader, proposing  # noqa: PLC0415
         from cutpoint.ui.routes import assistant as route  # noqa: PLC0415
 
         stubs = (
@@ -987,6 +1013,7 @@ class Runner:
                 (route, "assistant_provider", lambda: provider),
                 (proposing, "SEND_BACK_OFF", self.without),
                 (proposing, "SEND_BACK_SEEN", self.note_send_back),
+                (intent_reader, "parse", self.noting_reads(intent_reader.parse)),
             ),
         ):
             self.app = ui.create_app(PORT)
@@ -1000,6 +1027,21 @@ class Runner:
         self.send_backs.append(
             {"key": key, "ops": copy.deepcopy(ops), "thread": threading.current_thread().name}
         )
+
+    def noting_reads(self, parse: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """``parse`` that also notes each reply it is given in :attr:`reads`; the result and what
+        it raises are its own, whatever the note does."""
+
+        def noting(reply: Any) -> Any:
+            found = parse(reply)
+            try:
+                if isinstance(reply, dict):
+                    self.reads.append(read_note(reply, found))
+            except Exception:  # a note never changes the turn
+                logger.debug("chat_eval: intent reply not noted", exc_info=True)
+            return found
+
+        return noting
 
     def project(self, fixture: str) -> Path | None:
         if fixture not in self.staged:
@@ -1069,6 +1111,7 @@ class Runner:
         self.budget.turn = 0
         self.budget.sent = []
         self.send_backs = []
+        self.reads = []
         t0 = time.perf_counter()
         r = self.client.post(
             f"/api/projects/{p.name}/assistant/turns",
@@ -1108,6 +1151,7 @@ class Runner:
                 if b["thread"] == f"assistant-{tid}"  # not a timed-out turn still running
             ],
             "intent": _plain(getattr(turn, "intent", None)),
+            "reader": list(self.reads),
             "before": before,
             "before_edges": {cli.get(k, k): v for k, v in before_edges.items()},
             "before_length": round(ai_edges.length(segments, before_edges), 2),
