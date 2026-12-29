@@ -343,6 +343,8 @@ Per source and variant, one job at a time:
 
 Analysis takes long: run it in the background or overnight.
 
+Each run also writes its log, with timestamps and full error messages, to `<bench>/logs/<UTC time>.log`. The file stays local: the results and the report never mention it.
+
 ### Full and lite
 
 The bench works on both editions. The edition is recorded in each results file
@@ -471,7 +473,6 @@ runs viewed it).
 Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 `<timestamp>-report.md`, and prints the report:
 
-- Each run also writes the log it prints to stderr to `<bench>/logs/<UTC timestamp>.log`, local only: it holds full messages (an analyze failure's text) and paths that the results and the report never hold, and none of them names it. If it cannot be opened, the run warns once and logs to stderr only.
 - Per variant, detection (tune split) per bucket: sources, right (sure and the labelled
   category), ambiguous, sure-wrong (sure and another category: these get the wrong style with no
   fallback), accuracy, ambiguous rate, and the confusion: per detected category the sure count and

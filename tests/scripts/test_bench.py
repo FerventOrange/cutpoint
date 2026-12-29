@@ -1065,12 +1065,36 @@ def test_two_runs_in_one_process_do_not_duplicate_log_lines(tmp_path, fake_run):
     """The file handler is removed after each run."""
     manifest = write_manifest(tmp_path, [source("a")])
     fake_run.fail = {"a"}
-    handlers = list(logging.getLogger().handlers)
-    for _ in range(2):
-        assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
-    assert logging.getLogger().handlers == handlers
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)  # a level the run lowers: it must put it back
+    try:
+        for _ in range(2):
+            assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
     text = "".join(f.read_text(encoding="utf-8") for f in bench_logs(manifest))
     assert text.count("analyze failed (exit 1)") == 2  # once per run
+
+
+def test_the_log_handler_and_level_are_cleaned_up_when_the_run_raises(tmp_path):
+    """An exception inside run_log still removes and closes the handler and restores the level."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)
+    seen = []
+    try:
+        with pytest.raises(RuntimeError, match="QxStopH"), bench.run_log(tmp_path, logging.INFO):
+            seen = [h for h in root.handlers if h not in handlers]
+            assert len(seen) == 1 and root.level == logging.INFO
+            raise RuntimeError("QxStopH")
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
+    assert seen[0].stream is None  # closed
 
 
 def test_git_state_hashes_untracked_files(tmp_path, monkeypatch):
