@@ -2331,7 +2331,10 @@
     "picked_none": [
      "h002",
      "h007"
-    ]
+    ],
+    "added_count": {
+     "min": 1
+    }
    }
   },
   {
@@ -2345,7 +2348,10 @@
     "picked_none": [
      "h002",
      "h007"
-    ]
+    ],
+    "added_count": {
+     "min": 1
+    }
    }
   }
  ]
