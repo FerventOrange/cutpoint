@@ -140,6 +140,7 @@ class FakeRun:
     def __init__(self) -> None:
         self.results: dict = {}
         self.fail: set = set()
+        self.message = "boom"  # the message of the CLI's own error of a failed stem
         self.missing: set = set()
         self.interrupt: set = set()
         self.stop: set = set()
@@ -156,7 +157,7 @@ class FakeRun:
         elif stem in self.stop:
             proc = FakeProc(0, "", bench.StopRequested())
         elif stem in self.fail:
-            err = {"ok": False, "error": {"code": "error", "message": "boom"}, "warnings": []}
+            err = {"ok": False, "error": {"code": "error", "message": self.message}, "warnings": []}
             proc = FakeProc(1, json.dumps(err) + "\n")
         else:
             project = Path(argv[argv.index("--out") + 1])
@@ -423,7 +424,7 @@ def test_failed_run_keeps_no_stamp_and_reuse_takes_a_folder(tmp_path, fake_run):
     assert not (manifest.parent / "runs" / "base" / "a.stamp.json").exists()
     (res,) = results_files(manifest).values()
     a, b = res["sources"]
-    assert a["run"]["status"] == "failed" and a["run"]["error"]["message"] == "boom"
+    assert a["run"]["status"] == "failed" and a["run"]["error"] == {"code": "error"}
     assert b["run"]["status"] == "given" and b["detection"]["verdict"] == "sure_wrong"
     assert bench.main([str(manifest), "--reuse", "zzz=x"]) == 2
 
@@ -994,8 +995,26 @@ def test_a_command_that_cannot_start_is_a_failed_job(tmp_path, fake_run):
     (res,) = results_files(manifest).values()
     a, b = res["sources"]
     assert a["run"]["status"] == "failed" and a["run"]["error"]["code"] == "start_failed"
-    assert "No such file" in a["errors"][0]
+    assert a["errors"] == ["analyze failed: could not start (FileNotFoundError, errno 2)"]
+    assert a["run"]["error"]["message"] == "could not start (FileNotFoundError, errno 2)"
+    seen = json.dumps(
+        [a["run"]["error"], a["errors"]]
+    )  # the rest of the file names the bench's own paths
+    assert "No such file" not in seen and fake_run.calls[0][0][0] not in seen
     assert b["run"]["status"] == "ok"
+
+
+def test_an_analyze_error_keeps_its_code_and_never_its_message(tmp_path, fake_run):
+    """The CLI's own error message may name a path: results and report keep only its code."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    fake_run.message = "cannot read /QxPathH/QxFileH.mp4"
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (res,) = results_files(manifest).values()
+    (a,) = res["sources"]
+    assert a["run"]["error"] == {"code": "error"}
+    assert a["errors"] == ["analyze failed (error)"]
+    assert "QxPathH" not in json.dumps(res) and "QxFileH" not in json.dumps(res)
 
 
 def test_git_state_hashes_untracked_files(tmp_path, monkeypatch):
@@ -2084,6 +2103,11 @@ def test_reuse_without_baseline_files_fails_the_source_clearly(tmp_path, fake_ru
     assert run["run"]["status"] == "failed"
     assert run["run"]["error"]["code"] == "reuse_missing"
     assert "baseline's cache" in run["errors"][0]
+    seen = json.dumps([run["run"]["error"], run["errors"]])  # the rest names the bench's own paths
+    assert str(tmp_path) not in seen and "stamp" not in seen
+    assert run["run"]["error"]["message"] == bench.reuse_missing_text(
+        bench.Variant("branch", reuse=["transcript", "dialogue"])
+    )
 
 
 def test_reuse_is_validated():
@@ -3216,6 +3240,28 @@ def test_ranking_of_any_other_error_is_its_type_only(tmp_path):
 
     out = ranked_out(tmp_path, {}, edit)
     assert out["errors"] == ["ranking: could not be scored (ValueError)"]
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.update(sources="QxContentH"),
+        lambda d: d.update(sources=["QxContentH"]),
+        lambda d: d.update(candidates="QxContentH"),
+        lambda d: d.update(candidates=["QxContentH"]),
+        lambda d: d.update(candidates=None),
+        lambda d: d["candidates"][0].update(score="QxContentH"),
+        lambda d: d["candidates"][0].update(start=None),
+        lambda d: d["sources"][0].update(path=5),
+    ],
+)
+def test_a_malformed_highlights_json_is_a_problem_line_not_a_crash(tmp_path, edit):
+    """A highlights.json object with a wrong shape inside gives a ranking line (the type only)."""
+    out = ranked_out(tmp_path, {}, edit)
+    assert out["ranking"] is None
+    (line,) = out["errors"]
+    assert line.startswith("ranking: could not be scored (")
     assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
 
 
