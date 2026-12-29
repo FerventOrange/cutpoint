@@ -377,7 +377,8 @@ def test_sampler_thread_samples_while_the_run_goes(monkeypatch):
 # -- runner ------------------------------------------------------------------------------------
 
 
-def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run):
+def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run, monkeypatch):
+    monkeypatch.setenv("CUTPOINT_CONFIG", str(tmp_path / "own-config.json"))
     manifest = write_manifest(tmp_path, [source("a")])
     root = manifest.parent
     argv = [str(manifest), "--sample-interval", "0", "--variant", "nov:--no-vision --top 3"]
@@ -392,6 +393,7 @@ def test_runner_argv_env_and_stamp_reuse(tmp_path, fake_run):
     assert env["CUTPOINT_HOME"] == str(root / "home")
     assert env["CUTPOINT_CACHE_DIR"] == str(root / "cache")
     assert env["CUTPOINT_MODELS_DIR"]
+    assert "CUTPOINT_CONFIG" not in env  # the bench home's config.json, not the user's
     assert (project.parent / "a.stamp.json").is_file()
     (res,) = results_files(manifest).values()
     assert res["sources"][0]["run"]["warnings"] == ["style_ambiguous"]
@@ -1390,6 +1392,149 @@ def test_results_files_without_the_new_fields_compare(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Gate (tune split only): PASS" in out
     assert "| ? -> 2 |" in out and "not in this results file; re-run the bench" in out
+
+
+# -- kill credit -------------------------------------------------------------------------------
+
+# planted in events.json; none of them may reach the results, the logs or the report
+TAG, KILLER, VICTIM, LABEL, DESC = "QxTagOwn", "QxKillerB", "QxVictimC", "QxLabelD", "QxDescE"
+NOTE = "QxNoteF"  # a kill file's free-text note: never copied either
+
+
+def kills_file(video: str = "a.mp4", kills: list | None = None, **top) -> dict:
+    marks = [{"t": "1:00", "replay": False}, {"t": 70, "replay": True, "unsure": True}]
+    return {"schema": 1, "video": video, "duration": 600, "labelled_by": "draft",
+            "reviewed": False, "covered": [[0, 300]],
+            "kills": marks if kills is None else kills, **top}  # fmt: skip
+
+
+def kill_source(sid: str, data: dict, **over) -> tuple[dict, dict]:
+    """A manifest source with the kill file ``data`` (pinned by its sha256) and the labels
+    dict for :func:`write_manifest`."""
+    name = f"{sid}.kills.json"
+    digest = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    return source(sid, kills=name, kills_sha256=digest, **over), {name: data}
+
+
+def ocr_event(t: float, kind: str = "kill", end: float | None = None, **details) -> dict:
+    return {"source": f"D:/Videos/{VIDEO}", "start": t, "end": t + 1 if end is None else end,
+            "kind": "ocr", "type": kind, "label": LABEL, "description": DESC,
+            "details": {"killer": KILLER, "victim": VICTIM, **details}}  # fmt: skip
+
+
+def write_kill_events(project: Path, events: list[dict], tags: list | None = None) -> None:
+    project.mkdir(parents=True, exist_ok=True)
+    data = {"settings": {"ocr": {"tags": [TAG] if tags is None else tags}},
+            "sources": [f"D:/Videos/{VIDEO}"], "events": events}  # fmt: skip
+    (project / "events.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def found_kills(tmp_path: Path, events: list[dict], tags: list | None = None) -> dict:
+    write_kill_events(tmp_path / "p", events, tags)
+    return bench.kill_events(tmp_path / "p", VIDEO)
+
+
+@pytest.mark.parametrize(
+    ("labels", "kills", "pairs"),
+    [
+        ([10.0, 10.5], [10.2], [(0, 0)]),  # two labels near one kill: one match
+        ([10.0], [11.6], []),  # beyond the tolerance
+        ([5.0], [3.5], [(0, 0)]),  # exactly the tolerance
+        ([0.0, 1.4], [1.0, 2.8], [(0, 0), (1, 1)]),  # nearest-first would leave 0.0 unmatched
+    ],
+)
+def test_kill_labels_match_kills_one_to_one(labels, kills, pairs):
+    """A label and a kill read match once, within the tolerance, as many pairs as can be."""
+    assert bench.match_times(labels, kills, 1.5) == pairs
+
+
+def test_kill_counts_skip_multikills_show_popup_credit_apart_and_never_credit_a_replay(tmp_path):
+    """Multikills are no kills, popup credit is counted apart, and a replay kill is no credit."""
+    events = [
+        ocr_event(10, player_kill=True),
+        ocr_event(20, player_kill=True, credit="popup"),
+        ocr_event(20.5, "multikill", player=True),
+        ocr_event(30, player_kill=True, entry="popup"),
+        ocr_event(40, player_kill=False),
+        ocr_event(48, "replay", end=49, sightings=3),
+        ocr_event(50, player_kill=True, replay=True),  # a replay keeps no credit
+        ocr_event(52, replay=True, replay_of=10),
+        ocr_event(100, "replay", end=100.5, sightings=1),  # too short and seen once: no replay
+    ]
+    labels = {"covered": [(0.0, 600.0)], "kills": [{"t": 10.0, "replay": False},
+                                                    {"t": 50.0, "replay": True}]}  # fmt: skip
+    k = bench.score_kills(found_kills(tmp_path, events), labels)
+    counts = {n: k[n] for n in (*bench.KILL_METRICS, "replay_s", "tags_set")}
+    assert counts == {"kills_read": 4, "credited": 3, "credited_tags": 1, "credited_popup": 2,
+                      "replay_kills": 2, "replay_spans": 1, "replay_s": 1.0, "tags_set": True}  # fmt: skip
+    lab = k["labels"]
+    assert (lab["credit_recall"], lab["replay_marked"], lab["replay_credited"]) == (1, 1, 0)
+    assert bench.score_kills(found_kills(tmp_path, events, tags=[]), None)["tags_set"] is False
+
+
+def test_kill_credit_precision_counts_only_credited_kills_inside_covered(tmp_path):
+    """A credited kill outside the stretches the labels cover is neither right nor wrong."""
+    events = [ocr_event(t, player_kill=True) for t in (10.5, 80.0, 200.0)]
+    labels = {"covered": [(0.0, 100.0)], "kills": [{"t": 10.0, "replay": False},
+                                                    {"t": 60.0, "replay": False}]}  # fmt: skip
+    lab = bench.score_kills(found_kills(tmp_path, events), labels)["labels"]
+    assert (lab["credit_hits"], lab["live_labels"], lab["credit_recall"]) == (1, 2, 0.5)
+    assert (lab["credited_covered_hits"], lab["credited_covered"]) == (1, 2)
+    assert lab["credit_precision"] == 0.5  # 1 of 3 if the kill at 200 counted
+
+
+def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
+    tmp_path, capsys, caplog
+):
+    """Tags, killer, victim, label and description never leave events.json; a baseline without
+    kills compares with one that has them and passes."""
+    caplog.set_level(logging.DEBUG)
+    marks = [{"t": "1:00", "replay": False, "note": NOTE}, {"t": 70, "replay": True}]
+    src, labels = kill_source("a", kills_file(VIDEO, marks), input=f"footage/{VIDEO}")
+    m = bench.load_manifest(write_manifest(tmp_path, [src], labels))
+    project = tmp_path / "p" / "a"
+    write_highlights(project)
+    write_kill_events(project, [ocr_event(60, player_kill=True), ocr_event(70, replay=True)])
+    entry_b = bench.source_entry(m.sources[0]) | bench.score_source(
+        m.sources[0], project, 1, 7, 0.5
+    )
+    assert entry_b["kills"]["labels"]["credit_recall"] == 1 and entry_b["errors"] == []
+    entry_a = {k: v for k, v in entry_b.items() if k not in ("kills", "kills_sha256")}
+    a, b = run_result("A", [entry_a]), run_result("B", [entry_b])
+    old, same = (bench.compare_results(x, b, bench.GateRules()) for x in (a, b))
+    assert old["gate"]["verdict"] == same["gate"]["verdict"] == "pass"
+    assert old["refusals"] == old["warnings"] == []
+    report = bench.render_report([a, b], [old, same])
+    assert "## B: kill credit (tune)" in report and "| a | yes | 1 | 1 | 1 | 0 | 1 |" in report
+    assert "Kill credit (sources with kills in both" in report
+    for name, r in (("a.json", a), ("b.json", b)):
+        (tmp_path / name).write_text(json.dumps(r), encoding="utf-8")
+    assert bench.main(["--compare", str(tmp_path / "a.json"), str(tmp_path / "b.json")]) == 0
+    seen = json.dumps(b) + report + capsys.readouterr().out + caplog.text
+    assert [s for s in (TAG, KILLER, VICTIM, LABEL, DESC, NOTE) if s in seen] == []
+
+
+def test_kill_file_errors(tmp_path):
+    """A kill file with a bad time, a kill outside ``covered``, a bad note, of another video,
+    for a folder or with a wrong hash is refused."""
+    for i, (data, over, message) in enumerate(
+        [
+            (kills_file(kills=[{"t": "1:75"}]), {}, "mm:ss"),
+            (kills_file(kills=[{"t": 9}, {"t": 301}]), {}, "kills 2: t 301 is outside every"),
+            (kills_file(kills=[{"t": 9, "note": 3}]), {}, "'note' must be text of one line"),
+            (kills_file(kills=[{"t": 9, "note": "a\nb"}]), {}, "'note' must be text of one line"),
+            (kills_file("b.mp4"), {}, "not the source's file 'a.mp4'"),
+            (kills_file("folder"), {"input": "footage/folder"}, "input of one file, not a folder"),
+            (kills_file(), {"kills_sha256": "00"}, "the kills file's sha256 is "),
+        ]
+    ):
+        src, labels = kill_source("a", data)
+        path = write_manifest(tmp_path / str(i), [src | over], labels)
+        if "input" in over:
+            (path.parent / over["input"]).unlink()
+            (path.parent / over["input"]).mkdir()
+        with pytest.raises(bench.ManifestError, match=message):
+            bench.load_manifest(path)
 
 
 def test_git_state_looks_at_scripts_too():

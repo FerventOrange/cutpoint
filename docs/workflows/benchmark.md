@@ -37,6 +37,7 @@ One JSON file. Paths in it are relative to the manifest's folder.
 | `bucket` | The group it is reported in (next table) |
 | `labels` | Optional moment label file. Without it the source is scored for detection only |
 | `menus`, `menus_sha256` | Optional menu-time label file and its sha256 (see [Menu-time labels](#menu-time-labels)) |
+| `kills`, `kills_sha256` | Optional kill label file and its sha256 (see [Kill labels](#kill-labels)) |
 | `holdout` | `true` keeps the source out of tuning (see [Holdout](#holdout)) |
 | `note` | Optional free text |
 | `variants` (top level) | Optional, see [Variants](#variants-a-vs-b) |
@@ -220,6 +221,42 @@ and trimmed at menu edges), and the detector's spans are split by its read rate.
 seconds and take the ratios of the sums. A source with menu labels whose project has no
 `events.json`, no OCR stats in it, or more than one source gets a problem line and no score.
 
+## Kill labels
+
+Every source in a `gameplay-*` bucket, and every source with a kill label file (`kills`), is reported on the kills in its project's `events.json`. A kill label file adds how well the player's kills were credited. Kill credit is reported only: it never fails the gate or changes the exit code.
+
+```json
+{"schema": 1, "video": "match-3.mp4", "duration": 600.0, "labelled_by": "draft", "reviewed": false,
+ "covered": [[0, 600]],
+ "kills": [{"t": "1:02.5", "replay": false, "frame_sha256": "<hex>", "unsure": false}]}
+```
+
+- `video` is the source's file name; the input must be one file (a folder input is refused).
+- `kills` are the player's kills, at `t`: when the kill's row first shows in the kill feed, in seconds or `"mm:ss"` / `"h:mm:ss"`, within `duration` when it is given, and inside a `covered` stretch. `replay` is true for a kill shown again in a killcam or replay.
+- `covered` lists the sorted `[start, end]` stretches where every kill of the player is listed; credit precision counts only there.
+- `unsure` is true or false and scored like the others; `frame_sha256`, `labelled_by`, `reviewed` and a kill's `note` (one line of text, never copied into the results) are for the labeller. The file holds no names.
+- `kills_sha256` in the manifest is the file's sha256; a manifest whose hash does not match is refused, and the error prints the hash to store.
+
+Per source, from `events.json` (events of type `kill` of the source's file; a `multikill` is not a kill):
+
+| Metric | Meaning |
+|---|---|
+| `kills_read` | Kills read that are not replays |
+| `credited` | Kills credited to the player (`player_kill`); a replay kill is never counted |
+| `credited_tags`, `credited_popup` | Of those, credited by the player tags, and by the player's popup (`credit` or `entry` is `popup`) |
+| `replay_kills` | Kills marked as shown again in a replay |
+| `replay_spans`, `replay_s` | Replay markers that count as a replay (read twice or shown 1.5 s), and their seconds |
+| `tags_set` | Whether the run had player tags (`settings.ocr.tags`); never the tags |
+| `credit_recall` | With labels: live labels matched to a credited kill / live labels |
+| `credit_precision` | With labels: credited kills inside `covered` matched to a live label / credited kills inside `covered` |
+| `replay_marked` | With labels: replay labels matched to a replay kill / replay labels |
+| `replay_credited` | With labels: replay labels matched to a credited kill no live label took (should be 0) |
+
+- A label and a kill match one to one when they are at most 1.5 s apart (`--kill-tolerance`); the results file records it as `kill_tolerance_s`.
+- Buckets sum the counts and take the shares of the sums. A source with kill labels whose project has no readable `events.json` gets a problem line and no score; one without kill labels is left out silently.
+- No tag, killer, victim, event label or description is written to the results, the logs or the report: only counts, times and yes/no.
+- `kills_sha256` is not one of the fields that make a source labelled differently: a comparison leaves out only the kill labels of a source whose kill file or tolerance differs, and lists it.
+
 ## Holdout
 
 Holdout sources are for the release check: never tune on them.
@@ -263,6 +300,8 @@ Per source and variant, one job at a time:
   of the bench home), and the size and time of the input files. `--rerun` analyzes again. A
   variant that points at another checkout records only its version, so use `--rerun` after
   changing that checkout.
+- `CUTPOINT_CONFIG` is cleared for the bench and its runs, so they read `config.json` of the bench home.
+- Put `player_tags` in `<bench>/home/config.json` to measure kill credit; the bench reports only whether tags were set, never the names. Adding it re-runs every source once.
 - `--reuse ID=DIR` scores an existing project folder for that source instead of running it
   (for every variant).
 - One bench at a time per machine: `cutpoint-bench.lock` in the temporary folder (`/tmp` on
@@ -433,12 +472,14 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   and counted as `+N?` (all `?` when none has them), with a note to re-run the bench.
 - Per variant, with menu labels, menu time per source and per bucket (menu, tp, fp and fn
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
+- Per variant, with kills, kill credit per source and per bucket (see [Kill labels](#kill-labels)).
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
   sums, the default and highlights edits, the menu seconds and the short menu labels missed as
   A -> B), the sources that changed, the [paired test](#paired-test) and the gate verdict. A
   results file from before the short menu label count shows it as `?`, and one from before
   `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
+- Per comparison, with kills in both runs, the kill credit per bucket as A -> B (reported only, never gated), and the sources whose kill labels were not compared.
 - Per comparison, under the per-source list, whether the two runs scored the same transcripts
   (the fields under [Variants](#variants-a-vs-b)): `transcripts identical on N of M sources (K
   unknown)` and the same for `dialogue readings`, then one line per source where either differs
