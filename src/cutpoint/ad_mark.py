@@ -33,6 +33,14 @@ class AdRows(dict[str, Mapping[str, Any]]):
         super().__init__()
         self.taken: set[str] = set()
         self.trimmed: list[tuple[str, Mapping[str, Any]]] = []
+        self._real: dict[str, str] = {}  # source string -> real path: the disk is asked once
+
+    def real(self, source: str) -> str:
+        """The real path of ``source``, resolved at most once per distinct string (on Windows
+        it goes to the disk, and a plan asks it for every row of no moment's id)."""
+        if (found := self._real.get(source)) is None:
+            found = self._real[source] = os.path.realpath(source)
+        return found
 
 
 def ad_rows_by_id(
@@ -61,7 +69,7 @@ def ad_rows_by_id(
             if status == TRIMMED and isinstance(was, Mapping):
                 old.append((page_id(str(c["source"]), float(was["start"]), float(was["end"])), c))
             if status == TRIMMED:
-                out.trimmed.append((os.path.realpath(str(c["source"])), c))
+                out.trimmed.append((out.real(str(c["source"])), c))
         except (KeyError, TypeError, ValueError):  # edited by hand: no row follows it
             continue
     for rid, c in old:
@@ -80,7 +88,7 @@ def _cut_from(row: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) ->
     if str(row.get("id")) in by_id.taken:
         return None  # a moment's own row: no other moment's bounds
     try:
-        real, a, b = os.path.realpath(str(row["source"])), float(row["start"]), float(row["end"])
+        real, a, b = by_id.real(str(row["source"])), float(row["start"]), float(row["end"])
         hits = [
             c
             for src, c in by_id.trimmed
