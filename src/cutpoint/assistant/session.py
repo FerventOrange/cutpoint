@@ -891,11 +891,14 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _picker_call(self, closing: bool) -> ToolCall | None:
         """The ``best_talk`` call code makes itself when the model answered in text after
         :data:`best_talk.NUDGE` to a message read as chosen by what is said: its theme is the
-        subject the reader read, in the message's own words (#2278). None in the closing round,
-        once ``best_talk`` ran (so at most once a turn), on any other turn and without a
-        subject."""
+        subject the reader read, in the message's own words (#2278). Only for a subject read as
+        the talk itself (``talk``): the reader calls a thing that is only seen a ``topic`` too,
+        which the model rightly declines, so a topic stays the model's call.
+        None in the closing round, once ``best_talk`` ran (so at most once a turn), on any other
+        turn and without a subject."""
+        said = self._subject is not None and self._subject.kind == "talk"
         words = self._subject.words if self._subject is not None else None
-        if closing or self._read_talk or not self._leads() or words is None:
+        if closing or self._read_talk or not self._leads() or not said or words is None:
             return None
         logger.info("assistant: the model did not call %s: code calls it", best_talk.NAME)
         return ToolCall(best_talk.NAME, {"theme": words})

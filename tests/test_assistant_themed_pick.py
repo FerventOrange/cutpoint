@@ -54,7 +54,8 @@ def said(turn: session.Turn) -> list[str]:
     return [e["text"] for e in turn.events if e["kind"] == "reply"]
 
 
-THEMED = {"subject": "their work", "subject_is": "topic", "clips": "new"}
+# a request about what is said: the only reading code calls the picker for itself
+THEMED = {"subject": "their work", "subject_is": "talk", "clips": "new"}
 TEXT = [Reply("None of the moments is about that.", [], {}), Reply("Still none.", [], {})]
 
 
@@ -273,12 +274,40 @@ def test_a_subject_named_and_called_none_is_a_topic_for_a_new_video(
         assert other is not None and other.by_talk is None
 
 
-def test_such_a_reading_leads_with_the_picker_and_code_calls_it(tmp_path: Path) -> None:
-    fields = {"subject": "the garden", "subject_is": "none", "clips": "new"}
-    fake = FakeProvider([*TEXT, *PICK])
-    turn = turn_of(fake, "a video on the garden", reader(**fields), project(tmp_path))
+NAMED = {"subject": "the garden", "subject_is": "none", "clips": "new"}  # read as a topic
+TOPIC = {"subject": "the garden", "subject_is": "topic", "clips": "new"}
+
+
+def test_such_a_reading_leads_with_the_picker_and_the_model_calls_it(tmp_path: Path) -> None:
+    fake = FakeProvider([call("best_talk", theme="the garden"), *PICK])
+    turn = turn_of(fake, "a video on the garden", reader(**NAMED), project(tmp_path))
     assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {best_talk.NAME}
     assert [e["theme"] for e in tools(turn)] == ["the garden"]
+    assert next(e for e in turn.events if e["kind"] == "proposal")
+
+
+def spied(tmp_path: Path, fields: dict[str, Any], off: bool, monkey: Any) -> tuple[str, str]:
+    """The requests and events of a turn whose model declines the picker twice; ``off``: with
+    the code's own call taken out, as main has none."""
+    if off:
+        monkey.setattr(session.Turn, "_picker_call", lambda _self, _closing: None)
+    fake = FakeProvider([*TEXT, *PICK])
+    text = f"a video on the garden {fields['subject_is']}"
+    turn = turn_of(fake, text, reader(**fields), project(tmp_path))
+    events = [{k: v for k, v in e.items() if k != "id"} for e in turn.events]
+    return json.dumps(fake.requests, default=str), json.dumps(events, default=str)
+
+
+@pytest.mark.parametrize("fields", [TOPIC, NAMED], ids=["topic", "named, none"])
+def test_a_topic_the_model_declines_is_not_picked_by_code(
+    fields: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader calls a thing only seen a topic too: code's call failed every such run of
+    #2279's bench, where the model declined it. The turn is the one main has."""
+    on = spied(tmp_path, fields, False, monkeypatch)
+    assert '"name": "best_talk"' not in on[1]
+    assert json.loads(on[0])[0]["tools"][0]["function"]["name"] == best_talk.NAME  # it leads
+    assert on == spied(tmp_path, fields, True, monkeypatch)
 
 
 # -- (C) a subject read keeps the tool offered --------------------------------------------------
