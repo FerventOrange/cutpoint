@@ -409,6 +409,7 @@ Ollama runs local models. Cutpoint works without it. These features use it:
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
+- The HUD map is off with `--no-hud-map` or `"hud_map": false` ([hud_map](configuration.md#hud_map)).
 - `analyze --vision` and `edit --vision`: a vision model rates the default edit's moments and a few just below its cut. It is off
   unless you ask for it per run or turn it on by default with "Rate frames with vision
   model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)

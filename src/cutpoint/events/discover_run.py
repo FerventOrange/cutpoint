@@ -1061,11 +1061,14 @@ class DiscoverRun:
         mapper = self.hud_mapper
         if existing.path is not None and feed_labels.incomplete(cache.load_json(existing.path)):
             return
+        if mapper is None or not vision_map.wants_top_up(existing, cutpoint_paths.presets_dir()):
+            return
+        if getattr(mapper, "maps", True) is False:
+            # hud_map off (#1485): no model check, no call, nothing recorded as tried
+            mapper.say_off()
+            return
         if not (
-            mapper is not None
-            and vision_map.wants_top_up(existing, cutpoint_paths.presets_dir())
-            and mapper.usable(top_up=True)
-            and not vision_map.tried(game, mapper.model, existing.path)
+            mapper.usable(top_up=True) and not vision_map.tried(game, mapper.model, existing.path)
         ):
             return
         self.make_ocr.release()

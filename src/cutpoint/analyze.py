@@ -56,7 +56,7 @@ from cutpoint import (
     vision_step,
 )
 from cutpoint import scenes as scene_mod
-from cutpoint.config import remap_source, unc_path
+from cutpoint.config import hud_map_default, remap_source, unc_path
 from cutpoint.crash_moments import CrashPart, add_crash_candidates
 from cutpoint.dsp import conv_same, gauss_kernel, gauss_smooth
 from cutpoint.errors import LowMemoryError
@@ -2687,6 +2687,7 @@ def _run_layers(
     vision_detect: bool | None = None,
     player: Sequence[str] = (),
     ads: Callable[[], list[dict[str, Any]]] | None = None,
+    hud_map: bool = True,
 ) -> bool:
     """Run the planned event layers on the analysis ``hl`` (not written yet) and write
     events.json, as ``cutpoint events`` would (held back with the other
@@ -2701,7 +2702,8 @@ def _run_layers(
     layer's activity profile; ``vision_detect``: ``--vision-detect`` / ``--no-vision-detect``
     (False: no HUD map, top-up or overlays, :func:`~cutpoint.events.pipeline.vision_detect_off`);
     ``player``: ``--player`` (:func:`_ocr_options`); ``ads``: the ads reader, run as the ``ads``
-    step after the dialogue reader (:func:`_ads_reader`)."""
+    step after the dialogue reader (:func:`_ads_reader`); ``hud_map``: ``--hud-map``
+    (``OcrParams.hud_map``)."""
     from cutpoint.crash import no_visual_reason  # noqa: PLC0415
     from cutpoint.events.audio_events import AudioParams  # noqa: PLC0415
     from cutpoint.events.common import pending_highlights  # noqa: PLC0415
@@ -2722,7 +2724,7 @@ def _run_layers(
                 project,
                 layers=plan.all_layers(),
                 audio=AudioParams(),
-                ocr=OcrParams(game=game, player_tags=tags, det_skip=det_skip),
+                ocr=OcrParams(game=game, player_tags=tags, det_skip=det_skip, hud_map=hud_map),
                 vlm=VlmParams(max_windows=None),
                 stage=_StepHook(steps, {"visual_light", *(("visual",) if plan.game else ())}),
                 cached_ocr=plan.game,
@@ -2892,6 +2894,7 @@ def analyze(
     batch_size: int = 0,
     visual_index: bool | None = None,
     ocr_det_skip: bool | None = None,
+    hud_map: bool | None = None,
     crash_moments: bool = True,
     footage: category.FootageVision | None = None,
     telemetry_fallback: bool = True,
@@ -2972,6 +2975,10 @@ def analyze(
         ocr_det_skip: True = the HUD OCR skips the det gate of a region that has not
             changed since its last det call (``OcrParams.det_skip``), recorded as
             ``settings.ocr_det_skip`` for ``cutpoint events``; False or None = off.
+        hud_map: False = the HUD discovery asks the vision model for no HUD map and tops up
+            no preset (``OcrParams.hud_map``, #1485), recorded as ``settings.hud_map_off``
+            for ``cutpoint events`` and re-analyses; True = on; None = ``hud_map`` in
+            config.json (default on).
         crash_moments: Make the crashes of crashes.json moments
             (:func:`~cutpoint.crash_moments.add_crash_candidates`, every style but action-cam);
             False (``360 analyze``) leaves them out and records
@@ -3052,6 +3059,7 @@ def analyze(
             batch_size=batch_size,
             visual_index=bool(visual_index),
             ocr_det_skip=bool(ocr_det_skip),
+            hud_map=hud_map_default() if hud_map is None else hud_map,
             crash_moments=crash_moments,
             footage=footage,
             telemetry_fallback=telemetry_fallback,
@@ -3070,7 +3078,7 @@ def analyze(
 @dataclass(frozen=True)
 class AnalyzeOptions:
     """The keyword options of :func:`analyze` (see there) as :func:`_analyze` and its steps read
-    them: ``visual_index`` and ``ocr_det_skip`` as bools, ``context`` through
+    them: ``visual_index``, ``ocr_det_skip`` and ``hud_map`` as bools, ``context`` through
     :func:`~cutpoint.utils.footage_context`, ``vision_detect_all`` ``footage``'s own
     ``every_source`` when it is given, and ``ids``, ``last_candidate_id`` and ``rerank_backup``
     from the project when :func:`analyze` got no ``ids``. :func:`_analyze` replaces
@@ -3096,6 +3104,7 @@ class AnalyzeOptions:
     batch_size: int
     visual_index: bool
     ocr_det_skip: bool
+    hud_map: bool
     crash_moments: bool
     footage: category.FootageVision | None
     telemetry_fallback: bool
@@ -3598,6 +3607,9 @@ def _highlights_record(
             ),
             # --ocr-det-skip: `cutpoint events` reads HUD text as this run did (only when on)
             **({"ocr_det_skip": True} if opts.ocr_det_skip else {}),
+            # --no-hud-map / "hud_map": false: `cutpoint events` and re-analyses map no HUD
+            # either (only when off; no key: on, as before #1485)
+            **({"hud_map_off": True} if not opts.hud_map else {}),
             # --context (#1068): the crash step's profile, the vision and dialogue prompts;
             # `cutpoint events`, `rerank` and re-analyses read it from here (only when given)
             **({"context": opts.context} if opts.context else {}),
@@ -3722,6 +3734,7 @@ def _read_text(
             vision_detect=opts.vision_detect,
             player=opts.player,
             ads=ad_reader,
+            hud_map=opts.hud_map,
         )
         timings["events_s"] = round(time.perf_counter() - t0, 2)
         free_models()

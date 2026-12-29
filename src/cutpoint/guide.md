@@ -153,7 +153,9 @@ uv run cutpoint edit D:\Videos\clip.mp4 --kind funny-moments
   `analyze`; `--visual-index` and `--no-visual-index` as on `analyze` (the frame embeddings for
   the visual search of `cutpoint ui`, off by default; they change no ranking);
   `--ocr-det-skip` and `--no-ocr-det-skip` as on `analyze` (faster gameplay HUD reading, off
-  by default; `"ocr_det_skip": true` in `config.json`); `--vision-detect-all` and
+  by default; `"ocr_det_skip": true` in `config.json`); `--hud-map` and `--no-hud-map` as on
+  `analyze` (the vision HUD map at HUD discovery, on by default; `"hud_map": false` in
+  `config.json`); `--vision-detect-all` and
   `--no-vision-detect-all` as on `analyze` (every source to the vision model in `--style auto`,
   off by default; only when the user asks for a closer footage check);
   `--context "<the user's words>"` as on

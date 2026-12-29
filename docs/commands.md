@@ -474,6 +474,7 @@ Every kind analyzes with `--style auto`; `funny-moments` always uses the `funny`
 | `--skip STEP ...` | `analysis.skip`, else none | As on [analyze](#analyze). |
 | `--visual-index` / `--no-visual-index` | `visual_index`, else off | As on [analyze](#analyze). |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | `ocr_det_skip`, else off | As on [analyze](#analyze). |
+| `--no-hud-map` / `--hud-map` | `hud_map`, else on | As on [analyze](#analyze). |
 | `--vision-detect` / `--no-vision-detect` | `vision_detect`, else on | As on [detect](#detect). |
 | `--vision-detect-all` / `--no-vision-detect-all` | `vision_detect_all`, else off | As on [detect](#detect). |
 | `--compress-peaks off\|light\|strong` | `compress_peaks`, else off | As on [clips](#clips-options) ([peak compression](#peak-compression)). |
@@ -569,6 +570,7 @@ uv run cutpoint analyze <file|folder> [<file|folder> ...] [--style STYLE] [--out
 | `--skip STEP ...` | `analysis.skip` in `config.json`, else none | Leave out `reactions`, `keyframes`, `crashes`, `dialogue` and/or `ads` ([Analysis steps](#analysis-steps)); give it after the inputs. |
 | `--visual-index` / `--no-visual-index` | `visual_index`, else off | Also write frame embeddings for the AI Chat's visual search on gameplay and talk footage; changes no ranking. |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | `ocr_det_skip`, else off | Skip text detection in a HUD region that has not changed: a faster HUD read. |
+| `--no-hud-map` / `--hud-map` | `hud_map`, else on | `--no-hud-map`: gameplay HUD discovery asks the vision model for no HUD map and tops up no preset; no new preset gets a webcam box for the menu check. Regions a map found earlier are kept. Recorded for `events` and re-analyses. |
 | `--batch-size N` | `0` (keep loaded) | Close each model after N sources and load it again, to give memory back; results are the same. |
 | `--recover` | off | After a read error, go on past the bad region ([Storage](troubleshooting/storage.md#read-errors-and-damaged-files)). |
 
@@ -876,6 +878,7 @@ uv run cutpoint events D:\projects\session --layers audio ocr vlm
 | `--ocr-fps F` | `3` | Frames per second the HUD OCR reads. |
 | `--no-hwaccel` | off | Decode on the CPU for the OCR. |
 | `--ocr-det-skip` / `--no-ocr-det-skip` | as the analysis read it | As on [analyze](#analyze). |
+| `--no-hud-map` / `--hud-map` | off when the analysis ran with it off, else `hud_map`, else on | As on [analyze](#analyze). |
 | `--discover-regions` / `--no-discover` | gameplay without a preset | Force or turn off HUD region discovery. |
 | `--discover-bursts N` | `40` | Frame bursts discovery samples, 4 frames each. |
 | `--preset-scope user\|project` | `user` | Where a newly discovered preset is saved. |

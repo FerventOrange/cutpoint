@@ -865,7 +865,13 @@ def _ocr_discovery(
         context if context is not None else (run.hl.get("settings") or {}).get("context")
     )
     labeler = make_labeler(vision_rater, calls) if vision_rater is not None and calls else None
-    mapper = make_mapper(vision_rater, words, calls) if vision_rater is not None and calls else None
+    # hud_map off (#1485): the mapper makes no map, but stays the vision handle of the feed
+    # labels' re-discoveries (_rediscover_feed, discover_run's relabel)
+    mapper = (
+        make_mapper(vision_rater, words, calls, maps=ocr.hud_map)
+        if vision_rater is not None and calls
+        else None
+    )
     run.discovery_ran, run.mapper = True, mapper if labeler is not None else None
     if labeler is not None and mapper is not None:  # no new frames with vision off (#1491)
         run.rediscover = functools.partial(

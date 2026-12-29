@@ -612,6 +612,10 @@ def test_top_up_adds_a_score_and_a_replay_once_and_only_where_the_preset_lacks_t
     data = _preset(Region("banner", 400, 400, 600, 100, "banner", gate="det"))
     _, changes = hud_map.top_up(data, _hud(banner), [])
     assert changes["added"] == []
+    # nor inside a larger banner it overlaps too little for the overlap check (#1083)
+    data = _preset(Region("banner", 100, 350, 1400, 250, "banner", gate="det"))
+    new, changes = hud_map.top_up(data, _hud(banner), [])
+    assert changes["added"] == [] and [r["name"] for r in new["regions"]] == ["banner"]
 
 
 def test_top_up_adds_no_oversized_banner() -> None:
@@ -1031,7 +1035,9 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
         top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
         on = (top["x"], top["y"], top["w"], top["h"])
         seen.update(name=top["name"], on=on)
-        return {"model": "m", "elements": [_el("kill_feed", on), _el("replay", (800, 60, 300, 60))]}
+        banners = [_el("objective_banner", b) for b in ((400, 400, 600, 100), (450, 410, 200, 50))]
+        elements = [_el("kill_feed", on), _el("replay", (800, 60, 300, 60)), *banners]
+        return {"model": "m", "elements": elements}
 
     asked: list[list[str]] = []
 
@@ -1058,6 +1064,9 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     assert preset["discovery"]["labels"][seen["name"]]["into"] == feed["name"]
     replay = [r for r in preset["regions"] if r["kind"] == "replay"]
     assert len(replay) == 1 and replay[0]["origin"] == "vision"
+    # the banner inside the map's other banner only repeats its reads (#1083)
+    banners = [(r["x"], r["y"]) for r in preset["regions"] if r["kind"] == "banner"]
+    assert banners == [(400, 400)]
     assert preset["discovery"]["hud_map"]["model"] == "m"
     assert preset["feed"] == {"row_notices": True}  # a feed the map named has icon lines as kills
     assert mapper.released == 1
@@ -1162,6 +1171,66 @@ def test_a_discovered_preset_is_topped_up_once_and_keeps_what_it_changed(
     # once: the next analysis runs no discovery for it
     _, ran, stopped = _top_up(home, monkeypatch, _TopMapper(), _hud(_el("kill_feed", FEED)))
     assert ran == [] and stopped == []
+
+
+class _OffMapper(_TopMapper):
+    """A mapper with the map switched off (``hud_map`` false, #1485)."""
+
+    maps = False
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.said = 0
+
+    def usable(self, *, top_up: bool = False) -> bool:
+        raise AssertionError("no model check for the map when it is off")
+
+    def say_off(self) -> None:
+        self.said += 1
+
+
+def test_with_the_map_off_no_top_up_runs_and_nothing_is_recorded(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+
+    path, before = _installed(paths.presets_dir())
+    mapper = _OffMapper()
+    _, ran, stopped = _top_up(home, monkeypatch, mapper, _hud(_el("kill_feed", FEED)))
+    assert ran == [] and stopped == [] and mapper.said == 1
+    assert json.loads(path.read_text(encoding="utf-8")) == before
+    assert not list(home.rglob(hud_map.TRIED_FILE))
+
+
+def test_an_installed_preset_with_map_regions_is_read_the_same_with_the_map_off(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint import paths  # noqa: PLC0415
+    from cutpoint.events.regions import load_preset  # noqa: PLC0415
+
+    path, data = _installed(paths.presets_dir())
+    mapped = Region("vision_banner", 600, 40, 500, 60, "banner", gate="det", every=1)
+    data["regions"].append(mapped.key() | {"origin": "vision"})
+    data["discovery"]["hud_map"] = _hud(_el("kill_feed", FEED))
+    path.write_text(json.dumps(data), encoding="utf-8")
+    preset = load_preset("zonewar")
+    assert preset is not None
+    before = {r.name for r in preset.all_regions()}
+    assert {"vision_banner", "loadout"} <= before
+    _top_up(home, monkeypatch, _OffMapper(), None)
+    assert json.loads(path.read_text(encoding="utf-8")) == data  # found earlier: kept
+    again = load_preset("zonewar")
+    assert again is not None and {r.name for r in again.all_regions()} == before
+
+
+def test_feed_parts_inside_a_map_kill_feed_are_kept() -> None:
+    # a kill feed holds its parts on purpose (#1706): no containment rule for feeds (#1083)
+    feed = Region("vision_feed", 1400, 60, 480, 200, "feed", gate="det", every=1)
+    part = Region("feed", 1450, 80, 300, 60, "feed", gate="det", every=1)
+    kept = hud_map.drop_contained([feed, part], {"vision_feed"})
+    assert [r.name for r in kept] == ["vision_feed", "feed"]
+    regs = [feed.key()]
+    assert not hud_map.contained_same_kind((part.x, part.y, part.w, part.h), "feed", regs)
 
 
 def _install_with_empty_map(folder: Path, empty: dict[str, Any]) -> Path:
