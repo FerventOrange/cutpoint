@@ -263,7 +263,8 @@ Per source, from `events.json` (events of type `kill` of the source's file; a `m
 ## Labels from your edits
 
 - A source's `ui_labels` is the `ui/labels.json` that "Export clips" of `cutpoint ui` writes when labels from your edits are on (#1077): its `keep` and `skip` rows of the video whose file name is the input's (in any letter case) are ranked as `ranking_ui`, with the same metrics as hand labels.
-- One file can serve several sources, one per video; two sources that would read the same video's rows, a source with no row, a folder input or a bad row of its video (named by its number) refuse the manifest (exit 2). Videos no source reads are left out, counted in one INFO line.
+- One file can serve several sources, one per video; two sources that would read the same video's rows, a source with no row, rows of two videos whose names differ only in letter case, a folder input or a bad row of its video (named by its number) refuse the manifest (exit 2). Videos no source reads are left out, counted in one INFO line.
+- A symlinked input's rows are those of its target's file name, as `cutpoint ui` names it. Exactly one video name of the file may match the input's or its target's name in any letter case; rows of two such names are refused.
 - `why`, `rank`, `score`, `candidate` and the order `pairs` are not read: no metric uses the order of the edit.
 - They never take part in the gate, the coverage, the lost sources or the paired test, and a file with `labelled_by` `ui` given as `labels` is refused.
 - Each source records `ui_labels_sha256`, the hash of its own keeps and skips: another export that leaves that video's rows as they were keeps it.

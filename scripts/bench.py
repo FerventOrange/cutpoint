@@ -402,16 +402,23 @@ def _ui_made(path: Path) -> bool:
     return isinstance(data, dict) and data.get("labelled_by") == "ui"
 
 
-def load_ui_labels(path: Path, video: str, holdout: bool) -> tuple[dict[str, Any], set[str]]:
-    """The keeps and skips of the rows of ``video`` (a file name, matched case-insensitively) in
-    a ``cutpoint ui`` label file (``ui/labels.json``: ``"schema": 1``, ``"labelled_by": "ui"``)
-    as :func:`moment_eval.parse_labels` gives them, and the file's video names (lowercased).
-    Only ``rows`` are read, for one video or several alike; ``duration`` is the file's own when
-    its ``video`` is this one; ``why``, ``rank``, ``score``, ``candidate`` and ``pairs`` are not
-    read. Errors name a row by its number, never its content or the file's path.
+def load_ui_labels(
+    path: Path, videos: Sequence[str], holdout: bool
+) -> tuple[dict[str, Any], set[str]]:
+    """The keeps and skips of the rows of the video named one of ``videos`` (the input's file
+    name, then its link target's; matched case-insensitively) in a ``cutpoint ui`` label file
+    (``ui/labels.json``: ``"schema": 1``, ``"labelled_by": "ui"``) as
+    :func:`moment_eval.parse_labels` gives them, with ``video`` the name of ``videos`` the rows
+    hold, and the file's video names (lowercased). Only ``rows`` are read, for one video or
+    several alike; ``duration`` is the file's own when its ``video`` is this one; ``why``,
+    ``rank``, ``score``, ``candidate`` and ``pairs`` are not read. Errors name a row by its
+    number, never its content or the file's path.
+
+    Exactly one video name of the file, as written, may match: rows of names that differ
+    only in letter case, or of both a link's and its target's name, are of two videos.
 
     Raises:
-        ValueError: The file is not one, a row is bad, or no row is of ``video``.
+        ValueError: The file is not one, a row is bad, or not exactly one video name matches.
     """
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema") != 1 or data.get("labelled_by") != "ui":
@@ -419,15 +426,17 @@ def load_ui_labels(path: Path, video: str, holdout: bool) -> tuple[dict[str, Any
     rows = data.get("rows")
     if not isinstance(rows, list):
         raise ValueError("'rows' must be a list")
-    want = video.lower()
+    wanted = {v.lower(): v for v in reversed(videos)}  # the first name wins a tie of case
     names: set[str] = set()
+    cased: set[str] = set()  # the matching names as the file writes them
     ranges: dict[str, list[list[float]]] = {"keep": [], "skip": []}
     for i, r in enumerate(rows, 1):
         if not isinstance(r, dict) or not isinstance(r.get("video"), str):
             raise ValueError(f"row {i}: not an object with a 'video' file name")
         names.add(r["video"].lower())
-        if r["video"].lower() != want:
+        if r["video"].lower() not in wanted:
             continue
+        cased.add(r["video"])
         label, start, end = r.get("label"), r.get("start"), r.get("end")
         if label not in ranges:
             raise ValueError(f"row {i}: 'label' must be keep or skip")
@@ -437,8 +446,15 @@ def load_ui_labels(path: Path, video: str, holdout: bool) -> tuple[dict[str, Any
         ):
             raise ValueError(f"row {i}: needs 'start' and 'end' in seconds, 0 <= start < end")
         ranges[label].append([float(start), float(end)])
-    if want not in names:
-        raise ValueError(f"no row of the input's file {video!r}")
+    if not cased:
+        raise ValueError(f"no row of the input's file {videos[0]!r}")
+    if len(cased) > 1:
+        raise ValueError(
+            "has rows of more than one video named like the input (in another letter case, or "
+            "a link's and its target's name), so none is read"
+        )
+    want = next(iter(cased)).lower()
+    video = wanted[want]
     top = data.get("video")
     own = isinstance(top, str) and top.lower() == want and data.get("duration") is not None
     labels = me.parse_labels(
@@ -753,12 +769,14 @@ def _load_ui_labels(
     if src.input.is_dir():
         errors.append(f"{where}: 'ui_labels' needs an input of one file, not a folder")
         return
-    key = (src.ui_labels_path, src.input.name.lower())
-    if key in taken:
+    # the writer names a linked input's target (find_videos resolves links), maybe another name
+    videos_of = list(dict.fromkeys([src.input.name, Path(os.path.realpath(src.input)).name]))
+    keys = {(src.ui_labels_path, v.lower()) for v in videos_of}
+    if keys & taken:
         errors.append(f"{where}: the 'ui_labels' rows of its input are another source's too")
         return
     try:
-        labels, names = load_ui_labels(src.ui_labels_path, src.input.name, src.holdout)
+        labels, names = load_ui_labels(src.ui_labels_path, videos_of, src.holdout)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
         code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
         errors.append(f"{where}: 'ui_labels' not readable ({type(err).__name__}{code})")
@@ -766,7 +784,7 @@ def _load_ui_labels(
     except ValueError as err:
         errors.append(f"{where}: 'ui_labels' {err}")
         return
-    taken.add(key)
+    taken.update(keys)
     videos.setdefault(src.ui_labels_path, set()).update(names)
     src.ui_labels = labels
     src.ui_labels_sha256 = content_sha256({k: sorted(labels[k]) for k in ("keep", "skip")})
@@ -2046,7 +2064,7 @@ def score_source(
             )
         except Exception as err:  # noqa: BLE001 - report only: it must not stop the bench
             code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
-            out["errors"].append(f"ranking_ui: project not readable ({type(err).__name__}{code})")
+            out["errors"].append(f"ranking_ui: could not be scored ({type(err).__name__}{code})")
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
@@ -3036,7 +3054,7 @@ def compare_results(
         )
     if tune["ranking_ui"]["relabelled"]:  # the tune split only, as above
         warnings.append(
-            "labels from your edits not compared (another ui_labels group): "
+            "labels from your edits not compared (other keeps and skips, or in one run only): "
             + ", ".join(tune["ranking_ui"]["relabelled"])
         )
     tune["lost"] += _dropped(a, b, False, list(skip))
@@ -3335,7 +3353,8 @@ def _ui_delta_lines(ui: dict[str, Any]) -> list[str]:
         lines += _ranking_delta_rows(ui["a"], ui["b"])
     if ui["relabelled"]:
         ids = ", ".join(ui["relabelled"])
-        lines += ["", f"Labels from your edits not compared (another ui_labels group): {ids}"]
+        why = "other keeps and skips, or in one run only"
+        lines += ["", f"Labels from your edits not compared ({why}): {ids}"]
     return lines
 
 

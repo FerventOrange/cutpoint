@@ -207,6 +207,7 @@ limit is fixed.
 - Labels from your edits (`ui_labels`): clips you moved or removed in the workspace while the setting was off, and saved only after you turned it on, count as your labels at the next "Export clips". (#1077)
 - Labels from your edits (`ui_labels`): when a save of the sequence lands while an "Export clips" is starting, that export can write no order pairs and forget the pending ones; keeps and skips are not affected. (#1077)
 - Labels from your edits (`ui_labels`): the benchmark reads the keeps and skips of `ui/labels.json` per video, for one video or several, but not its order pairs: no benchmark metric measures the order of an edit. (#1077)
+- Labels from your edits (`ui_labels`): `ui/labels.json` names each video by its file name only, so the benchmark reads the rows of two videos of one project with the same file name in different folders as one video's; keep such recordings in separate projects. (#1077)
 
 ## 360
 
