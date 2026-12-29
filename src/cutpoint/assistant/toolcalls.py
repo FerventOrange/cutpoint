@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -257,7 +258,10 @@ class ToolCalls(TurnHost):
         else:
             if not query.strip():
                 return "error: query must be text", False
-            found = self.table.find(query, limit)
+            # a moment mostly an ad the query does not name is left out, before the limit
+            skip = self.table.left_out(query, self.text)
+            found = self.table.find(query, len(self.table.rank) if skip else limit)
+            found = [r for r in found if r not in skip][:limit]
         self._remember(found)
         self._emit(
             {
@@ -305,7 +309,12 @@ class ToolCalls(TurnHost):
         rows = []
         possible = []
         group: list[str] = []
+        skip = self.table.left_out(query, self.text)  # mostly an ad and not named: not given
+        skipped = False
         for hit, covered in got.hits:
+            if covered in skip:
+                skipped = True
+                continue
             cover = covered
             if cover is None:
                 cand = lookfor.new_moment(hit, query)
@@ -357,8 +366,10 @@ class ToolCalls(TurnHost):
         searched = "neither was searched" if len(parts) == 2 else "they were not searched"
         note = f" ({' and '.join(parts)}; {searched})" if parts else ""
         if not rows:
+            # the best frame can be one of a moment left out: its score is not given either
+            best = "" if skipped else f" (the best frame is {got.best}/10)"
             return (
-                f"no window matches closely (the best frame is {got.best}/10){note}; "
+                f"no window matches closely{best}{note}; "
                 "the footage probably does not show it, or find_moments may know it by words"
             ), False
         if any(r["confidence"] == "weak" or r.get("unconfirmed") for r in rows):
@@ -378,8 +389,7 @@ class ToolCalls(TurnHost):
         if isinstance(limit, bool) or not isinstance(limit, int):
             limit = words.DEFAULT_LIMIT
         limit = max(1, min(limit, words.MAX_LIMIT))
-        p = self.project
-        got = words.find(list(p.durations), p.words or _no_words, query, limit)
+        got = self._words_found(query, limit)
         apart, splice = ("", []) if got.hits or not got.with_words else self._apart(query)
         # the places given to the model go into chat.json too: a later message remembers them
         # (_hits_of)
@@ -427,6 +437,23 @@ class ToolCalls(TurnHost):
         )
         return context.data_block("words", body) + note + use, False
 
+    def _words_found(self, query: str, limit: int) -> words.Found:
+        """:func:`words.find` of ``query`` in the project's sources, without the hits that start
+        in a stretch the search leaves out as ad (:meth:`context.MomentTable.ad_spans`, #1862):
+        the limit and the total count only the hits kept, so a search whose hits were all left
+        out reads as one nobody says. Without such a stretch, :func:`words.find` as it is."""
+        p = self.project
+        spans = self.table.ad_spans(self.text)
+        if not spans:
+            return words.find(list(p.durations), p.words or _no_words, query, limit)
+        got = words.find(list(p.durations), p.words or _no_words, query, sys.maxsize)
+        kept = [
+            h
+            for h in got.hits
+            if not any(a <= h["start"] < b for a, b in spans.get(h["source"], ()))
+        ]
+        return words.Found(kept[:limit], len(kept), got.sources, got.with_words)
+
     def _remember_hits(self, hits: Iterable[Mapping[str, Any]]) -> None:
         """Note both edges of each find_words hit (``source``, ``start``, ``end``)."""
         for h in hits:
@@ -465,11 +492,7 @@ class ToolCalls(TurnHost):
         tokens = [w for w in query.split() if words.norm(w)]
         if len(set(tokens)) < 2:
             return "", []
-        p = self.project
-        found = {
-            t: words.find(list(p.durations), p.words or _no_words, t, 1)
-            for t in dict.fromkeys(tokens)
-        }
+        found = {t: self._words_found(t, 1) for t in dict.fromkeys(tokens)}
         said = ", ".join(f"{t!r} {f.total} times" for t, f in found.items())
         if any(not f.hits for f in found.values()):
             return f". Its words alone: {said}.", []

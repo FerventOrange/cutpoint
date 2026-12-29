@@ -348,7 +348,27 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   longer than asked. The reply gives the real length.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
-  name ("the sponsor read") or search for it, and the chat can still add it.
+  name ("the sponsor read") and the chat can still add it.
+- The model's moment searches (`find_moments`, `look_for`) leave such moments out too, unless the
+  query has two words of 3 or more letters of the moment's title ("meal box") or one of 5 or more
+  ("sponsor"), or your message names its id or title (its own or the one the moments list
+  shows); what it says does not count.
+- The model's word search (`find_words`) leaves out a hit that starts inside such a moment, or inside
+  the ad cut out of a moment, unless your message names that moment's id or title; a search whose
+  words are said only there reads as one nobody says.
+- When the model adds such a moment by an id it was never given (no search or details result in
+  this chat found it, and your message names neither its id nor its title), or adds a range
+  (`add_range`) that lies half or more inside one, the proposal goes back to it once; if it adds
+  it again, the chat leaves that add out and says so, and when nothing else is left the turn ends
+  with that line and how to add it anyway. `sequence apply` adds it by id as before.
+- A chat edge the model marks exact inside the ad cut out of a moment stays there only when your
+  message gives a time ("35:05", "2105 s", "from 12 minutes"); otherwise the export holds it out
+  of the ad and warns of the shortened row. Dragged edges and `sequence apply` are unchanged.
+- A time here is a position, not a length: a clock time ("35:05") always counts, and a number
+  with a unit ("2105 s") counts unless the chat reads it as the length you ask for ("make it 60
+  seconds long", "5 seconds longer").
+- When such an exact edge is held out of the ad, the whole op becomes plain: its other edge may
+  move as a plain edge does.
 - The model sees which of the moments it is shown are mostly an ad or had an ad cut out, and a
   proposal's rows show the same "Ad" / "Ad cut" badges as the moments list.
 - Themed talk picks leave out a conversation that is half or more in an ad, unless you ask for

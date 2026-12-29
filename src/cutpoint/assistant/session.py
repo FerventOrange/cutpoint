@@ -249,6 +249,15 @@ class Turn(Prompting, ToolCalls, Proposing):
         ]
         # how many of the edges are the earlier turns' (the rest are this turn's find_words)
         self._earlier_words = len(self._word_edges)
+        # the ad moments the earlier turns gave the model or named (Proposing._unseen_ads), of
+        # this ranking only: after a re-analysis a stored id may be another moment
+        self._earlier_ads = frozenset(
+            x
+            for t, e in zip(earlier, self.earlier, strict=True)
+            if not e["ids_changed"] and isinstance(ads := t.get("shown_ads"), list)
+            for x in ads
+            if isinstance(x, str)
+        )
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
         # earlier turns the last request did not show the model (window or room), for the page
         self.earlier_left_out = 0
@@ -424,6 +433,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 out["ranking_key"] = self.project.ranking_key
             if self.earlier_left_out:  # earlier turns the model was not shown, for the page's note
                 out["earlier_left_out"] = self.earlier_left_out
+            # the ad moments this conversation gave the model or named, for a later turn's adds
+            if (hidden := self.table.hidden()) and (ads := self._shown_ads(hidden)):
+                out["shown_ads"] = sorted(ads)
             return out
 
     def proposal(self, pid: str) -> dict[str, Any] | None:

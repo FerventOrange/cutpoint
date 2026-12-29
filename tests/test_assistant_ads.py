@@ -339,7 +339,8 @@ def test_a_proposal_marks_its_rows_of_moments_in_an_ad_for_the_page() -> None:
     fake = FakeProvider(
         [call("propose_edit", summary="Open on it", ops=[{"op": "add", "id": "m1", "at": 1}])]
     )
-    turn = run(fake, "open on the laugh", proj=proj)
+    # the message names the moment by its title: an add by an id never given is sent back (#1862)
+    turn = run(fake, "open on the big laugh", proj=proj)
     assert turn.status == "done", turn.error
     prop = next(e for e in turn.view()["events"] if e["kind"] == "proposal")
     assert [s["id"] for s in prop["after"]] == ["c1", "c2", "c3", "x9"]
