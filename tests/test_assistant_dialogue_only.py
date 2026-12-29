@@ -84,10 +84,14 @@ def test_the_marked_rows_stay_in_order_and_the_others_go(fields: dict[str, Any],
     t, fake = turn(fields, text=text)
     assert t.status == "done" and fake.requests == []  # no model call to choose
     (p,) = proposals(t)
-    assert [op["id"] for op in p["ops"]] == ["l1", "l2", "x9"]
+    assert [op["id"] for op in p["ops"]] == ["l1", "l2"]
     assert {op["op"] for op in p["ops"]} == {"remove"}
-    assert [r["id"] for r in p["after"]] == ["d1", "w1"]  # d2 is not added
-    assert p["summary"] == "Kept 2 dialogue clips and removed 3 other clips."
+    # d2 is not added; x9, no analysed moment, stays in its place
+    assert [r["id"] for r in p["after"]] == ["d1", "w1", "x9"]
+    assert p["summary"] == (
+        "Kept 2 dialogue clips, removed 2 other clips and left 1 clip that is not an analysed "
+        "moment as it is."
+    )
     assert p["suggestions"] == []
 
 
@@ -96,6 +100,38 @@ def test_a_piece_of_a_marked_moment_stays_and_its_edges_are_kept() -> None:
     t, _ = turn(KEEP, seq=[row("l1"), piece, row("l2")])
     (p,) = proposals(t)
     assert [(r["id"], r["start"], r["end"]) for r in p["after"]] == [("d1", 2.0, 5.0)]
+    assert p["summary"] == "Kept 1 dialogue clip and removed 2 other clips."
+
+
+@pytest.mark.parametrize("of", ["d1", "l1"], ids=["of-a-marked-moment", "of-an-unmarked-one"])
+def test_a_piece_with_an_id_of_its_own_stays_in_place(of: str) -> None:
+    """A piece a cut_range left has its own id: no moment is matched to it, marked or not."""
+    piece = {**row(of), "id": "p1", "start": row(of)["start"] + 1}
+    t, _ = turn(KEEP, seq=[row("l2"), piece, row("w1")])
+    (p,) = proposals(t)
+    assert [op["id"] for op in p["ops"]] == ["l2"]
+    assert [r["id"] for r in p["after"]] == ["p1", "w1"]
+
+
+@pytest.mark.parametrize(
+    ("counts", "line"),
+    [
+        ((1, 1, 0), "Kept 1 dialogue clip and removed 1 other clip."),
+        ((5, 9, 0), "Kept 5 dialogue clips and removed 9 other clips."),
+        (
+            (2, 1, 1),
+            "Kept 2 dialogue clips, removed 1 other clip and left 1 clip that is not an "
+            "analysed moment as it is.",
+        ),
+        (
+            (1, 3, 2),
+            "Kept 1 dialogue clip, removed 3 other clips and left 2 clips that are not "
+            "analysed moments as they are.",
+        ),
+    ],
+)
+def test_the_summary_counts_each_kind_of_clip(counts: tuple[int, int, int], line: str) -> None:
+    assert dialogue_only.kept_line(*counts) == line
 
 
 def _plain(t: session.Turn) -> list[tuple[Any, ...]]:
@@ -121,8 +157,17 @@ def _main_like(
         {"seq": [row("l1"), row("l2")]},  # the marked moments are not in the sequence
         {"cands": [], "seq": [row("l1"), row("x9", A, 80.0)]},  # no candidates
         {"seq": [row("d1"), row("w1")]},  # every row is dialogue: nothing to remove
+        {"seq": [row("x9", A, 80.0), row("x8", B, 0.0)]},  # no row is an analysed moment
+        {"seq": [row("d1"), row("x9", A, 80.0)]},  # dialogue and unknown rows: nothing to remove
     ],
-    ids=["no-marks", "none-in-sequence", "no-candidates", "all-dialogue"],
+    ids=[
+        "no-marks",
+        "none-in-sequence",
+        "no-candidates",
+        "all-dialogue",
+        "only-unknown-rows",
+        "dialogue-and-unknown-rows",
+    ],
 )
 def test_without_marked_rows_to_keep_the_model_s_turn_is_sent_byte_for_byte(
     monkeypatch: pytest.MonkeyPatch, kw: dict[str, Any]
@@ -169,7 +214,7 @@ def test_an_odd_mark_marks_nothing_and_raises_nothing(
 ) -> None:
     assert dialogue_only.marked({"id": "o1", **mark}) is False
     odd = [cand("o1", A, 0.0, **mark), cand("l1", A, 40.0)]
-    got, main = _main_like(monkeypatch, KEEP, cands=odd, seq=[row("x9", A, 0.0), row("l1")])
+    got, main = _main_like(monkeypatch, KEEP, cands=odd, seq=[row("o1", A, 0.0), row("l1")])
     assert json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
 
 

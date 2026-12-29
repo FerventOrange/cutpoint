@@ -3,9 +3,10 @@
 A message read as about dialogue (:attr:`intent.Intent.dialogue`) that keeps some of the clips
 (``keeps``) or starts over (``clear``), and asks nothing else, gets code's proposal before the
 model is asked: the rows whose moment a talk stretch nominated or widened
-(:mod:`cutpoint.dialogue_mark`) stay in their order, every other row is removed (#2278). Only the
-model can tell a dialogue bit by its label and snippet; the marks say it exactly. A sequence with
-no marked row, or nothing else to remove, is left to the model as before.
+(:mod:`cutpoint.dialogue_mark`) stay in their order, the other moments are removed and a clip
+that is no analysed moment stays as it is (#2278). The model can tell a dialogue bit only by its
+label and snippet; the marks say it exactly. A sequence with no marked row, or nothing to remove,
+is left to the model as before.
 """
 
 from __future__ import annotations
@@ -54,32 +55,43 @@ def marked(cand: Any) -> bool:
     return isinstance(widened, Mapping) and dialogue_mark.is_widened(cand)
 
 
-def kept_line(kept: int, removed: int) -> str:
-    """The summary of code's proposal: how many dialogue clips stay and how many others go."""
-    return (
-        f"Kept {kept} dialogue clip{'s' * (kept != 1)} and removed "
-        f"{removed} other clip{'s' * (removed != 1)}."
+def kept_line(kept: int, removed: int, left: int = 0) -> str:
+    """The summary of code's proposal: how many dialogue clips stay, how many other moments go
+    and, when there are any, how many clips that are not analysed moments stay as they are."""
+    head = f"Kept {kept} dialogue clip{'s' * (kept != 1)}"
+    gone = f"removed {removed} other clip{'s' * (removed != 1)}"
+    if not left:
+        return f"{head} and {gone}."
+    one = left == 1
+    rest = (
+        f"left {left} clip{'s' * (not one)} that {'is' if one else 'are'} not "
+        f"{'an analysed moment' if one else 'analysed moments'} as {'it is' if one else 'they are'}"
     )
+    return f"{head}, {gone} and {rest}."
 
 
 def offer(turn: TurnHost) -> bool:
-    """Propose the sequence's dialogue rows alone, when the message asks for it (:func:`asked`):
-    a row is dialogue when its moment (the candidate of its id, as the page's badge finds it) is
-    :func:`marked`; a row of no moment is not. False, and nothing shown, when it is not asked,
-    no row is dialogue, every row is, or the removals do not apply: the model's turn goes on."""
+    """Propose the sequence without its moments that are not dialogue, when the message asks for
+    it (:func:`asked`): a row is matched to its moment by its id, as the page's badge finds it;
+    a moment that is not :func:`marked` goes, a marked one stays, and a row of no moment (added
+    by hand, a range, a piece with an id of its own) stays as it is: nothing says what it is.
+    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed
+    or the removals do not apply: the model's turn goes on."""
     rows = turn.project.segments
     if not rows or not asked(turn.intent):
         return False
     cands = turn.table.candidates
-    dialogue = [marked(cands.get(s["id"])) for s in rows]
-    if all(dialogue) or not any(dialogue):
+    known = [s for s in rows if s["id"] in cands]
+    dialogue = sum(marked(cands[s["id"]]) for s in known)
+    gone = list(dict.fromkeys(s["id"] for s in known if not marked(cands[s["id"]])))
+    if not dialogue or not gone:
         return False
-    gone = list(dict.fromkeys(s["id"] for s, d in zip(rows, dialogue, strict=True) if not d))
     main = turn._checked_real([{"op": "remove", "id": i} for i in gone])[0]
     if main is None:
         return False
     kept = len(main.get("after") or [])
-    line = kept_line(kept, len(rows) - kept)
+    left = len(rows) - len(known)
+    line = kept_line(kept - left, len(rows) - kept, left)
     note = turn._edge_note(main, MAX_SUMMARY - len(line) - 1)
     turn._noted(main)
     event = {"kind": "proposal", **turn._numbered("p", f"{line} {note}".strip(), main)}

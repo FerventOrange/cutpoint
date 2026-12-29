@@ -385,7 +385,8 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   you set its edges.
 - A request to keep only the dialogue, or to start over with only the dialogue, is built by
   Cutpoint from the dialogue marks, without asking the model: the clips of moments a talk stretch
-  made or widened stay in their order and the other clips are removed, as one proposal to review.
+  made or widened stay in their order, the other moments are removed and a clip that is not an
+  analysed moment (added by hand, a range) stays as it is, as one proposal to review.
 
 </details>
 
