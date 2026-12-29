@@ -42,7 +42,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cutpoint.assistant import best_talk, context, errtext, intent, lookfor, ranking, talk, watch
+from cutpoint.assistant import (
+    best_talk,
+    context,
+    dialogue_only,
+    errtext,
+    intent,
+    lookfor,
+    ranking,
+    talk,
+    watch,
+)
 from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
@@ -502,7 +512,10 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _run(self) -> None:
         try:
             self._read_intent()
-            self._loop()
+            if dialogue_only.offer(self):  # built from the dialogue marks: no model call
+                self._finish("done")
+            else:
+                self._loop()
         except RepeatAbortedError as err:
             self._failed(f"{err} Try again, or reword your message.")
         except ProviderError as err:

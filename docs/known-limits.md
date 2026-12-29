@@ -68,6 +68,7 @@ limit is fixed.
 
 ## AI Chat
 
+- A request to keep only the dialogue is built from the dialogue marks only when the sequence has both marked and unmarked clips and the message asks nothing else (no length, no export setting); otherwise, and for a start over that only the model read (not the English patterns), the model chooses the clips from their titles. A clip of no moment counts as not dialogue. (#2278)
 - The pause-removal offer that code adds after "tighten it" or "cut the dead air" is held back when the message negates or says keep and the English patterns read no pauses request, so "no more dead air please" or "keep it tight" get only the model's reply; "leave the silences in", and negations in other languages, can still get the offer. (#1462)
 - For ops other than `snap`, a result line calls a clip "lengthened" or "shortened" by its range in the source, so a trim outward that stops the export from adding its usual tail can read "lengthened" when the exported clip got shorter. (#2164)
 - A clock time in a chat message ("the clip at 2:15") is read as a time of the edited video, for the line that tells the model which clip plays then as for the removal code offers; a time meant in the source recording is not understood. (#2216)

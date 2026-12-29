@@ -1,0 +1,225 @@
+"""A request to keep only the dialogue, or to start over with it, is built by code from the
+dialogue marks (#2278): the marked rows stay in their order, the others go, no model call."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from assistant_helpers import A, B, FakeProvider, durations
+from conftest import load_script, set_config
+from cutpoint.assistant import dialogue_only, intent, intent_reader, providers, session
+from cutpoint.assistant.providers import Reply
+
+NOMINATED = {"signals": {"events": {"nominated": ["dialogue-story"]}}}
+WIDENED = {"widened_from": {"start": 20.0, "end": 24.0, "label": "laughing"}}
+
+
+def cand(cid: str, source: str, start: float, **mark: Any) -> dict[str, Any]:
+    return {"id": cid, "source": source, "start": start, "end": start + 8, "score": 50, **mark}
+
+
+CANDS = [
+    cand("d1", A, 0.0, **NOMINATED),
+    cand("w1", A, 20.0, **WIDENED),
+    cand("l1", A, 40.0, label="laughter"),
+    cand("l2", B, 5.0, label="laughing"),
+    cand("d2", A, 60.0, **NOMINATED),  # marked, not in the sequence: never added
+]
+
+
+def row(cid: str, source: str = A, start: float = 0.0) -> dict[str, Any]:
+    c = next((c for c in CANDS if c["id"] == cid), None)
+    c = c or {"source": source, "start": start, "end": start + 8}
+    return {"id": cid, "source": c["source"], "start": c["start"], "end": c["end"], "label": ""}
+
+
+SEQ = [row("l1"), row("d1"), row("l2"), row("w1"), row("x9", A, 80.0)]  # x9: no moment
+
+KEEP = {"edit": True, "dialogue": True, "subject_is": "talk", "clips": "kept"}
+START_OVER = {"edit": True, "remove": True, "clear": True, "dialogue": True}
+START_OVER |= {"subject_is": "talk", "clips": "new"}
+TEXT = [Reply("Here is what I would do.", [], {}) for _ in range(8)]
+
+
+class _Reader:
+    """An intent reader that reads every message as the reply ``fields``."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.fields = fields
+
+    def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
+        reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
+        return intent_reader.parse(reply)
+
+
+def turn(
+    fields: dict[str, Any],
+    cands: list[Any] | None = None,
+    seq: list[Any] | None = None,
+    text: str = "x",
+) -> tuple[session.Turn, FakeProvider]:
+    """The turn of ``text`` read as ``fields`` (a clear the regexes read too: ``clear``, else
+    ``clear_model``), whose model answers in text."""
+    fake = FakeProvider(list(TEXT))
+    cands = list(CANDS if cands is None else cands)
+    proj = session.Project(cands, list(SEQ if seq is None else seq), durations(), "", "key0")
+    t = session.Turn(fake, proj, text, reader=_Reader(**fields))
+    t.start()
+    assert t.done.wait(10)
+    return t, fake
+
+
+def proposals(t: session.Turn) -> list[dict[str, Any]]:
+    return [e for e in t.view()["events"] if e["kind"] == "proposal"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "text"), [(KEEP, "x"), (START_OVER, "start over")], ids=["keep", "start-over"]
+)
+def test_the_marked_rows_stay_in_order_and_the_others_go(fields: dict[str, Any], text: str) -> None:
+    t, fake = turn(fields, text=text)
+    assert t.status == "done" and fake.requests == []  # no model call to choose
+    (p,) = proposals(t)
+    assert [op["id"] for op in p["ops"]] == ["l1", "l2", "x9"]
+    assert {op["op"] for op in p["ops"]} == {"remove"}
+    assert [r["id"] for r in p["after"]] == ["d1", "w1"]  # d2 is not added
+    assert p["summary"] == "Kept 2 dialogue clips and removed 3 other clips."
+    assert p["suggestions"] == []
+
+
+def test_a_piece_of_a_marked_moment_stays_and_its_edges_are_kept() -> None:
+    piece = {**row("d1"), "start": 2.0, "end": 5.0, "exact": True}
+    t, _ = turn(KEEP, seq=[row("l1"), piece, row("l2")])
+    (p,) = proposals(t)
+    assert [(r["id"], r["start"], r["end"]) for r in p["after"]] == [("d1", 2.0, 5.0)]
+
+
+def _plain(t: session.Turn) -> list[tuple[Any, ...]]:
+    return [(e["kind"], e.get("text"), e.get("ops")) for e in t.view()["events"]]
+
+
+def _main_like(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], **kw: Any
+) -> tuple[list[Any], list[Any]]:
+    """The events and requests of the turn with code's offer, then as on main (no offer)."""
+    t, fake = turn(fields, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(dialogue_only, "offer", lambda _turn: False)
+        t0, fake0 = turn(fields, **kw)
+    assert _plain(t) == _plain(t0) and t.status == t0.status == "done"
+    return fake.requests, fake0.requests
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"cands": [cand("l1", A, 40.0), cand("l2", B, 5.0)]},  # a project with no marks
+        {"seq": [row("l1"), row("l2")]},  # the marked moments are not in the sequence
+        {"cands": [], "seq": [row("l1"), row("x9", A, 80.0)]},  # no candidates
+        {"seq": [row("d1"), row("w1")]},  # every row is dialogue: nothing to remove
+    ],
+    ids=["no-marks", "none-in-sequence", "no-candidates", "all-dialogue"],
+)
+def test_without_marked_rows_to_keep_the_model_s_turn_is_sent_byte_for_byte(
+    monkeypatch: pytest.MonkeyPatch, kw: dict[str, Any]
+) -> None:
+    got, main = _main_like(monkeypatch, KEEP, **kw)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"edit": True, "dialogue": True, "subject_is": "talk", "clips": "new"},  # no keep/clear
+        KEEP | {"target_seconds": 60.0},  # a length too: the model's turn
+        KEEP | {"output": True},
+        {"edit": True, "clips": "kept"},  # keeps, not about dialogue
+        START_OVER,  # of "x": a clear only the model read (clear_model)
+    ],
+    ids=["dialogue-alone", "with-length", "with-export", "not-dialogue", "clear-model-only"],
+)
+def test_a_reading_that_asks_more_or_other_is_left_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    got, main = _main_like(monkeypatch, fields)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+ODD_MARKS = [
+    {"signals": None},
+    {"signals": "dialogue-story"},
+    {"signals": {"events": "dialogue-story"}},
+    {"signals": {"events": {"nominated": "dialogue-story"}}},
+    {"signals": {"events": {"nominated": [None, 3, True]}}},
+    {"widened_from": True},
+    {"widened_from": "yes"},
+    {"widened_from": None},
+    {"widened_from": {}},
+    {"widened_from": ["start", 1]},
+]
+
+
+@pytest.mark.parametrize("mark", ODD_MARKS, ids=[json.dumps(m) for m in ODD_MARKS])
+def test_an_odd_mark_marks_nothing_and_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch, mark: dict[str, Any]
+) -> None:
+    assert dialogue_only.marked({"id": "o1", **mark}) is False
+    odd = [cand("o1", A, 0.0, **mark), cand("l1", A, 40.0)]
+    got, main = _main_like(monkeypatch, KEEP, cands=odd, seq=[row("x9", A, 0.0), row("l1")])
+    assert json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+@pytest.mark.parametrize("value", [None, "x", 3, [], {}, ("dialogue-story",)])
+def test_marked_takes_any_value(value: Any) -> None:
+    assert dialogue_only.marked(value) is False
+
+
+def test_an_empty_sequence_is_left_to_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, main = _main_like(monkeypatch, KEEP, seq=[])
+    assert json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+# -- the two bench cases, through the bench's own path with a scripted model -----------------------
+ce = load_script("chat_eval")
+CASES = {c["id"]: c for c in ce.load_cases()}
+BENCH = {  # each case's reading on main with the local model (fields of the reader's reply)
+    "mx-keep-dialogue-only": KEEP,
+    "cl-start-over-dialogue": START_OVER,
+}
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from cutpoint.state import reset_state  # noqa: PLC0415
+
+    w = tmp_path / "work"
+    monkeypatch.setenv("CUTPOINT_PROJECTS_DIR", str(w / "projects"))
+    monkeypatch.setenv("CUTPOINT_CACHE_DIR", str(w / "cache"))
+    reset_state()
+    return w
+
+
+@pytest.mark.script
+@pytest.mark.parametrize("cid", list(BENCH))
+def test_the_bench_case_passes_its_checks_offline(
+    cid: str, work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = json.dumps({"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **BENCH[cid]})
+
+    def step(messages: list[dict[str, Any]]) -> Reply:
+        if messages[0]["content"].startswith(intent_reader.PROMPT):
+            return Reply(read, [], {})
+        return Reply("Here is what I would do.", [], {})
+
+    fake = FakeProvider([step] * 8)
+    fake.local = False
+    set_config(home, assistant={"consent": [providers.consent_key(fake)]})
+    monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    runner = ce.Runner(fake, ce.Budget(), work)
+    run = ce.run_all(runner, [CASES[cid]])["cases"][cid]["runs"][0]
+    assert {k: v for k, v in run["checks"].items() if v is not None} == {}
+    assert run["requests"] == 1  # the reader's alone
