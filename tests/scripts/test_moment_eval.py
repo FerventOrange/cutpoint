@@ -518,3 +518,17 @@ def test_sign_flip_p_exact_and_random():
     assert me.sign_flip_p(many, 7) == me.sign_flip_p(many, 7) == 1 / 10_001
     mixed = [0.1, -0.1] * 10
     assert me.sign_flip_p(mixed, 7) == 1.0
+
+
+def test_the_command_line_names_the_project_and_video_of_an_own_text_error(tmp_path, caplog):
+    """Labels of another file: the command line adds the project and the video to the text."""
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "highlights.json").write_text(
+        json.dumps({"sources": [{"path": "a.mp4", "duration": 50}], "candidates": []}),
+        encoding="utf-8",
+    )
+    labels = tmp_path / "l.json"
+    labels.write_text(json.dumps({"video": "b.mp4", "keep": [[0, 5]]}), encoding="utf-8")
+    assert me.main(["--project", str(project), "--labels", str(labels)]) == 1
+    assert f"{project}: 'b.mp4': no candidates from the labelled source" in caplog.text
