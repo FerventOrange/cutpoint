@@ -192,9 +192,9 @@ def _phone_times(phase: float, n: int = 30) -> list[str]:
 
 
 def test_a_constant_rate_on_a_coarser_clock_keeps_its_grid(monkeypatch):
-    """30000/1001 fps on a 1/600 clock rounded to 1 ms gives 3 or 4 runs (a real phone
-    recording: 3 in 126 of 168 phases, 4 in 42, never more): the grid is kept (an anchor), not the
-    plain read; 4 is what GRID_RUNS_MAX must let through."""
+    """30000/1001 fps on a 1/600 clock rounded to 1 ms gives 3 or 4 runs (this model
+    of a phone recording: 3 in 126 of 168 phases, 4 in 42, never more): the grid is kept (an
+    anchor), not the plain read; 4 is what GRID_RUNS_MAX must let through."""
     counts = set()
     for phase in (10.021, 10.0215, 10.0237, 10.0261):
         anchor, runs = _anchor_runs(monkeypatch, _phone_times(phase), grid=(30000, 1001))
