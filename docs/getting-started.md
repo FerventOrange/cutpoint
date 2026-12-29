@@ -404,11 +404,12 @@ Ollama runs local models. Cutpoint works without it. These features use it:
   fallback: the `gaming` style when the footage leans to gameplay, else `action` (`funny` for
   `--kind funny-moments` either way), with the `style_ambiguous` warning. Action footage without telemetry
   is only recognised by the vision model.
-- `analyze` and `edit` steps that read frames or text with a model: the HUD map (off with `--no-hud-map`) and the gameplay
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
   feed labels (vision model, also off with `--no-vision-detect`; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see
   [Dialogue reader](commands.md#dialogue-reader)). Each is skipped when no model answers.
+- The HUD map is off with `--no-hud-map` or `"hud_map": false` ([hud_map](configuration.md#hud_map)).
 - `analyze --vision` and `edit --vision`: a vision model rates the default edit's moments and a few just below its cut. It is off
   unless you ask for it per run or turn it on by default with "Rate frames with vision
   model" in the UI's Models tab, which saves [`"vision": true`](configuration.md#vision)

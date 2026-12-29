@@ -1413,6 +1413,28 @@ def test_no_vision_gives_the_hud_discovery_no_vision_map(
         assert got == [("lab", "mapper")] and len(made) == len(labelers) == 1 and lines == []
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_the_hud_map_switch_reaches_the_mapper(tmp_path, monkeypatch, on) -> None:
+    """With ``hud_map`` off the mapper is still made (the feed labels' vision handle), but
+    makes no map (#1485)."""
+    from cutpoint.events import feed_labels  # noqa: PLC0415
+    from cutpoint.events.killfeed import OcrParams  # noqa: PLC0415
+
+    made: list[dict[str, Any]] = []
+    monkeypatch.setattr(pipeline, "_discover", lambda *a, **k: {})
+    monkeypatch.setattr(hud_map, "make_mapper", lambda *a, **k: made.append(k) or "mapper")
+    monkeypatch.setattr(feed_labels, "make_labeler", lambda *a, **k: "lab")
+    run = SimpleNamespace(
+        project=tmp_path, sources=[], hl={"settings": {}}, stats={}, timings={},
+        vision_detect_off=False, timeout_warned=set(),
+    )  # fmt: skip
+    pipeline._ocr_discovery(
+        run, OcrParams(hud_map=on), _rater(), 0.0, discover=None, bursts=40, scope="user",
+        hint="", context=None, prefetch=None,
+    )  # fmt: skip
+    assert made == [{"maps": on}] and run.mapper == "mapper"
+
+
 # --------------------------------------------------------------------------- real overlays (#1348)
 
 

@@ -252,8 +252,8 @@ and `events` (see [game streams](workflows/game-streams.md)):
   too) they follow this key.
 - Not affected: the feed labels, their re-discovery and the footage check.
 - With it off, regions a map found earlier stay in the preset and are read, until the preset
-  is discovered again (a label update or stale feed parts); the old file is kept beside the
-  new one.
+  is discovered again (a label update, stale feed parts, or a geometry update of footage that
+  is not 16:9); the old file is kept beside the new one.
 - [`vision_detect`](#vision_detect) `false` keeps it off whatever this key says.
 - Other values are rejected.
 

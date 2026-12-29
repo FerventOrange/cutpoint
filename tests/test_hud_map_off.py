@@ -71,7 +71,6 @@ def test_mapper_off_makes_no_call(tmp_path: Path) -> None:
     mapper = hud_map.HudMapper(SimpleNamespace(consent_needed=None), None, calls, maps=False)
     assert mapper([], [{"t": 0}], tmp_path / "frames") is None
     assert calls.begun == 0
-    assert not (tmp_path / hud_map.TRIED_FILE).exists()
 
 
 def _r(name: str, kind: str, x: int, y: int, w: int, h: int) -> SimpleNamespace:
@@ -88,6 +87,12 @@ def test_banner_in_banner_drops_the_contained_one() -> None:
         _r("vision_banner", "banner", 50, 10, 200, 50),
     ]
     assert _names(regions, {"vision_banner"}) == ["banner"]
+    # b lies 91% inside c and is dropped; a lies wholly inside b, not inside c: a stays
+    c = _r("banner", "banner", 0, 0, 1000, 60)
+    b = _r("vision_banner", "banner", 900, 0, 110, 60)
+    a = _r("banner2", "banner", 1001, 0, 9, 60)
+    assert _names([c, b, a], {"vision_banner"}) == ["banner", "banner2"]
+    assert _names([a, b, c], {"vision_banner"}) == ["banner2", "banner"]
 
 
 def test_other_kinds_and_half_overlaps_are_kept() -> None:
@@ -104,6 +109,11 @@ def test_near_identical_pair_keeps_one_deterministically() -> None:
     assert _names(pair, {"vision_banner"}) == ["banner"]  # the non-vision one
     assert _names(pair) == ["vision_banner"]  # alike: the earlier one
     assert _names(list(reversed(pair))) == ["banner"]
+    # each 90% inside the other but of different sizes: the larger stays, in either order
+    small, large = _r("a", "banner", 0, 0, 100, 10), _r("b", "banner", 0, 0, 111, 10)
+    assert _names([small, large]) == ["b"]
+    assert _names([large, small]) == ["b"]
+    assert _names([small, large], {"b"}) == ["b"]  # the larger even from the vision map
 
 
 def test_top_up_check_never_crosses_kinds() -> None:

@@ -612,6 +612,10 @@ def test_top_up_adds_a_score_and_a_replay_once_and_only_where_the_preset_lacks_t
     data = _preset(Region("banner", 400, 400, 600, 100, "banner", gate="det"))
     _, changes = hud_map.top_up(data, _hud(banner), [])
     assert changes["added"] == []
+    # nor inside a larger banner it overlaps too little for the overlap check (#1083)
+    data = _preset(Region("banner", 100, 350, 1400, 250, "banner", gate="det"))
+    new, changes = hud_map.top_up(data, _hud(banner), [])
+    assert changes["added"] == [] and [r["name"] for r in new["regions"]] == ["banner"]
 
 
 def test_top_up_adds_no_oversized_banner() -> None:
@@ -1031,7 +1035,9 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
         top = min((p for p in proposals if p["kind"] == "feed"), key=lambda p: p["y"])
         on = (top["x"], top["y"], top["w"], top["h"])
         seen.update(name=top["name"], on=on)
-        return {"model": "m", "elements": [_el("kill_feed", on), _el("replay", (800, 60, 300, 60))]}
+        banners = [_el("objective_banner", b) for b in ((400, 400, 600, 100), (450, 410, 200, 50))]
+        elements = [_el("kill_feed", on), _el("replay", (800, 60, 300, 60)), *banners]
+        return {"model": "m", "elements": elements}
 
     asked: list[list[str]] = []
 
@@ -1058,6 +1064,9 @@ def test_a_map_labels_proposals_adds_regions_and_spares_the_labeler(
     assert preset["discovery"]["labels"][seen["name"]]["into"] == feed["name"]
     replay = [r for r in preset["regions"] if r["kind"] == "replay"]
     assert len(replay) == 1 and replay[0]["origin"] == "vision"
+    # the banner inside the map's other banner only repeats its reads (#1083)
+    banners = [(r["x"], r["y"]) for r in preset["regions"] if r["kind"] == "banner"]
+    assert banners == [(400, 400)]
     assert preset["discovery"]["hud_map"]["model"] == "m"
     assert preset["feed"] == {"row_notices": True}  # a feed the map named has icon lines as kills
     assert mapper.released == 1

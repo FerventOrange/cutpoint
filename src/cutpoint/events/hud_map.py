@@ -1594,25 +1594,26 @@ def contained_same_kind(rect: Rect | None, kind: str, regs: list[dict[str, Any]]
 
 def drop_contained(regions: list[Any], vision: set[str]) -> list[Any]:
     """``regions`` (a discovery's, :class:`~cutpoint.events.discover.Region`) without each one
-    lying :data:`CONTAINED_SHARE` of its area inside another of the same kind (#1083); the
-    larger stays. Of a near-identical pair (each that far inside the other) the one not from
-    the vision map (``vision``: their names) stays, as it has the pixel and OCR evidence the
-    map only repeats; of two alike the earlier, so the result does not depend on chance."""
+    lying :data:`CONTAINED_SHARE` of its area inside a kept one of the same kind (#1083), in
+    their order. The larger stays, even of a pair each that far inside the other. Of two
+    equal in area the one not from the vision map (``vision``: their names) stays, as it has
+    the pixel and OCR evidence the map only repeats; of two alike the earlier, so the result
+    does not depend on chance. Only a kept region drops another, so none is lost to a
+    container that is itself dropped."""
 
     def box(r: Any) -> Rect:
         return (r.x, r.y, r.w, r.h)
 
-    def beats(j: int, i: int) -> bool:  # region j makes region i redundant
-        a, b = regions[i], regions[j]
-        if a.kind != b.kind or a.kind in CONTAINED_KEEP_KINDS:
-            return False
-        if _share_inside(box(b), box(a)) < CONTAINED_SHARE:  # a's share inside b
-            return False
-        if _share_inside(box(a), box(b)) < CONTAINED_SHARE:
-            return True  # b is the larger
-        return ((a.name in vision) > (b.name in vision)) or (
-            (a.name in vision) == (b.name in vision) and j < i
-        )
+    def key(i: int) -> tuple[int, bool, int]:
+        r = regions[i]
+        return (-(max(r.w, 0) * max(r.h, 0)), r.name in vision, i)
 
-    n = len(regions)
-    return [r for i, r in enumerate(regions) if not any(beats(j, i) for j in range(n) if j != i)]
+    kept: list[int] = []
+    for i in sorted(range(len(regions)), key=key):
+        a = regions[i]
+        if a.kind in CONTAINED_KEEP_KINDS or not any(
+            regions[j].kind == a.kind and _share_inside(box(regions[j]), box(a)) >= CONTAINED_SHARE
+            for j in kept
+        ):
+            kept.append(i)
+    return [regions[i] for i in sorted(kept)]

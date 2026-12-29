@@ -72,7 +72,7 @@ class OcrParams:
     # ``ocr_det_skip`` or ``--ocr-det-skip``. In the raw read's key, so in the key through it
     det_skip: bool = False
     # the discovery asks the vision model for a HUD map (#1485); config.json ``hud_map`` or
-    # ``--hud-map``. Not in the key: a map shows in the preset's regions, which are
+    # ``--hud-map``. Not in the key: a map shows in the preset's regions, which are in the key
     hud_map: bool = True
 
     def key(self, game: str | None, preset: HudPreset | None = None) -> dict[str, Any]:
