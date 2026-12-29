@@ -41,6 +41,10 @@ The manifest (keep it and the label files out of the repository; paths are relat
 - ``menus`` (optional, with ``menus_sha256``, the file's sha256): a menu-time label file
   (:func:`load_menu_file`); the source is then also scored on the menu time the OCR layer found
   (:func:`score_menus`, from the project's ``events.json``).
+- ``kills`` (optional, with ``kills_sha256``): a kill label file (:func:`load_kill_file`). Every
+  source in a ``gameplay-*`` bucket or with one is reported on the kills of its ``events.json``
+  (:func:`score_kills`); with one also on kill credit recall and precision. Reported only,
+  never gated; no player name enters the results or the report.
 - ``holdout``: never analyzed or reported unless ``--holdout``. ``holdout_sha256`` is the sha256
   of the sorted holdout ids joined by newlines; a manifest whose holdout ids do not give it is
   refused (``--rehash`` prints the hash to store; the script never rewrites the manifest).
@@ -48,7 +52,7 @@ The manifest (keep it and the label files out of the repository; paths are relat
 Per source and variant, one at a time: ``<cutpoint> analyze <input> --style auto --out
 <bench>/runs/<variant>/<id> --json <variant args>``, with ``CUTPOINT_HOME=<bench>/home``,
 ``CUTPOINT_CACHE_DIR=<bench>/cache`` (``--cache``, or the variant's own ``cache``) and the user's
-models folder. ``<cutpoint>`` is the
+models folder, without ``CUTPOINT_CONFIG``. ``<cutpoint>`` is the
 variant's ``cutpoint`` (a list, or a string split like a shell command line), else
 ``python -m cutpoint`` of the interpreter running this script. A run whose stamp (cutpoint,
 version, git state, edition, variant args, input sizes and times) matches is reused
@@ -97,6 +101,7 @@ from cutpoint import __version__, extras, folders, paths, reset_state
 from cutpoint import cache as source_cache
 from cutpoint.category import CATEGORIES
 from cutpoint.events.menu_spans import source_menu_spans
+from cutpoint.events.tracker import replay_spans
 from cutpoint.ffmpeg_utils import FFmpegError, probe
 from cutpoint.intervals import merge
 from cutpoint.sources import MAX_PARTS, READ_ERRORS_FILE
@@ -182,6 +187,29 @@ NEUTRAL_CATEGORIES = ("cutscene", "replay", "banner", "offgame", "overlay")
 MENU_TOLERANCE_S = 1.0  # label edges are about this accurate (see score_menus)
 MENU_SPAN_MIN_S = 1.0  # missed and false menu spans this long are listed per source
 MENU_METRICS = ("menu_tp_s", "menu_fp_s", "menu_fn_s")
+#: Kill labels (``kills`` files): a label matches a kill of events.json this close in time, one to
+#: one (:func:`match_times`); a label's time is when its row first shows in the kill feed.
+KILL_TOLERANCE_S = 1.5
+#: The kill counts of a source's events.json, summed per bucket (:func:`kill_summary`); reported
+#: only, never gated.
+KILL_METRICS = (
+    "kills_read",
+    "credited",
+    "credited_tags",
+    "credited_popup",
+    "replay_kills",
+    "replay_spans",
+)
+#: The counts of a source with kill labels (:func:`score_kills`), summed per bucket.
+KILL_LABEL_COUNTS = (
+    "live_labels",
+    "credit_hits",
+    "credited_covered",
+    "credited_covered_hits",
+    "replay_labels",
+    "replay_hits",
+    "replay_credited",
+)
 SMI_QUERY = [
     "nvidia-smi",
     "--query-gpu=index,memory.used,memory.total,utilization.gpu",
@@ -295,6 +323,76 @@ def load_menu_file(path: Path, video: str) -> list[dict[str, Any]]:
     return out
 
 
+#: The keys a kill file (:func:`load_kill_file`) and each of its kills may have.
+KILL_FILE_KEYS = ("schema", "video", "duration", "labelled_by", "reviewed", "covered", "kills")
+KILL_KEYS = ("t", "replay", "unsure", "note", "frame_sha256")
+
+
+def _unknown_key(data: dict[str, Any], known: Sequence[str], where: str) -> None:
+    """A ValueError naming (cut to 40 characters) the first key of ``data`` not in ``known``."""
+    extra = next((k for k in data if k not in known), None)
+    if extra is not None:
+        raise ValueError(f"{where}: unknown key {extra[:40]!r} (known: {', '.join(known)})")
+
+
+def load_kill_file(path: Path, video: str) -> dict[str, Any]:
+    """A kill label file (``"schema": 1``, ``video`` the source's file name ``video``,
+    ``covered`` the sorted ``[start, end]`` stretches whose kills are all listed, ``kills`` the
+    player's kills, each ``{"t", "replay"}`` inside a ``covered`` stretch, with ``replay`` true
+    for a kill shown again and an optional one-line ``note`` that is never read further) as
+    ``{"covered": [(start, end)], "kills": [{"t", "replay"}]}`` in seconds, kills in time order.
+
+    Raises:
+        ValueError: The file is not one (the first problem).
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        raise ValueError(f'{path}: expected a JSON object with "schema": 1')
+    if data.get("video") != video:
+        raise ValueError(f"{path}: video {data.get('video')!r} is not the source's file {video!r}")
+    _unknown_key(data, KILL_FILE_KEYS, str(path))
+    if not isinstance(data.get("reviewed", False), bool):
+        raise ValueError(f"{path}: 'reviewed' must be true or false")
+    duration = _time(data["duration"], f"{path}: duration") if "duration" in data else None
+    raw_covered, raw_kills = data.get("covered"), data.get("kills")
+    if not isinstance(raw_covered, list):
+        raise ValueError(f"{path}: 'covered' must be a list of [start, end] stretches")
+    if not isinstance(raw_kills, list):
+        raise ValueError(f"{path}: 'kills' must be a list of kills")
+    covered: list[tuple[float, float]] = []
+    for i, c in enumerate(raw_covered, 1):
+        where = f"{path}: covered {i}"
+        if not isinstance(c, list) or len(c) != 2:
+            raise ValueError(f"{where}: not a [start, end] pair")
+        start, end = _time(c[0], f"{where}: start"), _time(c[1], f"{where}: end")
+        if start >= end:
+            raise ValueError(f"{where}: start {start:g} is not before end {end:g}")
+        if duration is not None and end > duration:
+            raise ValueError(f"{where}: end {end:g} is after the duration {duration:g}")
+        if covered and start < covered[-1][1]:
+            raise ValueError(f"{where}: starts before the one before it ends (sort them)")
+        covered.append((start, end))
+    kills: list[dict[str, Any]] = []
+    for i, k in enumerate(raw_kills, 1):
+        where = f"{path}: kills {i}"
+        if not isinstance(k, dict):
+            raise ValueError(f"{where}: not an object")
+        _unknown_key(k, KILL_KEYS, where)
+        t = _time(k.get("t"), f"{where}: t")
+        if duration is not None and t > duration:
+            raise ValueError(f"{where}: t {t:g} is after the duration {duration:g}")
+        if not any(a <= t <= b for a, b in covered):
+            raise ValueError(f"{where}: t {t:g} is outside every 'covered' stretch")
+        for flag in ("replay", "unsure"):
+            if not isinstance(k.get(flag, False), bool):
+                raise ValueError(f"{where}: '{flag}' must be true or false")
+        note = k.get("note", "")
+        if not isinstance(note, str) or "\n" in note or "\r" in note:
+            raise ValueError(f"{where}: 'note' must be text of one line")
+        kills.append({"t": t, "replay": k.get("replay", False)})
+    return {"covered": covered, "kills": sorted(kills, key=lambda k: k["t"])}
+
+
 @dataclass
 class Source:
     id: str
@@ -308,6 +406,8 @@ class Source:
     also: tuple[str, ...] = ()  # further categories a detection may give and count right
     menus_path: Path | None = None
     menus: list[dict[str, Any]] | None = None  # :func:`load_menu_file` spans
+    kills_path: Path | None = None
+    kills: dict[str, Any] | None = None  # :func:`load_kill_file` labels
 
 
 @dataclass
@@ -482,6 +582,10 @@ def load_manifest(path: Path) -> Manifest:
             _load_menus(src, s, base, where, errors)
         elif "menus_sha256" in s:
             errors.append(f"{where}: 'menus_sha256' without 'menus'")
+        if s.get("kills") is not None:
+            _load_kills(src, s, base, where, errors)
+        elif "kills_sha256" in s:
+            errors.append(f"{where}: 'kills_sha256' without 'kills'")
         sources.append(src)
     variants: list[Variant] = []
     for i, v in enumerate(data.get("variants") or [], 1):
@@ -522,6 +626,31 @@ def _load_menus(
     if raw.get("menus_sha256") != digest:
         errors.append(
             f"{where}: 'menus_sha256' is {raw.get('menus_sha256')!r} but the menus file's sha256 "
+            f"is {digest}; check the file and store that"
+        )
+
+
+def _load_kills(
+    src: Source, raw: dict[str, Any], base: Path, where: str, errors: list[str]
+) -> None:
+    """``src.kills`` from the source's ``kills`` file, pinned by its ``kills_sha256`` (as
+    :func:`_load_menus`); problems go to ``errors``."""
+    if not isinstance(raw["kills"], str) or not raw["kills"]:
+        errors.append(f"{where}: 'kills' must be a file path")
+        return
+    src.kills_path = paths.absolute(base / raw["kills"])
+    if src.input.is_dir():
+        errors.append(f"{where}: 'kills' needs an input of one file, not a folder")
+        return
+    try:
+        src.kills = load_kill_file(src.kills_path, src.input.name)
+    except (OSError, ValueError) as err:
+        errors.append(f"{where}: {err}")
+        return
+    digest = file_sha256(src.kills_path)
+    if raw.get("kills_sha256") != digest:
+        errors.append(
+            f"{where}: 'kills_sha256' is {raw.get('kills_sha256')!r} but the kills file's sha256 "
             f"is {digest}; check the file and store that"
         )
 
@@ -1616,11 +1745,155 @@ def detected_menu_spans(project: Path) -> list[tuple[float, float]]:
     return [(float(a), float(b)) for s in source_menu_spans(ev).values() for a, b in s]
 
 
-def score_source(
-    source: Source, project: Path, runs: int, seed: int, min_overlap: float
+def _file_name(path: Any) -> str:
+    """The file name of a path of any system (a project made on Windows has ``\\``)."""
+    return re.split(r"[\\/]", str(path))[-1]
+
+
+def kill_events(project: Path, videos: Collection[str] | None) -> dict[str, Any]:
+    """The kills of the project's ``events.json`` (``type`` ``kill``; a ``multikill`` is no
+    kill) of the source files named one of ``videos`` (None: every source), without names: each
+    ``{"t", "credited", "popup", "replay"}`` in time order. ``credited`` is the player's kill
+    (``player_kill``, never on a replay kill), ``popup`` a credit the player's popup gave
+    (``credit`` or ``entry`` ``"popup"``). Also its replay markers that count as replays
+    (:func:`cutpoint.events.tracker.replay_spans`), a list of spans per source, and whether
+    the run had player tags (``settings.ocr.tags``; None without OCR settings), never the tags.
+
+    Raises:
+        Exception: No events.json, or not one (any error of a malformed file).
+    """
+    ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    if not isinstance(ev, dict) or not isinstance(ev.get("events"), list):
+        raise ValueError("events.json has no events list")
+    events = [e for e in ev["events"] if videos is None or _file_name(e.get("source")) in videos]
+    kills = []
+    for e in events:
+        if e.get("type") != "kill":
+            continue
+        d = e.get("details") or {}
+        replay = bool(d.get("replay"))
+        kills.append(
+            {
+                "t": float(e["start"]),
+                "credited": bool(d.get("player_kill")) and not replay,
+                "popup": "popup" in (d.get("credit"), d.get("entry")),
+                "replay": replay,
+            }
+        )
+    markers: dict[str, list[dict[str, Any]]] = {}  # per source: each has a timeline of its own
+    for e in events:
+        if e.get("type") == "replay":
+            markers.setdefault(str(e.get("source")), []).append(
+                {
+                    "type": "replay",
+                    "t": e["start"],
+                    "end": e["end"],
+                    "sightings": (e.get("details") or {}).get("sightings", 1),
+                }
+            )
+    ocr = (ev.get("settings") or {}).get("ocr")
+    return {
+        "kills": sorted(kills, key=lambda k: k["t"]),
+        "replay_spans": [replay_spans(m) for m in markers.values()],
+        "tags_set": bool(ocr.get("tags")) if isinstance(ocr, dict) else None,
+    }
+
+
+def match_times(a: Sequence[float], b: Sequence[float], tolerance: float) -> list[tuple[int, int]]:
+    """The most one-to-one pairs ``(i, j)`` of the sorted times ``a`` and ``b`` that are at most
+    ``tolerance`` apart (in time order: the earlier of two unmatched times that cannot pair is
+    passed over)."""
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if abs(a[i] - b[j]) <= tolerance:
+            out.append((i, j))
+            i, j = i + 1, j + 1
+        elif a[i] < b[j]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _ratio(num: int, den: int) -> float | None:
+    return num / den if den else None
+
+
+def _kill_ratios(lab: dict[str, Any]) -> dict[str, Any]:
+    """The shares of the kill label counts ``lab`` (None when they divide by 0)."""
+    return lab | {
+        "credit_recall": _ratio(lab["credit_hits"], lab["live_labels"]),
+        "credit_precision": _ratio(lab["credited_covered_hits"], lab["credited_covered"]),
+        "replay_marked": _ratio(lab["replay_hits"], lab["replay_labels"]),
+    }
+
+
+def score_kills(
+    found: dict[str, Any], labels: dict[str, Any] | None, tolerance: float = KILL_TOLERANCE_S
 ) -> dict[str, Any]:
-    """Detection, (with labels) ranking and (with menu labels) menu time of one analyzed
-    project."""
+    """Kill counts of :func:`kill_events` ``found``: ``kills_read`` (not replays),
+    ``credited`` (``credited_popup`` of them by the popup, ``credited_tags`` the rest),
+    ``replay_kills``, ``replay_spans`` and ``replay_s`` (the replay markers, and their seconds
+    merged per source),
+    ``tags_set``. With kill ``labels`` (:func:`load_kill_file`), ``labels`` holds the counts
+    of :data:`KILL_LABEL_COUNTS` and their shares: ``credit_recall`` = live labels matched to a
+    credited kill / live labels; ``credit_precision`` = credited kills inside ``covered``
+    matched to a live label / credited kills inside ``covered``; ``replay_marked`` = replay
+    labels matched to a replay kill / replay labels; ``replay_credited`` = replay labels
+    matched to a credited kill no live label took (should be 0). Matches are one to one
+    within ``tolerance`` (:func:`match_times`)."""
+    kills = found["kills"]
+    credited = [k for k in kills if k["credited"]]
+    replays = [k for k in kills if k["replay"]]
+    out: dict[str, Any] = {
+        "kills_read": len(kills) - len(replays),
+        "credited": len(credited),
+        "credited_tags": sum(not k["popup"] for k in credited),
+        "credited_popup": sum(k["popup"] for k in credited),
+        "replay_kills": len(replays),
+        "replay_spans": sum(len(s) for s in found["replay_spans"]),
+        "replay_s": round(sum(_length(merge(s)) for s in found["replay_spans"]), 2),
+        "tags_set": found["tags_set"],
+        "tolerance_s": tolerance,
+        "labels": None,
+    }
+    if labels is None:
+        return out
+    live = [k["t"] for k in labels["kills"] if not k["replay"]]
+    again = [k["t"] for k in labels["kills"] if k["replay"]]
+    times = [k["t"] for k in credited]
+    hits = match_times(live, times, tolerance)
+    taken = {j for _, j in hits}
+    # precision matches on its own: the recall matching may take a kill just outside
+    # ``covered`` and leave the one inside unmatched
+    inside = [t for t in times if any(a <= t <= b for a, b in labels["covered"])]
+    rest = [t for j, t in enumerate(times) if j not in taken]
+    out["labels"] = _kill_ratios(
+        {
+            "live_labels": len(live),
+            "credit_hits": len(hits),
+            "credited_covered": len(inside),
+            "credited_covered_hits": len(match_times(live, inside, tolerance)),
+            "replay_labels": len(again),
+            "replay_hits": len(match_times(again, [k["t"] for k in replays], tolerance)),
+            "replay_credited": len(match_times(again, rest, tolerance)),
+        }
+    )
+    return out
+
+
+def score_source(
+    source: Source,
+    project: Path,
+    runs: int,
+    seed: int,
+    min_overlap: float,
+    kill_tolerance: float = KILL_TOLERANCE_S,
+) -> dict[str, Any]:
+    """Detection, (with labels) ranking, (with menu labels) menu time and (in a ``gameplay-*``
+    bucket or with kill labels) kill credit of one analyzed project. Without kill labels a
+    project without a readable events.json gets ``kills`` None and no problem line; with them
+    the problem line names the error's type (and errno) only: no content of the file, no path."""
     out: dict[str, Any] = {"detection": None, "ranking": None, "errors": []}
     if source.menus is not None:
         out["menus"] = None
@@ -1628,6 +1901,26 @@ def score_source(
             out["menus"] = score_menus(detected_menu_spans(project), source.menus)
         except (OSError, ValueError) as err:
             out["errors"].append(f"menus: {err}")
+    if source.kills is not None or source.bucket.startswith("gameplay-"):
+        out["kills"] = None
+        # events.json names a linked input's target (analyze resolves links); a --reuse project
+        # may have been made from the input's own name
+        videos = (
+            {source.input.name, Path(os.path.realpath(source.input)).name}
+            if source.input.is_file()
+            else None
+        )
+        found = None
+        try:
+            found = kill_events(project, videos)
+        except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
+            if source.kills is not None:
+                code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+                out["errors"].append(
+                    f"kills: events.json not readable ({type(err).__name__}{code})"
+                )
+        if found is not None:
+            out["kills"] = score_kills(found, source.kills, kill_tolerance)
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
@@ -1659,6 +1952,11 @@ def source_entry(source: Source) -> dict[str, Any]:
         **(
             {"menus": str(source.menus_path), "menus_sha256": file_sha256(source.menus_path)}
             if source.menus_path
+            else {}
+        ),
+        **(
+            {"kills": str(source.kills_path), "kills_sha256": file_sha256(source.kills_path)}
+            if source.kills_path
             else {}
         ),
     }
@@ -1835,10 +2133,48 @@ def menu_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
     return out
 
 
+def kill_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per bucket (and ``all``): the kill counts of the sources with kills summed (as
+    :func:`score_kills`), how many had player tags set, and over those with kill labels
+    (``labelled``) the label counts summed and the shares of the sums (``labels`` None
+    without one)."""
+    out: dict[str, dict[str, Any]] = {}
+    for s in sources:
+        k = s.get("kills")
+        if k is None:
+            continue
+        for key in (s["bucket"], ALL):
+            b = out.setdefault(
+                key,
+                {
+                    "sources": 0,
+                    "tags_set": 0,
+                    **dict.fromkeys(KILL_METRICS, 0),
+                    "replay_s": 0.0,
+                    "labelled": 0,
+                    "labels": None,
+                },
+            )
+            b["sources"] += 1
+            b["tags_set"] += bool(k["tags_set"])
+            for name in KILL_METRICS:
+                b[name] += k[name]
+            b["replay_s"] = round(b["replay_s"] + k["replay_s"], 2)
+            if k["labels"] is not None:
+                b["labelled"] += 1
+                lab = b["labels"] or dict.fromkeys(KILL_LABEL_COUNTS, 0)
+                b["labels"] = {n: lab[n] + k["labels"][n] for n in KILL_LABEL_COUNTS}
+    for b in out.values():
+        if b["labels"] is not None:
+            b["labels"] = _kill_ratios(b["labels"])
+    return out
+
+
 def _split_summary(sources: Sequence[dict[str, Any]]) -> dict[str, Any]:
     out = {"detection": detection_summary(sources), "ranking": ranking_summary(sources)}
     menus = menu_summary(sources)
-    return out | ({"menus": menus} if menus else {})
+    kills = kill_summary(sources)
+    return out | ({"menus": menus} if menus else {}) | ({"kills": kills} if kills else {})
 
 
 def summarize(sources: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -1902,10 +2238,15 @@ def compare_issues(a: dict[str, Any], b: dict[str, Any]) -> tuple[list[str], lis
     for key in ("seed", "runs"):
         if sa.get(key) != sb.get(key):
             warnings.append(f"{key} differs: {sa.get(key)} -> {sb.get(key)} (beats noise shifts)")
+    ta, tb = sa.get("kill_tolerance_s"), sb.get("kill_tolerance_s")
+    if ta is not None and tb is not None and ta != tb:
+        warnings.append(f"kill_tolerance_s differs: {ta} -> {tb} (kill labels are not compared)")
     return warnings, refusals
 
 
-#: Per source, what must be the same in both runs for them to be compared.
+#: Per source, what must be the same in both runs for them to be compared. ``kills_sha256`` is
+#: not one: kill labels that differ leave only the source's kill labels out (:func:`kill_delta`),
+#: as kill credit never takes part in the gate.
 LABEL_KEYS = ("category", "also", "bucket", "holdout", "labels_sha256", "menus_sha256")
 
 
@@ -1953,6 +2294,31 @@ def _dropped(
 def _covered(delta: dict[str, Any]) -> bool:
     """Whether any source was scored in both runs, for detection, ranking or menus."""
     return any(delta[k]["b"] for k in ("detection", "ranking", "menus"))
+
+
+def kill_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """:func:`kill_summary` of A and B over the sources with kills in both. Their kill labels
+    count only when both runs scored the same kill file (``kills_sha256``) with the same
+    tolerance; the other sources with kill labels in either run are listed in ``relabelled``
+    and counted without them. Reported only: never in the gate."""
+    xs, ys, relabelled = [], [], []
+    for x, y in pairs:
+        kx, ky = x.get("kills"), y.get("kills")
+        if not (kx and ky):
+            continue
+        same = (
+            kx["labels"] is not None
+            and ky["labels"] is not None
+            and x.get("kills_sha256") == y.get("kills_sha256")
+            and kx["tolerance_s"] == ky["tolerance_s"]
+        )
+        if not same:
+            if kx["labels"] is not None or ky["labels"] is not None:
+                relabelled.append(y["id"])
+            x, y = x | {"kills": kx | {"labels": None}}, y | {"kills": ky | {"labels": None}}
+        xs.append(x)
+        ys.append(y)
+    return {"a": kill_summary(xs), "b": kill_summary(ys), "relabelled": relabelled}
 
 
 def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -2009,6 +2375,7 @@ def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[
             "b": menu_summary([y for _, y in menu_pairs]),
         },
         "edit": edit_delta(rank_pairs),
+        "kills": kill_delta(pairs),
         "sources": rows,
         "lost": lost,
         "transcripts": transcript_identity(pairs),
@@ -2506,6 +2873,11 @@ def compare_results(
     ]
     pairs = _split_pairs(a, b, False, list(skip))
     tune = split_delta(pairs)
+    if tune["kills"]["relabelled"]:  # the tune split only: no holdout id is named
+        warnings.append(
+            "kill labels not compared (another kill file or tolerance): "
+            + ", ".join(tune["kills"]["relabelled"])
+        )
     tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
@@ -2642,6 +3014,46 @@ def _menu_table(menus: dict[str, Any], sources: Sequence[dict[str, Any]]) -> lis
     return lines
 
 
+KILL_HEAD = (
+    "kills read | credited | by tags | by popup | replay kills | replay spans | replay s | "
+    "credit recall | credit precision | replay marked | replay credited"
+)
+KILL_NOTE = (
+    "Reported only, never gated. Tags set: whether the run had player tags (never the names); "
+    "the label columns need a kill label file."
+)
+
+
+def _kill_cells(k: dict[str, Any]) -> list[str]:
+    """The counts of :func:`score_kills` or :func:`kill_summary` ``k``, then its label shares
+    and replays credited (``-`` without kill labels)."""
+    cells = [*(str(k[n]) for n in KILL_METRICS), _n(k["replay_s"])]
+    lab = k["labels"]
+    if lab is None:
+        return [*cells, "-", "-", "-", "-"]
+    shares = [_pct(lab[n]) for n in ("credit_recall", "credit_precision", "replay_marked")]
+    return [*cells, *shares, str(lab["replay_credited"])]
+
+
+def _kill_table(kills: dict[str, Any], sources: Sequence[dict[str, Any]]) -> list[str]:
+    """Kill credit per source with kills, then per bucket (sums)."""
+    lines = [
+        f"| source / bucket | tags set | {KILL_HEAD} |",
+        "|---" * 13 + "|",
+    ]
+    for s in sources:
+        k = s.get("kills")
+        if k:
+            lines.append(
+                f"| {s['id']} | {_yes_no(k['tags_set'])} | " + " | ".join(_kill_cells(k)) + " |"
+            )
+    for b in [*[b for b in BUCKETS if b in kills], ALL]:
+        k = kills[b]
+        cells = " | ".join(_kill_cells(k))
+        lines.append(f"| **{b}** | {k['tags_set']}/{k['sources']} | {cells} |")
+    return [*lines, "", KILL_NOTE]
+
+
 EDIT_TITLE = f"default edit (clips) / highlights ({me.HIGHLIGHTS_TOTAL:g} s)"
 EDIT_UNKNOWN = "?: the edits are not in this results file; re-run the bench"
 
@@ -2704,6 +3116,28 @@ def _edit_delta_table(edit: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _kill_delta_lines(kills: dict[str, Any]) -> list[str]:
+    """Per bucket, A -> B of the kill counts and label shares (none without kills in both)."""
+    ka, kb = kills["a"], kills["b"]
+    if not kb:
+        return []
+    lines = [
+        "",
+        "Kill credit (sources with kills in both; A -> B; reported only, never gated):",
+        "",
+    ]
+    lines += [f"| bucket | tags set | {KILL_HEAD} |", "|---" * 13 + "|"]
+    for bucket in [*[b for b in BUCKETS if b in kb], ALL]:
+        x, y = ka[bucket], kb[bucket]
+        tags = f"{x['tags_set']}/{x['sources']} -> {y['tags_set']}/{y['sources']}"
+        cells = [f"{c} -> {d}" for c, d in zip(_kill_cells(x), _kill_cells(y), strict=True)]
+        lines.append(f"| {bucket} | {tags} | " + " | ".join(cells) + " |")
+    if kills["relabelled"]:
+        ids = ", ".join(kills["relabelled"])
+        lines += ["", f"Kill labels not compared (another kill file or tolerance): {ids}"]
+    return lines
+
+
 def _delta_lines(delta: dict[str, Any]) -> list[str]:
     lines = ["Detection (sources scored in both):", ""]
     lines += [
@@ -2762,6 +3196,7 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
         if unknown:
             lines.append("")
             lines.append("?: short labels missed is not in this results file; re-run the bench")
+    lines += _kill_delta_lines(delta["kills"])
     if delta["lost"]:
         lines += ["", "Scored in A, not in B: " + ", ".join(delta["lost"])]
     lines += ["", "Per source:", ""]
@@ -3012,6 +3447,9 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
         if tune.get("menus"):
             tuned = [s for s in r["sources"] if not s["holdout"]]
             lines += ["", f"## {name}: menu time (tune)", "", *_menu_table(tune["menus"], tuned)]
+        if tune.get("kills"):
+            tuned = [s for s in r["sources"] if not s["holdout"]]
+            lines += ["", f"## {name}: kill credit (tune)", "", *_kill_table(tune["kills"], tuned)]
         held = r["summary"].get("holdout")
         if held:
             lines += [
@@ -3027,6 +3465,9 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
             if held.get("menus"):
                 shown = [s for s in r["sources"] if s["holdout"]]
                 lines += ["", *_menu_table(held["menus"], shown)]
+            if held.get("kills"):
+                shown = [s for s in r["sources"] if s["holdout"]]
+                lines += ["", *_kill_table(held["kills"], shown)]
         errs = [(s["id"], e) for s in r["sources"] for e in s.get("errors") or []]
         if errs:
             lines += ["", f"Problems ({name}):", ""] + [f"- {i}: {e}" for i, e in errs]
@@ -3054,6 +3495,7 @@ def run_bench(
     seed: int,
     min_overlap: float,
     argv: list[str],
+    kill_tolerance: float = KILL_TOLERANCE_S,
 ) -> list[dict[str, Any]]:
     """Run (or reuse) and score every source for every variant; one results dict per variant.
     ``cache`` is the shared cache, for the variants without their own."""
@@ -3130,7 +3572,7 @@ def run_bench(
                 err = f"analyze failed: {why}" if why else "analyze failed"
                 entry |= {"detection": None, "ranking": None, "errors": [err]}
             else:
-                entry |= score_source(source, project, runs, seed, min_overlap)
+                entry |= score_source(source, project, runs, seed, min_overlap, kill_tolerance)
             if run["status"] in ("ok", "reused"):  # a given folder's cache is not known
                 entry |= recorded_transcript(variant, source, project, vcache, seeded)
                 entry |= recorded_audio(variant, source, vcache)
@@ -3152,6 +3594,7 @@ def run_bench(
                     "runs": runs,
                     "seed": seed,
                     "min_overlap": min_overlap,
+                    "kill_tolerance_s": kill_tolerance,
                     "sample_interval_s": interval,
                     "cache": str(vcache),
                     "holdout": holdout,
@@ -3243,6 +3686,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs", type=int, default=me.DEFAULT_RUNS, help="random span draws (1000)")
     ap.add_argument("--seed", type=int, default=me.DEFAULT_SEED, help="control seed (7)")
     ap.add_argument("--min-overlap", type=float, default=me.DEFAULT_MIN_OVERLAP)
+    ap.add_argument(
+        "--kill-tolerance",
+        type=float,
+        default=KILL_TOLERANCE_S,
+        help=f"seconds a kill label may be from a kill read ({KILL_TOLERANCE_S:g})",
+    )
     rules = GateRules()
     ap.add_argument("--gate-ambiguous-pp", type=float, default=rules.ambiguous_pp)
     ap.add_argument("--gate-keep-drop", type=float, default=rules.keep_drop)
@@ -3337,6 +3786,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--runs must be at least 1")
     if not 0 < args.min_overlap <= 1:
         ap.error("--min-overlap must be above 0 and at most 1")
+    if args.kill_tolerance < 0:
+        ap.error("--kill-tolerance must be 0 or more")
     try:
         m = load_manifest(args.manifest)
         if args.rehash:
@@ -3360,6 +3811,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with stop_signals_as_interrupt(), bench_lock(machine_lock()):
             os.environ.update(bench_env(bench, args.home, args.cache))
+            if os.environ.pop("CUTPOINT_CONFIG", None):  # the bench home's config.json, not yours
+                logger.warning(
+                    "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
+                    "home's config.json"
+                )
             reset_state()  # the config of the bench home from here on
             results = run_bench(
                 m,
@@ -3375,6 +3831,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 min_overlap=args.min_overlap,
                 argv=sys.argv[1:] if argv is None else list(argv),
+                kill_tolerance=args.kill_tolerance,
             )
             comparisons = [compare_results(results[0], r, rules, args.holdout) for r in results[1:]]
             report = render_report(results, comparisons)
