@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -185,7 +186,7 @@ class Proposing(Offers):
     def _checked_mapped(self, mapped: Any, asked: bool) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` of ``mapped``, the model's ops with real ids."""
         unseen = ""  # the page's line on an add of an unseen ad left out (_unseen_ads)
-        mapped = self._ad_exact(mapped)
+        mapped = self._ad_trims(self._ad_exact(mapped))
         if asked:
             mapped, unseen = self._unseen_ads(mapped)
             if mapped is None:
@@ -234,35 +235,58 @@ class Proposing(Offers):
         (:meth:`_shown_ads`), or an add_range mostly inside one (:func:`_range_in`), is sent
         back once a turn; asked again, the add is left out and ``line`` tells the page (with how
         to add it on purpose when nothing else is left). An order on an empty sequence counts as
-        its adds (:func:`_orders_as_adds`, as :meth:`_repaired` reads it). Without such a
-        moment, or with the check off, ``mapped`` goes on as it is."""
+        its adds (:func:`_orders_as_adds`, as :meth:`_repaired` reads it). An add_range mostly
+        inside the cut-off ad of a trimmed moment (:meth:`_cut_ads`) is sent back and left out
+        the same way, named by that moment. Without such a moment, or with the check off,
+        ``mapped`` goes on as it is."""
         hidden = self.table.hidden() if isinstance(mapped, list) else set()
-        if not hidden or "unseen_ad" in SEND_BACK_OFF:
+        cut = self._cut_ads() if isinstance(mapped, list) else {}
+        if not (hidden or cut) or "unseen_ad" in SEND_BACK_OFF:
             return mapped, ""
         ops = _orders_as_adds(mapped, bool(self.project.segments))
         unseen = hidden - self._shown_ads(hidden)
         cands = self.table.candidates
-        # each op's unseen ad: an add's id, or the moment an add_range lies mostly inside
+        # each op's unseen ad: an add's id, or the moment an add_range lies mostly inside (a
+        # hidden one's span or a trimmed one's cut-off ad); None for any other op
         hits = [_added_id(op) or _range_in(op, cands, unseen) for op in ops]
-        bad = list(dict.fromkeys(r for r in hits if r and r in unseen))
+        hits = [
+            r if r in unseen else _range_in(op, cands, cut, cut)
+            for op, r in zip(ops, hits, strict=True)
+        ]
+        bad = list(dict.fromkeys(r for r in hits if r))
         if not bad:
             return mapped, ""
         self._fires("unseen_ad", {"ops": mapped})
-        names = ", ".join(self.table.name(r) for r in bad)
-        one = len(bad) == 1
+        # a hidden moment the model was not shown, and a trimmed one it was, whose cut-off ad
+        # a range lies in: each has its own words
+        hid = [r for r in bad if r in unseen]
+        ads = ", ".join(self.table.name(r) for r in bad if r not in unseen)
+        names = ", ".join(self.table.name(r) for r in hid)
+        one = len(hid) == 1
         if "unseen_ad" not in self._sent_back:
             self._sent_back.add("unseen_ad")
-            return None, (
+            why = [
                 f"{names} {'is' if one else 'are'} not one of the moments you were shown; "
                 f"choose from the listed moments, or search for {'it' if one else 'them'} first"
-            )
+            ] if hid else []  # fmt: skip
+            if ads:
+                why.append(f"the add_range lies in the ad cut out of {ads}; choose one outside it")
+            return None, "; ".join(why)
         logger.info("assistant: an add of an ad moment the model was not shown is left out")
         rest = [op for op, r in zip(ops, hits, strict=True) if r not in bad]
-        what = "a moment that is mostly an ad" if one else "moments that are mostly ads"
-        line = f"The assistant added {names}, {what}, unasked; Cutpoint left that out."
-        if not rest:  # the turn ends with this line alone: how to add it on purpose too
-            line += f" To add {'it' if one else 'them'} anyway, name {names} in your message."
-        return rest, line
+        lines = []
+        if hid:
+            what = "a moment that is mostly an ad" if one else "moments that are mostly ads"
+            lines.append(f"The assistant added {names}, {what}, unasked; Cutpoint left that out.")
+            if not rest:  # the turn ends with this line alone: how to add it on purpose too
+                it = "it" if one else "them"
+                lines.append(f"To add {it} anyway, name {names} in your message.")
+        if ads:
+            lines.append(
+                f"The assistant added a range inside the ad cut out of {ads}; Cutpoint left it "
+                f"out. To add it anyway, name {ads} or give a time in your message."
+            )
+        return rest, " ".join(lines)
 
     def _shown_ads(self, hidden: Collection[str]) -> set[str]:
         """Of the ``hidden`` moments, those the model was given in this conversation: found by
@@ -282,6 +306,13 @@ class Proposing(Offers):
         :meth:`context.MomentTable.left_out`)."""
         return self.table.named(real, self.text)
 
+    def _cut_ads(self) -> dict[str, list[tuple[float, float]]]:
+        """By real id, the cut-off ad of each trimmed moment the user's message does not name
+        (:meth:`context.MomentTable.cut_off`); none when it gives a time (:func:`_says_time`):
+        a range there is the user's own."""
+        cut = self.table.cut_off(self.text)
+        return {} if not cut or _says_time(self.text, self.intent) else cut
+
     def _ad_exact(self, mapped: Any) -> Any:
         """The model's ``mapped`` ops (real ids) with ``"exact"`` dropped from each add, trim or
         add_range that would hold an edge inside the ad of a trimmed moment (#1862), unless the
@@ -293,6 +324,84 @@ class Proposing(Offers):
         if not trimmed or not isinstance(mapped, list) or _says_time(self.text, self.intent):
             return mapped
         return [_plain_in_ad(op, cands, trimmed) for op in mapped]
+
+    def _ad_trims(self, mapped: Any) -> Any:
+        """The model's ``mapped`` ops (real ids) with each trim of a trimmed moment's row that
+        moves an edge outward into or past its cut-off ad (#1862) holding that edge at the
+        bound (:func:`_held_trim`), unless the user's message gives a time
+        (:func:`_says_time`): a trim's moved edge is sticky, which ``ad_mark.ad_bounds`` leaves
+        as the user's own, so a lead-in the model chose would start in the ad. A held edge is
+        planned as the rest of the trim (sticky at the bound). Without a trimmed moment, as
+        they are."""
+        cands = self.table.candidates
+        if not isinstance(mapped, list) or not any(_is_trim(op) for op in mapped):
+            return mapped
+        trimmed = [c for c in cands.values() if c.get("ad_status") == TRIMMED]
+        if not trimmed or _says_time(self.text, self.intent):
+            return mapped
+        out, has_rows = list(mapped), bool(self.project.segments)
+        for i, op in enumerate(out):
+            # a trim of no id the hold can read is left to the ops check, which refuses it
+            sid = op.get("id") if _is_trim(op) else None
+            c = _trimmed_of(op, cands)
+            if not isinstance(sid, str) or (c is None and sid in cands):
+                continue  # another op, or the row of a moment with no ad cut out
+            rows = self._rows_after(_orders_as_adds(out[:i], has_rows), out)
+            row = next((r for r in rows or [] if r.get("id") == sid), None)
+            if row is not None and c is None:  # a piece a cut_range left of a moment's row
+                c = _piece_of(row, trimmed)
+            if row is None or c is None:
+                continue
+            held = self._snap_held(out[:i], _held_trim(op, row, c), row, c, out)
+            if held is op:
+                continue
+            logger.info("assistant: a trim into a trimmed moment's ad is held at its bound")
+            out[i] = held
+        return out
+
+    def _snap_held(
+        self,
+        head: list[Any],
+        op: dict[str, Any],
+        row: Mapping[str, Any],
+        c: Mapping[str, Any],
+        ops: list[Any],
+    ) -> dict[str, Any]:
+        """The trim ``op`` (as :func:`_held_trim` left it) of ``row``, the row of the trimmed
+        moment ``c`` after the ops ``head`` (of ``ops``), with an end it moves later that the
+        phrase snap carries past ``c``'s ``max_end`` (into the ad) given instead at the last
+        phrase end after the row's end and at or before ``max_end``, else at ``max_end`` itself
+        where the snap leaves it, else at the row's end (the trim changes nothing there, which
+        the model hears as for any such trim). ``op`` as it is otherwise."""
+        bound, p = c.get("max_end"), self.project
+        if not isinstance(bound, int | float) or p.edges is None:
+            return op
+        if row.get("exact") or op.get("exact"):  # an exact end is not snapped
+            return op
+        has_rows = bool(p.segments)
+
+        def end_of(trim: dict[str, Any]) -> float | None:
+            after = self._rows_after(_orders_as_adds([*head, trim], has_rows), ops)
+            now = next((r for r in after or [] if r.get("id") == row["id"]), None)
+            return None if now is None else float(now["end"])
+
+        was = float(row["end"])
+        got = end_of(op)
+        if got is None or got <= max(was, bound) + 1e-6:
+            return op
+        src, snap = str(row["source"]), p.edges.phrase_end
+        try:  # each phrase's end, from the middle of each of its words
+            ends = {
+                snap(src, (float(w["start"]) + float(w["end"])) / 2) for w in p.edges.words(src)
+            }
+        except (OSError, KeyError, TypeError, ValueError):  # no words: max_end alone is tried
+            ends = set()
+        plain = {k: v for k, v in op.items() if k != "end_delta"}
+        for e in [*sorted((e for e in ends if was < e <= bound), reverse=True), float(bound)]:
+            trim = {**plain, "end": e}
+            if (now := end_of(trim)) is not None and was < now <= bound + 1e-6:
+                return trim
+        return {**plain, "end": was}
 
     def _no_change(self) -> dict[str, Any]:
         """A proposal that changes nothing: the sequence as it is, for a proposal whose
@@ -328,6 +437,9 @@ class Proposing(Offers):
             if fix is None or fix[0] in SEND_BACK_OFF:
                 return None, problem
             key, ops, line, made = fix
+            # the hold read the rows before the repair, where an op it fixed was refused (B2 of
+            # #2277): read again on the repaired ops; a held trim is held as it is
+            ops = self._ad_trims(ops)
             keys.append(key)
             lines.append(line)
             move = made or move
@@ -1918,23 +2030,107 @@ def _says_time(text: str, read: intent.Intent) -> bool:
     return False
 
 
-def _range_in(op: Any, cands: Mapping[str, Mapping[str, Any]], ids: Iterable[str]) -> str | None:
+def _range_in(
+    op: Any,
+    cands: Mapping[str, Mapping[str, Any]],
+    ids: Iterable[str],
+    spans: Mapping[str, list[tuple[float, float]]] | None = None,
+) -> str | None:
     """The moment of ``ids`` (real ids of ``cands``, hidden ones) an ``add_range`` ``op`` (real
     source) lies mostly inside: its span covers at least :data:`AD_DROP_SHARE` of the range, the
-    share that drops a moment as mostly an ad; None for any other op or range."""
+    share that drops a moment as mostly an ad; None for any other op or range. With ``spans``,
+    by id, those stretches instead of each moment's span (a trimmed one's cut-off ad)."""
     if not isinstance(op, dict) or op.get("op") != "add_range":
         return None
     a, b = op.get("start"), op.get("end")
     if not isinstance(a, int | float) or not isinstance(b, int | float) or b <= a:
         return None
+    if spans is not None and (_num(a) is None or _num(b) is None):  # a bool: the check's
+        return None
     for r in ids:
         c = cands[r]
         if c.get("source") != op.get("source"):
             continue
-        inside = min(b, float(c["end"])) - max(a, float(c["start"]))
+        parts = spans[r] if spans is not None else [(float(c["start"]), float(c["end"]))]
+        inside = sum(max(0.0, min(b, hi) - max(a, lo)) for lo, hi in parts)
         if inside >= AD_DROP_SHARE * (b - a):
             return r
     return None
+
+
+def _is_trim(op: Any) -> bool:
+    return isinstance(op, dict) and op.get("op") == "trim"
+
+
+def _piece_of(
+    row: Mapping[str, Any], trimmed: Iterable[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """The trimmed moment of ``trimmed`` a plain ``row`` of no moment's id was cut from (a
+    ``cut_range`` / ``keep_range`` piece): the one of its source (by real path) whose current
+    span (after the trim) it overlaps, as ``ad_mark._cut_from`` matches such a row for the
+    export (a row only in the cut-out ad is no piece: the export gives it no bounds); None for
+    an exact row (an add_range's: its own edges), none or several. A moment edited by hand is
+    skipped."""
+    if row.get("exact") is True:
+        return None
+    try:
+        real, a, b = os.path.realpath(str(row["source"])), float(row["start"]), float(row["end"])
+    except (KeyError, TypeError, ValueError):  # edited by hand: as saved
+        return None
+    hits = []
+    for c in trimmed:
+        try:  # one moment edited by hand matches nothing; the others still do
+            was = c.get("ad_trimmed_from")
+            if isinstance(was, Mapping):  # read as ad_rows_by_id reads it: unreadable, skipped
+                _ = float(was["start"]), float(was["end"])
+            if os.path.realpath(str(c["source"])) != real:
+                continue
+            if min(b, float(c["end"])) > max(a, float(c["start"])):
+                hits.append(c)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return hits[0] if len(hits) == 1 else None
+
+
+def _trimmed_of(op: Any, cands: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The trimmed moment (#1862) a ``trim`` ``op`` (real ids) is of, by its row's id; None
+    for any other op or row."""
+    if not isinstance(op, dict) or op.get("op") != "trim":
+        return None
+    c = cands.get(str(op.get("id")))
+    return c if c is not None and c.get("ad_status") == TRIMMED else None
+
+
+def _held_trim(op: dict[str, Any], row: Mapping[str, Any], c: Mapping[str, Any]) -> dict[str, Any]:
+    """The trim ``op`` of ``row`` (as it is before the op), the row of the trimmed moment ``c``,
+    with each edge it puts past ``c``'s bound (``min_start`` / ``max_end``, into the ad) given
+    at that bound instead; but a sticky or exact edge of ``row`` already past it is the user's
+    own: the trim moves it no further out, and inward as asked. ``op`` itself when it puts no
+    edge so. An edge left at or inside the bound is as asked. An op with an edge that is no
+    number of seconds (a bool, a string) is left as it is, for the ops check to refuse."""
+    keys = ("start", "end", "start_delta", "end_delta")
+    if any(op.get(k) is not None and _num(op.get(k)) is None for k in keys):
+        return op
+    out = op
+    for edge, key, way in (("start", "min_start", -1.0), ("end", "max_end", 1.0)):
+        bound, was = _num(c.get(key)), _num(row.get(edge))
+        given, delta = _num(op.get(edge)), _num(op.get(f"{edge}_delta"))
+        if bound is None or was is None:
+            continue
+        if given is not None:
+            to = given
+        elif delta is not None:
+            to = was + delta
+        else:
+            continue
+        own = row.get(f"sticky_{edge}") is True or row.get("exact") is True
+        if own and way * (was - bound) > 0:  # the user's edge in the ad: no further out
+            stop = was if way * (to - was) > 0 else None
+        else:
+            stop = bound if way * (to - bound) > 0 else None
+        if stop is not None:
+            out = {k: v for k, v in out.items() if k != f"{edge}_delta"} | {edge: float(stop)}
+    return out
 
 
 def _plain_in_ad(
