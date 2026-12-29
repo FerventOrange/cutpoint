@@ -132,6 +132,29 @@ def test_pieces_are_exact_keep_the_label_and_take_ids_as_a_range_split() -> None
     assert [r["id"] for r in tighten([row()]).after] == [r["id"] for r in out.after]
 
 
+def test_tighten_pieces_of_a_trimmed_moment_are_exact_at_the_planned_edges() -> None:
+    """#1862: a row of a moment trimmed to 9.5-16 for an ad, its plain end left at 17.5 in the
+    ad, plans that end at the trim (:func:`ad_bounds`, as the EdgePlanner lays it over); tighten
+    cuts its pieces at the planned edges and makes them exact, so the export moves none of
+    their edges and none goes back into the ad."""
+    from cutpoint.ad_mark import ad_bounds, ad_rows_by_id  # noqa: PLC0415
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    cand = {"id": moment_id(A, 9.5, 16.0), "source": A, "start": 9.5, "end": 16.0, "score": 50,
+            "ad_status": "trimmed", "max_end": 16.0,
+            "ad_trimmed_from": {"start": 9.5, "end": 17.5}}  # fmt: skip
+    by_id = ad_rows_by_id([cand], moment_id)
+    saved = row(cand["id"])
+    planned = {**saved, **ad_bounds(saved, by_id)}
+    assert planned["end"] == 16.0
+    out = tighten([saved], planner=Planner({A: WORDS}, edges={saved["id"]: (9.5, 16.0)}))
+    assert out.error is None and len(out.after) >= 2
+    assert all(p["exact"] is True for p in out.after)
+    assert out.after[-1]["end"] <= 16.0 + 1e-6
+    for piece in out.after:  # exact: no edge laid over, whatever its id
+        assert not {"start", "end"} & set(ad_bounds(piece, by_id))
+
+
 def test_the_line_counts_pauses_clips_and_the_seconds_removed_as_planned() -> None:
     planner = Planner({A: WORDS})
     seq = [row(), row("c2", 30.0, 40.0)]  # c2 has no words: nothing to cut

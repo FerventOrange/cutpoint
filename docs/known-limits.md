@@ -45,6 +45,8 @@ limit is fixed.
 - Out of memory in the background HUD OCR stops `analyze` with `low_memory`; `CUTPOINT_ANALYZE_OVERLAP=0` turns that overlap off. (#2215)
 - Each part of a source gets at most its style's count of candidates (`--max-candidates`; action-cam: one per 20 s, at least 4; no count for an open-list style) before ad reads are marked. A moment dropped as an ad keeps its slot, so the next best moment outside the ad is not listed in its place: a part that is mostly a sponsor read can list few pickable moments. (#1862)
 - `cutpoint mix` builds its own moments from the action-cam features and does not read the ad marks, so a mix clip can contain a sponsor read. (#1862)
+- A sequence row edge the user rolled or dragged into an ad before Cutpoint marked such edges as the user's, or edited by hand in ui/review.json without `sticky_start` / `sticky_end`, is exported at the trimmed edge, with an `ad_cut_in_sequence` warning. Drag it again to keep it. (#1862)
+- A clip whose plain edge reaches past a trimmed moment's ad is exported up to the trim, so the seconds after the ad are left out too; `"exact": true` or a dragged edge keeps them. (#1862)
 
 ## Vision
 

@@ -866,12 +866,16 @@ def test_final_joins_are_null_for_an_export_record_without_them(
 
 # ---------------------------------------------------------------- a sequence row and its ad (#1862)
 @pytest.mark.parametrize(
-    "saved", ["after-trim", "before-trim", "before-trim-smart-off", "ads-gone"]
+    "saved", ["after-trim", "before-trim", "before-trim-smart-off", "ads-gone", "edge-in-ad"]
 )
 @pytest.mark.parametrize(
     ("span", "ad_at", "extend", "held"),
-    [((40.0, 80.0), (65.0, 90.0), 4.0, (36.0, 65.0)), ((0.0, 20.0), (12.0, 30.0), 0.0, None)],
-    ids=["extend-4", "speech-runs-on"],
+    [
+        ((40.0, 80.0), (65.0, 90.0), 4.0, (36.0, 65.0)),
+        ((0.0, 20.0), (12.0, 30.0), 0.0, None),
+        ((30.0, 60.0), (20.0, 40.0), 4.0, (40.0, 64.0)),  # the start's side: min_start
+    ],
+    ids=["extend-4", "speech-runs-on", "ad-before"],
 )
 def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     client: TestClient,
@@ -918,13 +922,18 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     if saved != "ads-gone":
         mark_ad_time(hl, ev)
     cache.save_json(p / "highlights.json", hl)
-    row_span = (c["start"], c["end"]) if saved == "after-trim" else span
+    row_span = (c["start"], c["end"]) if saved in ("after-trim", "edge-in-ad") else span
     row = {"id": moment_id(src, *row_span), "source": src, "start": row_span[0],
            "end": row_span[1], "label": "m"}  # fmt: skip
+    # a plain edge Cutpoint moved into the ad: an add's out of a dialogue stretch, a fit_to's
+    if saved == "edge-in-ad" and "min_start" in c:
+        row["start"] = ad_at[1] - 3.0
+    elif saved == "edge-in-ad":
+        row["end"] = ad_at[0] + 3.0
     smart_off = saved == "before-trim-smart-off"  # the clip's Smart edges toggle: no edge moved
     if smart_off:
         row.update(smart_tail=False, speech_aware=False)
-    cut = saved.startswith("before-trim")
+    cut = saved.startswith("before-trim") or saved == "edge-in-ad"
     assert client.put("/api/projects/cli/review", json={"segments": [row]}).status_code == 200
     review = (p / "ui" / "review.json").read_bytes()
 
@@ -965,7 +974,11 @@ def test_a_trimmed_row_plans_the_same_edges_out_of_its_ad_on_every_path(
     if saved == "ads-gone":
         assert by_cli[1] > ad_at[0]  # whole: nothing holds it
     else:
-        assert by_cli[1] <= ad_at[0] + 1e-6 and not (ad_at[0] < by_cli[1] and by_cli[0] < ad_at[1])
+        assert not (ad_at[0] < by_cli[1] and by_cli[0] < ad_at[1])  # no second of the ad
+        if "min_start" in c:
+            assert by_cli[0] >= c["min_start"] - 1e-6
+        else:
+            assert by_cli[1] <= ad_at[0] + 1e-6
         if smart_off:  # cut hard (no extend, no tail): exactly the trimmed span
             assert by_cli == (c["start"], c["end"])
         elif held is not None:
