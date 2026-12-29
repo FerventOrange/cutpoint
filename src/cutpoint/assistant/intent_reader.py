@@ -294,7 +294,17 @@ def subject_of(reply: Any) -> Subject | None:
         return None
     words = reply.get("subject")
     words = words.strip() if isinstance(words, str) and words.strip() else None
-    return Subject(words, str(reply["subject_is"]), str(reply["clips"]))
+    return Subject(words, _kind(reply), str(reply["clips"]))
+
+
+def _kind(reply: dict[str, Any]) -> str:
+    """``subject_is`` of ``reply``, topic for a new video whose subject the reply names in words
+    but calls none: the owner's "stop switching the picker off when a subject was read"
+    (#2278); a timed video about a subject, asked with export settings, was read so. Only for
+    new clips: a remove names its clips as a subject too, with add_one or none."""
+    kind, words = str(reply.get("subject_is")), reply.get("subject")
+    named = isinstance(words, str) and bool(words.strip())
+    return "topic" if kind == "none" and named and reply.get("clips") == "new" else kind
 
 
 # (provider name, endpoint, model, INTENT_VERSION, text) -> the reading and its subject, most
@@ -413,7 +423,7 @@ def parse(reply: Any) -> Intent | None:
     pauses_clips = got["pauses_clips"] if pauses != "none" else "none"
     flags = {FLAG_FIELDS.get(name, name): got[name] for name in FLAGS}
     by_talk = None
-    if got["subject_is"] in ("topic", "talk") and got["clips"] in ("new", "add"):
+    if _kind(got) in ("topic", "talk") and got["clips"] in ("new", "add"):
         by_talk = got["clips"]
         # a message that only names the subject is read as a question too
         flags |= {"edit": True, "advice": False}

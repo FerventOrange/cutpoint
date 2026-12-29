@@ -1018,6 +1018,11 @@ def _written_call(text: str, alone: bool = False) -> ToolCall | None:
             return None
         if not isinstance(value, kinds):
             return None
+        if kinds == (int, float):
+            try:  # 400 digits are an int no float holds: no length a call can have
+                float(value)
+            except OverflowError:
+                return None
     return ToolCall(best_talk.NAME, args)
 
 

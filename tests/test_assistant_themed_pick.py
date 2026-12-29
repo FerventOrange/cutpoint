@@ -204,6 +204,7 @@ MALFORMED = [
     (fenced('{"op": "best_talk", "theme": "work"'), None, False),
     ("[" * 100_000 + "]" * 100_000, None, False),
     (fenced("[" * 100_000), None, False),
+    (fenced(json.dumps({"op": "best_talk", "seconds": 10**400})), None, False),  # G1 of #2279
     ("No such talk.", "", False),
     ("No such talk.", "   ", False),
     ("No such talk.", 5, False),
@@ -230,6 +231,54 @@ def test_malformed_calls_and_subjects_fail_nothing(
     else:
         assert not tools(turn) and said(turn) == [text.strip()]
         assert fake.requests[1]["messages"][-1]["content"] == best_talk.NUDGE
+
+
+def test_a_length_no_float_holds_in_a_call_is_no_length(tmp_path: Path) -> None:
+    """G1 of #2279: ``seconds`` of 400 digits raised OverflowError in the length's check."""
+    fake = FakeProvider([call("best_talk", theme="it", seconds=10**400), *PICK])
+    fake.context_tokens = 50_000
+    turn = session.Turn(fake, project(tmp_path), "the talk")
+    turn.start()
+    assert turn.done.wait(10)
+    assert turn.status == "done" and turn.error is None
+    event = next(e for e in turn.events if e["kind"] == "proposal")
+    assert "you asked for" not in event["summary"]
+
+
+# -- a new video whose subject the reader names but calls none ---------------------------------
+@pytest.mark.parametrize(
+    ("subject", "clips", "by_talk"),
+    [
+        ("the garden", "new", "new"),
+        ("the garden", "add_one", None),
+        ("the garden", "none", None),
+        ("the garden", "add", None),
+        ("the garden", "kept", None),
+        ("", "new", None),
+        ("   ", "new", None),
+        (None, "new", None),
+    ],
+)
+def test_a_subject_named_and_called_none_is_a_topic_for_a_new_video(
+    subject: Any, clips: str, by_talk: Any
+) -> None:
+    """The reader named the subject of a timed video asked with export settings and called it
+    none: the picker was not offered (#2278). Removes read so keep their reading."""
+    reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY}
+    reply |= {"subject": subject, "subject_is": "none", "clips": clips}
+    got = intent_reader.parse(reply)
+    assert got is not None and got.by_talk == by_talk
+    for kind in ("event", "quality"):
+        other = intent_reader.parse({**reply, "subject_is": kind})
+        assert other is not None and other.by_talk is None
+
+
+def test_such_a_reading_leads_with_the_picker_and_code_calls_it(tmp_path: Path) -> None:
+    fields = {"subject": "the garden", "subject_is": "none", "clips": "new"}
+    fake = FakeProvider([*TEXT, *PICK])
+    turn = turn_of(fake, "a video on the garden", reader(**fields), project(tmp_path))
+    assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {best_talk.NAME}
+    assert [e["theme"] for e in tools(turn)] == ["the garden"]
 
 
 # -- (C) a subject read keeps the tool offered --------------------------------------------------

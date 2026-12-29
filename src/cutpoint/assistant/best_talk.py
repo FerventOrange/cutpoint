@@ -229,11 +229,20 @@ def length_asked(read: intent.Intent, seconds: Any, kept: float) -> Length:
     elif (
         isinstance(seconds, (int, float))
         and not isinstance(seconds, bool)
-        and math.isfinite(seconds)
+        and math.isfinite(_float(seconds))
         and seconds > 0
     ):
         target = float(seconds)
     return Length(target - kept, None, target, target) if target else Length()
+
+
+def _float(number: float) -> float:
+    """``number`` as a float; NaN for an int too large for one (a model's call can send 400
+    digits), so that it is no length, as any other length that is not finite."""
+    try:
+        return float(number)
+    except OverflowError:
+        return math.nan
 
 
 def within(
