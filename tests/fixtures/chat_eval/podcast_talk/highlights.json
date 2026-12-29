@@ -526,7 +526,7 @@
     }
    },
    "label": "all-laughing",
-   "transcript": "your big part in a pirate musical. Who cares? (all la",
+   "transcript": "your big shift in a pirate restaurant. Who cares? (all la",
    "score_pre_events": 30.2,
    "vision_label": "unrelated commentary",
    "vision_rated": {
@@ -806,7 +806,7 @@
     }
    },
    "label": "laughter",
-   "transcript": "me. What occurred? Just one podcast episode and half my supporters vanished. I dislike this person. Alright, I want to inform you. I worked hard not to",
+   "transcript": "me. What occurred? Just one cooking episode and half my supporters vanished. I dislike this person. Alright, I want to inform you. I worked hard not to",
    "grid_score": 12.8,
    "score_pre_events": 21.7,
    "vision_label": "unrelated conversation",
@@ -851,17 +851,17 @@
      "dialogue": 0.2
     }
    },
-   "label": "the-dead-rival-theory",
-   "transcript": "film I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, nope Alright Gone rivals Gone rivals Let's discuss... Let's discuss deceased rivals. That actor. a new film, they portrayed rivals. One passed and turned into a beast.",
+   "label": "the-old-rival-theory",
+   "transcript": "film I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, no Alright Gone rivals Gone rivals Let's discuss... Let's discuss forgotten rivals. That actor. a new film, they portrayed rivals. One lost and then wrote a book. Old",
    "score_pre_events": 25.3,
    "widened_from": {
     "start": 3034.29,
     "end": 3040.4,
     "label": "oh-no",
     "title_conf": 0.2,
-    "title_label": "the-dead-rival-theory"
+    "title_label": "the-old-rival-theory"
    },
-   "dialogue_title": "The Dead Rival Theory"
+   "dialogue_title": "The Old Rival Theory"
   },
   {
    "id": "h068",
@@ -896,9 +896,9 @@
      ]
     }
    },
-   "label": "same-actor-at-every-audition",
-   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that actor three hundred times. The cereal ad child. The cereal ad child. I feel like I saw that actor three hundred times. And it's since many of those rooms were alik",
-   "dialogue_title": "Same Actor At Every Audition",
+   "label": "same-cook-at-every-tryout",
+   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that cook three hundred times. The bow tie kid. The bow tie kid. I feel like I saw that cook three hundred times. And it's since many of those rooms were alike. Now, he",
+   "dialogue_title": "Same Cook At Every Tryout",
    "grid_score": 13.7,
    "score_pre_events": 23.939999999999998
   }

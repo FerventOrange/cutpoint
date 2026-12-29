@@ -1079,7 +1079,7 @@ def test_only_an_ollama_on_this_machine_gets_the_longer_deadline(
 ADD = {"subject_is": "topic", "clips": "add", "edit": True}  # clips to add about a subject
 # a message, whether it wants one particular thing in, and the reading that stands
 ONE_OR_MORE = [
-    ("add the dead rival theory", True, None),
+    ("add the old rival theory", True, None),
     ("füg die Geschichte mit dem Hund noch ein", True, None),
     ("añade la parte en la que habla de su abuela", True, None),
     ("犬が逃げた話も入れて", True, None),
@@ -1094,7 +1094,7 @@ ONE_OR_MORE = [
 def test_clips_to_add_are_asked_whether_they_are_one_thing(
     text: str, one: bool, by_talk: str | None
 ) -> None:
-    """ "add the dead rival theory" was read as more about the theory: best_talk added another
+    """ "add the old rival theory" was read as more about the theory: best_talk added another
     conversation (#1870). One particular thing is found by the chat as before; the question is
     its own request, with only the message, as a field of the reading moved its other answers."""
     fake = FakeProvider(
@@ -1138,7 +1138,7 @@ def _fail(_messages: Any) -> Reply:
 )
 def test_without_an_answer_to_the_question_the_reading_stands(second: Any) -> None:
     fake = FakeProvider([reply(**ADD), second])
-    got = IntentReader(fake).read("add the dead rival theory")
+    got = IntentReader(fake).read("add the old rival theory")
     assert got is not None and got.by_talk == "add"
 
 
@@ -1147,9 +1147,9 @@ def test_a_reading_without_an_answer_to_the_question_is_not_cached() -> None:
     best_talk alone without being asked."""
     fake = FakeProvider([reply(**ADD), _fail, reply(**ADD), Reply('{"wants":"single"}')])
     reader = IntentReader(fake)
-    first = reader.read("add the dead rival theory")
+    first = reader.read("add the old rival theory")
     assert first is not None and first.by_talk == "add"
-    again = reader.read("add the dead rival theory")
+    again = reader.read("add the old rival theory")
     assert again is not None and again.by_talk is None
     assert len(fake.requests) == 4
 
@@ -1186,14 +1186,14 @@ def test_the_deadline_during_the_question_keeps_the_reading() -> None:
     fake = _Cancellable([first, second, reply(**ADD), Reply('{"wants":"single"}')])
     reader = IntentReader(fake, deadline=3.0)
     t0 = time.monotonic()
-    got = reader.read("add the dead rival theory")
+    got = reader.read("add the old rival theory")
     assert time.monotonic() - t0 < 4.2, "the question had a deadline of its own"  # shared: 3 s
     assert given_up.wait(hold_s), f"the question was not given up within {hold_s:g} s"
     assert got is not None and got.by_talk == "add" and got.edit
     for worker in [t for t in threading.enumerate() if t.name == "assistant-intent"]:
         worker.join(hold_s)  # the given-up question ends without caching
         assert not worker.is_alive(), f"the given-up question still ran after {hold_s:g} s"
-    assert reader.read("add the dead rival theory").by_talk is None  # asked again
+    assert reader.read("add the old rival theory").by_talk is None  # asked again
 
 
 def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> None:
@@ -1210,7 +1210,7 @@ def test_a_provider_without_a_schema_is_asked_the_question_for_json_only() -> No
 def test_the_answer_to_the_question_is_cached_with_the_reading() -> None:
     fake = FakeProvider([reply(**ADD), Reply('{"wants": "single"}')])
     reader = IntentReader(fake)
-    assert reader.read("add the dead rival theory") == reader.read("add the dead rival theory")
+    assert reader.read("add the old rival theory") == reader.read("add the old rival theory")
     assert len(fake.requests) == 2
 
 
