@@ -20,18 +20,22 @@ from cutpoint.assistant import intent
 
 if TYPE_CHECKING:
     from cutpoint.assistant.host import TurnHost
+    from cutpoint.assistant.intent_reader import IntentReader
 
 MAX_SUMMARY = 500  # as offers.MAX_SUMMARY: the page's summary of a proposal
 
 # the fields a dialogue-only reading may set: any other one asks for more than the marks give
 # (a length, an export setting, a question), which only the model's turn does
 _READING = frozenset({"edit", "remove", "clear", "dialogue", "keeps", "by_talk", "unread"})
+# the reader's subject_is of a dialogue-only request: the talk itself, or no subject
+_KINDS = frozenset({"talk", "none"})
 
 
 def asked(read: intent.Intent) -> bool:
     """Whether ``read`` asks to keep only the dialogue: about dialogue, keeping some clips or
-    starting over, and nothing else beyond :data:`_READING`."""
-    if not (read.dialogue and (read.keeps or read.clear)):
+    starting over, and nothing else beyond :data:`_READING`. A removal is the start over's own
+    only: beside a keep it names clips of its own ("but remove clip 3")."""
+    if not (read.dialogue and (read.keeps or read.clear)) or (read.remove and not read.clear):
         return False
     return all(
         getattr(read, f.name) == f.default
@@ -70,7 +74,16 @@ def kept_line(kept: int, removed: int, left: int = 0) -> str:
     return f"{head}, {gone} and {rest}."
 
 
-def offer(turn: TurnHost) -> bool:
+def about_talk(text: str, reader: IntentReader | None) -> bool:
+    """Whether the model's reading of ``text`` (:attr:`IntentReader.last`) calls the clips'
+    subject the talk itself or none: a topic ("about the kitchen"), an event or a quality
+    ("the funny ones") picks among the dialogue, which the marks do not tell. False without a
+    reading of this text (no reader, a failed one), the conservative side."""
+    last = reader.last if reader is not None else None
+    return last is not None and last[0] == text and last[1].kind in _KINDS
+
+
+def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     """Propose the sequence without its moments that are not dialogue, when the message asks for
     it (:func:`asked`): a row is matched to its moment by its id, as the page's badge finds it;
     a moment that is not :func:`marked` goes, a marked one stays, and a row of no moment (added
@@ -78,7 +91,9 @@ def offer(turn: TurnHost) -> bool:
     False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed
     or the removals do not apply: the model's turn goes on."""
     rows = turn.project.segments
-    if not rows or not asked(turn.intent):
+    if not rows or not asked(turn.intent) or not about_talk(turn.text, reader):
+        return False
+    if intent.names_one_clip(turn.text):  # a clip named beside the dialogue ("and m7")
         return False
     cands = turn.table.candidates
     known = [s for s in rows if s["id"] in cands]

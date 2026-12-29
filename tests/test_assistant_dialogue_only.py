@@ -34,10 +34,13 @@ CANDS = [
 def row(cid: str, source: str = A, start: float = 0.0) -> dict[str, Any]:
     c = next((c for c in CANDS if c["id"] == cid), None)
     c = c or {"source": source, "start": start, "end": start + 8}
-    return {"id": cid, "source": c["source"], "start": c["start"], "end": c["end"], "label": ""}
+    label = f"{cid} clip"  # a real label: an empty one is filled in, a change of every row
+    return {"id": cid, "source": c["source"], "start": c["start"], "end": c["end"], "label": label}
 
 
-SEQ = [row("l1"), row("d1"), row("l2"), row("w1"), row("x9", A, 80.0)]  # x9: no moment
+# a kept row with the fields a remove of others must not touch: its edges set by hand
+EDGED = {**row("w1"), "start": 21.0, "exact": True, "sticky_start": True, "sticky_end": True}
+SEQ = [row("l1"), row("d1"), row("l2"), EDGED, row("x9", A, 80.0)]  # x9: no moment
 
 KEEP = {"edit": True, "dialogue": True, "subject_is": "talk", "clips": "kept"}
 START_OVER = {"edit": True, "remove": True, "clear": True, "dialogue": True}
@@ -51,9 +54,14 @@ class _Reader:
     def __init__(self, **fields: Any) -> None:
         self.fields = fields
 
+    last: tuple[str, intent_reader.Subject] | None = None
+
     def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
         reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
-        return intent_reader.parse(reply)
+        found = intent_reader.parse(reply)
+        subject = intent_reader.subject_of(reply)  # as IntentReader.read keeps it
+        self.last = (text, subject) if found is not None and subject is not None else None
+        return found
 
 
 def turn(
@@ -86,13 +94,15 @@ def test_the_marked_rows_stay_in_order_and_the_others_go(fields: dict[str, Any],
     (p,) = proposals(t)
     assert [op["id"] for op in p["ops"]] == ["l1", "l2"]
     assert {op["op"] for op in p["ops"]} == {"remove"}
-    # d2 is not added; x9, no analysed moment, stays in its place
-    assert [r["id"] for r in p["after"]] == ["d1", "w1", "x9"]
+    # d2 is not added; x9, no analysed moment, stays in its place; the kept rows as they were
+    assert p["after"] == [SEQ[1], SEQ[3], SEQ[4]]
+    assert {c for r in p["diff"] for c in r["changes"]} == {"removed"}
     assert p["summary"] == (
         "Kept 2 dialogue clips, removed 2 other clips and left 1 clip that is not an analysed "
         "moment as it is."
     )
     assert p["suggestions"] == []
+    assert t.record()["reply"].endswith("(changes: 2 removed)")
 
 
 def test_a_piece_of_a_marked_moment_stays_and_its_edges_are_kept() -> None:
@@ -144,7 +154,7 @@ def _main_like(
     """The events and requests of the turn with code's offer, then as on main (no offer)."""
     t, fake = turn(fields, **kw)
     with monkeypatch.context() as m:
-        m.setattr(dialogue_only, "offer", lambda _turn: False)
+        m.setattr(dialogue_only, "offer", lambda _turn, _reader: False)
         t0, fake0 = turn(fields, **kw)
     assert _plain(t) == _plain(t0) and t.status == t0.status == "done"
     return fake.requests, fake0.requests
@@ -191,6 +201,87 @@ def test_a_reading_that_asks_more_or_other_is_left_to_the_model(
     monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
 ) -> None:
     got, main = _main_like(monkeypatch, fields)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+TOPIC = {"subject_is": "topic"}
+ASKS_MORE = [  # each message with its reading as the reader's prompt gives it (review of #2282)
+    ("Keep the dialogue but remove clip 3", KEEP | {"remove": True}),
+    ("Keep only the dialogue about the kitchen", KEEP | TOPIC | {"subject": "the kitchen"}),
+    (
+        "Start over with only the conversation about the trip",
+        START_OVER | TOPIC | {"subject": "the trip"},
+    ),
+    ("Keep only the dialogue and m7", KEEP),
+    ("Keep only the funny dialogue", KEEP | {"subject_is": "quality", "subject": "funny"}),
+    ("Start over, only the dialogue, and make it 60 seconds", START_OVER | {"target_seconds": 60}),
+    ("Keep only the dialogue and make it vertical", KEEP | {"output": True}),
+]
+
+
+@pytest.mark.parametrize(("text", "fields"), ASKS_MORE, ids=[t for t, _f in ASKS_MORE])
+def test_a_message_that_asks_more_than_the_dialogue_is_left_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, text: str, fields: dict[str, Any]
+) -> None:
+    got, main = _main_like(monkeypatch, fields, text=text)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+STILL_BUILT = [  # a part, a moment or an order no reading field and no helper of intent.py names
+    ("Keep only the dialogue from the second half", KEEP),
+    ("Keep only the dialogue and the intro", KEEP | {"subject": "the dialogue and the intro"}),
+    ("Keep only the dialogue but move the last one first", KEEP),
+]
+
+
+@pytest.mark.parametrize(("text", "fields"), STILL_BUILT, ids=[t for t, _f in STILL_BUILT])
+def test_what_no_reading_tells_apart_is_still_built_from_the_marks(
+    text: str, fields: dict[str, Any]
+) -> None:
+    """A known limit (docs/known-limits.md): the rest of such a message is not done."""
+    t, fake = turn(fields, text=text)
+    assert fake.requests == [] and len(proposals(t)) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "fields"),
+    [("only keep the dialogue bits", KEEP), ("start over with only the dialogue bits", START_OVER)],
+    ids=["keep", "start-over"],
+)
+def test_the_bench_messages_are_built_from_the_marks(text: str, fields: dict[str, Any]) -> None:
+    t, fake = turn(fields, text=text)
+    assert fake.requests == [] and [op["id"] for op in proposals(t)[0]["ops"]] == ["l1", "l2"]
+
+
+@pytest.mark.parametrize("why", ["no-reader", "other-text", "reader-failed"])
+def test_without_the_reading_of_this_text_the_model_s_turn_goes_on(why: str) -> None:
+    fake = FakeProvider(list(TEXT))
+    proj = session.Project(list(CANDS), list(SEQ), durations(), "", "key0")
+    reader = _Reader(**START_OVER)
+    if why == "other-text":
+        reader.read = lambda text, cancelled=None: _Reader(**START_OVER).read("another")
+    if why == "reader-failed":
+        reader.read = lambda text, cancelled=None: None
+    text = "start over with only the dialogue"  # the regexes read dialogue and clear
+    t = session.Turn(fake, proj, text, reader=None if why == "no-reader" else reader)
+    if why == "other-text":  # the reading is of another message: its subject is not this one's
+        reader.last = ("another", intent_reader.Subject(None, "talk", "new"))
+    t.start()
+    assert t.done.wait(10)
+    assert t.intent.dialogue and t.intent.clear
+    # the model is asked; at the end, code's clear of today (every clip), not the marks' keep
+    assert fake.requests and all(p["summary"].startswith("Remove all") for p in proposals(t))
+
+
+def test_removals_that_do_not_apply_leave_the_model_s_turn_as_on_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def none(self: Any, mapped: Any, clears: bool = False) -> tuple[None, str]:
+        return None, "these ops do not apply"
+
+    with monkeypatch.context() as m:
+        m.setattr(session.Turn, "_checked_real", none)
+        got, main = _main_like(monkeypatch, KEEP)
     assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
 
 

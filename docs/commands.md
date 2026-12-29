@@ -383,10 +383,11 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   adverts.
 - Fitting the edit to a length removes a clip that is mostly an ad before any other clip, unless
   you set its edges.
-- A request to keep only the dialogue, or to start over with only the dialogue, is built by
-  Cutpoint from the dialogue marks, without asking the model: the clips of moments a talk stretch
-  made or widened stay in their order, the other moments are removed and a clip that is not an
-  analysed moment (added by hand, a range) stays as it is, as one proposal to review.
+- A request to keep only the dialogue, or to start over with only the dialogue, and nothing
+  more, is built by Cutpoint from the dialogue marks, without asking the model: the clips of
+  moments a talk stretch made or widened stay in their order, the other moments are removed and
+  a clip that is not an analysed moment (added by hand, a range) stays as it is, as one proposal
+  to review.
 
 </details>
 
