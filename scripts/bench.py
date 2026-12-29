@@ -3957,12 +3957,12 @@ class _LogFile(logging.FileHandler):
     goes on with stderr only and the failure is not printed again for every line."""
 
     def handleError(self, record: logging.LogRecord) -> None:
-        logging.getLogger().removeHandler(self)
         err = sys.exc_info()[1]
-        logger.warning(
-            "Log file write failed (%s); logging to stderr only",
-            _err_kind(err) if isinstance(err, Exception) else "error",
-        )
+        if not isinstance(err, OSError):  # a malformed record, not the file: logging's own way
+            super().handleError(record)
+            return
+        logging.getLogger().removeHandler(self)
+        logger.warning("Log file write failed (%s); logging to stderr only", _err_kind(err))
 
 
 @contextlib.contextmanager

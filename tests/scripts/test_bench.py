@@ -1097,6 +1097,19 @@ def test_the_log_handler_and_level_are_cleaned_up_when_the_run_raises(tmp_path):
     assert seen[0].stream is None  # closed
 
 
+def test_a_malformed_log_record_does_not_drop_the_log_file(tmp_path, monkeypatch):
+    """A record that cannot be formatted is logging's own error: the file gets the next line."""
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    root = logging.getLogger()
+    with bench.run_log(tmp_path, logging.INFO) as path:
+        assert path is not None
+        logging.getLogger("bench-test").info("bad %d", "text")
+        logging.getLogger("bench-test").info("the next line")
+        kept = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+    assert kept, "the file handler was dropped"
+    assert "the next line" in path.read_text(encoding="utf-8")
+
+
 def test_a_log_file_that_cannot_be_written_never_ends_the_run(
     tmp_path, fake_run, monkeypatch, capsys, caplog
 ):
