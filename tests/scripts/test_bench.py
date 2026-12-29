@@ -1558,6 +1558,72 @@ def test_a_missing_events_json_is_named_without_the_project_path(tmp_path):
     assert out["kills"] is None
     kills = [e for e in out["errors"] if e.startswith("kills:")]
     assert kills == ["kills: events.json not readable (FileNotFoundError, errno 2)"]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def planted_source(tmp_path):
+    """A gameplay source with kill labels, as the problem-line tests score it."""
+    kills = {"covered": [(0.0, 600.0)], "kills": []}
+    return bench.Source("a", tmp_path / "none", "gameplay", "gameplay-kills", False, kills=kills)
+
+
+def test_a_project_without_highlights_json_is_named_without_its_path(tmp_path):
+    """The highlights.json problem line of a project folder holds no path."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (FileNotFoundError, errno 2)" in out["errors"]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def test_a_highlights_json_that_is_not_json_does_not_leak_its_content(tmp_path):
+    """The problem line of a highlights.json that is not JSON holds only the error type."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    (project / "highlights.json").write_text("QxContentH {", encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (JSONDecodeError)" in out["errors"]
+    assert "QxFolderH" not in json.dumps(out) and "QxContentH" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    ("events", "line"),
+    [
+        (None, "menus: events.json not readable (FileNotFoundError, errno 2)"),
+        ("QxContentH {", "menus: events.json not readable (JSONDecodeError)"),
+        ('{"stats": "QxContentH"}', "menus: events.json not readable (AttributeError)"),
+    ],
+)
+def test_menu_problem_lines_hold_no_path_and_no_file_content(tmp_path, events, line):
+    """A project with menu labels and a missing or malformed events.json: a fixed line."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    if events is not None:
+        (project / "events.json").write_text(events, encoding="utf-8")
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["menus"] is None
+    got = [e for e in out["errors"] if e.startswith("menus:")]
+    assert got == [line]
+    assert "QxFolderH" not in json.dumps(out) and "QxContentH" not in json.dumps(out)
+
+
+def test_the_benchs_own_menu_text_is_kept_and_content_cannot_enter_it(tmp_path):
+    """The fixed texts of the bench's own checks reach the line; planted content does not."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    write_events(project, [], sources=2)
+    doc = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    doc["sources"] = ["QxContentH", "QxContentH2"]
+    (project / "events.json").write_text(json.dumps(doc), encoding="utf-8")
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["errors"][0] == (
+        "menus: events.json not readable (it must list one source for menu labels)"
+    )
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
 
 
 def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
@@ -2858,3 +2924,77 @@ def test_a_reused_transcript_with_the_same_audio_is_not_unrepeatable_recognition
     b = sounded(BASE, g1={"transcript_reused": True, "transcript_sha256": "x"})
     cmp, _ = audio_compare(sounded(BASE), b)
     assert REPEAT not in " ".join(cmp["warnings"]) and fired(cmp) == set()
+
+
+def ranked_out(tmp_path, labels_over, edit=None):
+    """``score_source`` of a ranked source in a planted folder: labels of VIDEO changed by
+    ``labels_over``, the project's highlights.json changed by ``edit`` (a function of its dict)."""
+    keeps = {"video": VIDEO, "keep": [[0, 10]], "skip": [[100, 110]]} | labels_over
+    m = bench.load_manifest(
+        write_manifest(tmp_path, [source("a", labels="k.json")], {"k.json": keeps})
+    )
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    if edit:
+        doc = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+        edit(doc)
+        (project / "highlights.json").write_text(json.dumps(doc), encoding="utf-8")
+    return bench.score_source(m.sources[0], project, 1, 7, 0.5)
+
+
+def test_ranking_names_labels_of_another_file_without_a_name_or_path(tmp_path):
+    """Labels of a video the project lacks: the fixed text, no video name, no folder."""
+    out = ranked_out(tmp_path, {"video": "QxVideoH.mp4"})
+    assert out["ranking"] is None
+    assert out["errors"] == [
+        "ranking: no candidates from the labelled source (labels for another file?)"
+    ]
+    assert "QxVideoH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_ranking_names_a_duration_mismatch_with_the_two_numbers_only(tmp_path):
+    """Labels of another duration than the project's source: the fixed text with the seconds."""
+    out = ranked_out(tmp_path, {"duration": 100})
+    assert out["errors"] == [
+        "ranking: the labels say 100.0 s but the project's source is 1000.0 s "
+        "(labels for another file?)"
+    ]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def test_ranking_of_any_other_error_is_its_type_only(tmp_path):
+    """A malformed highlights.json the evaluation trips on: the type, no content."""
+
+    def edit(doc):
+        doc["sources"][0]["duration"] = "QxContentH"
+
+    out = ranked_out(tmp_path, {}, edit)
+    assert out["errors"] == ["ranking: could not be scored (ValueError)"]
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_a_highlights_json_that_is_not_an_object_is_a_problem_line(tmp_path):
+    """A highlights.json holding a list is a fixed problem line, not a crash."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    (project / "highlights.json").write_text('["QxContentH"]', encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (not a JSON object)" in out["errors"]
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_the_own_texts_of_the_menu_and_kill_reads_are_kept(tmp_path):
+    """No OCR stats and no events list: the bench's fixed texts reach the lines."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    write_events(project, [], ocr=False)
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["errors"][0] == (
+        "menus: events.json not readable (no OCR stats (stats.ocr): the HUD read did not run)"
+    )
+    (project / "events.json").write_text('{"events": "QxContentH"}', encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert out["errors"][0] == "kills: events.json not readable (no events list)"
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
