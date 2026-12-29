@@ -252,13 +252,34 @@ def test_a_moment_with_both_bounds_holds_both_edges(trim: dict[str, Any]) -> Non
 
 def test_a_trim_of_a_piece_a_cut_left_of_the_moment_is_held() -> None:
     """A cut_range piece of m1's row has an id of its own (no moment's): matched by its
-    source and span, as the export matches it."""
+    source and the moment's current span, as the export matches it (ad_mark._cut_from)."""
     proj = _end_cut(_row(10.0, 12.0))
     proj.segments.append({"id": "p7", "source": A, "start": 13.0, "end": 16.0, "label": "a"})
     trim = {"op": "trim", "id": "m6", "end_delta": 3}  # the chat's short id of p7
     turn = run(FakeProvider([_propose(trim)]), LATER, proj=proj)
     assert _kinds(turn) == ["proposal"], turn.view()["events"]
     assert next(s for s in _proposal(turn)["after"] if s["id"] == "p7")["end"] == 18.0
+
+
+@pytest.mark.parametrize(
+    ("proj", "span", "trim", "want"),
+    [
+        (_end_cut, (19.0, 24.0), {"end_delta": 1}, (19.0, 25.0)),
+        (_end_cut, (18.5, 19.5), {"end_delta": 0.3}, (18.5, 19.8)),
+        (_start_cut, (10.5, 11.5), {"start_delta": -0.3}, (10.2, 11.5)),
+    ],
+)
+def test_a_row_only_in_the_cut_out_ad_is_no_piece_and_trims_as_asked(
+    proj: Any, span: tuple[float, float], trim: dict[str, Any], want: tuple[float, float]
+) -> None:
+    """G1: a plain row of no moment's id outside the moment's current span gets no bounds at
+    export; the chat does not hold it at one on the wrong side of its other edge."""
+    p = proj()
+    p.segments.append({"id": "p7", "source": A, "start": span[0], "end": span[1], "label": "a"})
+    turn = run(FakeProvider([_propose({"op": "trim", "id": "m6", **trim})]), NO_TIME, proj=p)
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
+    row = next(s for s in _proposal(turn)["after"] if s["id"] == "p7")
+    assert (row["start"], row["end"]) == pytest.approx(want)
 
 
 # -- an add_range inside a trimmed moment's cut-out ad -------------------------------------------

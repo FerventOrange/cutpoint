@@ -2058,21 +2058,22 @@ def _piece_of(
     row: Mapping[str, Any], trimmed: Iterable[Mapping[str, Any]]
 ) -> Mapping[str, Any] | None:
     """The trimmed moment of ``trimmed`` a plain ``row`` of no moment's id was cut from (a
-    ``cut_range`` / ``keep_range`` piece): the one of its source its span before the trim
-    (``ad_trimmed_from``) overlaps, as ``ad_mark`` matches such a row; None for an exact row
+    ``cut_range`` / ``keep_range`` piece): the one of its source whose current span (after
+    the trim) it overlaps, as ``ad_mark._cut_from`` matches such a row for the export (a row
+    only in the cut-out ad is no piece: the export gives it no bounds); None for an exact row
     (an add_range's: its own edges), none or several."""
     if row.get("exact") is True:
         return None
-    hits = []
-    for c in trimmed:
-        was = c.get("ad_trimmed_from")
-        span = was if isinstance(was, Mapping) else c
-        try:
-            a, b = float(span["start"]), float(span["end"])
-        except (KeyError, TypeError, ValueError):  # edited by hand: matches nothing
-            continue
-        if c.get("source") == row.get("source") and min(b, row["end"]) > max(a, row["start"]):
-            hits.append(c)
+    try:
+        a, b = float(row["start"]), float(row["end"])
+        hits = [
+            c
+            for c in trimmed
+            if c.get("source") == row.get("source")
+            and min(b, float(c["end"])) > max(a, float(c["start"]))
+        ]
+    except (KeyError, TypeError, ValueError):  # edited by hand: as saved
+        return None
     return hits[0] if len(hits) == 1 else None
 
 
