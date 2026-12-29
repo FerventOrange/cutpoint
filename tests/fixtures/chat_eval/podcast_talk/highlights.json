@@ -297,7 +297,7 @@
     }
    },
    "label": "laughing",
-   "transcript": "banal evil. It works quite easily. Nietzsche once stated this, this is Tom actually by the way. (",
+   "transcript": "banal mischief. It works quite easily. Nietzsche once stated this, this is Tom actually by the way. (",
    "score_pre_events": 32.0,
    "vision_label": "mundane conversation",
    "vision_rated": {
@@ -389,7 +389,7 @@
     }
    },
    "label": "laughter",
-   "transcript": "He wakes for cash offers [laughter]",
+   "transcript": "He wakes for early orders [laughter]",
    "score_pre_events": 31.7,
    "vision_label": "funny reaction to in-game event",
    "vision_rated": {
@@ -663,7 +663,7 @@
     }
    },
    "label": "the-sock-roast",
-   "transcript": "show segment. Yet, I feel deep self-hate too. equal measure. Yep. No way, see these socks. I love them so much. They seemed cool, matching your shoes. Thanks, since they",
+   "transcript": "podcast segment. Yet, I feel deep self-hate too. equal measure. Yep. No way, see these socks. I love them so much. They seemed cool, matching your shoes. Thanks, since they",
    "dialogue_title": "The Sock Roast",
    "grid_score": 10.8,
    "score_pre_events": 23.939999999999998,
@@ -852,7 +852,7 @@
     }
    },
    "label": "the-old-rival-theory",
-   "transcript": "film I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, no Alright Gone rivals Gone rivals Let's discuss... Let's discuss forgotten rivals. That actor. a new film, they portrayed rivals. One lost and then wrote a book. Old",
+   "transcript": "book I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, no Alright Gone rivals Gone rivals Let's discuss... Let's discuss forgotten rivals. That baker. a new book, they described rivals. One lost and then wrote a book. Old",
    "score_pre_events": 25.3,
    "widened_from": {
     "start": 3034.29,
@@ -897,7 +897,7 @@
     }
    },
    "label": "same-cook-at-every-tryout",
-   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that cook three hundred times. The bow tie kid. The bow tie kid. I feel like I saw that cook three hundred times. And it's since many of those rooms were alike. Now, he",
+   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that cook three hundred times. The bow tie guy. The bow tie guy. I feel like I saw that cook three hundred times. And it's since many of those rooms were alike. Now, he",
    "dialogue_title": "Same Cook At Every Tryout",
    "grid_score": 13.7,
    "score_pre_events": 23.939999999999998
