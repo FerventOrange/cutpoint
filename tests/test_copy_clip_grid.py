@@ -128,9 +128,15 @@ def test_frames_on_no_grid_are_read_plainly(monkeypatch, tmp_path):
     assert window.video == PLAIN
 
 
-def _anchor(monkeypatch, frames: list[str] | None, key: float = 10.021) -> int | None:
-    """:func:`~cutpoint.ffmpeg_utils._grid_anchor` of 60 fps on 1 ms (ticks of 1/3000 s) from
-    the key frame at ``key``, ffprobe answering the frame times ``frames`` (None: it fails)."""
+def _anchor(
+    monkeypatch,
+    frames: list[str] | None,
+    key: float = 10.021,
+    grid: tuple[int, int] = (3000, 50),
+) -> int | None:
+    """:func:`~cutpoint.ffmpeg_utils._grid_anchor` of 60 fps on 1 ms (ticks of 1/3000 s; else
+    the ``grid``) from the key frame at ``key``, ffprobe answering the frame times ``frames``
+    (None: it fails)."""
 
     def probed(*_a, **_k):
         if frames is None:
@@ -139,7 +145,7 @@ def _anchor(monkeypatch, frames: list[str] | None, key: float = 10.021) -> int |
 
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
     ffmpeg_utils._grid_anchor.cache_clear()
-    return ffmpeg_utils._grid_anchor(Path("v.mkv"), (0, 0, 0), key, 3000, 50, MS)
+    return ffmpeg_utils._grid_anchor(Path("v.mkv"), (0, 0, 0), key, *grid, MS)
 
 
 def test_the_grid_runs_only_where_the_frames_are_on_one(monkeypatch):
@@ -162,6 +168,44 @@ def test_the_grid_runs_only_where_the_frames_are_on_one(monkeypatch):
     assert _anchor(monkeypatch, wide) is None
     assert _anchor(monkeypatch, None) == 30063
     assert _anchor(monkeypatch, []) == 30063
+
+
+def _runs(frames: list[str], key: float, ticks: int, step: int) -> int:
+    """:func:`~cutpoint.ffmpeg_utils._grid_runs` of the frame times ``frames`` (s) on a grid of
+    ``step`` of ``ticks`` per second through the key frame at ``key``, as ``_grid_anchor`` reads."""
+    at = round(key * ticks)
+    every = []
+    for t in frames:
+        off = round(float(t) * ticks) - at
+        every.append(off - round(Fraction(off, step)) * step)
+    return ffmpeg_utils._grid_runs(every, MS * ticks / 2, step)
+
+
+def _phone_times(phase: float, n: int = 30) -> list[str]:
+    """The ``pts_time`` of ``n`` frames from ``phase`` (s) at 30000/1001 fps on a 1/600 clock,
+    then rounded to a 1 ms clock (a phone recording copied into Matroska)."""
+    on_600 = [round((phase + k * 1001 / 30000) * 600) / 600 for k in range(n)]
+    return [f"{round(t * 1000) / 1000:.6f}" for t in on_600]
+
+
+def test_a_constant_rate_on_a_coarser_clock_keeps_its_grid(monkeypatch):
+    """30000/1001 fps on a 1/600 clock rounded to 1 ms gives a few runs, within GRID_RUNS_MAX:
+    the grid is kept (an anchor), not the plain read."""
+    for phase in (10.021, 10.0215, 10.0237, 10.0261):
+        frames = _phone_times(phase)
+        runs = _runs(frames, 10.021, 30000, 1001)
+        assert 1 < runs <= ffmpeg_utils.GRID_RUNS_MAX, (phase, runs)
+        assert _anchor(monkeypatch, frames, grid=(30000, 1001)) is not None
+
+
+def test_frames_in_more_runs_than_the_limit_are_read_plainly(monkeypatch):
+    """Four stray frames (nine runs, one over GRID_RUNS_MAX) are on no grid: the plain read."""
+    on = _copy_times(Fraction(60), 10.021 + 1 / 3000)
+    strays = on[:]
+    for k in range(3, 60, 15):
+        strays[k] = _moved([on[k]], (-0.001,))[0]
+    assert _runs(strays, 10.021, 3000, 50) == ffmpeg_utils.GRID_RUNS_MAX + 1
+    assert _anchor(monkeypatch, strays) is None
 
 
 def test_a_failed_read_of_the_frame_times_keeps_the_grid_through_the_key_frame(
