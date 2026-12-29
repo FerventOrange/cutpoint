@@ -1083,6 +1083,8 @@ def _nominate(
         was = same.get((r["source"], round(r["start"], 2), round(r["end"], 2)))
         if was is not None and was is not r and was.get("label") in _type_labels(was):
             was["label"] = r["label"]
+            if "label_source" in r:
+                was["label_source"] = r["label_source"]
     new = [same.get((r["source"], round(r["start"], 2), round(r["end"], 2)), r) for r in new]
     cands[:] = [*kept, *new]  # in place: callers hold the list
     return len(new)

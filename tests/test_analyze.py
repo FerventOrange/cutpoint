@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from conftest import StubTranscriber, media_info, needs_ffmpeg, remap, set_config, write
-from cutpoint import analyze, config, extras, features, jsonout, reanalyze, reset_state
+from cutpoint import analyze, config, extras, features, jsonout, reanalyze, reset_state, selfcheck
 from cutpoint.ffmpeg_utils import MediaInfo, extract_audio, find_tool, probe
 from cutpoint.sources import READ_ERRORS_FILE
 from cutpoint.styles import get_style
@@ -553,6 +553,42 @@ def test_candidate_record_emits_transcript_unsure_only_when_set(unsure, present)
     assert ("transcript_unsure" in rec) is present
     if present:
         assert rec["transcript_unsure"] == unsure
+
+
+@pytest.mark.parametrize(
+    ("hint", "source", "signals", "label", "named_by"),
+    [
+        ("phrase a", "keyword", {}, "phrase-a", "keyword"),
+        ("Banner Words", "event", {}, "banner-words", "event"),
+        ("crash reaction", "crash", {}, "crash-reaction", "crash"),
+        ("", "analysis", {"laughter": 0.9}, "laugh", "analysis"),
+        ("!!", "event", {}, "funny-moment", "analysis"),  # no slug: the fallback named it
+        ("jump 0.6s", "analysis", {}, "jump-0-6s", "analysis"),  # an action-cam pick's own
+    ],
+)
+def test_candidate_record_records_what_named_the_label(hint, source, signals, label, named_by):
+    """#1076: the self-check reads where the label came from instead of guessing it."""
+    c = analyze.Candidate(
+        Path("a.mp4"), 1.0, 5.0, 3.0, 1.0, signals, label_hint=hint, label_source=source
+    )
+    rec = analyze.candidate_record(c, 0, get_style("funny"))
+    assert (rec["label"], rec["label_source"]) == (label, named_by)
+
+
+def test_a_keyword_label_outside_the_top_five_keywords_is_no_detection():
+    """#1076: the label phrase (by the style's weight) was damped below five other phrases, so
+    it is not among the candidate's keywords; it is still a phrase said, not a detection."""
+    keywords = {"phrase a": 1.0, **{f"phrase {c}": 0.4 for c in "bcdef"}}
+    style = dataclasses.replace(get_style("gaming"), keywords=keywords)
+    n = 200
+    sig = {k: np.zeros(n) for k in ("loudness", "speech", "laughter", "scene", "continuity")}
+    hits = [(5.0, 0.1, "phrase a")] + [(6.0 + j, 0.3, f"phrase {c}") for j, c in enumerate("bcdef")]
+    ps = analyze.PartSignals(n, sig, hits, [], [], [], [])
+    c = analyze.Candidate(Path("a.mp4"), 0.0, 15.0, 5.0, 0.0, {"loudness": 0.0})
+    analyze.describe_candidates([c], style, ps, 0.0)
+    rec = analyze.candidate_record(c, 0, style)
+    assert rec["label"] == "phrase-a" and "phrase a" not in rec["signals"]["keywords"]
+    assert rec["label_source"] == "keyword" and not selfcheck._detected_label(rec)
 
 
 def test_pick_candidates_carry_word_confidence():

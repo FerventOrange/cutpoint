@@ -26,7 +26,7 @@ def analyzed(home, tmp_path, monkeypatch):
             cands = [
                 cutpoint.analyze.Candidate(
                     src, 40.0 * i, 40.0 * i + 15.0, 40.0 * i + 7.0, 1.0, {"loudness": 1.0},
-                    score=50.0 + i, label_hint=label,
+                    score=50.0 + i, label_hint=label, label_source="event",
                 )
                 for i in range(45)
             ]  # fmt: skip

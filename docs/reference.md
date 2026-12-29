@@ -729,6 +729,7 @@ Written by `analyze` (once, at the end), `events` and `rerank`.
 | `start`, `end`, `duration` | The span in the source, in seconds. |
 | `score` | The moment's score. |
 | `label` | Its name, also the clip's file name slug. |
+| `label_source` | What the analysis named the label after: `keyword` (a phrase said), `event` (an events nominee), `crash` or `analysis` (a fallback or an action-cam pick's own label). The `label_dominates` self-check reads it; older files lack it. |
 | `transcript` | The words said in the span (`transcript_unsure` when set). |
 | `kind` | The kind of moment, when it has one. |
 | `pool` | `visual` for a candidate of the visual pool. |

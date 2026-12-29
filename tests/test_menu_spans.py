@@ -257,17 +257,17 @@ def test_a_trim_reads_the_analysis_model_transcript_once_per_source(
 
 
 @pytest.mark.parametrize(
-    ("keywords", "label", "expected"),
+    ("keywords", "label", "expected", "source"),
     [
-        (["insane", "wow"], "insane", (["wow"], "wow")),  # the strongest left names it
-        (["insane", "bro"], "insane", (["bro"], "gaming-moment")),  # none strong left
-        (["insane", "wow"], "laugh", (["wow"], "laugh")),  # not named after a keyword
-        (["let's g\u00f6", "wow"], "let-s-go", (["wow"], "wow")),  # an analysis before #1745
-        (["let's g\u00f6", "wow"], "lets-g\u00f6", (["wow"], "wow")),
+        (["insane", "wow"], "insane", (["wow"], "wow"), "keyword"),  # the strongest left names it
+        (["insane", "bro"], "insane", (["bro"], "gaming-moment"), "analysis"),  # none strong left
+        (["insane", "wow"], "laugh", (["wow"], "laugh"), None),  # not named after a keyword
+        (["let's g\u00f6", "wow"], "let-s-go", (["wow"], "wow"), "keyword"),  # before #1745
+        (["let's g\u00f6", "wow"], "lets-g\u00f6", (["wow"], "wow"), "keyword"),
     ],
 )
 def test_a_trim_drops_the_keywords_said_in_the_cut_off_menu(
-    tmp_path, home, keywords, label, expected
+    tmp_path, home, keywords, label, expected, source
 ) -> None:
     video = write(tmp_path / "v.mp4")
     said = [("insane", 11.0), ("wow", 15.0), ("bro", 16.0)]
@@ -278,6 +278,7 @@ def test_a_trim_drops_the_keywords_said_in_the_cut_off_menu(
     drop_menu_time(hl, _ev([[8, 13]], src=str(video)))
     (c,) = hl["candidates"]
     assert (c["signals"]["keywords"], c["label"]) == expected
+    assert c.get("label_source") == source  # relabelled: named after what is still said or not
 
 
 def test_label_for_follows_the_hint_then_laughter_then_loudness():

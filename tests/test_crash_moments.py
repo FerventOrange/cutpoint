@@ -136,7 +136,7 @@ def test_a_forced_crash_record_has_the_additive_keys():
     )
     rec = analyze.candidate_record(r.candidates[0], 0, get_style("action"))
     assert rec["must_include"] is True and rec["kind"] == "crash"
-    assert rec["crash"]["id"] == "c1"
+    assert rec["crash"]["id"] == "c1" and rec["label_source"] == "crash"
     assert (rec["crash_confidence"], rec["crash_forced"]) == (0.9, True)
 
 
