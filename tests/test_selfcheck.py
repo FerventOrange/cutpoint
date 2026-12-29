@@ -501,6 +501,39 @@ def test_label_dominates_skips_candidates_without_labels() -> None:
     assert selfcheck.label_dominates(hl_of([{"id": f"h{i}"} for i in range(50)])) == []
 
 
+def sourced(label: str, source: str, keywords: list[str], **extra: Any) -> list[dict[str, Any]]:
+    """10 of 40 candidates labelled ``label`` by ``source``, the rest each their own."""
+    same = [
+        cand(i, label, keywords=keywords) | {"label_source": source, **extra} for i in range(10)
+    ]
+    return same + [cand(i, f"l{i}") | {"label_source": "event"} for i in range(10, 40)]
+
+
+def test_label_dominates_reads_a_keyword_label_from_its_source() -> None:
+    """#1076: a phrase said in the moment but outside its five keywords names no detection."""
+    others = [f"phrase {c}" for c in "bcdef"]
+    assert selfcheck.label_dominates(hl_of(sourced("phrase-a", "keyword", others))) == []
+    new = sourced("phrase-a", "keyword", others)
+    old = [{k: v for k, v in c.items() if k != "label_source"} for c in new]
+    assert codes(selfcheck.label_dominates(hl_of(old))) == ["label_dominates"]  # as before
+
+
+@pytest.mark.parametrize(
+    ("source", "extra"),
+    [
+        ("event", {}),
+        ("keyword", {"label_vlm": "phrase-a", "label_before_vlm": "phrase-a-was"}),
+        ("keyword", {"dialogue_title": "Phrase A"}),
+    ],
+)
+def test_label_dominates_counts_a_detection_label_that_is_also_said(
+    source: str, extra: dict[str, Any]
+) -> None:
+    """An events, VLM or dialogue label is a detection's even when the phrase is said too."""
+    found = selfcheck.label_dominates(hl_of(sourced("phrase-a", source, ["phrase a"], **extra)))
+    assert codes(found) == ["label_dominates"] and "'phrase-a' on 10 of 40" in found[0]["message"]
+
+
 # --------------------------------------------------------------------------- apply / run
 def failing_hl() -> dict[str, Any]:
     return labelled(["banners"] * 10 + [f"l{i}" for i in range(30)])
@@ -603,6 +636,19 @@ def test_rerank_ranked_runs_the_self_checks(home, tmp_path, monkeypatch) -> None
     assert len(calls) == 1 and calls[0][0] is not hl
     assert calls[0][0]["candidates"] == new["candidates"]
     assert isinstance(calls[0][1], dict)  # the events.json object, not None
+
+
+def test_rerank_keeps_the_label_source(home, tmp_path) -> None:
+    """#1076: what named a label survives a re-rank with the id and the label."""
+    project = make_project(home, tmp_path)
+    hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+    before = {c["id"]: (c["label"], c.get("label_source")) for c in hl["candidates"]}
+    new = rerank.ranked(project, hl, get_style("gaming"), check=False)
+    after = {
+        c["id"]: (c["label"], c.get("label_source")) for c in new["candidates"] if c["id"] in before
+    }
+    assert after and all(source for _, source in after.values())
+    assert after == {k: before[k] for k in after}
 
 
 def test_rerank_ranked_check_false_runs_no_self_check(home, tmp_path, monkeypatch) -> None:

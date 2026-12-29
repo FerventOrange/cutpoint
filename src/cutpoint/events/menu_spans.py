@@ -132,6 +132,8 @@ def _retranscribe(c: dict[str, Any], segments: list[dict[str, Any]] | None, st: 
         return
     strong = [p for _, w, p in hits if w >= 0.5 and p not in PROFANE and p in signals["keywords"]]
     c["label"] = label_for(signals, st, strong[0] if strong else None)
+    said = bool(strong) and c["label"] == slugify(strong[0], 30, "")
+    c["label_source"] = "keyword" if said else "analysis"  # see analyze.candidate_record
 
 
 def drop_menu_time(hl: dict[str, Any], ev: dict[str, Any]) -> None:

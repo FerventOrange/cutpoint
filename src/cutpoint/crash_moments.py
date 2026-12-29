@@ -156,6 +156,7 @@ def _crash_windows(r: CrashPart, c: dict[str, Any], style: Style, forced: bool) 
             0.0,
             {},
             label_hint=label,
+            label_source="crash",
             kind=CRASH_KIND,
             must_include=forced,
             event=_crash_event(c),

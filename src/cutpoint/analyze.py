@@ -243,6 +243,8 @@ class Candidate:
     signals: dict[str, float]
     keywords: list[str] = field(default_factory=list)
     label_hint: str = ""
+    # what named ``label_hint`` (see candidate_record): a phrase said in it or an events nominee
+    label_source: str = "analysis"
     transcript: str = ""
     transcript_unsure: list[tuple[int, float]] | None = None  # see transcript_snippet
     score: float = 0.0
@@ -1688,6 +1690,8 @@ def describe_candidates(
         strong = [p for w, p in named if w >= 0.5 and p not in PROFANE]  # a bare swear: no label
         if not c.label_hint:  # action-cam picks bring their own ("jump 0.6s", "crash 7g")
             c.label_hint = strong[0] if strong else ""
+            if strong:
+                c.label_source = "keyword"
         said = [w for w in words if c.start <= w["start"] <= c.end]
         c.transcript, c.transcript_unsure = transcript_snippet(said)
         if offset:  # back to absolute source time: clips cut the original file
@@ -1779,6 +1783,7 @@ def nominate_candidates(
                 0.0,
                 dict.fromkeys(ps.sig, 0.0),
                 label_hint=title_slug(s.text, default="") or slugify(s.name, 30),
+                label_source="event",
                 nominated=[s.name],
                 whole=s.whole,
                 over=s.over,
@@ -2779,7 +2784,13 @@ def _features_by_source(results: list[SourceResult]) -> dict[str, list[str]]:
 
 
 def candidate_record(c: Candidate, source_index: int, style: Style) -> dict[str, Any]:
-    """A highlights.json candidate without its ``id`` (given by the final rank)."""
+    """A highlights.json candidate without its ``id`` (given by the final rank). Its
+    ``label_source`` is what named its label: ``keyword`` (a phrase said in it), ``event`` (an
+    events nominee's banner words or type), ``crash`` (a crash moment) or ``analysis`` (a
+    fallback, an action-cam pick's own); a later VLM or dialogue title shows in ``label_vlm``,
+    ``dialogue_title``."""
+    label = label_for(c.signals, style, c.label_hint)
+    named = label == slugify(c.label_hint, 30, "")  # an empty slug fell back (label_for)
     return {
         "source": str(c.source),
         "source_index": source_index,
@@ -2792,7 +2803,8 @@ def candidate_record(c: Candidate, source_index: int, style: Style) -> dict[str,
             "keywords": c.keywords,
             "vision": None,  # set by _rate_vision
         },
-        "label": label_for(c.signals, style, c.label_hint),
+        "label": label,
+        "label_source": c.label_source if named else "analysis",
         **({"kind": c.kind} if c.kind else {}),
         **({"must_include": True} if c.must_include else {}),
         **(

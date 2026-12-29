@@ -21,7 +21,7 @@ from typing import Any
 
 from cutpoint import jsonout
 from cutpoint.styles import style_name
-from cutpoint.utils import ascii_slug, slugify
+from cutpoint.utils import ascii_slug, slugify, title_slug
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,9 @@ GENERIC_LABEL = re.compile(r"(?:[\w-]+-moment|vlm)?")
 REACTION_LABELS = frozenset(
     {"laughter", "laugh", "laughing", "cheering", "cheer", "scream", "screaming", "shout", "yell"}
 )
+# The ``label_source`` values (analyze.candidate_record) of a label a detection named: an events
+# nominee's and a crash moment's; ``keyword`` and ``analysis`` name none.
+DETECTION_SOURCES = frozenset({"event", "crash"})
 
 
 def _finding(code: str, message: str, hint: str, files: Iterable[str] = ()) -> dict[str, Any]:
@@ -681,12 +684,22 @@ def signal_dominates(hl: dict[str, Any], ev: dict[str, Any] | None) -> list[dict
 
 def _detected_label(c: dict[str, Any]) -> bool:
     """The label of ``c`` is named by an OCR or VLM detection: not a fallback, a reaction or one
-    of the candidate's own keyword phrases (ASCII in an analysis before #1745)."""
+    of the candidate's own keyword phrases (ASCII in an analysis before #1745). Read from where
+    the analysis recorded it took the label (``label_source``, a VLM window's ``label_vlm``, a
+    ``dialogue_title``); a candidate without ``label_source`` (an older analysis) is judged from
+    its keywords, which are only the top five."""
     label = c.get("label")
     if not isinstance(label, str) or not label:
         return False
     if GENERIC_LABEL.fullmatch(label) or label in REACTION_LABELS:
         return False
+    if "label_source" in c:
+        title = c.get("dialogue_title")
+        return (
+            label == c.get("label_vlm")
+            or (isinstance(title, str) and label == title_slug(title, default=""))
+            or c["label_source"] in DETECTION_SOURCES
+        )
     words = _dict(c.get("signals")).get("keywords") or []
     slugs = {slug(k) for k in words if isinstance(k, str) for slug in (slugify, ascii_slug)}
     return label not in slugs
