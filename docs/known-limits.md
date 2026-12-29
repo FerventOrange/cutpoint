@@ -210,6 +210,7 @@ limit is fixed.
 - Labels from your edits (`ui_labels`): when a save of the sequence lands while an "Export clips" is starting, that export can write no order pairs and forget the pending ones; keeps and skips are not affected. (#1077)
 - Labels from your edits (`ui_labels`): the benchmark reads the keeps and skips of `ui/labels.json` per video, for one video or several, but not its order pairs: no benchmark metric measures the order of an edit. (#1077)
 - Labels from your edits (`ui_labels`): `ui/labels.json` names each video by its file name only, so the benchmark reads the rows of two videos of one project with the same file name in different folders as one video's; keep such recordings in separate projects. (#1077)
+- Labels from your edits (`ui_labels`): `ui/labels.json` counts a project as one video by exact, case-sensitive file names, so two videos whose names differ only in letter case are two videos in it, and the benchmark refuses the file for a source of either. (#1077)
 
 ## 360
 

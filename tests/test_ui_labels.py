@@ -248,7 +248,7 @@ def test_the_labels_are_written_with_the_atomic_helper(
 
 
 @pytest.mark.script
-def test_the_benchmarks_reader_takes_the_file(
+def test_the_benchmarks_reader_reads_its_rows_as_ui_labels(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bench = load_script("bench")
@@ -257,11 +257,11 @@ def test_the_benchmarks_reader_takes_the_file(
     save(client, rows[:3])
     save(client, rows[1:3])
     export(client, monkeypatch)
-    got, own_holdout = bench.load_label_file(p / LABELS_FILE)
+    got, names = bench.load_ui_labels(p / LABELS_FILE, ["clip.mp4"], False)
+    assert names == {"clip.mp4"}
     assert got["video"] == "clip.mp4"
     assert got["keep"] == [(10.0, 15.0), (20.0, 25.0)]
     assert got["skip"] == [(0.0, 5.0)]
-    assert own_holdout is None  # the manifest's holdout is never contradicted
 
 
 # --------------------------------------------------------------------------- order pairs
