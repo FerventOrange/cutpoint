@@ -1276,6 +1276,19 @@ def drop_seeded(variant: Variant, source: Source, cache: Path, stamp_path: Path)
     return removed
 
 
+class BaselineCacheMissing(ValueError):
+    """The baseline's cache has none of the files a variant reuses. Its text names the cache
+    folder (the log); results and report get :func:`reuse_missing_text` instead."""
+
+
+def reuse_missing_text(variant: Variant) -> str:
+    """The fixed text of a source that lost its baseline's cache: no path."""
+    return (
+        f"the baseline's cache has no {' or '.join(variant.reuse)} files for this source: its run "
+        "failed, or its cache was cleared after it ran (run the bench with --rerun)"
+    )
+
+
 def seed_cache(
     variant: Variant,
     source: Source,
@@ -1321,7 +1334,7 @@ def seed_cache(
                 source.id,
             )
             return seeded
-        raise ValueError(
+        raise BaselineCacheMissing(
             f"{variant.name} / {source.id}: the baseline's cache {baseline_cache} has no "
             f"{' or '.join(variant.reuse)} files for this source: its run failed, or its cache "
             f"was cleared after it ran (run the bench with --rerun, or delete {baseline_stamp})"
@@ -1707,7 +1720,8 @@ def run_job(
                 "project": str(project),
                 "returncode": None,
                 "seconds": 0.0,
-                "error": {"code": "start_failed", "message": str(err)},
+                # the error's text names a path: the results file and the report get its type
+                "error": {"code": "start_failed", "message": f"could not start ({_err_kind(err)})"},
                 "warnings": [],
                 "samples": None,
             }
@@ -1718,13 +1732,15 @@ def run_job(
             raise
     seconds = round(time.monotonic() - t0, 1)
     envelope = parse_envelope(stdout)
+    told = envelope.get("error") or None  # the CLI's own error: its message may hold a path
     ok = proc.returncode == 0 and (project / "highlights.json").is_file()
     out = {
         "status": "ok" if ok else "failed",
         "project": str(project),
         "returncode": proc.returncode,
         "seconds": seconds,
-        "error": envelope.get("error") or None,
+        # the results file and the report keep the error's code only; the message goes to the log
+        "error": {"code": told.get("code")} if isinstance(told, dict) else None,
         "warnings": sorted(
             {
                 w["code"]
@@ -1742,7 +1758,7 @@ def run_job(
             variant.name,
             source.id,
             proc.returncode,
-            f": {out['error']}" if out["error"] else "",
+            f": {told}" if told else "",
         )
     return out
 
@@ -1865,6 +1881,12 @@ def score_menus(
     }
 
 
+def _err_kind(err: Exception) -> str:
+    """An error's type and errno (``"FileNotFoundError, errno 2"``), never its text."""
+    code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+    return f"{type(err).__name__}{code}"
+
+
 def _problem(what: str, err: Exception, how: str = "not readable") -> str:
     """A problem line for ``what`` (a prefix and the thing: ``"kills: events.json"``) from the
     error ``err`` of reading or scoring a project file: the error's type (and errno) only, as a
@@ -1873,8 +1895,7 @@ def _problem(what: str, err: Exception, how: str = "not readable") -> str:
     gives its message."""
     if isinstance(err, me.OwnText):
         return f"{what} {how} ({err})"
-    code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
-    return f"{what} {how} ({type(err).__name__}{code})"
+    return f"{what} {how} ({_err_kind(err)})"
 
 
 def detected_menu_spans(project: Path) -> list[tuple[float, float]]:
@@ -2076,7 +2097,9 @@ def score_source(
             out["ranking_ui"] = me.evaluate_video(
                 project, source.ui_labels, runs, seed, min_overlap, None
             )
-        except Exception as err:  # noqa: BLE001 - report only: it must not stop the bench
+        except Exception as err:  # report only: it must not stop the bench
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking_ui not scored", source.id, exc_info=True)
             out["errors"].append(  # as ranking: below
                 f"ranking_ui: {err}"
                 if isinstance(err, me.OwnText)
@@ -2097,7 +2120,9 @@ def score_source(
             out["ranking"] = me.evaluate_video(
                 project, source.labels, runs, seed, min_overlap, None
             )
-        except (OSError, ValueError, KeyError) as err:
+        except Exception as err:  # report only, as ranking_ui: a malformed file
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking not scored", source.id, exc_info=True)
             out["errors"].append(
                 f"ranking: {err}"
                 if isinstance(err, me.OwnText)
@@ -3788,7 +3813,12 @@ def run_bench(
                             "project": str(project),
                             "returncode": None,
                             "seconds": 0.0,
-                            "error": {"code": "reuse_missing", "message": str(err)},
+                            "error": {
+                                "code": "reuse_missing",
+                                "message": reuse_missing_text(variant)
+                                if isinstance(err, BaselineCacheMissing)
+                                else f"could not seed the cache ({_err_kind(err)})",
+                            },
                             "warnings": [],
                             "samples": None,
                         }
@@ -3806,7 +3836,14 @@ def run_bench(
             entry = source_entry(source) | {"run": run}
             if run["status"] == "failed":
                 why = (run.get("error") or {}).get("message")
-                err = f"analyze failed: {why}" if why else "analyze failed"
+                code = (run.get("error") or {}).get("code")
+                err = (
+                    f"analyze failed: {why}"
+                    if why
+                    else f"analyze failed ({code})"
+                    if code
+                    else "analyze failed"
+                )
                 entry |= {"detection": None, "ranking": None, "errors": [err]}
             else:
                 entry |= score_source(source, project, runs, seed, min_overlap, kill_tolerance)
