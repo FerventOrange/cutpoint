@@ -353,7 +353,7 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   query has two words of 3 or more letters of the moment's title ("meal box") or one of 5 or more
   ("sponsor"), or your message names its id or title (its own or the one the moments list
   shows); what it says does not count.
-- The model's word search (`find_words`) leaves out words said inside such a moment, or inside
+- The model's word search (`find_words`) leaves out a hit that starts inside such a moment, or inside
   the ad cut out of a moment, unless your message names that moment's id or title; a search whose
   words are said only there reads as one nobody says.
 - When the model adds such a moment by an id it was never given (no search or details result in
