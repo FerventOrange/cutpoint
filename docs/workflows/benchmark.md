@@ -400,7 +400,7 @@ Before the variant runs a source, the baseline's `transcript-*.json` and
 `fallback-transcript-*.json` (`transcript`) and `dialogue-*.json` (`dialogue`) of that source
 are copied into the variant's cache; everything else runs as usual. The baseline (the first
 variant) runs all its sources first, and a variant that reuses fails a source whose baseline
-cache has none of these files (the error names the baseline's cache and says how to run it again) instead of running
+cache has none of these files (the log names the baseline's cache; the results file and the report only say how to run it again, with no path) instead of running
 without them. The copied files' hashes are part of the variant's reuse stamp, so a changed
 baseline transcript runs the variant again. `reuse` needs a `cache` of its own for the variant
 (with a shared cache it has no effect, and the bench says so), is not allowed on the baseline and
