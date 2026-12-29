@@ -29,5 +29,5 @@
    "h002"
   ]
  },
- "notes": "podcast_talk with two sponsor reads marked dropped (h002, h007) and one trimmed (h004); invented sponsor words."
+ "notes": "podcast_talk with three invented sponsor reads in place of its words: two moments dropped as mostly an ad (h002, h007) and one trimmed (h004). Hand-made: the sponsor lines (transcript, words, the dialogue titles of h002 and h007) and h002's score, raised from 50 to 52 so the top-scored moment is an ad. The ad rows are the ads reader's on these words and the ad fields are mark_ad_time's; the dropped moments come last, as analyze and a re-rank order them, keeping their ids."
 }

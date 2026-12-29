@@ -265,9 +265,9 @@
    "id": "h004",
    "source": "source1.mp4",
    "source_index": 0,
-   "start": 2111.0,
+   "start": 2110.7,
    "end": 2160.06,
-   "duration": 49.06,
+   "duration": 49.36,
    "score": 46.7,
    "signals": {
     "loudness": 0.321,
@@ -275,9 +275,7 @@
     "laughter": 0.0,
     "scene": 0.308,
     "continuity": 1.0,
-    "keywords": [
-     "wow"
-    ],
+    "keywords": [],
     "vision": null,
     "events": {
      "boost": 19.1,
@@ -294,7 +292,7 @@
     }
    },
    "label": "evil-twin-fan-questions",
-   "transcript": "The web clearly thinks you're the bad brothers. Share ten magazine tips for the ideal summer shape? I can't grasp why I enjoy that bit. You enjoy that bit. I enjoy that bit. Wow, whoever sent that in. That's wild. Here is a great one. You w",
+   "transcript": "That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which parent took more cash, or were they equal? Here is another one. Your recent films feel cool, artsy, and independent. If you wan",
    "score_pre_events": 27.6,
    "vision_skipped": [
     2097.59,
@@ -308,11 +306,11 @@
     "title_label": "evil-twin-fan-questions"
    },
    "dialogue_title": "Evil Twin Fan Questions",
-   "ad_share": 0.215,
+   "ad_share": 0.21,
    "ad_spans": [
     {
      "start": 2097.59,
-     "end": 2111.0,
+     "end": 2110.7,
      "reason": "the hosts read a sponsor message with a discount code"
     }
    ],
@@ -320,10 +318,10 @@
    "ad_trimmed_from": {
     "start": 2097.59,
     "end": 2160.06,
-    "transcript": "This next part is presented by Bramblecove socks, use code SOCKS10 for ten percent off. The web clearly thinks you're the bad brothers. Share ten magazine tips for the ideal summer shape? I can't grasp why I enjoy that bit. You enjoy that bit. I enjoy that bit. Wow, whoever sent that in. That's wild. Here is a great one. You w",
+    "transcript": "This next part is presented by Bramblecove socks, use code SOCKS10 for ten percent off. That's wild. Here is a great one. You will enjoy this. This entry came from a fan who understands us well. Which parent took more cash, or were they equ",
     "transcript_unsure": null
    },
-   "min_start": 2111.0
+   "min_start": 2110.7
   },
   {
    "id": "h005",
@@ -836,9 +834,7 @@
     "laughter": 0.638,
     "scene": 0.308,
     "continuity": 0.763,
-    "keywords": [
-     "all laughing"
-    ],
+    "keywords": [],
     "vision": null,
     "events": {
      "boost": 14.4,
@@ -854,8 +850,8 @@
      "dialogue": 0.801
     }
    },
-   "label": "sponsor-read-quillbrook-meal-boxes",
-   "transcript": "Before we go on, this episode is brought to you by Quillbrook meal boxes. Quillbrook sends you fresh ingredients and easy recipes every single week. Use the code PODFORTY at checkout and get forty percent off your first three boxes. That's Quillbrook dot com slash podcast, link in the description. Seriously, go and try Quillbrook today, thanks to them for sponsoring the show.",
+   "label": "meal-box-sponsor-read",
+   "transcript": "Before we go on, this episode is brought to you by Quillbrook meal boxes. Quillbrook sends you fresh ingredients and easy recipes every single week. Use the code PODFORTY at checkout and get forty percent off your first three boxes. That's",
    "score_pre_events": 35.6,
    "vision_skipped": [
     2878.63,
@@ -866,13 +862,14 @@
     "end": 2906.4,
     "label": "all-laughing",
     "title_conf": 0.801,
-    "title_label": "twin-festival-trip"
+    "title_label": "meal-box-sponsor-read"
    },
-   "ad_share": 0.8,
+   "dialogue_title": "Meal Box Sponsor Read",
+   "ad_share": 0.995,
    "ad_spans": [
     {
-     "start": 2884.15,
-     "end": 2928.33,
+     "start": 2878.63,
+     "end": 2933.55,
      "reason": "the hosts read a sponsor message with a discount code"
     }
    ],
@@ -892,12 +889,7 @@
     "laughter": 0.0,
     "scene": 0.532,
     "continuity": 1.0,
-    "keywords": [
-     "sick",
-     "yes",
-     "what",
-     "dude"
-    ],
+    "keywords": [],
     "vision": null,
     "events": {
      "boost": 14.6,
@@ -916,19 +908,20 @@
      ]
     }
    },
-   "label": "sponsor-read-tandemoss-sleep-app",
-   "transcript": "Quick word from today's sponsor, the Tandemoss sleep app. Tandemoss gives you guided wind-down stories and a smart alarm. Download Tandemoss free and get your first month of premium on us. Head to tandemoss dot app slash listen to claim the offer. Thanks to Tandemoss for supporting the podcast.",
+   "label": "sleep-app-sponsor-read",
+   "transcript": "Quick word from today's sponsor, the Tandemoss sleep app. Tandemoss gives you guided wind-down stories and a smart alarm. Download Tandemoss free and get your first month of premium on us. Head to tandemoss dot app slash listen to claim the",
    "grid_score": 17.8,
    "score_pre_events": 29.924999999999997,
    "vision_skipped": [
     134.93,
     185.18
    ],
-   "ad_share": 0.6,
+   "dialogue_title": "Sleep App Sponsor Read",
+   "ad_share": 0.994,
    "ad_spans": [
     {
-     "start": 144.98,
-     "end": 175.13,
+     "start": 134.93,
+     "end": 184.88,
      "reason": "the hosts read a sponsor message with a discount code"
     }
    ],
