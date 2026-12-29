@@ -1017,10 +1017,38 @@ def test_a_reply_of_another_shape_is_not_noted_and_parse_answers_as_before(work:
     assert note["parsed"] is False and note["unread"] == [] and len(note["clips"]) == 20
 
 
-def test_a_run_without_a_reader_call_records_none(work: Path) -> None:
-    """A turn whose reader was not asked has ``reader`` as an empty list."""
+def test_a_run_whose_reader_is_asked_records_its_reply(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn whose reader is asked has one ``reader`` entry for the reply it parsed."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    reply = {"v": intent_reader.INTENT_VERSION, "subject": "s", "subject_is": "topic"}
+    fake = FakeProvider([providers.Reply(text=json.dumps(reply)), remove_at(2)])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [CASE])
+    (note,) = data["cases"]["t-remove-2"]["runs"][0]["reader"]
+    assert note["parsed"] is True and note["subject"] == "s" and note["subject_is"] == "topic"
+
+
+def test_a_run_without_a_reader_call_records_none(
+    work: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn whose reader is off in config (``read_intent`` false) has ``reader`` empty."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    set_config(home, assistant={"read_intent": False})
     data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
     assert data["cases"]["t-remove-2"]["runs"][0]["reader"] == []
+
+
+def test_a_lone_surrogate_in_a_read_field_does_not_lose_the_report() -> None:
+    """A lone surrogate in a read field (a reply's ``"\\ud800"``) lost the whole report."""
+    reply = json.loads('{"subject": "a\\ud800b", "subject_is": "\\ud800", "clips": "\\udfff"}')
+    entry = ce.read_note(reply, None)
+    assert json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    assert entry["subject"].startswith("a") and entry["subject"].endswith("b")
 
 
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:

@@ -49,8 +49,10 @@ reader's model answered (``reader``, JSON only: per reply that
 :func:`cutpoint.assistant.intent_reader.parse` was given, its ``subject`` (80 characters at
 most), ``subject_is`` and ``clips``, whether it ``parsed``, and the ``by_talk`` and ``unread``
 it returned; empty when no reader was asked, a cached
-reading included). Not seen from here: a reader that failed or timed out, and the ``by_talk``
-that :class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
+reading included, or when its reply is no JSON object). Not seen from here: a reader that failed
+or timed out (its thread, left running by a timed-out turn, may add its entry to the next run's),
+and the ``by_talk`` that
+:class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
 (``intent`` has the final one). ``--without KEY`` (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
@@ -922,7 +924,9 @@ def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
 
     def short(name: str, size: int) -> str | None:
         value = reply.get(name)
-        return value[:size] if isinstance(value, str) else None
+        if not isinstance(value, str):
+            return None
+        return value[:size].encode("utf-8", "replace").decode("utf-8")  # no lone surrogate
 
     return {
         "subject": short("subject", 80),
