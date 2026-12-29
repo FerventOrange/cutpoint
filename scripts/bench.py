@@ -94,7 +94,7 @@ import time
 import wave
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2493,6 +2493,24 @@ def _dropped(
     ]
 
 
+def ranking_not_compared(
+    pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]], holdout_pairs: Sequence[Any] = ()
+) -> dict[str, Any]:
+    """The hand-labelled sources of both runs (``pairs``, and the holdout's when it was viewed
+    on both sides) that have no ranking to compare: A has none (B's may or may not). A source A
+    ranked and B did not is in ``lost``, which fails the gate, so it is not listed twice.
+    Information only: it never changes the verdict. ``labelled`` counts all the labelled pairs."""
+    ids, labelled = [], 0
+    for held, group in ((False, pairs), (True, holdout_pairs)):
+        for x, y in group:
+            if not (x.get("labels") and y.get("labels")):
+                continue
+            labelled += 1
+            if not x.get("ranking"):
+                ids.append(f"{y['id']} (holdout)" if held else y["id"])
+    return {"ids": ids, "labelled": labelled}
+
+
 def _covered(delta: dict[str, Any]) -> bool:
     """Whether any source was scored in both runs, for detection, ranking or menus."""
     return any(delta[k]["b"] for k in ("detection", "ranking", "menus"))
@@ -3120,7 +3138,11 @@ def compare_results(
     if refusal:
         refusals.append(refusal)
     warnings += audio_warnings(tune["transcripts"], "", True, same_asr, bool(refusal))
-    if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
+    viewed = holdout and a.get("holdout_viewed") and b.get("holdout_viewed")
+    out["ranking_not_compared"] = ranking_not_compared(
+        pairs, _split_pairs(a, b, True, list(skip)) if viewed else ()
+    )
+    if viewed:
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
         warnings += transcript_warnings(out["holdout"]["transcripts"], "holdout ", True)
@@ -3652,6 +3674,12 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
     lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     lines += [f"- note: {n}" for n in cmp.get("transcript_notes") or []]
+    nc = cmp.get("ranking_not_compared") or {}
+    if nc.get("ids"):  # information: the verdict above does not depend on it
+        lines.append(
+            f"- ranking not compared for {len(nc['ids'])} of {nc['labelled']} labelled sources: "
+            + ", ".join(nc["ids"])
+        )
     return lines
 
 
@@ -3924,6 +3952,38 @@ def sampler_ollama_url() -> str | None:
         return None
 
 
+@contextlib.contextmanager
+def run_log(bench: Path, level: int) -> Iterator[Path | None]:
+    """Also write the log of a run to ``<bench>/logs/<UTC time>.log`` (local diagnostics: full
+    messages and paths; no result, report or comparison reads it). A file that cannot be opened
+    is one warning, and the log stays on stderr. The handler is removed on exit."""
+    root = logging.getLogger()
+    path = bench / "logs" / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}.log"
+    handler = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+        handler.setLevel(level)
+    except OSError as err:
+        logger.warning("No log file (%s); logging to stderr only", _err_kind(err))
+        path = None
+    before = root.level
+    if handler:
+        root.addHandler(handler)
+        if before == logging.NOTSET or before > level:
+            root.setLevel(level)
+    try:
+        yield path
+    finally:
+        if path:
+            logger.info("Log: %s", path)
+        if handler:
+            root.removeHandler(handler)
+            handler.close()
+            root.setLevel(before)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("manifest", type=Path, nargs="?", help="the bench manifest (JSON)")
@@ -4082,52 +4142,57 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as err:  # JSONDecodeError is a ValueError
         logger.error("%s", err)
         return 2
-    try:
-        with stop_signals_as_interrupt(), bench_lock(machine_lock()):
-            os.environ.update(bench_env(bench, args.home, args.cache))
-            if os.environ.pop("CUTPOINT_CONFIG", None):  # the bench home's config.json, not yours
-                logger.warning(
-                    "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
-                    "home's config.json"
+    with run_log(bench, logging.DEBUG if args.verbose else logging.INFO):
+        try:
+            with stop_signals_as_interrupt(), bench_lock(machine_lock()):
+                os.environ.update(bench_env(bench, args.home, args.cache))
+                if os.environ.pop(
+                    "CUTPOINT_CONFIG", None
+                ):  # the bench home's config.json, not yours
+                    logger.warning(
+                        "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
+                        "home's config.json"
+                    )
+                reset_state()  # the config of the bench home from here on
+                results = run_bench(
+                    m,
+                    bench,
+                    variants,
+                    holdout=args.holdout,
+                    rerun=args.rerun,
+                    reuse=reuse,
+                    cache=Path(os.environ["CUTPOINT_CACHE_DIR"]),
+                    interval=args.sample_interval,
+                    ollama_url=sampler_ollama_url() if args.sample_interval > 0 else None,
+                    runs=args.runs,
+                    seed=args.seed,
+                    min_overlap=args.min_overlap,
+                    argv=sys.argv[1:] if argv is None else list(argv),
+                    kill_tolerance=args.kill_tolerance,
                 )
-            reset_state()  # the config of the bench home from here on
-            results = run_bench(
-                m,
-                bench,
-                variants,
-                holdout=args.holdout,
-                rerun=args.rerun,
-                reuse=reuse,
-                cache=Path(os.environ["CUTPOINT_CACHE_DIR"]),
-                interval=args.sample_interval,
-                ollama_url=sampler_ollama_url() if args.sample_interval > 0 else None,
-                runs=args.runs,
-                seed=args.seed,
-                min_overlap=args.min_overlap,
-                argv=sys.argv[1:] if argv is None else list(argv),
-                kill_tolerance=args.kill_tolerance,
-            )
-            comparisons = [compare_results(results[0], r, rules, args.holdout) for r in results[1:]]
-            report = render_report(results, comparisons)
-            out_dir = bench / "results"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            stamp = results[0]["created"]
-            for r in results:
-                path = out_dir / f"{stamp}-{r['variant']['name']}.json"
-                path.write_text(json.dumps(r, indent=2) + "\n", encoding="utf-8")
-                logger.info("Wrote %s", path)
-            report_path = out_dir / f"{stamp}-report.md"
-            report_path.write_text(report, encoding="utf-8")
-            logger.info("Wrote %s", report_path)
-    except BenchBusyError as err:
-        logger.error("%s", err)
-        return 1
-    except KeyboardInterrupt:
-        logger.error("Interrupted; finished runs keep their stamps, so a re-run reuses them")
-        return 130
-    except (OSError, ValueError) as err:
-        logger.error("%s: %s", type(err).__name__, err)
-        return 1
+                comparisons = [
+                    compare_results(results[0], r, rules, args.holdout) for r in results[1:]
+                ]
+                report = render_report(results, comparisons)
+                out_dir = bench / "results"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stamp = results[0]["created"]
+                for r in results:
+                    path = out_dir / f"{stamp}-{r['variant']['name']}.json"
+                    path.write_text(json.dumps(r, indent=2) + "\n", encoding="utf-8")
+                    logger.info("Wrote %s", path)
+                report_path = out_dir / f"{stamp}-report.md"
+                report_path.write_text(report, encoding="utf-8")
+                logger.info("Wrote %s", report_path)
+        except BenchBusyError as err:
+            logger.error("%s", err)
+            return 1
+        except KeyboardInterrupt:
+            logger.error("Interrupted; finished runs keep their stamps, so a re-run reuses them")
+            return 130
+        except (OSError, ValueError) as err:
+            logger.error("%s: %s", type(err).__name__, err)
+            return 1
     print(report)
     return gate_exit([c["gate"]["verdict"] for c in comparisons], args.advice)
 

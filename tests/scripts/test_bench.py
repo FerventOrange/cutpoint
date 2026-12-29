@@ -1017,6 +1017,62 @@ def test_an_analyze_error_keeps_its_code_and_never_its_message(tmp_path, fake_ru
     assert "QxPathH" not in json.dumps(res) and "QxFileH" not in json.dumps(res)
 
 
+def bench_logs(manifest: Path) -> list[Path]:
+    return sorted((manifest.parent / "logs").glob("*.log"))
+
+
+def test_a_run_writes_its_log_file_with_the_full_message_and_nowhere_else(tmp_path, fake_run):
+    """The run's log file holds the CLI's full error; results and report never name it."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    fake_run.message = "cannot read /QxPathH/QxFileH.mp4"
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (log,) = bench_logs(manifest)
+    text = log.read_text(encoding="utf-8")
+    assert "analyze failed (exit 1)" in text and "cannot read /QxPathH/QxFileH.mp4" in text
+    assert "INFO" in text and "ERROR" in text
+    out = manifest.parent / "results"
+    for f in out.iterdir():
+        seen = f.read_text(encoding="utf-8")
+        assert "QxPathH" not in seen and log.name not in seen and "logs" not in seen
+
+
+def test_the_log_file_holds_a_traceback_logged_with_exc_info(tmp_path, fake_run, monkeypatch):
+    """A traceback logged for a source reaches the log file."""
+
+    def boom(*args, **kw):
+        raise RuntimeError("QxTraceH")
+
+    monkeypatch.setattr(bench.me, "evaluate_video", boom)
+    labels = {"a.json": {"video": VIDEO, "keep": [[1, 2]]}}
+    manifest = write_manifest(tmp_path, [source("a", labels="a.json")], labels)
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (log,) = bench_logs(manifest)
+    text = log.read_text(encoding="utf-8")
+    assert "a: ranking not scored" in text and "RuntimeError: QxTraceH" in text
+
+
+def test_an_unwritable_log_location_does_not_fail_the_run(tmp_path, fake_run, caplog):
+    """A file where the logs folder should be: one warning, and the run goes on."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    (manifest.parent / "logs").write_text("not a folder")
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    assert caplog.text.count("No log file") == 1
+    assert len(results_files(manifest)) == 1
+
+
+def test_two_runs_in_one_process_do_not_duplicate_log_lines(tmp_path, fake_run):
+    """The file handler is removed after each run."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    handlers = list(logging.getLogger().handlers)
+    for _ in range(2):
+        assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    assert logging.getLogger().handlers == handlers
+    text = "".join(f.read_text(encoding="utf-8") for f in bench_logs(manifest))
+    assert text.count("analyze failed (exit 1)") == 2  # once per run
+
+
 def test_git_state_hashes_untracked_files(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "REPO", tmp_path)
     (tmp_path / "src").mkdir()
@@ -1366,6 +1422,74 @@ def test_no_comparable_coverage_is_its_own_verdict(tmp_path):
     b.write_text(json.dumps(run_result("B", [unscored])))
     assert bench.main(["--compare", str(a), str(b)]) == 3
     assert bench.main(["--compare", str(a), str(b), "--advice"]) == 0
+
+
+def _labelled(sid, ranked=True, **over):
+    return {**entry(sid, **over), "labels": f"{sid}.json", **({} if ranked else {"ranking": None})}
+
+
+def test_labelled_sources_without_a_ranking_in_both_runs_are_named_not_gated(capsys, tmp_path):
+    """The gate passes, and says how many labelled sources it could not compare on ranking."""
+    both = [_labelled("u0", ranked=False), _labelled("u1", ranked=False)]
+    rest = [_labelled("g0"), _labelled("g1"), entry("g2")]  # g2 has no labels: not counted
+    a, b = run_result("A", [*rest, *both]), run_result("B", [*rest, *both])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"] == {"verdict": "pass", "failures": []}
+    assert cmp["ranking_not_compared"] == {"ids": ["u0", "u1"], "labelled": 4}
+    lines = bench.compare_lines(cmp)
+    assert "- ranking not compared for 2 of 4 labelled sources: u0, u1" in lines
+    assert lines.index("### Gate (tune split only): PASS") < len(lines) - 1
+    fa, fb = tmp_path / "a.json", tmp_path / "b.json"
+    fa.write_text(json.dumps(a))
+    fb.write_text(json.dumps(b))
+    assert bench.main(["--compare", str(fa), str(fb)]) == 0
+    assert "ranking not compared for 2 of 4 labelled sources: u0, u1" in capsys.readouterr().out
+    # the verdict and the exit code are those of the same runs without the line
+    plain = [{k: v for k, v in s.items() if k != "labels"} for s in (*rest, *both)]
+    same = bench.compare_results(run_result("A", plain), run_result("B", plain), bench.GateRules())
+    assert same["gate"] == cmp["gate"] and same["ranking_not_compared"]["ids"] == []
+    assert not any("ranking not compared" in line for line in bench.compare_lines(same))
+
+
+def test_no_ranking_line_when_every_labelled_source_is_scored():
+    """Nothing to say: no line."""
+    run = [_labelled("g0"), _labelled("g1")]
+    cmp = bench.compare_results(run_result("A", run), run_result("B", run), bench.GateRules())
+    assert cmp["ranking_not_compared"] == {"ids": [], "labelled": 2}
+    assert not any("ranking not compared" in line for line in bench.compare_lines(cmp))
+
+
+def test_a_source_scored_in_a_and_lost_in_b_is_in_the_failure_not_the_ranking_line():
+    """A source only A ranked fails the gate by its own rule; it is not listed twice."""
+    a = run_result("A", [_labelled("g0"), _labelled("g1"), _labelled("g2", ranked=False)])
+    b = run_result("B", [_labelled("g0"), _labelled("g1", ranked=False), _labelled("g2")])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "fail"
+    assert any(f.startswith("g1: scored in A") for f in cmp["gate"]["failures"])
+    assert cmp["ranking_not_compared"] == {"ids": ["g2"], "labelled": 3}  # A had none for g2
+
+
+def test_a_holdout_source_is_named_in_the_ranking_line_only_with_the_holdout_viewed():
+    """Without --holdout (or a run that did not view it) no holdout id or count appears."""
+    held = _labelled("h0", ranked=False, holdout=True)
+    a, b = (
+        run_result("A", [_labelled("g0"), held], holdout=True),
+        run_result("B", [_labelled("g0"), held], holdout=True),
+    )
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["ranking_not_compared"] == {"ids": [], "labelled": 1}
+    assert "h0" not in "\n".join(bench.compare_lines(cmp))
+    viewed = bench.compare_results(a, b, bench.GateRules(), holdout=True)
+    assert viewed["ranking_not_compared"] == {"ids": ["h0 (holdout)"], "labelled": 2}
+    assert (
+        "- ranking not compared for 1 of 2 labelled sources: h0 (holdout)"
+        in bench.compare_lines(viewed)
+    )
+    assert viewed["gate"] == cmp["gate"]
+    one = run_result("B", [_labelled("g0"), held])  # B did not view the holdout
+    assert bench.compare_results(a, one, bench.GateRules(), holdout=True)[
+        "ranking_not_compared"
+    ] == {"ids": [], "labelled": 1}
 
 
 def test_menu_recall_uses_the_narrowed_base_of_fn():
