@@ -2077,8 +2077,11 @@ def score_source(
                 project, source.ui_labels, runs, seed, min_overlap, None
             )
         except Exception as err:  # noqa: BLE001 - report only: it must not stop the bench
-            code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
-            out["errors"].append(f"ranking_ui: could not be scored ({type(err).__name__}{code})")
+            out["errors"].append(  # as ranking: below
+                f"ranking_ui: {err}"
+                if isinstance(err, me.OwnText)
+                else _problem("ranking_ui:", err, "could not be scored")
+            )
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
         if not isinstance(hl, dict):

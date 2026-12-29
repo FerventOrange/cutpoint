@@ -1866,16 +1866,28 @@ def test_ui_labels_of_a_linked_input_are_its_targets_rows(tmp_path):
         bench.load_manifest(path)
 
 
-def test_a_ranking_ui_problem_line_names_no_path_or_video(tmp_path):
-    """Labels whose duration is not the project's give a problem line of the error type only."""
+@pytest.mark.parametrize(
+    ("highlights", "line"),
+    [
+        (True, "ranking_ui: the labels say 50.0 s but the project's source is 1000.0 s "
+               "(labels for another file?)"),
+        (False, "ranking_ui: could not be scored (FileNotFoundError, errno 2)"),
+    ],
+)  # fmt: skip
+def test_a_ranking_ui_problem_line_names_no_path_or_video(tmp_path, highlights, line):
+    """A duration that is not the project's gives moment_eval's fixed text, any other error its
+    type: neither holds the project's path or the video's name."""
     project = tmp_path / "QxFolderH"
-    write_highlights(project)  # 1000 s
+    project.mkdir()
+    if highlights:
+        write_highlights(project)  # 1000 s
     labels = {"video": VIDEO, "duration": 50.0, "keep": [(0.0, 10.0)], "skip": [],
               "reference": [], "holdout": False, "note": ""}  # fmt: skip
     src = bench.Source("a", tmp_path / VIDEO, "gameplay", "gameplay-kills", False, ui_labels=labels)
     out = bench.score_source(src, project, 10, 7, 0.5)
     assert out["ranking_ui"] is None
-    assert out["errors"] == ["ranking_ui: could not be scored (ValueError)"]
+    (got,) = [e for e in out["errors"] if e.startswith("ranking_ui:")]
+    assert got == line and "QxFolderH" not in got and VIDEO not in got
 
 
 def test_a_holdout_source_with_other_ui_labels_is_named_only_with_holdout():
