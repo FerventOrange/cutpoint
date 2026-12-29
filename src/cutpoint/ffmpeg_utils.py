@@ -1807,7 +1807,7 @@ def _placed(
     ``key`` (the key frame before the clip, :func:`key_frame`) count from the file's start, as
     ``-ss`` does with ``-copyts`` too; the filters count on the file's own clock, from
     ``info.fstart``. A picture on a coarse clock is put back on its frame grid from ``key``
-    (:func:`_on_grid`)."""
+    (:func:`_on_grid`) when its frames there are on one (:func:`grid_anchor`)."""
     length = start - seek + dur + PLACE_SLACK_S
     clock = f"{info.fstart + round(start, digits):.6f}"
     pts = f"PTS-({clock})/TB"
@@ -1816,10 +1816,11 @@ def _placed(
     # (the first one after it when that is less than half a frame later), and the first one after
     # the clip is held when there is no other. ``tpad`` repeats the last one of the source once,
     # as ``fps`` gives none when all are at 0.
-    if grid is None or key is None:
+    anchor = None if grid is None or key is None else grid_anchor(info, info.fstart + key, grid)
+    if grid is None or anchor is None:
         video = f"setpts='max(0,{pts})',"
     else:
-        video = _on_grid(grid, Fraction(clock), grid_anchor(info, info.fstart + key, grid))
+        video = _on_grid(grid, Fraction(clock), anchor)
     return ClipWindow(
         ["-copyts", *_seek_from(seek, seek_digits), "-t", f"{length:.3f}"],
         f"{video}tpad=stop=1:stop_mode=clone,",
@@ -1855,15 +1856,18 @@ def frame_grid(info: MediaInfo) -> tuple[int, int] | None:
 GRID_READ_S = 1.0
 
 
-def grid_anchor(info: MediaInfo, key: float, grid: tuple[int, int]) -> int:
+def grid_anchor(info: MediaInfo, key: float, grid: tuple[int, int]) -> int | None:
     """Where (in the ticks of ``grid``, :func:`frame_grid`, on the file's clock) the frame grid of
     ``info``'s picture runs through near its key frame at ``key`` (s, same clock): each frame's
     time on the coarse clock is its time on the grid rounded, so the frames of the
     :data:`GRID_READ_S` from ``key`` on that are on one grid (within :data:`GRID_SNAP_S`) tell
     where it lies to a fraction of a tick, closer than the key frame's own time (off by up to
     half a tick: a start that near the half point of a frame was put on the wrong one). The key
-    frame's time when the frames are not read (DEBUG) or tell nothing. Memoised as
-    :func:`key_frame`."""
+    frame's time when the frames are not read (DEBUG), tell nothing, or contradict each other
+    (a join, a stray frame). None when they split into more than :data:`GRID_RUNS_MAX` runs on
+    one grid each (:func:`_grid_runs`): they are on none (an MKV probes as constant rate
+    however uneven its frames are), and a grid would move the clip's start by up to half a frame.
+    Memoised as :func:`key_frame`."""
     from cutpoint.stage import staged_path  # noqa: PLC0415
 
     ticks, step = grid
@@ -1879,7 +1883,7 @@ def grid_anchor(info: MediaInfo, key: float, grid: tuple[int, int]) -> int:
 @lru_cache(maxsize=256)
 def _grid_anchor(
     path: Path, _stamp: tuple[int, int, int], key: float, ticks: int, step: int, tb: Fraction
-) -> int:
+) -> int | None:
     """:func:`grid_anchor`, memoised per file and its :func:`file_stamp`."""
     at = round(key * ticks)
     try:
@@ -1894,16 +1898,43 @@ def _grid_anchor(
         logger.debug("%s: frame times not read; grid from the key frame: %s", path.name, err)
         return at
     half, near = tb * ticks / 2, GRID_SNAP_S * ticks
-    offsets = []  # each frame's time off the grid through the key frame (ticks)
-    for p in data.get("packets") or []:
-        t = _number(p.get("pts_time"))
-        if t is not None:
-            off = round(t * ticks) - at
-            off -= round(Fraction(off, step)) * step
-            if abs(off) <= near:
-                offsets.append(off)
+    times = sorted(
+        t for p in data.get("packets") or [] if (t := _number(p.get("pts_time"))) is not None
+    )
+    every = []  # each frame's time off the grid through the key frame (ticks), in time order
+    for t in times:
+        off = round(t * ticks) - at
+        every.append(off - round(Fraction(off, step)) * step)
+    if _grid_runs(every, half, step) > GRID_RUNS_MAX:
+        # Frames that break off one grid again and again (jittered by a few ms: 42 to 57 runs in
+        # 60 frames) are on none: a grid moved the clip's start by up to half a frame
+        return None
+    offsets = [off for off in every if abs(off) <= near]
+    # Frames on one grid are each within half a tick of it, so these intervals always meet;
+    # frames of a second grid (after a join) farther than GRID_SNAP_S are left out. When they
+    # do not (a join to a nearer grid, a stray frame) the grid runs through the key frame
     lo, hi = max(offsets, default=0) - half, min(offsets, default=0) + half
     return at + round((lo + hi) / 2) if lo <= hi else at
+
+
+# Most runs of frames on one grid each (:func:`_grid_runs`) in the frames :func:`grid_anchor`
+# reads of a file put on a grid: frames on one give 1, a join 2, a stray frame 3
+GRID_RUNS_MAX = 4
+
+
+def _grid_runs(offsets: list[int], half: Fraction, step: int) -> int:
+    """How many runs, in time order, the frames off a grid of ``step`` by ``offsets`` (ticks)
+    split into, each run's frames on one grid (their ``half``-tick intervals meet, a frame
+    counted on the side of the run's grid it is nearer: a grid half a frame off gives one run),
+    each frame in the run before it when it can be."""
+    runs, lo, hi = 0, Fraction(1), Fraction(0)
+    for off in offsets:
+        if runs:
+            off -= round((off - (lo + hi) / 2) / step) * step
+        lo, hi = max(lo, off - half), min(hi, off + half)
+        if lo > hi:
+            runs, lo, hi = runs + 1, off - half, off + half
+    return runs
 
 
 def _on_grid(grid: tuple[int, int], clock: Fraction, anchor: int) -> str:

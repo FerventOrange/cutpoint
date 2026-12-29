@@ -4,16 +4,20 @@ point, so none is shown twice and the next dropped."""
 
 from __future__ import annotations
 
+import itertools
 import re
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
-from _tsmedia import H, W, join_parts, numbered, numbers
+from _tsmedia import NUMBERED, H, W, join_parts, keys, numbered, numbers
 from conftest import media_info, needs_ffmpeg
 from cutpoint import encode, ffmpeg_utils, stage, tsrepair
-from cutpoint.ffmpeg_utils import clip_window, probe
+from cutpoint.errors import FFmpegError
+from cutpoint.ffmpeg_utils import clip_window, find_tool, probe
+from test_clip_start_frame import _export, _frame_times, _shown
 
 MS = Fraction(1, 1000)
 PLAIN = "setpts='max(0,PTS-(11.000000)/TB)',tpad=stop=1:stop_mode=clone,"
@@ -24,10 +28,10 @@ def _copy_times(fps: Fraction, phase: float, n: int = 60) -> list[str]:
     return [f"{round((phase + k / fps) * 1000) / 1000:.6f}" for k in range(n)]
 
 
-def _window(monkeypatch, d: Path, frames: list[str], key: str = "10.021000", **over):
+def _window(monkeypatch, d: Path, frames: list[str] | None, key: str = "10.021000", **over):
     """:func:`clip_window` of 1 s from 11 s of a recording read through its copy (``over``: its
-    probe), with ffprobe answering the key frame ``key`` and the frame times ``frames``;
-    ``(window, the ffprobe reads of frame times)``."""
+    probe), with ffprobe answering the key frame ``key`` and the frame times ``frames`` (None:
+    that read fails); ``(window, the ffprobe reads of frame times)``."""
     d.mkdir(exist_ok=True)
     src, copy = d / "rec.ts", d / "timeline.mkv"
     src.write_bytes(b"a")
@@ -37,6 +41,8 @@ def _window(monkeypatch, d: Path, frames: list[str], key: str = "10.021000", **o
     def probed(_path, *, entries, options, **_k):
         if entries == "packet=pts_time":
             reads.append(options)
+            if frames is None:
+                raise FFmpegError("ffprobe timed out")
             return {"packets": [{"pts_time": t} for t in frames]}
         return {"packets": [{"pts_time": key, "flags": "K__"}]}
 
@@ -108,6 +114,67 @@ def test_frames_off_the_grid_do_not_move_it(monkeypatch, tmp_path):
     assert "PTS-30063-" in window.video
 
 
+def _moved(times: list[str], by: tuple[float, ...]) -> list[str]:
+    """``times`` (s) each moved by the next of ``by`` (s), in turn."""
+    return [f"{float(t) + by[k % len(by)]:.6f}" for k, t in enumerate(times)]
+
+
+def test_frames_on_no_grid_are_read_plainly(monkeypatch, tmp_path):
+    """Frames that break off one grid again and again (moved by a millisecond either way, within
+    GRID_SNAP_S) are on none: the clip is read as a file without a grid is."""
+    moved = _moved(_copy_times(Fraction(60), 10.021 + 1 / 3000), (0, 0.001, -0.001))
+    window, _ = _window(monkeypatch, tmp_path, moved)
+
+    assert window.video == PLAIN
+
+
+def _anchor(monkeypatch, frames: list[str] | None, key: float = 10.021) -> int | None:
+    """:func:`~cutpoint.ffmpeg_utils._grid_anchor` of 60 fps on 1 ms (ticks of 1/3000 s) from
+    the key frame at ``key``, ffprobe answering the frame times ``frames`` (None: it fails)."""
+
+    def probed(*_a, **_k):
+        if frames is None:
+            raise FFmpegError("ffprobe timed out")
+        return {"packets": [{"pts_time": t} for t in frames]}
+
+    monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
+    ffmpeg_utils._grid_anchor.cache_clear()
+    return ffmpeg_utils._grid_anchor(Path("v.mkv"), (0, 0, 0), key, 3000, 50, MS)
+
+
+def test_the_grid_runs_only_where_the_frames_are_on_one(monkeypatch):
+    """Frames on one grid, also with another one 5 ms off after a join inside the read, put it
+    where they lie. Frames that contradict each other in few runs (a join to a grid 1 ms off, a
+    stray frame) keep it through the key frame's time (tick 30063), as do a failed read and no
+    frame, which say nothing about the frames; frames that break off it again and again (frame
+    times jittered by a millisecond, or by up to 8 ms) give none."""
+    on = _copy_times(Fraction(60), 10.021 + 1 / 3000)
+    near_join = on[:30] + _copy_times(Fraction(60), 10.521 + 1 / 3000 + 0.001, 30)
+    stray = on[:20] + _moved(on[20:21], (-0.001,)) + on[21:]
+    jittered = _moved(on, (0, 0.001, -0.001))
+    wide = _moved(on, (0.006, -0.002, 0.0, -0.007, 0.004, 0.001, -0.005, 0.008, -0.001))
+
+    assert _anchor(monkeypatch, on) == 30064
+    assert _anchor(monkeypatch, on[:30] + _copy_times(Fraction(60), 10.526, 30)) == 30064
+    assert _anchor(monkeypatch, near_join) == 30063
+    assert _anchor(monkeypatch, stray) == 30063
+    assert _anchor(monkeypatch, jittered) is None
+    assert _anchor(monkeypatch, wide) is None
+    assert _anchor(monkeypatch, None) == 30063
+    assert _anchor(monkeypatch, []) == 30063
+
+
+def test_a_failed_read_of_the_frame_times_keeps_the_grid_through_the_key_frame(
+    monkeypatch, tmp_path
+):
+    """A read of the frame times that fails (a timeout) tells nothing about the frames: the grid
+    runs through the key frame's own time, as before."""
+    window, reads = _window(monkeypatch, tmp_path, None)
+
+    assert window.video.startswith("settb=1/3000,setpts='max(0,if(lte(abs(PTS-30063-")
+    assert reads == [("-read_intervals", "10.021%+1")]
+
+
 def test_the_probe_reads_the_clock_and_whether_the_rate_is_constant(monkeypatch, tmp_path):
     """A 59.94 fps Matroska copy: ffprobe gives both rates as 19001/317 (the muxer's rounded
     frame duration), which snaps to 60000/1001; a variable rate has another average."""
@@ -161,3 +228,40 @@ def test_a_copy_clip_at_a_tie_start_does_not_judder(tmp_path, monkeypatch):
         got = numbers(out)
         assert got[0] in (n - 2, n - 1), (n, got[:3])  # frame n - 1 is 8 or 9 ms after it
         assert got == list(range(got[0], got[0] + 60)), (n, start, got)
+
+
+def _jittered(out: Path, jitter: float) -> Path:
+    """A 3 s 60 fps MKV of numbered frames, without sound, each frame moved by up to ``jitter``
+    (s) either way (deterministic), on the file's 1 ms clock: ``-enc_time_base`` keeps the
+    moved times, which the frame rate's time base would round away."""
+    move = f"{jitter}*(2*mod(abs(sin(N*12.9898)*43758.5453)\\,1)-1)"
+    vf = f"settb=1/90000,setpts='(N/60+{move})/TB',{NUMBERED.format(n='N')}"
+    args = [find_tool("ffmpeg"), "-v", "error", "-y"]
+    args += ["-f", "lavfi", "-i", f"color=gray:s={W}x{H}:r=60:d=3", "-vf", vf]
+    args += ["-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-c:v", "libx264"]
+    args += ["-g", "60", "-sc_threshold", "0", "-pix_fmt", "yuv420p", str(out)]
+    subprocess.run(args, check=True, timeout=120)
+    return out
+
+
+@needs_ffmpeg
+@pytest.mark.slow
+def test_a_jittered_mkv_clip_starts_on_the_frame_shown_at_the_cut(tmp_path, monkeypatch):
+    """An MKV always probes as constant rate (ffprobe's r and avg frame rates are equal), so one
+    whose frames are uneven was put on a frame grid they are not on: its frames contradict each
+    other, the grid ran through the key frame's own time and moved the clip's start by up to half
+    a frame; up to a clip in four started a frame early or late. Its frames keep their times:
+    each clip of a sweep of starts 3 ms apart starts on the frame shown at its cut."""
+    monkeypatch.setenv("CUTPOINT_VIDEO_ENCODER", "cpu")
+    src = _jittered(tmp_path / "rec.mkv", 0.008)
+    info = probe(src)
+    frames = _frame_times(src)
+    gaps = {round(b - a, 3) for (_, a), (_, b) in itertools.pairwise(frames)}
+    assert info.constant_rate and ffmpeg_utils.frame_grid(info) is not None  # the grid's case
+    assert info.audio_streams == 0 and len(gaps) > 6, gaps  # the times really vary
+    key = next(k for k in keys(src) if k >= 0.9)
+
+    for i in range(20):
+        start = round(key + 0.3 + 0.003 * i, 3)
+        got = _export(src, start, tmp_path / f"clip{i}.mp4", 60, 0.1)
+        assert got[0] == _shown(frames, start, 60, 1)[0], (start, got)
