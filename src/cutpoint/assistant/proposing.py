@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -340,11 +341,13 @@ class Proposing(Offers):
             return mapped
         out, has_rows = list(mapped), bool(self.project.segments)
         for i, op in enumerate(out):
+            # a trim of no id the hold can read is left to the ops check, which refuses it
+            sid = op.get("id") if _is_trim(op) else None
             c = _trimmed_of(op, cands)
-            if not _is_trim(op) or (c is None and str(op.get("id")) in cands):
+            if not isinstance(sid, str) or (c is None and sid in cands):
                 continue  # another op, or the row of a moment with no ad cut out
             rows = self._rows_after(_orders_as_adds(out[:i], has_rows), out)
-            row = next((r for r in rows or [] if r.get("id") == op["id"]), None)
+            row = next((r for r in rows or [] if r.get("id") == sid), None)
             if row is not None and c is None:  # a piece a cut_range left of a moment's row
                 c = _piece_of(row, trimmed)
             if row is None or c is None:
@@ -434,6 +437,9 @@ class Proposing(Offers):
             if fix is None or fix[0] in SEND_BACK_OFF:
                 return None, problem
             key, ops, line, made = fix
+            # the hold read the rows before the repair, where an op it fixed was refused (B2 of
+            # #2277): read again on the repaired ops; a held trim is held as it is
+            ops = self._ad_trims(ops)
             keys.append(key)
             lines.append(line)
             move = made or move
@@ -2039,6 +2045,8 @@ def _range_in(
     a, b = op.get("start"), op.get("end")
     if not isinstance(a, int | float) or not isinstance(b, int | float) or b <= a:
         return None
+    if spans is not None and (_num(a) is None or _num(b) is None):  # a bool: the check's
+        return None
     for r in ids:
         c = cands[r]
         if c.get("source") != op.get("source"):
@@ -2058,22 +2066,29 @@ def _piece_of(
     row: Mapping[str, Any], trimmed: Iterable[Mapping[str, Any]]
 ) -> Mapping[str, Any] | None:
     """The trimmed moment of ``trimmed`` a plain ``row`` of no moment's id was cut from (a
-    ``cut_range`` / ``keep_range`` piece): the one of its source whose current span (after
-    the trim) it overlaps, as ``ad_mark._cut_from`` matches such a row for the export (a row
-    only in the cut-out ad is no piece: the export gives it no bounds); None for an exact row
-    (an add_range's: its own edges), none or several."""
+    ``cut_range`` / ``keep_range`` piece): the one of its source (by real path) whose current
+    span (after the trim) it overlaps, as ``ad_mark._cut_from`` matches such a row for the
+    export (a row only in the cut-out ad is no piece: the export gives it no bounds); None for
+    an exact row (an add_range's: its own edges), none or several. A moment edited by hand is
+    skipped."""
     if row.get("exact") is True:
         return None
     try:
-        a, b = float(row["start"]), float(row["end"])
-        hits = [
-            c
-            for c in trimmed
-            if c.get("source") == row.get("source")
-            and min(b, float(c["end"])) > max(a, float(c["start"]))
-        ]
+        real, a, b = os.path.realpath(str(row["source"])), float(row["start"]), float(row["end"])
     except (KeyError, TypeError, ValueError):  # edited by hand: as saved
         return None
+    hits = []
+    for c in trimmed:
+        try:  # one moment edited by hand matches nothing; the others still do
+            was = c.get("ad_trimmed_from")
+            if isinstance(was, Mapping):  # read as ad_rows_by_id reads it: unreadable, skipped
+                _ = float(was["start"]), float(was["end"])
+            if os.path.realpath(str(c["source"])) != real:
+                continue
+            if min(b, float(c["end"])) > max(a, float(c["start"])):
+                hits.append(c)
+        except (KeyError, TypeError, ValueError):
+            continue
     return hits[0] if len(hits) == 1 else None
 
 
@@ -2091,16 +2106,20 @@ def _held_trim(op: dict[str, Any], row: Mapping[str, Any], c: Mapping[str, Any])
     with each edge it puts past ``c``'s bound (``min_start`` / ``max_end``, into the ad) given
     at that bound instead; but a sticky or exact edge of ``row`` already past it is the user's
     own: the trim moves it no further out, and inward as asked. ``op`` itself when it puts no
-    edge so. An edge left at or inside the bound is as asked."""
+    edge so. An edge left at or inside the bound is as asked. An op with an edge that is no
+    number of seconds (a bool, a string) is left as it is, for the ops check to refuse."""
+    keys = ("start", "end", "start_delta", "end_delta")
+    if any(op.get(k) is not None and _num(op.get(k)) is None for k in keys):
+        return op
     out = op
     for edge, key, way in (("start", "min_start", -1.0), ("end", "max_end", 1.0)):
-        bound, was = c.get(key), row.get(edge)
-        given, delta = op.get(edge), op.get(f"{edge}_delta")
-        if not isinstance(bound, int | float) or not isinstance(was, int | float):
+        bound, was = _num(c.get(key)), _num(row.get(edge))
+        given, delta = _num(op.get(edge)), _num(op.get(f"{edge}_delta"))
+        if bound is None or was is None:
             continue
-        if isinstance(given, int | float):
+        if given is not None:
             to = given
-        elif isinstance(delta, int | float):
+        elif delta is not None:
             to = was + delta
         else:
             continue

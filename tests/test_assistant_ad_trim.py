@@ -282,6 +282,74 @@ def test_a_row_only_in_the_cut_out_ad_is_no_piece_and_trims_as_asked(
     assert (row["start"], row["end"]) == pytest.approx(want)
 
 
+# -- the model bench of #2277 --------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"op": "trim", "start_delta": -5},  # no id (B1: KeyError before)
+        {"op": "trim", "ids": ["m1"], "start_delta": -5},
+        {"op": "trim", "id": "m1", "start": True},  # a bool is no number of seconds
+        {"op": "trim", "id": "m1", "start_delta": "-5"},
+        {"op": "trim", "id": "m1", "end_delta": False},
+        "trim",
+        {"op": "add_range", "file": A, "start": True, "end": 11.8},
+    ],
+)
+def test_a_malformed_op_is_left_to_the_ops_check(bad: Any) -> None:
+    """B1: the hold leaves an op it cannot read as it is: the turn goes on, and the model hears
+    the ops check's own refusal, as on main."""
+    good = {"op": "trim", "id": "m1", "end": 19.0}
+    fake = FakeProvider([_propose(bad), _propose(good)])
+    turn = run(fake, NO_TIME, proj=_start_cut(_row(14.0)))
+    assert turn.status == "done", turn.error
+    assert _kinds(turn) == ["rejected", "proposal"], turn.view()["events"]
+
+
+REMOVE = {"op": "remove", "id": "m1"}  # c1 is not in the sequence: code repairs it away
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        [{**ADD, "at": 3}, {"op": "trim", "id": "m1", "start_delta": -10}],
+        [{**ADD, "at": 4}, {"op": "trim", "id": "m1", "start_delta": -10}],
+        [REMOVE, {**ADD, "at": 3}, {"op": "trim", "id": "m1", "start_delta": -10}],  # the bench's
+        [REMOVE, {**ADD, "at": 4}, {"op": "trim", "id": "m1", "start_delta": -10}],
+    ],
+)
+def test_a_trim_into_the_ad_is_held_after_code_repairs_the_proposal(
+    ops: list[dict[str, Any]],
+) -> None:
+    """B2: the hold read the rows before a repair (an earlier op the ops check refuses): none
+    found, the trim went on as asked once the repair let the ops apply."""
+    turn = run(FakeProvider([_propose(*ops)]), NO_TIME, proj=_start_cut())
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
+    prop = _proposal(turn)
+    assert [s["id"] for s in prop["after"]].index("c1") in (2, 3)  # at 3 or 4 of 3 rows
+    row = next(s for s in prop["after"] if s["id"] == "c1")
+    assert row["start"] == 12.0
+    assert _planned(_start_cut(), row)[0]["start"] == 12.0
+
+
+def _span(start: Any, end: Any, source: str = "v/a.mp4") -> dict[str, Any]:
+    return {"id": "x", "source": source, "start": start, "end": end}
+
+
+@pytest.mark.parametrize(
+    ("trimmed", "found"),
+    [
+        ([_span("bad", 20.0), _span(10.0, 18.0)], 1),  # H1: the bad one is skipped
+        ([_span(None, None), _span(10.0, 18.0)], 1),
+        ([{**_span(10.0, 18.0), "ad_trimmed_from": {"start": 10.0, "end": None}}], None),
+        ([_span(10.0, 18.0, "v/../v/./a.mp4")], 0),  # H2: the same file spelled another way
+        ([_span(10.0, 18.0, "w/a.mp4")], None),
+    ],
+)
+def test_a_piece_is_matched_as_the_export_matches_it(trimmed: list[Any], found: Any) -> None:
+    got = proposing._piece_of(_span(13.0, 16.0), trimmed)
+    assert got is (None if found is None else trimmed[found])
+
+
 # -- an add_range inside a trimmed moment's cut-out ad -------------------------------------------
 IN_CUT = {"op": "add_range", "file": A, "start": 10.2, "end": 11.8, "exact": True}
 
