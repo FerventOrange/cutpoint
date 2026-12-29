@@ -2110,6 +2110,23 @@ def test_reuse_without_baseline_files_fails_the_source_clearly(tmp_path, fake_ru
     )
 
 
+def test_a_seeding_error_is_its_type_and_errno_only(tmp_path, fake_run, monkeypatch):
+    """An OSError while seeding the cache gives its type and errno, not its text."""
+
+    def refuse(*args, **kw):
+        raise PermissionError(13, "QxPlantedH")
+
+    monkeypatch.setattr(bench, "seed_cache", refuse)
+    manifest = reuse_manifest(tmp_path)
+    bench.main([str(manifest), *ARGV])
+    res = {r["variant"]["name"]: r for r in results_files(manifest).values()}
+    run = res["branch"]["sources"][0]
+    msg = "could not seed the cache (PermissionError, errno 13)"
+    assert run["run"]["error"] == {"code": "reuse_missing", "message": msg}
+    assert run["errors"] == [f"analyze failed: {msg}"]
+    assert "QxPlantedH" not in json.dumps(res)
+
+
 def test_reuse_is_validated():
     with pytest.raises(ValueError, match="reuse must be a list of transcript, dialogue"):
         bench.parse_variant({"name": "v", "reuse": ["audio"]}, "variant 1")
@@ -3263,6 +3280,38 @@ def test_a_malformed_highlights_json_is_a_problem_line_not_a_crash(tmp_path, edi
     (line,) = out["errors"]
     assert line.startswith("ranking: could not be scored (")
     assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_a_ranking_error_logs_a_warning_only_for_an_unexpected_cause(tmp_path, caplog):
+    """A generic error logs the traceback with the source id, an OwnText cause does not; the
+    results hold neither."""
+
+    def edit(doc):
+        doc["sources"][0]["duration"] = "QxContentH"
+
+    out = ranked_out(tmp_path, {}, edit)
+    warned = [r for r in caplog.records if r.getMessage() == "a: ranking not scored"]
+    assert len(warned) == 1 and warned[0].exc_info
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+    caplog.clear()
+    ranked_out(tmp_path / "other", {"duration": 100})  # an OwnText cause
+    assert not [r for r in caplog.records if "not scored" in r.getMessage()]
+
+
+def test_a_ranking_ui_error_logs_a_warning_only_for_an_unexpected_cause(tmp_path, caplog):
+    """The same for ranking_ui: a project without highlights.json warns, a duration mismatch not."""
+    labels = {"video": VIDEO, "duration": 50.0, "keep": [(0.0, 10.0)], "skip": [],
+              "reference": [], "holdout": False, "note": ""}  # fmt: skip
+    src = bench.Source("a", tmp_path / VIDEO, "gameplay", "gameplay-kills", False, ui_labels=labels)
+    empty = tmp_path / "QxFolderH"
+    empty.mkdir()
+    out = bench.score_source(src, empty, 10, 7, 0.5)
+    assert [r.getMessage() for r in caplog.records] == ["a: ranking_ui not scored"]
+    assert "QxFolderH" not in json.dumps(out)
+    caplog.clear()
+    write_highlights(tmp_path / "p")  # 1000 s: an OwnText mismatch
+    bench.score_source(src, tmp_path / "p", 10, 7, 0.5)
+    assert not [r for r in caplog.records if "not scored" in r.getMessage()]
 
 
 def test_a_highlights_json_that_is_not_an_object_is_a_problem_line(tmp_path):

@@ -2097,7 +2097,9 @@ def score_source(
             out["ranking_ui"] = me.evaluate_video(
                 project, source.ui_labels, runs, seed, min_overlap, None
             )
-        except Exception as err:  # noqa: BLE001 - report only: it must not stop the bench
+        except Exception as err:  # report only: it must not stop the bench
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking_ui not scored", source.id, exc_info=True)
             out["errors"].append(  # as ranking: below
                 f"ranking_ui: {err}"
                 if isinstance(err, me.OwnText)
@@ -2118,7 +2120,9 @@ def score_source(
             out["ranking"] = me.evaluate_video(
                 project, source.labels, runs, seed, min_overlap, None
             )
-        except Exception as err:  # noqa: BLE001 - report only, as ranking_ui: a malformed file
+        except Exception as err:  # report only, as ranking_ui: a malformed file
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking not scored", source.id, exc_info=True)
             out["errors"].append(
                 f"ranking: {err}"
                 if isinstance(err, me.OwnText)
