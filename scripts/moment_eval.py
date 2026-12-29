@@ -201,6 +201,12 @@ def source_name(source: str) -> str:
     return PureWindowsPath(source).name if "\\" in source else PurePath(source).name
 
 
+class OwnText(ValueError):
+    """A ``ValueError`` whose message is a fixed text: no path, no file content, no file or
+    video name (numbers are fine). A caller that must not repeat a project's own text
+    (:mod:`bench`) may print it; any other ``ValueError`` it reduces to its type."""
+
+
 def load_project(project: Path, video: str) -> dict[str, Any]:
     """Ranked candidates of ``video`` in the project's ``highlights.json``, with its settings."""
     path = project / "highlights.json"
@@ -215,7 +221,7 @@ def load_project(project: Path, video: str) -> dict[str, Any]:
         if c.get("pool") != "visual" and source_name(c["source"]).lower() == want
     ]
     if not cands:
-        raise ValueError(f"{project}: no candidates from a source named {video!r}")
+        raise OwnText("no candidates from the labelled source (labels for another file?)")
     cands.sort(key=lambda c: -c["score"])  # stable: ties keep the file order
     duration = sum(float(s["duration"]) for i, s in enumerate(data["sources"]) if i in indexes)
     return {
@@ -497,9 +503,9 @@ def evaluate_video(
     info = load_project(project, labels["video"])
     known, stated = info["duration"], labels["duration"]
     if known and stated and abs(known - stated) > DURATION_TOLERANCE_S:
-        raise ValueError(
-            f"{project}: the labels of {labels['video']!r} say {stated:.1f} s but the project's "
-            f"source is {known:.1f} s (labels for another file?)"
+        raise OwnText(
+            f"the labels say {stated:.1f} s but the project's source is {known:.1f} s "
+            "(labels for another file?)"
         )
     duration = known or stated or max(e for _, e in info["candidates"])
     cands = info["candidates"]
@@ -531,6 +537,15 @@ def evaluate_video(
             project, labels["video"], labels, HIGHLIGHTS_TOTAL, min_overlap
         ),
     }
+
+
+def _evaluate_named(project: Path, labels: dict[str, Any], *rest: Any) -> dict[str, Any]:
+    """:func:`evaluate_video`, an :class:`OwnText` error named by the project and the video (the
+    command line prints them; the fixed text does not hold them)."""
+    try:
+        return evaluate_video(project, labels, *rest)
+    except OwnText as err:
+        raise ValueError(f"{project}: {labels['video']!r}: {err}") from err
 
 
 # -- output ----------------------------------------------------------------------------------
@@ -793,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
         if not pairs:
             ap.error("give --project and --labels, --manifest or --compare")
         videos = [
-            evaluate_video(
+            _evaluate_named(
                 project,
                 load_labels(labels),
                 args.runs,

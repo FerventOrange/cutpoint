@@ -1865,18 +1865,31 @@ def score_menus(
     }
 
 
+def _problem(what: str, err: Exception, how: str = "not readable") -> str:
+    """A problem line for ``what`` (a prefix and the thing: ``"kills: events.json"``) from the
+    error ``err`` of reading or scoring a project file: the error's type (and errno) only, as a
+    project is the user's own (a ``--reuse`` folder) and an error's text holds its path or the
+    file's content. A ``moment_eval.OwnText`` (a fixed text of the bench's or of moment_eval's)
+    gives its message."""
+    if isinstance(err, me.OwnText):
+        return f"{what} {how} ({err})"
+    code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+    return f"{what} {how} ({type(err).__name__}{code})"
+
+
 def detected_menu_spans(project: Path) -> list[tuple[float, float]]:
     """The menu spans the OCR layer recorded in the project's ``events.json`` (``stats.ocr``,
     read with :func:`cutpoint.events.menu_spans.source_menu_spans`).
 
     Raises:
-        OSError, ValueError: No events.json, no OCR stats in it, or not one source.
+        Exception: No events.json, no OCR stats in it, or not one source (any error of a
+        malformed file; the own checks are :class:`moment_eval.OwnText`).
     """
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     if not isinstance(ev, dict) or not (ev.get("stats") or {}).get("ocr"):
-        raise ValueError("events.json has no OCR stats (stats.ocr): the HUD read did not run")
+        raise me.OwnText("no OCR stats (stats.ocr): the HUD read did not run")
     if len(ev.get("sources") or []) != 1:
-        raise ValueError("events.json must list one source for menu labels")
+        raise me.OwnText("it must list one source for menu labels")
     return [(float(a), float(b)) for s in source_menu_spans(ev).values() for a, b in s]
 
 
@@ -1899,7 +1912,7 @@ def kill_events(project: Path, videos: Collection[str] | None) -> dict[str, Any]
     """
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     if not isinstance(ev, dict) or not isinstance(ev.get("events"), list):
-        raise ValueError("events.json has no events list")
+        raise me.OwnText("no events list")
     events = [e for e in ev["events"] if videos is None or _file_name(e.get("source")) in videos]
     kills = []
     for e in events:
@@ -2028,14 +2041,18 @@ def score_source(
     """Detection, (with labels) ranking, (with menu labels) menu time and (in a ``gameplay-*``
     bucket or with kill labels) kill credit of one analyzed project. Without kill labels a
     project without a readable events.json gets ``kills`` None and no problem line; with them
-    the problem line names the error's type (and errno) only: no content of the file, no path."""
+    the problem lines name the error's type (and errno) only (:func:`_problem`): no content of
+    a file, no path."""
     out: dict[str, Any] = {"detection": None, "ranking": None, "errors": []}
     if source.menus is not None:
         out["menus"] = None
+        spans = None
         try:
-            out["menus"] = score_menus(detected_menu_spans(project), source.menus)
-        except (OSError, ValueError) as err:
-            out["errors"].append(f"menus: {err}")
+            spans = detected_menu_spans(project)
+        except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
+            out["errors"].append(_problem("menus: events.json", err))
+        if spans is not None:
+            out["menus"] = score_menus(spans, source.menus)
     if source.kills is not None or source.bucket.startswith("gameplay-"):
         out["kills"] = None
         # events.json names a linked input's target (analyze resolves links); a --reuse project
@@ -2050,10 +2067,7 @@ def score_source(
             found = kill_events(project, videos)
         except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
             if source.kills is not None:
-                code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
-                out["errors"].append(
-                    f"kills: events.json not readable ({type(err).__name__}{code})"
-                )
+                out["errors"].append(_problem("kills: events.json", err))
         if found is not None:
             out["kills"] = score_kills(found, source.kills, kill_tolerance)
     if source.ui_labels is not None:  # labels from the user's edits: reported only, never gated
@@ -2067,8 +2081,10 @@ def score_source(
             out["errors"].append(f"ranking_ui: could not be scored ({type(err).__name__}{code})")
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+        if not isinstance(hl, dict):
+            raise me.OwnText("not a JSON object")
     except (OSError, ValueError) as err:
-        out["errors"].append(f"highlights.json: {err}")
+        out["errors"].append(_problem("highlights.json:", err))
         return out
     out["detection"] = score_detection(source, hl)
     if out["detection"] is None:
@@ -2079,7 +2095,11 @@ def score_source(
                 project, source.labels, runs, seed, min_overlap, None
             )
         except (OSError, ValueError, KeyError) as err:
-            out["errors"].append(f"ranking: {err}")
+            out["errors"].append(
+                f"ranking: {err}"
+                if isinstance(err, me.OwnText)
+                else _problem("ranking:", err, "could not be scored")
+            )
     return out
 
 
