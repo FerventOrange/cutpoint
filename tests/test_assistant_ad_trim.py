@@ -18,20 +18,18 @@ from assistant_helpers import CANDS, SEQ, FakeProvider, run
 from conftest import run_json, write
 from cutpoint.ad_mark import TRIMMED
 from cutpoint.assistant import edges, proposing, session
+from test_assistant_cut_range import PurePlanner
 from test_assistant_unseen_ad import _kinds, _planned, _project, _proposal, _propose
 
 A = CANDS[0]["source"]
 NO_TIME = "begin it a little earlier so the question gets a lead-in"
 CLOCK = "begin it at 0:10 so the question gets a lead-in"
 ADD = {"op": "add", "id": "m1"}
-# the page's line on the range left out, and what the model is sent back (as for a hidden ad)
-SENT = (
-    "m1 is not one of the moments you were shown; "
-    "choose from the listed moments, or search for it first"
-)
+# what the model is sent back for a range in m1's cut-out ad, and the page's line on it left out
+SENT = "the add_range lies in the ad cut out of m1; choose one outside it"
 LEFT = (
-    "The assistant added m1, a moment that is mostly an ad, unasked; Cutpoint left that out. "
-    "To add it anyway, name m1 in your message."
+    "The assistant added a range inside the ad cut out of m1; Cutpoint left it out. "
+    "To add it anyway, name m1 or give a time in your message."
 )
 
 
@@ -165,6 +163,102 @@ def test_the_cli_trim_into_the_ad_stays_sticky_inside_it(
     assert code == 0, json.dumps(doc)
     saved = json.loads((p / "ui" / "review.json").read_text(encoding="utf-8"))["segments"]
     assert saved[0]["start"] == 10.5 and saved[0]["sticky_start"] is True
+
+
+# -- review cycle 1 of #2277 ---------------------------------------------------------------------
+# m1 ends at 16 s, its ad at 18-20 s: a phrase ends at 17.3 s (16.9 s and the breath), the next
+# runs on over 18 s; in ONE_PHRASE one phrase runs from 15 s over 18 s
+PHRASES = (("so", 15.0, 16.0), ("funny", 16.5, 16.9), ("again", 17.6, 19.4))
+ONE_PHRASE = (("so", 15.0, 16.0), ("funny", 16.2, 19.4))
+LATER = "end it a little later"
+
+
+def _snapping(words: tuple[tuple[str, float, float], ...]) -> session.Project:
+    proj = _end_cut(_row(10.0, 16.0))
+    proj.edges = PurePlanner({A: [{"word": w, "start": s, "end": e} for w, s, e in words]}, {})
+    return proj
+
+
+@pytest.mark.parametrize("trim", [{"end_delta": 1.9}, {"end": 17.9}, {"end_delta": 3}])
+def test_an_end_the_snap_would_carry_into_the_ad_stops_at_the_last_phrase_end(
+    trim: dict[str, Any],
+) -> None:
+    """F1: an end asked short of max_end, F2: one held at it; the snap would end both in the
+    ad (19.8 s), sticky, which the export leaves."""
+    row = _c1(_snapping(PHRASES), LATER, {"op": "trim", "id": "m1", **trim})
+    assert row["end"] == pytest.approx(17.3)
+    assert _planned(_end_cut(), row)[0]["end"] == pytest.approx(17.3)
+
+
+def test_with_no_phrase_end_before_the_ad_the_trim_changes_nothing() -> None:
+    """F2: no end after 16 s and at or before 18 s that the snap leaves there."""
+    trim = {"op": "trim", "id": "m1", "end_delta": 3}
+    other = {"op": "trim", "id": "m1", "start": 11}
+    turn = run(FakeProvider([_propose(trim), _propose(other)]), LATER, proj=_snapping(ONE_PHRASE))
+    assert _kinds(turn) == ["rejected", "proposal"]
+    assert "these ops leave the sequence as it is" in turn.view()["events"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("proj", "ops"),
+    [
+        (lambda: _start_cut(_row(10.0)), [{"op": "trim", "id": "m1", "start_delta": 1}]),
+        (_start_cut, [{**ADD, "start": 10.5}, {"op": "trim", "id": "m1", "start_delta": 0.5}]),
+    ],
+)
+def test_a_plain_start_in_the_ad_moved_but_still_in_it_goes_to_the_bound(
+    proj: Any, ops: list[dict[str, Any]]
+) -> None:
+    """F3: only a sticky or exact edge in the ad is the user's; a plain one the export starts
+    at the bound would otherwise become sticky inside the ad."""
+    row = _c1(proj(), NO_TIME, *ops)
+    assert row["start"] == 12.0
+    assert _planned(_start_cut(), row)[0]["start"] == 12.0
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"op": "shorten", "seconds": 1, "ids": ["m2"]},
+        {"op": "fit_to", "seconds": 28},
+        {"op": "cut_range", "edit_from": 0, "edit_to": 1},
+        {"op": "keep_range", "edit_from": 1, "edit_to": 30},
+    ],
+)
+def test_a_trim_after_another_op_of_the_proposal_is_held(before: dict[str, Any]) -> None:
+    trim = {"op": "trim", "id": "m1", "start_delta": -5}
+    row = _c1(_start_cut(_row(14.0)), NO_TIME, before, trim)
+    assert row["start"] == 12.0
+
+
+def _both(row: dict[str, Any] | None = None) -> session.Project:
+    """c1 (m1) trimmed to 12-18 s, ads at 10-12 s and 18-20 s cut out."""
+    proj = _project(marks=False, segments=[*SEQ, row] if row else None)
+    proj.candidates[0].update(
+        start=12.0, end=18.0, ad_status=TRIMMED, min_start=12.0, max_end=18.0,
+        ad_trimmed_from={"start": 10.0, "end": 20.0},
+    )  # fmt: skip
+    return proj
+
+
+@pytest.mark.parametrize(
+    "trim", [{"start": 10.0, "end": 20.0}, {"start_delta": -5, "end_delta": 5}]
+)
+def test_a_moment_with_both_bounds_holds_both_edges(trim: dict[str, Any]) -> None:
+    row = _c1(_both(_row(13.0, 17.0)), NO_TIME, {"op": "trim", "id": "m1", **trim})
+    assert (row["start"], row["end"]) == (12.0, 18.0)
+    assert _planned(_both(), row)[1] == []
+
+
+def test_a_trim_of_a_piece_a_cut_left_of_the_moment_is_held() -> None:
+    """A cut_range piece of m1's row has an id of its own (no moment's): matched by its
+    source and span, as the export matches it."""
+    proj = _end_cut(_row(10.0, 12.0))
+    proj.segments.append({"id": "p7", "source": A, "start": 13.0, "end": 16.0, "label": "a"})
+    trim = {"op": "trim", "id": "m6", "end_delta": 3}  # the chat's short id of p7
+    turn = run(FakeProvider([_propose(trim)]), LATER, proj=proj)
+    assert _kinds(turn) == ["proposal"], turn.view()["events"]
+    assert next(s for s in _proposal(turn)["after"] if s["id"] == "p7")["end"] == 18.0
 
 
 # -- an add_range inside a trimmed moment's cut-out ad -------------------------------------------
