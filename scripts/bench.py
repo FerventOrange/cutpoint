@@ -1910,13 +1910,15 @@ def score_source(
             if source.input.is_file()
             else None
         )
+        found = None
         try:
             found = kill_events(project, videos)
-            out["kills"] = score_kills(found, source.kills, kill_tolerance)
         except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
             if source.kills is not None:
                 why = str(err) if isinstance(err, OSError) else "events.json not readable"
                 out["errors"].append(f"kills: {why} ({type(err).__name__})")
+        if found is not None:
+            out["kills"] = score_kills(found, source.kills, kill_tolerance)
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
