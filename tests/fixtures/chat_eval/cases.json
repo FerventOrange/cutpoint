@@ -2300,7 +2300,7 @@
      "captions": true
     }
    },
-   "xfail": "the intent reader sets no by_talk for a themed request that also asks for an output format, so best_talk is not offered for the turn (#2278)",
+   "xfail": "the intent reader sets no by_talk for this themed request, so best_talk is not offered for the turn (#2278)",
    "tags": [
     "themed"
    ]
