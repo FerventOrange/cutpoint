@@ -257,7 +257,10 @@ class ToolCalls(TurnHost):
         else:
             if not query.strip():
                 return "error: query must be text", False
-            found = self.table.find(query, limit)
+            # a moment mostly an ad the query does not name is left out, before the limit
+            skip = self.table.left_out(query, self.text)
+            found = self.table.find(query, len(self.table.rank) if skip else limit)
+            found = [r for r in found if r not in skip][:limit]
         self._remember(found)
         self._emit(
             {
@@ -305,7 +308,12 @@ class ToolCalls(TurnHost):
         rows = []
         possible = []
         group: list[str] = []
+        skip = self.table.left_out(query, self.text)  # mostly an ad and not named: not given
+        skipped = False
         for hit, covered in got.hits:
+            if covered in skip:
+                skipped = True
+                continue
             cover = covered
             if cover is None:
                 cand = lookfor.new_moment(hit, query)
@@ -357,8 +365,10 @@ class ToolCalls(TurnHost):
         searched = "neither was searched" if len(parts) == 2 else "they were not searched"
         note = f" ({' and '.join(parts)}; {searched})" if parts else ""
         if not rows:
+            # the best frame can be one of a moment left out: its score is not given either
+            best = "" if skipped else f" (the best frame is {got.best}/10)"
             return (
-                f"no window matches closely (the best frame is {got.best}/10){note}; "
+                f"no window matches closely{best}{note}; "
                 "the footage probably does not show it, or find_moments may know it by words"
             ), False
         if any(r["confidence"] == "weak" or r.get("unconfirmed") for r in rows):

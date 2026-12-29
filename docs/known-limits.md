@@ -43,8 +43,12 @@ limit is fixed.
 - A candidate that a must-include crash replaced does not come back when that crash goes away in a later `events` run; analyze the project again for that. (#2215)
 - A crash found from another transcript than the one cached now makes no crash moment, with a WARNING, until the crash step runs again. (#2215)
 - Out of memory in the background HUD OCR stops `analyze` with `low_memory`; `CUTPOINT_ANALYZE_OVERLAP=0` turns that overlap off. (#2215)
+- The AI Chat's model finds a moment that is mostly an ad when its search query happens to hold two short words of that moment's title ("read the room" finds "The Promo Read") or one of 5 or more letters, and `get_moment` with its id returns it (marked as an ad); an add by an id it was never given is still sent back. (#1862)
+- An exact chat `cut_range` / `keep_range` whose cut ends inside a trimmed moment's ad stays exact there, even when your message gives no time; an exact chat add, trim or `add_range` is held out of the ad. (#1862)
 - Each part of a source gets at most its style's count of candidates (`--max-candidates`; action-cam: one per 20 s, at least 4; no count for an open-list style) before ad reads are marked. A moment dropped as an ad keeps its slot, so the next best moment outside the ad is not listed in its place: a part that is mostly a sponsor read can list few pickable moments. (#1862)
 - `cutpoint mix` builds its own moments from the action-cam features and does not read the ad marks, so a mix clip can contain a sponsor read. (#1862)
+- A sequence row edge the user rolled or dragged into an ad before Cutpoint marked such edges as the user's, or edited by hand in ui/review.json without `sticky_start` / `sticky_end`, is exported at the trimmed edge, with an `ad_cut_in_sequence` warning. Drag it again to keep it. (#1862)
+- A clip whose plain edge reaches past a trimmed moment's ad is exported up to the trim, so the seconds after the ad are left out too; `"exact": true` or a dragged edge keeps them (in the AI Chat, an exact edge only when your message gives a time). (#1862)
 
 ## Vision
 
@@ -206,7 +210,9 @@ limit is fixed.
 - With `--transition fade --audio-transition cut` the `.fcpxml` has no audio crossfade and leaves the audio cut to the editor; on the OTIO audio track a clip without audio leaves a gap. (#2215)
 - Labels from your edits (`ui_labels`): clips you moved or removed in the workspace while the setting was off, and saved only after you turned it on, count as your labels at the next "Export clips". (#1077)
 - Labels from your edits (`ui_labels`): when a save of the sequence lands while an "Export clips" is starting, that export can write no order pairs and forget the pending ones; keeps and skips are not affected. (#1077)
-- Labels from your edits (`ui_labels`): `ui/labels.json` holds the benchmark's fields (`video`, `keep`, `skip`) only when all its labelled moments are from one video; with moments of several videos it has none, and the benchmark does not read it yet. (#1077)
+- Labels from your edits (`ui_labels`): the benchmark reads the keeps and skips of `ui/labels.json` per video, for one video or several, but not its order pairs: no benchmark metric measures the order of an edit. (#1077)
+- Labels from your edits (`ui_labels`): `ui/labels.json` names each video by its file name only, so the benchmark reads the rows of two videos of one project with the same file name in different folders as one video's; keep such recordings in separate projects. (#1077)
+- Labels from your edits (`ui_labels`): `ui/labels.json` counts the videos of its rows by exact, case-sensitive file names, so two videos whose names differ only in letter case are two videos in it (it then has no `video`, `keep` or `skip`), and the benchmark refuses the file for a source of either. (#1077)
 
 ## 360
 

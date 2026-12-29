@@ -70,6 +70,13 @@ TABLE_CUES = 6  # strongest cues of a moment in the table (get_moment lists all)
 AD_NOTES = {DROPPED: "mostly an ad", TRIMMED: "an ad was cut out"}
 CUE_MATCH = 5  # a cue this strong (0-10) is found by its name
 MAX_FOUND = 20  # moments find_moments lists
+# A search names a hidden ad by its title (names_title), by word length alone, as the owner
+# allows no word list: a title word counts from 3 letters ("a", "of" never do); the query needs
+# 2 different ones, so a lone short "the" or "and" surfaces no ad, or one long enough (5) to be
+# distinctive alone ("sponsor"); a one-word title is named by that word
+TITLE_WORD = 3
+TITLE_WORDS = 2
+LONG_TITLE_WORD = 5
 MAX_ROOM_S = 10.0  # room_before / room_after: a trim moves an edge out by at most this (ops)
 MAX_TRANSCRIPT_LINES = 40
 # Words of a request that say nothing about which moments it means.
@@ -690,6 +697,31 @@ class MomentTable:
         seq = {s["id"] for s in self.segments}
         return {r for r in self.rank if r not in seq and ad_status(self.candidates[r]) == DROPPED}
 
+    def named(self, real: str, text: str) -> bool:
+        """Whether ``text`` (the user's message) names the moment ``real``: its id (the chat's
+        short one or its own) or its title, each as a whole phrase in any case."""
+        label = (self.candidates.get(real) or {}).get("label")
+        said = [real, self.name(real)]
+        if isinstance(label, str) and label.strip():
+            said.append(label.strip())
+        return any(re.search(rf"(?<!\w){re.escape(s)}(?!\w)", text, re.IGNORECASE) for s in said)
+
+    def left_out(self, query: str, text: str) -> set[str]:
+        """The :meth:`hidden` moments a search for ``query`` leaves out (#1862): all but those
+        whose title (:meth:`label`, as the workspace shows it) ``query`` names
+        (:func:`names_title`) and those the user's message ``text`` names (:meth:`named`). Only
+        the title counts: a generic query whose words an ad's transcript says finds no ad.
+        Empty without hidden moments."""
+        hidden = self.hidden()
+        if not hidden:
+            return hidden
+        out = set()
+        for r in hidden:
+            title = self.label(r, self.candidates[r].get("label"))
+            if not names_title(query, title) and not self.named(r, text):
+                out.add(r)
+        return out
+
     def label(self, real: str, label: Any) -> str:
         """``label`` of the moment ``real`` (its own, or a sequence row's) as the model sees it:
         its dialogue title or what the vision model saw when applicable (:func:`shown_label`)."""
@@ -927,6 +959,19 @@ def sequence_block(table: MomentTable) -> str:
     if rows:
         rows.append({"total": {"clips": len(rows), "len": round(sequence_length(table), 1)}})
     return data_block("sequence", _jsonl(rows) if rows else "(empty)")
+
+
+def names_title(query: str, title: str) -> bool:
+    """Whether the search ``query`` names a moment by its ``title`` (#1862): as whole words in
+    any case, :data:`TITLE_WORDS` different words of the title of :data:`TITLE_WORD` letters or
+    more, or one of :data:`LONG_TITLE_WORD` or more, or the word of a one-word title."""
+    words_of = set(re.findall(rf"[^\W\d_]{{{TITLE_WORD},}}", title.casefold()))
+    said = words_of.intersection(re.findall(r"\w+", query.casefold()))
+    return (
+        len(said) >= TITLE_WORDS
+        or any(len(w) >= LONG_TITLE_WORD for w in said)
+        or (len(words_of) == 1 and bool(said))
+    )
 
 
 def ad_status(cand: Mapping[str, Any] | None) -> str | None:

@@ -347,8 +347,18 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
 - Themed picks for talk footage (`best_talk`) keep conversations whole, so the edit can be 25%
   longer than asked. The reply gives the real length.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
-  does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
-  name ("the sponsor read") or search for it, and the chat can still add it.
+  does not take one as one of the best; a clip already in the edit stays in view. The model's
+  searches leave them out too, unless the query has two words of 3 or more letters of the
+  moment's title ("meal box") or one of 5 or more ("sponsor"), or your message names its id or
+  title; what it says does not count. Ask for one by name ("the sponsor read") and the chat can
+  still add it.
+- When the model adds such a moment by an id it was never given (no search or details result in
+  this chat found it, and your message names neither its id nor its title), the proposal goes
+  back to it once; if it adds the moment again, the chat leaves that add out and says so.
+  `sequence apply` adds it by id as before.
+- A chat edge the model marks exact inside the ad cut out of a moment stays there only when your
+  message gives a time ("35:05", "2105 s", "from 12 minutes"); otherwise the export holds it out
+  of the ad and warns of the shortened row. Dragged edges and `sequence apply` are unchanged.
 - The model sees which of the moments it is shown are mostly an ad or had an ad cut out, and a
   proposal's rows show the same "Ad" / "Ad cut" badges as the moments list.
 - Themed talk picks leave out a conversation that is half or more in an ad, unless you ask for

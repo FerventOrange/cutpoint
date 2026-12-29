@@ -15,6 +15,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from cutpoint.ad_mark import TRIMMED
 from cutpoint.assistant import context, intent, pacing
 from cutpoint.assistant.amounts import FIT_SLACK_S, WORD_EDGE_S, edit_map, tolerance
 from cutpoint.assistant.edges import Timing, length
@@ -125,7 +126,11 @@ _TO_MODEL = re.compile(r"; tell the user\b.*\Z", re.S)
 # ops); switched off, the slip is sent back to the model as before the repairs. A key of BUILT is
 # told when code's proposal from the reading takes the place of the model's (told the model's
 # ops); switched off, the model's proposal goes on as if it missed nothing.
-SEND_BACKS = ("fit_to", "longer", "summary", "export", "export_only", "answer", *REPAIRS, *BUILT)
+SEND_BACKS = (
+    *("fit_to", "longer", "summary", "export", "export_only", "answer", "unseen_ad"),
+    *REPAIRS,
+    *BUILT,
+)
 SEND_BACK_OFF: frozenset[str] = frozenset()
 SEND_BACK_SEEN: Callable[[str, list[Any]], None] | None = None
 
@@ -151,6 +156,10 @@ class Proposing(Offers):
     # while _moved judges the moved version of a proposal already decided on: the eval hook is
     # not told of the checks it asks again (_fires, _repaired)
     _quiet = False
+    # the moments left out of the up-front list as mostly an ad (MomentTable.hidden) that the
+    # earlier turns of this conversation gave the model or named (their records' "shown_ads")
+    _earlier_ads: frozenset[str] = frozenset()
+    events: list[dict[str, Any]]
 
     def _checked(self, ops: Any, asked: bool = True) -> tuple[dict[str, Any] | None, str]:
         """``ops`` with real ids, applied to the turn's sequence: ``({ops, after, diff}, "")``
@@ -169,6 +178,12 @@ class Proposing(Offers):
 
     def _checked_mapped(self, mapped: Any, asked: bool) -> tuple[dict[str, Any] | None, str]:
         """:meth:`_checked` of ``mapped``, the model's ops with real ids."""
+        unseen = ""  # the page's line on an add of an unseen ad left out (_unseen_ads)
+        mapped = self._ad_exact(mapped)
+        if asked:
+            mapped, unseen = self._unseen_ads(mapped)
+            if mapped is None:
+                return None, unseen
         sets = [op for op in mapped if _sets_output(op)] if isinstance(mapped, list) else []
         mapped, left = self._asked_output(mapped) if asked else (mapped, [])
         if left and mapped == []:  # nothing but the settings left out
@@ -200,7 +215,69 @@ class Proposing(Offers):
             if full is not None:
                 self._noted(full)
                 checked[PROPOSED] = full
+        if unseen and checked is not None:
+            checked[REPAIRED] = [unseen, *checked.get(REPAIRED, [])]
         return checked, problem
+
+    def _unseen_ads(self, mapped: Any) -> tuple[Any, str]:
+        """``(ops, line)``: the model's ``mapped`` ops (real ids) as they go on, or ``(None,
+        why)`` to send them back. An add of a moment left out of the up-front list as mostly an
+        ad (:meth:`context.MomentTable.hidden`, #1862) that the model was not given
+        (:meth:`_shown_ads`) is sent back once a turn; asked again, the add is left out and
+        ``line`` tells the page. An order on an empty sequence counts as its adds
+        (:func:`_orders_as_adds`, as :meth:`_repaired` reads it). Without such a moment, or
+        with the check off, ``mapped`` goes on as it is."""
+        hidden = self.table.hidden() if isinstance(mapped, list) else set()
+        if not hidden or "unseen_ad" in SEND_BACK_OFF:
+            return mapped, ""
+        ops = _orders_as_adds(mapped, bool(self.project.segments))
+        unseen = hidden - self._shown_ads(hidden)
+        bad = list(dict.fromkeys(r for op in ops if (r := _added_id(op)) and r in unseen))
+        if not bad:
+            return mapped, ""
+        self._fires("unseen_ad", {"ops": mapped})
+        names = ", ".join(self.table.name(r) for r in bad)
+        one = len(bad) == 1
+        if "unseen_ad" not in self._sent_back:
+            self._sent_back.add("unseen_ad")
+            return None, (
+                f"{names} {'is' if one else 'are'} not one of the moments you were shown; "
+                f"choose from the listed moments, or search for {'it' if one else 'them'} first"
+            )
+        logger.info("assistant: an add of an ad moment the model was not shown is left out")
+        rest = [op for op in ops if _added_id(op) not in bad]
+        what = "a moment that is mostly an ad" if one else "moments that are mostly ads"
+        return rest, f"The assistant added {names}, {what}, unasked; Cutpoint left that out."
+
+    def _shown_ads(self, hidden: Collection[str]) -> set[str]:
+        """Of the ``hidden`` moments, those the model was given in this conversation: found by
+        a search (find_moments, look_for) or get_moment of this turn or an earlier one
+        (:attr:`_earlier_ads`), or named by the user's message (:meth:`_named`)."""
+        got = set(self._earlier_ads).union(*self._searches)
+        got.update(
+            e["id"]
+            for e in self.events
+            if e.get("kind") == "tool" and e.get("name") == "get_moment" and "id" in e
+        )
+        return {r for r in hidden if r in got or self._named(r)}
+
+    def _named(self, real: str) -> bool:
+        """Whether the user's message names the moment ``real``: its id (the chat's short one
+        or its own) or its title, each as a whole phrase in any case (a search finds it too:
+        :meth:`context.MomentTable.left_out`)."""
+        return self.table.named(real, self.text)
+
+    def _ad_exact(self, mapped: Any) -> Any:
+        """The model's ``mapped`` ops (real ids) with ``"exact"`` dropped from each add, trim or
+        add_range that would hold an edge inside the ad of a trimmed moment (#1862), unless the
+        user's message gives a time (:func:`_says_time`): a model sets ``exact`` unasked. The
+        row is then a plain one, which the export holds out of the ad (``ad_mark.ad_bounds``,
+        with its ``ad_cut_in_sequence`` warning). Without a trimmed moment, as they are."""
+        cands = self.table.candidates
+        trimmed = [c for c in cands.values() if c.get("ad_status") == TRIMMED]
+        if not trimmed or not isinstance(mapped, list) or _says_time(self.text):
+            return mapped
+        return [_plain_in_ad(op, cands, trimmed) for op in mapped]
 
     def _no_change(self) -> dict[str, Any]:
         """A proposal that changes nothing: the sequence as it is, for a proposal whose
@@ -1772,6 +1849,54 @@ CHECKS = (
 def _sets_output(op: Any) -> bool:
     """Whether ``op`` is a set_output op."""
     return isinstance(op, dict) and op.get("op") == "set_output"
+
+
+def _added_id(op: Any) -> str | None:
+    """The moment id an ``add`` op brings into the sequence; None for any other op."""
+    sid = op.get("id") if isinstance(op, dict) and op.get("op") == "add" else None
+    return sid if isinstance(sid, str) else None
+
+
+# where a number starts in a message (not inside a word such as "m3"): _says_time reads from each
+_NUMBER_AT = re.compile(r"(?<![^\W_])\d")
+
+
+def _says_time(text: str) -> bool:
+    """Whether the user's message ``text`` gives a time: a clock ("35:05", "1:02:03") or a
+    number with a unit of time ("2105 s", "12 minutes"), as :func:`intent.named_seconds` reads
+    one, read from where each number starts, so "from 12 minutes" (which that reading of a
+    summary skips as a length before a change) counts too. It only switches a permission on."""
+    return any(intent.named_seconds(text[m.start() :]) for m in _NUMBER_AT.finditer(text))
+
+
+def _plain_in_ad(
+    op: Any, cands: Mapping[str, Mapping[str, Any]], trimmed: Iterable[Mapping[str, Any]]
+) -> Any:
+    """``op`` without ``"exact"`` when it is an exact add, trim or add_range with an edge before
+    the ``min_start`` or past the ``max_end`` of a trimmed moment: an add's or trim's own
+    (``cands`` by id), an add_range's the one trimmed moment of ``trimmed`` its range overlaps
+    (as ``ad_mark.ad_bounds`` matches its row); else ``op`` as it is."""
+    if not isinstance(op, dict) or not op.get("exact"):
+        return op
+    a, b = (v if isinstance(v := op.get(k), int | float) else None for k in ("start", "end"))
+    if op.get("op") in ("add", "trim"):
+        c = cands.get(str(op.get("id")))
+    elif op.get("op") == "add_range" and a is not None and b is not None:
+        hits = [
+            c
+            for c in trimmed
+            if c.get("source") == op.get("source")
+            and min(b, float(c["end"])) > max(a, float(c["start"]))
+        ]
+        c = hits[0] if len(hits) == 1 else None
+    else:
+        return op
+    if c is None or c.get("ad_status") != TRIMMED:
+        return op
+    lo, hi = c.get("min_start"), c.get("max_end")
+    early = isinstance(lo, int | float) and a is not None and a < lo
+    late = isinstance(hi, int | float) and b is not None and b > hi
+    return {k: v for k, v in op.items() if k != "exact"} if early or late else op
 
 
 def _left_out_note(fields: list[str]) -> str:
