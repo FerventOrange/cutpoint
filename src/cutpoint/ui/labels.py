@@ -14,9 +14,10 @@ marks as it makes them: a moved clip and the neighbour that move put it beside, 
 side at the export. Another reorder (Sort, an applied proposal, auto-fill, Undo, Redo, a save
 with the setting off) forgets them, and so does the export that wrote them.
 
-When the project has one video the file also has the fields of a :mod:`moment_eval` label file
-(``scripts/``): its ``video`` (the file name only, as those files hold it), ``duration``, ``keep``
-and ``skip``; ``rows`` and ``pairs`` add what each label came from. It never holds ``holdout``:
+When all the rows are of one video (one file name, in that exact letter case) the file also has
+the fields of a :mod:`moment_eval` label file (``scripts/``): its ``video`` (the file name only,
+as those files hold it), ``keep``, ``skip`` and, when known, ``duration``; ``rows`` and ``pairs``
+add what each label came from. It never holds ``holdout``:
 the benchmark's manifest decides that. The benchmark reads ``rows`` (``ui_labels`` in its
 manifest) and refuses the file as hand ``labels``. Both files are in ``ui/``, so deleting the
 project removes them. Nothing here sends anything anywhere, and the AI Chat never reads either
@@ -199,7 +200,7 @@ def document(
     ]
     doc: dict[str, Any] = {"schema": SCHEMA, **stamp}
     videos = sorted({r["video"] for r in rows})
-    if len(videos) == 1:  # one video: also a hand-label file's fields
+    if len(videos) == 1:  # rows of one video: also a hand-label file's fields
         doc |= {"video": videos[0], **_duration(hl, videos[0])}
         for label in ("keep", "skip"):
             doc[label] = [[r["start"], r["end"]] for r in rows if r["label"] == label]
