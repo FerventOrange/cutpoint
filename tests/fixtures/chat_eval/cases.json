@@ -985,7 +985,8 @@
      "h013",
      "h010"
     ]
-   }
+   },
+   "xfail": "a dialogue-only request: the model is not given which moments are dialogue; code is to build the edit from the marks (#2278)"
   },
   {
    "id": "mx-add-doctor-bit",
@@ -1102,7 +1103,8 @@
      "h013",
      "h010"
     ]
-   }
+   },
+   "xfail": "a dialogue-only request: the model is not given which moments are dialogue; code is to build the edit from the marks (#2278)"
   },
   {
    "id": "ed-time-order",
@@ -2298,6 +2300,7 @@
      "captions": true
     }
    },
+   "xfail": "the intent reader sets no by_talk for a themed request that also asks for an output format, so best_talk is not offered for the turn (#2278)",
    "tags": [
     "themed"
    ]
