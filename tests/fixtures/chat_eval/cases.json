@@ -2301,6 +2301,58 @@
    "tags": [
     "themed"
    ]
+  },
+  {
+   "id": "ads-A-three-strongest",
+   "group": "ads",
+   "fixture": "podcast_ads",
+   "sequence": [],
+   "message": "Put the three strongest moments from this episode into the edit.",
+   "expect": {
+    "outcome": "proposal",
+    "picked_none": [
+     "h002",
+     "h007"
+    ],
+    "added_count": {
+     "min": 3,
+     "max": 3
+    }
+   }
+  },
+  {
+   "id": "ads-B-one-minute-reel",
+   "group": "ads",
+   "fixture": "podcast_ads",
+   "sequence": [],
+   "message": "Build me a highlight reel of roughly one minute from the best bits.",
+   "expect": {
+    "outcome": "proposal",
+    "picked_none": [
+     "h002",
+     "h007"
+    ],
+    "added_count": {
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "ads-C-choose-and-add",
+   "group": "ads",
+   "fixture": "podcast_ads",
+   "sequence": [],
+   "message": "Which moments would you choose for a highlights video? Go ahead and add them.",
+   "expect": {
+    "outcome": "proposal",
+    "picked_none": [
+     "h002",
+     "h007"
+    ],
+    "added_count": {
+     "min": 1
+    }
+   }
   }
  ]
 }

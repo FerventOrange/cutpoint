@@ -1029,6 +1029,74 @@
      }
     ]
    ]
+  },
+  "ads-A-three-strongest": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h003"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     }
+    ]
+   ]
+  },
+  "ads-B-one-minute-reel": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h004"
+     },
+     {
+      "op": "add",
+      "id": "h001"
+     }
+    ],
+    [
+     {
+      "op": "add",
+      "id": "h004"
+     },
+     {
+      "op": "add",
+      "id": "h003"
+     }
+    ]
+   ]
+  },
+  "ads-C-choose-and-add": {
+   "alternatives": [
+    [
+     {
+      "op": "add",
+      "id": "h001"
+     },
+     {
+      "op": "add",
+      "id": "h003"
+     },
+     {
+      "op": "add",
+      "id": "h004"
+     },
+     {
+      "op": "add",
+      "id": "h005"
+     },
+     {
+      "op": "add",
+      "id": "h009"
+     }
+    ]
+   ]
   }
  },
  "excluded": {
