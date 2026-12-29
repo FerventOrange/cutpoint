@@ -325,7 +325,9 @@ def check_starts_from(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     (``after_edges``, :meth:`cutpoint.assistant.edges.EdgePlanner.plan`, which holds a row of a
     moment trimmed for an ad to its ``min_start`` / ``max_end``), not the saved row, whose
     start an ``add`` with times may leave inside the ad (#1862). A moment not in the edit
-    passes; a piece a range op cut with a new id is not one of its rows."""
+    passes; a piece a range op cut with a new id is not one of its rows. It reads no ``exact`` or
+    sticky flag: an edge the user asked for inside the bound fails it too, so do not use it in a
+    case whose message asks for such a cut."""
     rows = out["after"] if out.get("after") is not None else out["before"]
     edges = (out.get("after_edges") if out.get("after") is not None else out["before_edges"]) or {}
     by_id = {r["id"]: r for r in rows}  # the edges are planned per id: one check per id
