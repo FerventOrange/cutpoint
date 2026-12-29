@@ -83,6 +83,7 @@ with `_` are ignored.
   "memory_guard": 2,
   "visual_index": false,
   "ocr_det_skip": false,
+  "hud_map": true,
   "vision_detect_all": false,
   "compress_peaks": "off",
   "color": "off",
@@ -234,6 +235,27 @@ event. `--no-ocr-det-skip` turns it off for one run; with `false` or no key, onl
 reads the footage again once. `events` without the flag uses the setting the analysis used
 (`settings.ocr_det_skip` in `highlights.json`; no entry means off, older projects too), not
 this key; this key applies there only when no analysis is recorded. Other values are rejected.
+
+### hud_map
+
+`true` (default) or `false`. The vision HUD map of gameplay HUD discovery in `analyze`, `edit`
+and `events` (see [game streams](workflows/game-streams.md)):
+
+- With `true` or no key, a game's first discovery asks the vision model to point at the HUD
+  regions, and a discovered preset without a map is topped up once. Its webcam box is what the
+  menu check reads beside a webcam.
+- With `false`, neither runs: no map call, no top-up, no `hud_map_tried.json` entry, and no new
+  preset gets a webcam box.
+- `--no-hud-map` / `--hud-map` set it for one run.
+- An analysis with it off records `settings.hud_map_off` in `highlights.json`; `events` and
+  the re-analyses of `rerank --analyze` then keep it off. Without that entry (older projects
+  too) they follow this key.
+- Not affected: the feed labels, their re-discovery and the footage check.
+- With it off, regions a map found earlier stay in the preset and are read, until the preset
+  is discovered again (a label update or stale feed parts); the old file is kept beside the
+  new one.
+- [`vision_detect`](#vision_detect) `false` keeps it off whatever this key says.
+- Other values are rejected.
 
 ### vision_detect_all
 

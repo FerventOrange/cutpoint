@@ -195,6 +195,15 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
         "(default: as the analysis read it; without an analysis ocr_det_skip in config.json, "
         "else off)",
     )
+    g.add_argument(
+        "--hud-map",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="ask the vision model to point at the HUD regions in a discovery, and top up a "
+        "discovered preset that has none; regions a map found earlier are kept either way "
+        "(default: off when the analysis ran with --no-hud-map, else hud_map in config.json, "
+        "else on)",
+    )
     # developer tuning: save region crops of OCR events here
     g.add_argument("--ocr-debug", type=Path, help=argparse.SUPPRESS)
     d = g.add_mutually_exclusive_group()
@@ -298,6 +307,21 @@ def _ocr_det_skip(args: argparse.Namespace) -> bool:
     return ocr_det_skip_default()
 
 
+def _hud_map(args: argparse.Namespace) -> bool:
+    """``--hud-map`` / ``--no-hud-map`` as given, else off when the analysis ran without it
+    (``settings.hud_map_off`` in highlights.json), else ``hud_map`` in config.json (default
+    on; an analysis without the key, older ones too, ran with the map, #1485)."""
+    from cutpoint.config import hud_map_default  # noqa: PLC0415
+
+    if args.hud_map is not None:
+        return args.hud_map
+    hl = cache.load_json(args.project / projectfiles.HIGHLIGHTS)
+    settings = hl.get("settings") if isinstance(hl, dict) else None
+    if isinstance(settings, dict) and settings.get("hud_map_off") is True:
+        return False
+    return hud_map_default()
+
+
 def run_args(
     args: argparse.Namespace, *, ollama_url: str | None = None, ollama_model: str | None = None
 ) -> tuple[Path, Path]:
@@ -319,6 +343,7 @@ def run_args(
         hwaccel=not args.no_hwaccel,
         player_tags=_player_tags(args.player, args.project),
         det_skip=_ocr_det_skip(args),
+        hud_map=_hud_map(args),
     )
     vlm = VlmParams(
         window_s=args.window,

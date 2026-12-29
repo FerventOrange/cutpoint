@@ -23,7 +23,7 @@ from pathlib import Path
 from cutpoint import category, folders, jsonout, progress, runstate, tsrepair
 from cutpoint.assemble import JoinOptions, assemble, temporary_clips
 from cutpoint.clips import ExportOptions, Selection, export_clips
-from cutpoint.config import remap_source
+from cutpoint.config import hud_map_default, remap_source
 from cutpoint.kinds import KINDS, Kind
 from cutpoint.planning import report_clips
 from cutpoint.projectfiles import FINAL_VERTICAL, FINAL_VIDEO, HIGHLIGHTS
@@ -58,18 +58,21 @@ def _events_namespace(
     layers: tuple[str, ...] | None,
     ocr_det_skip: bool = False,
     player: Sequence[str] = (),
+    hud_map: bool = True,
 ) -> argparse.Namespace:
     """``cutpoint events <project>`` arguments with every default, as the CLI parses them;
     ``layers`` (not None) is its ``--layers``, ``ocr_det_skip`` its ``--ocr-det-skip`` (the
-    analysis's, so the OCR layer reuses its read), ``player`` its ``--player`` (the analysis's)."""
+    analysis's, so the OCR layer reuses its read), ``player`` its ``--player`` (the analysis's),
+    ``hud_map`` its ``--hud-map`` (the analysis's, #1485)."""
     from cutpoint.events.cli import add_arguments  # noqa: PLC0415
 
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     det_skip = "--ocr-det-skip" if ocr_det_skip else "--no-ocr-det-skip"
+    mapped = "--hud-map" if hud_map else "--no-hud-map"
     names = [f"--player={name}" for name in player]  # one argument, also with a leading dash
     return parser.parse_args(
-        [str(project), *(["--layers", *layers] if layers else []), det_skip, *names]
+        [str(project), *(["--layers", *layers] if layers else []), det_skip, mapped, *names]
     )
 
 
@@ -120,6 +123,7 @@ def run_edit(
     skip: Collection[str] = (),
     visual_index: bool | None = None,
     ocr_det_skip: bool | None = None,
+    hud_map: bool | None = None,
     vision_detect_all: bool = False,
     keep_clips: bool = True,
     output_format: str = "mp4",
@@ -139,6 +143,8 @@ def run_edit(
     :data:`~cutpoint.analyze.LAYER_STEP`); ``visual_index`` is ``analyze --visual-index``
     (opt-in: None or False writes the frame embeddings only for the styles that always do);
     ``ocr_det_skip`` is ``analyze --ocr-det-skip`` (None or False: off), also for ``events``;
+    ``hud_map`` is ``analyze --hud-map`` (False: off; None: ``hud_map`` in config.json, default
+    on, #1485), also for ``events``;
     ``vision_detect_all`` is ``analyze --vision-detect-all`` (off with ``vision_detect`` False).
     ``export``: the clips' export options (:class:`~cutpoint.clips.ExportOptions`; None: the
     defaults), such as ``vertical``, ``lut`` and ``color``; its ``compress_peaks``
@@ -206,13 +212,21 @@ def run_edit(
                 skip=skip,
                 visual_index=visual_index,
                 ocr_det_skip=bool(ocr_det_skip),
+                hud_map=hud_map,
                 footage=footage,
                 context=context,
                 player=player,
             )
         if events:
             _run_events(
-                project, steps, event_layers, ollama_url, ollama_model, ocr_det_skip, player
+                project,
+                steps,
+                event_layers,
+                ollama_url,
+                ollama_model,
+                ocr_det_skip,
+                player,
+                hud_map=hud_map_default() if hud_map is None else hud_map,
             )
         srt = (project / to.final_name).with_suffix(".srt")
         before = file_stamp(srt)  # an earlier run's final.srt is not this run's subtitles
@@ -318,6 +332,8 @@ def _run_events(
     ollama_model: str | None,
     ocr_det_skip: bool | None,
     player: Sequence[str] = (),
+    *,
+    hud_map: bool = True,
 ) -> None:
     """``cutpoint events`` on ``project`` (``layers``: see :func:`_events_namespace`), as the
     ``keyframes`` step, and the report of the re-ranked highlights."""
@@ -326,7 +342,7 @@ def _run_events(
 
     with steps.step("keyframes", detail="describing moments with the VLM"):
         run_args(
-            _events_namespace(project, layers, bool(ocr_det_skip), player),
+            _events_namespace(project, layers, bool(ocr_det_skip), player, hud_map),
             ollama_url=ollama_url,
             ollama_model=ollama_model,
         )

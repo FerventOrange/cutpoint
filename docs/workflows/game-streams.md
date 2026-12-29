@@ -144,6 +144,13 @@ on the CPU alone (no GPU memory in `ollama ps`) nothing is asked, an INFO line s
 rules decide. Each proposal then gets up to 60 s and all of them 120 s together, the likely kill
 feeds first; a proposal that runs out of time ends the labelling and the labels so far are kept.
 About 3.5 s per proposal on a GPU, at most 12 proposals.
+
+- The vision HUD map below and its top-up run by default; `--no-hud-map` or `"hud_map": false`
+  in `config.json` ([hud_map](../configuration.md#hud_map)) turns them off. The feed labels run
+  either way.
+- A region at least 90% inside another region of the same kind (a banner in a banner) is left
+  out at discovery and at a top-up; a kill feed keeps its parts, and kinds never mix.
+
 Before the labels, the vision model also points at the HUD itself (the vision HUD map). It is
 shown up to three full gameplay frames of the discovery, picked so that they cover the
 proposals, one call each, and asked to box the kill feed, the score, objective banners and a

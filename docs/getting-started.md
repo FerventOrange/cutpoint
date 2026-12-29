@@ -404,7 +404,7 @@ Ollama runs local models. Cutpoint works without it. These features use it:
   fallback: the `gaming` style when the footage leans to gameplay, else `action` (`funny` for
   `--kind funny-moments` either way), with the `style_ambiguous` warning. Action footage without telemetry
   is only recognised by the vision model.
-- `analyze` and `edit` steps that read frames or text with a model: the HUD map and the gameplay
+- `analyze` and `edit` steps that read frames or text with a model: the HUD map (off with `--no-hud-map`) and the gameplay
   feed labels (vision model, also off with `--no-vision-detect`; the overlay layer only with `cutpoint events --layers overlay`), and the dialogue reader of `gaming` footage
   (a text model: an Ollama you name with `--ollama-url` or `--ollama-model`, else the AI Chat
   model (a hosted one needs your chat consent), else the vision model; see

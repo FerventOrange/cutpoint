@@ -87,6 +87,7 @@ class Config:
     memory_guard: float = MEMORY_GUARD_GB  # GB of RAM left free when a model loads (0: off)
     visual_index: bool = False  # analyze writes frame embeddings for every style, not just action
     ocr_det_skip: bool = False  # HUD OCR skips the det gate of unchanged regions (#807)
+    hud_map: bool = True  # discovery asks the vision model for a HUD map (#1485)
     vision_detect_all: bool = False  # --style auto shows every source to the vision model (#1069)
     vision_detect: bool | None = None  # None: not set (the detection's vision is on)
     ui_labels: bool = False  # cutpoint ui saves the user's keep/skip choices as labels (#1077)
@@ -213,6 +214,7 @@ def _load_config(path: Path) -> Config:
     _check_type(path, data, "vision", _is_bool, "true or false")
     _check_type(path, data, "visual_index", _is_bool, "true or false")
     _check_type(path, data, "ocr_det_skip", _is_bool, "true or false")
+    _check_type(path, data, "hud_map", _is_bool, "true or false")
     _check_type(path, data, "vision_detect_all", _is_bool, "true or false")
     _check_type(path, data, "vision_detect", _is_bool, "true or false")
     _check_type(path, data, "ui_labels", _is_bool, "true or false")
@@ -262,6 +264,7 @@ def _load_config(path: Path) -> Config:
         memory_guard=_memory_guard(path, data),
         visual_index=data.get("visual_index") is True,
         ocr_det_skip=data.get("ocr_det_skip") is True,
+        hud_map=data.get("hud_map") is not False,
         vision_detect_all=data.get("vision_detect_all") is True,
         vision_detect=data.get("vision_detect")
         if isinstance(data.get("vision_detect"), bool)
@@ -513,6 +516,14 @@ def ocr_det_skip_default() -> bool:
     region that has not changed when neither ``--ocr-det-skip`` nor ``--no-ocr-det-skip`` is
     given (``ocr_det_skip`` in ``config.json``; default False)."""
     return get_config().ocr_det_skip
+
+
+def hud_map_default() -> bool:
+    """Whether the HUD discovery of ``analyze``, ``edit`` and ``events`` asks the vision model
+    for a HUD map (and tops up a preset without one) when neither ``--hud-map`` nor
+    ``--no-hud-map`` is given (``hud_map`` in ``config.json``; default True: it gives the
+    webcam box the menu check reads, #1485)."""
+    return get_config().hud_map
 
 
 def vision_detect_all_default() -> bool:

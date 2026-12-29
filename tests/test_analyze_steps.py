@@ -3474,6 +3474,38 @@ def test_events_reads_ocr_as_the_analysis_did(home, run, monkeypatch) -> None:
     assert hl["settings"]["ocr_det_skip"] is True
 
 
+# ------------------------------------------------------- the vision HUD map's switch (#1485)
+def _mapped(run) -> bool:
+    """The ``hud_map`` the last run's OCR layer got."""
+    return run.events_calls[-1][2]["ocr"].hud_map
+
+
+def test_an_analysis_with_the_hud_map_off_records_it_and_a_re_analysis_keeps_it(run) -> None:
+    run.plan = plan(reactions=("audio",), keyframes=("ocr",))
+    run.go("gaming")
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert "hud_map_off" not in hl["settings"] and _mapped(run) is True  # on: as before
+    run.go("gaming", hud_map=False)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["hud_map_off"] is True and _mapped(run) is False
+    # a re-rank keeps it (its settings are those its analysis ran with)
+    reanalyze.reanalyze(run.proj)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["hud_map_off"] is True
+
+
+def test_a_re_analysis_without_the_entry_follows_the_config(home, run) -> None:
+    run.plan = plan(reactions=("audio",), keyframes=("ocr",))
+    run.go("gaming")  # no entry (as an older project)
+    reanalyze.reanalyze(run.proj)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert "hud_map_off" not in hl["settings"]  # config on (the default): stays on
+    set_config(home, hud_map=False)
+    reanalyze.reanalyze(run.proj)
+    hl = json.loads((run.proj / "highlights.json").read_text(encoding="utf-8"))
+    assert hl["settings"]["hud_map_off"] is True  # config off: the re-analysis ran without
+
+
 def test_prefetch_and_layers_get_the_same_ocr_params(run, monkeypatch) -> None:
     from cutpoint.events import ocr_prefetch  # noqa: PLC0415
 

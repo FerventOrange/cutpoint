@@ -47,6 +47,7 @@ from cutpoint.config import (
     color_default,
     compress_peaks_default,
     get_config,
+    hud_map_default,
     ocr_det_skip_default,
     path_key,
     projects_dir,
@@ -136,6 +137,12 @@ def _ocr_det_skip(a: argparse.Namespace) -> bool:
     """``--ocr-det-skip`` / ``--no-ocr-det-skip`` as given, else ``ocr_det_skip`` in config.json
     (default off)."""
     return ocr_det_skip_default() if a.ocr_det_skip is None else a.ocr_det_skip
+
+
+def _hud_map(a: argparse.Namespace) -> bool:
+    """``--hud-map`` / ``--no-hud-map`` as given, else ``hud_map`` in config.json (default
+    on, #1485)."""
+    return hud_map_default() if a.hud_map is None else a.hud_map
 
 
 def _vision_detect_all(a: argparse.Namespace) -> bool:
@@ -333,6 +340,7 @@ def _cmd_analyze(a: argparse.Namespace) -> None:
         batch_size=a.batch_size,
         visual_index=_visual_index(a),
         ocr_det_skip=_ocr_det_skip(a),
+        hud_map=_hud_map(a),
         context=a.context,
         vision_detect_all=a.style == AUTO and _vision_detect_all(a),
         player=a.player,
@@ -428,6 +436,7 @@ def _cmd_edit(a: argparse.Namespace) -> None:
         skip=_skip(a),
         visual_index=_visual_index(a),
         ocr_det_skip=_ocr_det_skip(a),
+        hud_map=_hud_map(a),
         vision_detect_all=_vision_detect_all(a),
         keep_clips=a.keep_clips,
         output_format=a.output_format,
@@ -2095,6 +2104,19 @@ def _add_ocr_det_skip_argument(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_hud_map_argument(p: argparse.ArgumentParser) -> None:
+    """``--hud-map`` / ``--no-hud-map`` (#1485)."""
+    p.add_argument(
+        "--hud-map",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="gameplay HUD discovery: ask the vision model to point at the HUD regions, and "
+        "top up a discovered preset that has no such map. --no-hud-map leaves both out (no "
+        "webcam box for the menu check then); regions a map found earlier are kept and read "
+        "(default: hud_map in config.json, else on)",
+    )
+
+
 def _add_vision_detect_all_argument(p: argparse.ArgumentParser) -> None:
     """``--vision-detect-all`` / ``--no-vision-detect-all`` (#1069)."""
     p.add_argument(
@@ -2383,6 +2405,7 @@ def _add_analysis_arguments(p: argparse.ArgumentParser) -> None:
     _add_skip_argument(p)
     _add_visual_index_argument(p)
     _add_ocr_det_skip_argument(p)
+    _add_hud_map_argument(p)
     _add_vision_detect_argument(p)
     _add_vision_detect_all_argument(p)
 

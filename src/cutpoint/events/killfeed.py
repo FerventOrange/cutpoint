@@ -71,6 +71,9 @@ class OcrParams:
     # skip the det gate of a region that has not changed (DET_SKIP_*); config.json
     # ``ocr_det_skip`` or ``--ocr-det-skip``. In the raw read's key, so in the key through it
     det_skip: bool = False
+    # the discovery asks the vision model for a HUD map (#1485); config.json ``hud_map`` or
+    # ``--hud-map``. Not in the key: a map shows in the preset's regions, which are
+    hud_map: bool = True
 
     def key(self, game: str | None, preset: HudPreset | None = None) -> dict[str, Any]:
         """Cache key (hwaccel does not change results, so it is left out).

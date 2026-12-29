@@ -1204,8 +1204,11 @@ def top_up(
         if _too_large(rect, kind, pic):
             continue
         made = new_region(e, "_", pic).kind
-        if overlaps(rect, regs) or (
-            made in ("score", "replay") and any(r.get("kind") == made for r in regs)
+        if (
+            overlaps(rect, regs)
+            or (made in ("score", "replay") and any(r.get("kind") == made for r in regs))
+            # the preset's own regions stay as they are (hand-edited ones too, #1083)
+            or contained_same_kind(rect, made, regs)
         ):
             continue
         entry = new_region(e, _name(_BASE_NAMES[kind], taken), pic).key() | {"origin": "vision"}
@@ -1461,11 +1464,26 @@ class HudMapper:
     proposals, the gameplay frames and their folder, it returns the map (:func:`map_hud`) or
     None. It shares ``calls`` (the model check, load and budget) with the feed labels."""
 
-    def __init__(self, rater: Any, context: str | None, calls: VisionCalls) -> None:
+    def __init__(
+        self, rater: Any, context: str | None, calls: VisionCalls, *, maps: bool = True
+    ) -> None:
         self.rater = rater
         self.context = context
         self.calls = calls
+        # False (``hud_map`` off, #1485): no map call and no top-up; the object stays the
+        # vision handle of the feed labels' re-discoveries (usable, ready, release, timed_out)
+        self.maps = maps
         self._said = False
+        self._said_off = False
+
+    def say_off(self) -> None:
+        """The INFO line, once, of a map or top-up the switch left out."""
+        if not self._said_off:
+            self._said_off = True
+            logger.info(
+                "The vision HUD map is off (hud_map): no HUD map or top-up; regions a map "
+                'found earlier are kept; --hud-map or "hud_map": true turns it on'
+            )
 
     def usable(self, *, top_up: bool = False) -> bool:
         """Whether the model answers. For a top-up of an existing preset (``top_up``) a
@@ -1496,6 +1514,10 @@ class HudMapper:
     def __call__(
         self, proposals: list[dict[str, Any]], frames: list[dict[str, Any]], frame_dir: Path
     ) -> dict[str, Any] | None:
+        if not self.maps:
+            if frames:
+                self.say_off()
+            return None
         if not frames or not self.calls.usable():
             return None
         self.calls.begin(frame_dir, LABEL_BUDGET + MAP_BUDGET)
@@ -1531,9 +1553,66 @@ class HudMapper:
 
 
 def make_mapper(
-    rater: Any, context: str | None = None, calls: VisionCalls | None = None
+    rater: Any,
+    context: str | None = None,
+    calls: VisionCalls | None = None,
+    *,
+    maps: bool = True,
 ) -> HudMapper:
     """A :class:`HudMapper` asking the shared vision client ``rater`` through ``calls`` (one
     shared with :func:`cutpoint.events.feed_labels.make_labeler`; a new one when None), with the
-    user's ``--context`` words (``settings.context``) as a hint."""
-    return HudMapper(rater, context, calls or VisionCalls(rater))
+    user's ``--context`` words (``settings.context``) as a hint. ``maps`` False (``hud_map``
+    off, #1485): it makes no map and tops up no preset (:attr:`HudMapper.maps`)."""
+    return HudMapper(rater, context, calls or VisionCalls(rater), maps=maps)
+
+
+# A region with at least this share of its own area inside a region of the same kind reads
+# nothing the other does not, and costs a det call per frame (#1083: the measured case, a
+# mapped banner in a discovered one, was 100% inside; just under 1 so a box a few px off its
+# twin's edge still counts, far above a 50% overlap of two neighbours)
+CONTAINED_SHARE = 0.9
+# kinds left out: a kill feed holds its parts on purpose (#1706), so its rows read whole
+CONTAINED_KEEP_KINDS = frozenset({"feed"})
+
+
+def contained_same_kind(rect: Rect | None, kind: str, regs: list[dict[str, Any]]) -> bool:
+    """Whether ``rect`` (a region of ``kind``) lies :data:`CONTAINED_SHARE` of its area inside
+    one of the preset regions ``regs`` of the same kind (never across kinds)."""
+    if rect is None or kind in CONTAINED_KEEP_KINDS:
+        return False
+    for r in regs:
+        if r.get("kind") != kind:
+            continue
+        try:
+            q = _rect(r)
+        except (TypeError, ValueError, KeyError):
+            continue  # an unreadable entry contains nothing
+        if _share_inside(q, rect) >= CONTAINED_SHARE:
+            return True
+    return False
+
+
+def drop_contained(regions: list[Any], vision: set[str]) -> list[Any]:
+    """``regions`` (a discovery's, :class:`~cutpoint.events.discover.Region`) without each one
+    lying :data:`CONTAINED_SHARE` of its area inside another of the same kind (#1083); the
+    larger stays. Of a near-identical pair (each that far inside the other) the one not from
+    the vision map (``vision``: their names) stays, as it has the pixel and OCR evidence the
+    map only repeats; of two alike the earlier, so the result does not depend on chance."""
+
+    def box(r: Any) -> Rect:
+        return (r.x, r.y, r.w, r.h)
+
+    def beats(j: int, i: int) -> bool:  # region j makes region i redundant
+        a, b = regions[i], regions[j]
+        if a.kind != b.kind or a.kind in CONTAINED_KEEP_KINDS:
+            return False
+        if _share_inside(box(b), box(a)) < CONTAINED_SHARE:  # a's share inside b
+            return False
+        if _share_inside(box(a), box(b)) < CONTAINED_SHARE:
+            return True  # b is the larger
+        return ((a.name in vision) > (b.name in vision)) or (
+            (a.name in vision) == (b.name in vision) and j < i
+        )
+
+    n = len(regions)
+    return [r for i, r in enumerate(regions) if not any(beats(j, i) for j in range(n) if j != i)]

@@ -302,6 +302,8 @@ def reanalyze(
         earlier_total_s=earlier_total_s(hl),
         detection=detection if isinstance(detection, dict) else None,
         ocr_det_skip=st.get("ocr_det_skip") is True,
+        # off as the analysis ran (#1485); no key: config.json's hud_map (default on)
+        hud_map=False if st.get("hud_map_off") is True else None,
         # off for 360 projects (pano.json: also one analysed before crash_moments was recorded)
         crash_moments=st.get("crash_moments") is not False and not pano,
         telemetry_fallback=not pano,  # 360 projects stay action-cam

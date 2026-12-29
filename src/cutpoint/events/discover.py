@@ -2413,6 +2413,10 @@ def discover_regions(
         )
         regions = guard_regions(regions, where)
     vision_names = {r.name for r in vision}
+    from cutpoint.events import hud_map  # noqa: PLC0415 (it imports this module)
+
+    # a region inside another of its kind only repeats its reads (#1083)
+    regions = hud_map.drop_contained(regions, vision_names)
     extra_regions = [e for e in (guard_entry(e, where) for e in extra_regions) if e is not None]
     extra_labelled = [
         e | ({"label": labels[e["name"]]["label"]} if e["name"] in labels else {})
