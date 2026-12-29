@@ -2317,6 +2317,9 @@
     "added_count": {
      "min": 3,
      "max": 3
+    },
+    "starts_from": {
+     "h004": 2110.7
     }
    }
   },
@@ -2334,6 +2337,9 @@
     ],
     "added_count": {
      "min": 1
+    },
+    "starts_from": {
+     "h004": 2110.7
     }
    }
   },
@@ -2351,6 +2357,9 @@
     ],
     "added_count": {
      "min": 1
+    },
+    "starts_from": {
+     "h004": 2110.7
     }
    }
   }
