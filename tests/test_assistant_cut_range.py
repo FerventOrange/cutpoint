@@ -745,6 +745,110 @@ def test_an_add_edge_far_inside_a_stretch_moves_anyway_to_the_nearer_side() -> N
     assert (row["start"], row["end"]) == (12.0, pytest.approx(lo))
 
 
+def _ad_trimmed(start: float, end: float, was: tuple[float, float], **bound: float) -> dict:
+    """A moment trimmed to ``start``-``end`` from ``was`` for an ad, with its ``bound``."""
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    return {"id": moment_id(A, start, end), "source": A, "start": start, "end": end,
+            "label": "z", "score": 50, "ad_status": "trimmed",
+            "ad_trimmed_from": {"start": was[0], "end": was[1]}, **bound}  # fmt: skip
+
+
+def _as_exported(row: dict, cands: list[dict]) -> tuple[dict, list[str]]:
+    """``row`` as the export plans it out of its ad (:func:`ad_bounds`) and the warnings."""
+    from cutpoint.ad_mark import ad_bounds, ad_row_warnings, ad_rows_by_id  # noqa: PLC0415
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    by_id = ad_rows_by_id(cands, moment_id)
+    planned = {**row, **ad_bounds(row, by_id)}
+    return planned, [code for code, _ in ad_row_warnings([row], [planned], by_id)]
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_an_add_with_its_trimmed_span_never_starts_in_the_ad(exact: bool) -> None:
+    """#1862: ``add`` given the times of a moment trimmed for an ad (its start the trim's, at
+    24 s, in the dialogue stretch 20-40) moved that start out of the stretch to 20 s, into the
+    ad, and the export kept it there; the trim wins, with the warning. Exact: cut where asked."""
+    planner, guards = add_world()
+    lo, _hi, _kinds = next(g for g in guards if "dialogue" in g[2])
+    c = _ad_trimmed(24.0, 50.0, (12.0, 50.0), min_start=24.0)
+    (row,) = add(planner, [c], id=c["id"], start=24.0, end=50.0, exact=exact).after or []
+    assert row["start"] == (24.0 if exact else pytest.approx(lo))  # the op is unchanged
+    planned, warned = _as_exported(row, [c])
+    assert (planned["start"], planned["end"], planned["min_start"]) == (24.0, 50.0, 24.0)
+    assert warned == ([] if exact else ["ad_cut_in_sequence"])
+
+
+def _range_op(row: dict, c: dict, **op: Any) -> list[dict]:
+    """The rows of one range ``op`` over the sequence of ``row`` (no planner: raw edges)."""
+    d = ops.Durations({A: 100.0}, lambda _p: None)
+    out = ops.apply_ops([row], [op], [c], d)
+    assert out.error is None, out.error
+    return out.after or []
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_range_piece_with_a_new_id_is_held_out_of_its_moment_s_ad(exact: bool) -> None:
+    """#1862: a cut inside a row of a moment trimmed to 40-65 for an ad, whose plain end a
+    ``fit_to`` left at 70 in the ad: the second piece gets a new id and no moment's, so the
+    export planned its end into the ad; it is the moment's piece and follows the trim. An
+    exact cut makes the pieces exact: cut where they are."""
+    c = _ad_trimmed(40.0, 65.0, (40.0, 80.0), max_end=65.0)
+    row = {"id": c["id"], "source": A, "start": 40.0, "end": 70.0, "label": "z"}
+    op = {"op": "cut_range", "edit_from": 10.0, "edit_to": 15.0, "exact": exact}
+    first, second = _range_op(row, c, **op)
+    assert (first["id"], second["id"][0], second["end"]) == (c["id"], "r", 70.0)
+    assert second.get("exact", False) is exact and second["start"] < 65.0
+    planned, warned = _as_exported(second, [c])
+    assert planned["end"] == (70.0 if exact else 65.0)
+    assert warned == ([] if exact else ["ad_cut_in_sequence"])
+
+
+def test_a_range_piece_starting_in_the_ad_starts_at_the_trim() -> None:
+    """#1862, the start's side: a row 45-80 of a moment trimmed to 50-80 (an add moved its start
+    out of a dialogue stretch into the ad), cut at 47-49: the piece 49-80 takes a new id and
+    still starts in the ad; it follows the trim. The piece 45-47, wholly in the ad, is as
+    saved (nothing would be left of it)."""
+    c = _ad_trimmed(50.0, 80.0, (40.0, 80.0), min_start=50.0)
+    row = {"id": c["id"], "source": A, "start": 45.0, "end": 80.0, "label": "z"}
+    first, second = _range_op(row, c, op="cut_range", edit_from=2.0, edit_to=4.0)
+    assert second["id"][0] == "r" and 45.0 < second["start"] < 50.0 and second["end"] == 80.0
+    planned, warned = _as_exported(second, [c])
+    assert (planned["start"], planned["min_start"], warned) == (50.0, 50.0, ["ad_cut_in_sequence"])
+    assert first["end"] <= 50.0 and _as_exported(first, [c]) == (first, [])
+
+
+def test_a_keep_range_keeps_the_row_s_id_and_its_end_follows_the_trim() -> None:
+    """#1862: ``keep_range`` inside one row shortens it (same id): an end still in the ad is
+    Cutpoint's and follows the trim; no moment's row of another span takes the bounds."""
+    c = _ad_trimmed(40.0, 65.0, (40.0, 80.0), max_end=65.0)
+    row = {"id": c["id"], "source": A, "start": 40.0, "end": 70.0, "label": "z"}
+    (kept,) = _range_op(row, c, op="keep_range", edit_from=5.0, edit_to=28.0)
+    assert (kept["id"], kept["end"]) == (c["id"], 68.0)
+    planned, warned = _as_exported(kept, [c])
+    assert (planned["end"], warned) == (65.0, ["ad_cut_in_sequence"])
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+
+    # a moment of its own (not trimmed) at 45-68: its row is its own, held by nothing
+    own = {"id": moment_id(A, 45.0, 68.0), "source": A, "start": 45.0, "end": 68.0, "score": 9}
+    other = {**kept, "id": own["id"]}
+    assert _as_exported(other, [c, own])[0] == other
+
+
+def test_a_fit_to_lengthening_never_ends_in_the_ad() -> None:
+    """#1862: ``fit_to`` lengthens a plain clip's end past its moment's (up to its room); for a
+    moment whose end a trim put at an ad that end is Cutpoint's, so the export holds it there."""
+    c = _ad_trimmed(70.0, 80.0, (70.0, 95.0), max_end=80.0)
+    rows = [{"id": c["id"], "source": A, "start": 70.0, "end": 80.0, "label": "z"}]
+    d = ops.Durations({A: 100.0}, lambda _p: None)
+    out = ops.apply_ops(rows, [{"op": "fit_to", "seconds": 14}], [c], d)
+    assert out.error is None, out.error
+    (row,) = out.after or []
+    assert row["end"] > 80.0 and not row.get("sticky_end")  # lengthened into the ad, plain
+    planned, warned = _as_exported(row, [c])
+    assert (planned["start"], planned["end"]) == (70.0, 80.0) and warned == ["ad_cut_in_sequence"]
+
+
 def test_an_add_edge_in_an_event_and_its_reaction_moves_out() -> None:
     planner, guards = add_world()
     lo, hi, kinds = next(g for g in guards if "event" in g[2])
