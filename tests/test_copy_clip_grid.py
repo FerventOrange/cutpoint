@@ -128,24 +128,38 @@ def test_frames_on_no_grid_are_read_plainly(monkeypatch, tmp_path):
     assert window.video == PLAIN
 
 
-def _anchor(
+def _anchor_runs(
     monkeypatch,
     frames: list[str] | None,
     key: float = 10.021,
     grid: tuple[int, int] = (3000, 50),
-) -> int | None:
+) -> tuple[int | None, list[int]]:
     """:func:`~cutpoint.ffmpeg_utils._grid_anchor` of 60 fps on 1 ms (ticks of 1/3000 s; else
     the ``grid``) from the key frame at ``key``, ffprobe answering the frame times ``frames``
-    (None: it fails)."""
+    (None: it fails); ``(the anchor, what the real _grid_runs returned for the frames)``."""
 
     def probed(*_a, **_k):
         if frames is None:
             raise FFmpegError("ffprobe timed out")
         return {"packets": [{"pts_time": t} for t in frames]}
 
+    runs: list[int] = []
+    real = ffmpeg_utils._grid_runs
+
+    def spy(*args):
+        runs.append(real(*args))
+        return runs[-1]
+
     monkeypatch.setattr(ffmpeg_utils, "ffprobe_json", probed)
+    monkeypatch.setattr(ffmpeg_utils, "_grid_runs", spy)
     ffmpeg_utils._grid_anchor.cache_clear()
-    return ffmpeg_utils._grid_anchor(Path("v.mkv"), (0, 0, 0), key, *grid, MS)
+    anchor = ffmpeg_utils._grid_anchor(Path("v.mkv"), (0, 0, 0), key, *grid, MS)
+    return anchor, runs
+
+
+def _anchor(monkeypatch, frames: list[str] | None, **kw) -> int | None:
+    """The anchor of :func:`_anchor_runs`."""
+    return _anchor_runs(monkeypatch, frames, **kw)[0]
 
 
 def test_the_grid_runs_only_where_the_frames_are_on_one(monkeypatch):
@@ -170,17 +184,6 @@ def test_the_grid_runs_only_where_the_frames_are_on_one(monkeypatch):
     assert _anchor(monkeypatch, []) == 30063
 
 
-def _runs(frames: list[str], key: float, ticks: int, step: int) -> int:
-    """:func:`~cutpoint.ffmpeg_utils._grid_runs` of the frame times ``frames`` (s) on a grid of
-    ``step`` of ``ticks`` per second through the key frame at ``key``, as ``_grid_anchor`` reads."""
-    at = round(key * ticks)
-    every = []
-    for t in frames:
-        off = round(float(t) * ticks) - at
-        every.append(off - round(Fraction(off, step)) * step)
-    return ffmpeg_utils._grid_runs(every, MS * ticks / 2, step)
-
-
 def _phone_times(phase: float, n: int = 30) -> list[str]:
     """The ``pts_time`` of ``n`` frames from ``phase`` (s) at 30000/1001 fps on a 1/600 clock,
     then rounded to a 1 ms clock (a phone recording copied into Matroska)."""
@@ -189,23 +192,30 @@ def _phone_times(phase: float, n: int = 30) -> list[str]:
 
 
 def test_a_constant_rate_on_a_coarser_clock_keeps_its_grid(monkeypatch):
-    """30000/1001 fps on a 1/600 clock rounded to 1 ms gives a few runs, within GRID_RUNS_MAX:
-    the grid is kept (an anchor), not the plain read."""
+    """30000/1001 fps on a 1/600 clock rounded to 1 ms gives 3 or 4 runs (a real phone
+    recording: 3 in 126 of 168 phases, 4 in 42, never more): the grid is kept (an anchor), not the
+    plain read; 4 is what GRID_RUNS_MAX must let through."""
+    counts = set()
     for phase in (10.021, 10.0215, 10.0237, 10.0261):
-        frames = _phone_times(phase)
-        runs = _runs(frames, 10.021, 30000, 1001)
-        assert 1 < runs <= ffmpeg_utils.GRID_RUNS_MAX, (phase, runs)
-        assert _anchor(monkeypatch, frames, grid=(30000, 1001)) is not None
+        anchor, runs = _anchor_runs(monkeypatch, _phone_times(phase), grid=(30000, 1001))
+        assert len(runs) == 1 and runs[0] in (3, 4), (phase, runs)
+        assert anchor is not None, phase
+        counts |= set(runs)
+    assert counts == {3, 4}
 
 
-def test_frames_in_more_runs_than_the_limit_are_read_plainly(monkeypatch):
-    """Four stray frames (nine runs, one over GRID_RUNS_MAX) are on no grid: the plain read."""
+def test_two_stray_frames_a_second_are_read_plainly(monkeypatch):
+    """Two stray frames a second (5 runs) on an otherwise even 60 fps grid are on no grid: the
+    plain read. With the limit at 5 or more the grid was kept and clips of such a file started a
+    frame off (review of #2265)."""
     on = _copy_times(Fraction(60), 10.021 + 1 / 3000)
     strays = on[:]
-    for k in range(3, 60, 15):
+    for k in (10, 40):
         strays[k] = _moved([on[k]], (-0.001,))[0]
-    assert _runs(strays, 10.021, 3000, 50) == ffmpeg_utils.GRID_RUNS_MAX + 1
-    assert _anchor(monkeypatch, strays) is None
+    anchor, runs = _anchor_runs(monkeypatch, strays)
+
+    assert runs == [5]
+    assert anchor is None
 
 
 def test_a_failed_read_of_the_frame_times_keeps_the_grid_through_the_key_frame(

@@ -1918,10 +1918,12 @@ def _grid_anchor(
 
 
 # Most runs of frames on one grid each (:func:`_grid_runs`) in the frames :func:`grid_anchor`
-# reads of a file put on a grid. A constant rate rounded onto a coarser clock gives a few (up to 4
-# measured: a phone recording on a 1/600 clock copied into Matroska), a join or a stray frame a
-# few more; really uneven timing gives 15 and more, so 8 separates them
-GRID_RUNS_MAX = 8
+# reads of a file put on a grid. Measured: frames on one grid 1; a join or one stray frame about
+# 3; a constant rate rounded onto a coarser clock up to 4 (a phone recording's 1/600 clock copied
+# into Matroska); two stray frames a second 5 and jitter from 0.3 ms 6 and more, where clips on
+# the grid started a frame off. The limit sits between 4 and 5: raise it only after measuring
+# first frames
+GRID_RUNS_MAX = 4
 
 
 def _grid_runs(offsets: list[int], half: Fraction, step: int) -> int:
