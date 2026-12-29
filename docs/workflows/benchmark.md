@@ -38,6 +38,7 @@ One JSON file. Paths in it are relative to the manifest's folder.
 | `labels` | Optional moment label file. Without it the source is scored for detection only |
 | `menus`, `menus_sha256` | Optional menu-time label file and its sha256 (see [Menu-time labels](#menu-time-labels)) |
 | `kills`, `kills_sha256` | Optional kill label file and its sha256 (see [Kill labels](#kill-labels)) |
+| `ui_labels` | Optional `ui/labels.json` of `cutpoint ui` (a copy is safest: each "Export clips" rewrites it). The rows of the video named like the input are read; the input must be one file. Scored and reported apart, never gated (see [Labels from your edits](#labels-from-your-edits)) |
 | `holdout` | `true` keeps the source out of tuning (see [Holdout](#holdout)) |
 | `note` | Optional free text |
 | `variants` (top level) | Optional, see [Variants](#variants-a-vs-b) |
@@ -259,6 +260,17 @@ Per source, from `events.json` (events of type `kill` of the source's file; a `m
 - `kills_sha256` is not one of the fields that make a source labelled differently: a comparison leaves out only the kill labels of a source whose kill file or tolerance differs, and names it in a WARNING.
 - Events are matched to a file input by file name, also for a symlinked input (its target's name) and for a project made on Windows.
 
+## Labels from your edits
+
+- A source's `ui_labels` is the `ui/labels.json` that "Export clips" of `cutpoint ui` writes when labels from your edits are on (#1077): its `keep` and `skip` rows of the video whose file name is the input's (in any letter case) are ranked as `ranking_ui`, with the same metrics as hand labels.
+- One file can serve several sources, one per video; two sources that would read the same video's rows, a source with no row, rows of two videos whose names differ only in letter case, a folder input or a bad row of its video (named by its number) refuse the manifest (exit 2). Videos no source reads are left out, counted in one INFO line.
+- A symlinked input's rows are those of its target's file name, as `cutpoint ui` names it. Exactly one video name of the file may match the input's or its target's name in any letter case; rows of two such names are refused.
+- `why`, `rank`, `score`, `candidate` and the order `pairs` are not read: no metric uses the order of the edit.
+- They never take part in the gate, the coverage, the lost sources or the paired test, and a file with `labelled_by` `ui` given as `labels` is refused.
+- Each source records `ui_labels_sha256`, the hash of its own keeps and skips: another export that leaves that video's rows as they were keeps it.
+- A comparison reports `ranking_ui` only for the sources whose `ui_labels_sha256` is the same in both runs; the others are named in a WARNING and the rest of their scores are still compared.
+- A holdout source's labels from edits are scored and reported only with `--holdout`.
+
 ## Holdout
 
 Holdout sources are for the release check: never tune on them.
@@ -475,6 +487,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - Per variant, with menu labels, menu time per source and per bucket (menu, tp, fp and fn
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
 - Per variant, with kills, kill credit per source and per bucket (see [Kill labels](#kill-labels)).
+- Per variant, with `ui_labels`, the ranking on labels from your edits per bucket, as the ranking table, under its own title: reported only, never gated (see [Labels from your edits](#labels-from-your-edits)).
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
   sums, the default and highlights edits, the menu seconds and the short menu labels missed as
@@ -482,6 +495,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   results file from before the short menu label count shows it as `?`, and one from before
   `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
 - Per comparison, with kills in both runs, the kill credit per bucket as A -> B (reported only, never gated), and the sources whose kill labels were not compared.
+- Per comparison, the ranking on labels from your edits per bucket as A -> B (delta) over the sources with the same `ui_labels_sha256` in both runs (reported only, never gated), and the sources whose labels from edits were not compared.
 - Per comparison, under the per-source list, whether the two runs scored the same transcripts
   (the fields under [Variants](#variants-a-vs-b)): `transcripts identical on N of M sources (K
   unknown)` and the same for `dialogue readings`, then one line per source where either differs

@@ -1690,6 +1690,252 @@ def test_kill_file_errors(tmp_path):
             bench.load_manifest(path)
 
 
+# -- labels from the user's edits (ui_labels, #1077) --------------------------------------------
+
+CLIP_B = "clip-b.mp4"
+HELD = "QxHeld9"  # a holdout id: never named without --holdout
+
+
+def ui_row(label: str, video: str, start: float, end: float) -> dict:
+    """A row as ``cutpoint ui`` writes it (``why``, ``rank`` and the like are never read)."""
+    return {"label": label, "video": video, "start": start, "end": end, "candidate": "h001",
+            "rank": 1, "score": 90.0, "labelled_by": "ui", "exported_at": "2026-12-01T10:00:00",
+            "cutpoint_version": "0.9.0"}  # fmt: skip
+
+
+def ui_file(rows: list[dict], **top) -> dict:
+    return {"schema": 1, "labelled_by": "ui", "exported_at": "2026-12-01T10:00:00",
+            "cutpoint_version": "0.9.0", **top, "rows": rows, "pairs": []}  # fmt: skip
+
+
+def ui_source(sid: str, video: str, **over) -> dict:
+    return source(sid, input=f"footage/{video}", ui_labels="ui.json", **over)
+
+
+def test_ui_labels_give_each_source_the_rows_of_its_own_video(tmp_path):
+    """A two-video file gives each source only its own rows, by name in any case; a one-video
+    file gives exactly its top-level keep and skip."""
+    rows = [ui_row("keep", "CLIP-A.MP4", 10, 20), ui_row("skip", "CLIP-A.MP4", 30, 40),
+            ui_row("keep", CLIP_B, 50, 60), ui_row("skip", CLIP_B, 70, 80)]  # fmt: skip
+    m = bench.load_manifest(
+        write_manifest(
+            tmp_path / "two",
+            [ui_source("a", VIDEO), ui_source("b", CLIP_B)],
+            {"ui.json": ui_file(rows)},
+        )
+    )
+    a, b = (s.ui_labels for s in m.sources)
+    assert (a["keep"], a["skip"], a["duration"]) == ([(10.0, 20.0)], [(30.0, 40.0)], None)
+    assert (b["keep"], b["skip"]) == ([(50.0, 60.0)], [(70.0, 80.0)])
+    assert m.sources[0].labels is None  # hand labels stay apart
+    one = [
+        ui_row("keep", VIDEO, 300, 310),
+        ui_row("keep", VIDEO, 10, 20),
+        ui_row("skip", VIDEO, 30, 40),
+    ]
+    top = {"video": VIDEO, "duration": 1000.0, "keep": [[300, 310], [10, 20]], "skip": [[30, 40]]}
+    m = bench.load_manifest(
+        write_manifest(tmp_path / "one", [ui_source("a", VIDEO)], {"ui.json": ui_file(one, **top)})
+    )
+    got = m.sources[0].ui_labels
+    assert [list(r) for r in got["keep"]] == top["keep"]
+    assert [list(r) for r in got["skip"]] == top["skip"] and got["duration"] == 1000.0
+
+
+def test_holdout_ui_labels_are_not_scored_or_named_and_other_rows_keep_the_hash(tmp_path, fake_run):
+    """Without --holdout a holdout source's labels from edits leave no trace; a re-export that
+    changes only another video's rows keeps a source's ui_labels_sha256."""
+    rows = [ui_row("keep", VIDEO, 0, 10), ui_row("skip", VIDEO, 500, 510),
+            ui_row("keep", CLIP_B, 0, 10)]  # fmt: skip
+    sources = [ui_source("a", VIDEO), ui_source(HELD, CLIP_B, holdout=True)]
+    manifest = write_manifest(tmp_path, sources, {"ui.json": ui_file(rows)})
+    before = {s.id: s.ui_labels_sha256 for s in bench.load_manifest(manifest).sources}
+    assert bench.main([str(manifest), *ARGV, "--runs", "10"]) == 0
+    (res,) = results_files(manifest).values()
+    report = next((manifest.parent / "results").glob("*-report.md")).read_text()
+    assert res["sources"][0]["ranking_ui"]["metrics"]["keep_top10"]["value"] == 1
+    assert "holdout" not in res["summary"] and "ranking_ui" in res["summary"]["tune"]
+    assert "ranking on labels from your edits" in report
+    assert HELD not in json.dumps(res) + report
+    changed = [*rows[:2], ui_row("keep", CLIP_B, 20, 30)]
+    (manifest.parent / "ui.json").write_text(
+        json.dumps(ui_file(changed, exported_at="2026-12-02T09:00:00")), encoding="utf-8"
+    )
+    after = {s.id: s.ui_labels_sha256 for s in bench.load_manifest(manifest).sources}
+    assert after["a"] == before["a"] and after[HELD] != before[HELD]
+
+
+@pytest.mark.parametrize(
+    ("sources", "data", "message"),
+    [
+        (
+            [ui_source("a", VIDEO), ui_source("b", "CLIP-A.mp4")],
+            ui_file([ui_row("keep", VIDEO, 0, 10)]),
+            "rows of its input are another source's too",
+        ),
+        ([ui_source("a", "clip-c.mp4")], None, "no row of the input's file 'clip-c.mp4'"),
+        ([ui_source("a", "folder")], None, "input of one file, not a folder"),
+        (
+            [source("a", input=f"footage/{VIDEO}", labels="ui.json")],
+            None,
+            "give it as 'ui_labels'",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            {**ui_file([]), "labelled_by": "owner"},
+            "not a file of cutpoint",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("skip", "Clip-A.MP4", 20, 30)]),
+            "more than one video named like the input",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", "QxOtherV.mp4", 0, 1), ui_row("maybe", VIDEO, 0, 10)]),
+            "row 2: 'label' must be keep or skip",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("skip", VIDEO, 10, 10)]),
+            "row 2: needs 'start' and 'end'",
+        ),
+    ],
+)
+def test_ui_labels_refusals(tmp_path, sources, data, message):
+    """A manifest is refused for rows two sources would read, a source without rows, a folder
+    input, a ui file as hand labels, another file as ui labels and a bad row (named by number)."""
+    data = data or ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("keep", "QxOtherV.mp4", 0, 1)])
+    path = write_manifest(tmp_path, sources, {"ui.json": data})
+    if sources[0]["input"].endswith("folder"):
+        (path.parent / sources[0]["input"]).unlink()
+        (path.parent / sources[0]["input"]).mkdir()
+    with pytest.raises(bench.ManifestError, match=message) as err:
+        bench.load_manifest(path)
+    assert "QxOtherV" not in str(err.value) and "maybe" not in str(err.value)
+
+
+def ui_entry(sid: str, keep30: float, digest: str = "u1", **over) -> dict:
+    """:func:`entry` with a ranking on labels from edits of ``keep30`` and group hash ``digest``."""
+    e = entry(sid, **over)
+    ui = json.loads(json.dumps(e["ranking"]))
+    ui["metrics"]["keep_30"]["value"] = keep30
+    return e | {"ranking_ui": ui, "ui_labels_sha256": digest}
+
+
+def test_ui_labels_never_gate_and_a_changed_group_leaves_only_their_delta(tmp_path):
+    """A collapse on labels from edits passes the gate; another group of a source drops only
+    its ranking_ui from the comparison, with a warning, and older results compare both ways."""
+    a = run_result("A", [ui_entry(f"g{i}", 8) for i in range(5)] + BASE[5:])
+    b = run_result("B", [ui_entry(f"g{i}", 0) for i in range(5)] + BASE[5:])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "pass" and cmp["warnings"] == cmp["refusals"] == []
+    ui = cmp["tune"]["ranking_ui"]
+    assert [ui[r][bench.ALL]["metrics"]["keep_30"]["value"] for r in "ab"] == [40, 0]
+    assert "40 -> 0 (-40)" in "\n".join(bench.compare_lines(cmp))
+    c = run_result("C", [ui_entry("g0", 0, "u2"), *b["sources"][1:]])
+    cmp = bench.compare_results(a, c, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "pass" and cmp["refusals"] == []
+    why = "other keeps and skips, or in one run only"
+    assert cmp["warnings"] == [f"labels from your edits not compared ({why}): g0"]
+    assert cmp["tune"]["ranking_ui"]["b"][bench.ALL]["videos"] == 4
+    assert cmp["tune"]["detection"]["b"][bench.ALL]["sources"] == 7  # g0 still compared
+    assert cmp["tune"]["ranking"]["b"][bench.ALL]["videos"] == 7
+    old = run_result("O", BASE)
+    for x, y in ((old, b), (b, old)):
+        assert bench.compare_results(x, y, bench.GateRules())["gate"]["verdict"] == "pass"
+
+
+def test_ui_labels_of_a_linked_input_are_its_targets_rows(tmp_path):
+    """cutpoint ui names a symlinked input's target, which may have another name: its rows are
+    read and scored; rows of both names are two videos, refused."""
+    target = tmp_path / "store" / VIDEO
+    target.parent.mkdir()
+    target.write_bytes(b"x")
+    rows = [ui_row("keep", "CLIP-A.mp4", 0, 10), ui_row("skip", "CLIP-A.mp4", 500, 510)]
+    path = write_manifest(tmp_path, [ui_source("a", "link.mp4")], {"ui.json": ui_file(rows)})
+    (path.parent / "footage" / "link.mp4").unlink()
+    link_file(path.parent / "footage" / "link.mp4", target)
+    (src,) = bench.load_manifest(path).sources
+    assert (src.ui_labels["keep"], src.ui_labels["skip"]) == ([(0.0, 10.0)], [(500.0, 510.0)])
+    write_highlights(tmp_path / "p")
+    assert bench.score_source(src, tmp_path / "p", 10, 7, 0.5)["ranking_ui"] is not None
+    both = [*rows, ui_row("keep", "link.mp4", 0, 10)]
+    (path.parent / "ui.json").write_text(json.dumps(ui_file(both)), encoding="utf-8")
+    with pytest.raises(bench.ManifestError, match="more than one video named like the input"):
+        bench.load_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("highlights", "line"),
+    [
+        (True, "ranking_ui: the labels say 50.0 s but the project's source is 1000.0 s "
+               "(labels for another file?)"),
+        (False, "ranking_ui: could not be scored (FileNotFoundError, errno 2)"),
+    ],
+)  # fmt: skip
+def test_a_ranking_ui_problem_line_names_no_path_or_video(tmp_path, highlights, line):
+    """A duration that is not the project's gives moment_eval's fixed text, any other error its
+    type: neither holds the project's path or the video's name."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    if highlights:
+        write_highlights(project)  # 1000 s
+    labels = {"video": VIDEO, "duration": 50.0, "keep": [(0.0, 10.0)], "skip": [],
+              "reference": [], "holdout": False, "note": ""}  # fmt: skip
+    src = bench.Source("a", tmp_path / VIDEO, "gameplay", "gameplay-kills", False, ui_labels=labels)
+    out = bench.score_source(src, project, 10, 7, 0.5)
+    assert out["ranking_ui"] is None
+    (got,) = [e for e in out["errors"] if e.startswith("ranking_ui:")]
+    assert got == line and "QxFolderH" not in got and VIDEO not in got
+
+
+def test_a_holdout_source_with_other_ui_labels_is_named_only_with_holdout():
+    """Another hash of a holdout source's labels from edits is named only in the holdout delta,
+    and only with --holdout."""
+    held = ui_entry(HELD, 8, holdout=True)
+    a = run_result("A", [ui_entry("g0", 8), held], holdout=True)
+    b = run_result("B", [ui_entry("g0", 8), held | {"ui_labels_sha256": "u2"}], holdout=True)
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert HELD not in json.dumps(cmp) + "\n".join(bench.compare_lines(cmp))
+    cmp = bench.compare_results(a, b, bench.GateRules(), holdout=True)
+    assert cmp["holdout"]["ranking_ui"]["relabelled"] == [HELD]
+    assert cmp["tune"]["ranking_ui"]["relabelled"] == [] and HELD not in str(cmp["warnings"])
+
+
+def test_ui_labels_written_by_cutpoint_ui_give_each_source_its_rows(tmp_path):
+    """The package's writer and this reader agree: trimmed pieces, removed and rejected skips
+    and a range of the user's own, per video."""
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+    from cutpoint.ui.labels import document  # noqa: PLC0415
+
+    a, b = f"D:\\Videos\\{VIDEO}", f"/videos/{CLIP_B}"
+    cands = [{"id": f"h{i}", "source": src, "start": t, "end": t + 10, "score": 90.0 - i}
+             for i, (src, t) in enumerate([(a, 0), (a, 100), (a, 200), (b, 0), (b, 300)])]  # fmt: skip
+
+    def seg(c, **over):
+        return {"id": moment_id(c["source"], c["start"], c["end"]), "source": c["source"],
+                "start": c["start"], "end": c["end"], **over}  # fmt: skip
+
+    piece = seg(cands[2]) | {"id": "p1", "start": 202.0, "end": 207.0}
+    piece["piece_of"] = seg(cands[2])["id"]
+    own = {"id": "mine", "source": b, "start": 400.0, "end": 420.0}
+    state = {"removed": [seg(cands[1])["id"]], "rejected": [seg(cands[4])["id"]]}
+    doc = document([seg(cands[0]), piece, seg(cands[3]), own], {"candidates": cands}, state,
+                   exported_at="2026-12-29T10:00:00")  # fmt: skip
+    assert any(r["candidate"] is None for r in doc["rows"])  # the user's own range
+    sources = [ui_source("a", VIDEO), ui_source("b", CLIP_B)]
+    got = bench.load_manifest(write_manifest(tmp_path, sources, {"ui.json": doc})).sources
+    assert (got[0].ui_labels["keep"], got[0].ui_labels["skip"]) == (
+        [(0.0, 10.0), (202.0, 207.0)],
+        [(100.0, 110.0)],
+    )
+    assert (got[1].ui_labels["keep"], got[1].ui_labels["skip"]) == (
+        [(0.0, 10.0), (400.0, 420.0)],
+        [(300.0, 310.0)],
+    )
+
+
 def test_git_state_looks_at_scripts_too():
     assert "scripts" in bench.GIT_STATE_PATHS and "src" in bench.GIT_STATE_PATHS
 
