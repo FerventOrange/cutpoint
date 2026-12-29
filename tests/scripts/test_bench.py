@@ -140,6 +140,7 @@ class FakeRun:
     def __init__(self) -> None:
         self.results: dict = {}
         self.fail: set = set()
+        self.message = "boom"  # the message of the CLI's own error of a failed stem
         self.missing: set = set()
         self.interrupt: set = set()
         self.stop: set = set()
@@ -156,7 +157,7 @@ class FakeRun:
         elif stem in self.stop:
             proc = FakeProc(0, "", bench.StopRequested())
         elif stem in self.fail:
-            err = {"ok": False, "error": {"code": "error", "message": "boom"}, "warnings": []}
+            err = {"ok": False, "error": {"code": "error", "message": self.message}, "warnings": []}
             proc = FakeProc(1, json.dumps(err) + "\n")
         else:
             project = Path(argv[argv.index("--out") + 1])
@@ -423,7 +424,7 @@ def test_failed_run_keeps_no_stamp_and_reuse_takes_a_folder(tmp_path, fake_run):
     assert not (manifest.parent / "runs" / "base" / "a.stamp.json").exists()
     (res,) = results_files(manifest).values()
     a, b = res["sources"]
-    assert a["run"]["status"] == "failed" and a["run"]["error"]["message"] == "boom"
+    assert a["run"]["status"] == "failed" and a["run"]["error"] == {"code": "error"}
     assert b["run"]["status"] == "given" and b["detection"]["verdict"] == "sure_wrong"
     assert bench.main([str(manifest), "--reuse", "zzz=x"]) == 2
 
@@ -994,8 +995,152 @@ def test_a_command_that_cannot_start_is_a_failed_job(tmp_path, fake_run):
     (res,) = results_files(manifest).values()
     a, b = res["sources"]
     assert a["run"]["status"] == "failed" and a["run"]["error"]["code"] == "start_failed"
-    assert "No such file" in a["errors"][0]
+    assert a["errors"] == ["analyze failed: could not start (FileNotFoundError, errno 2)"]
+    assert a["run"]["error"]["message"] == "could not start (FileNotFoundError, errno 2)"
+    seen = json.dumps(
+        [a["run"]["error"], a["errors"]]
+    )  # the rest of the file names the bench's own paths
+    assert "No such file" not in seen and fake_run.calls[0][0][0] not in seen
     assert b["run"]["status"] == "ok"
+
+
+def test_an_analyze_error_keeps_its_code_and_never_its_message(tmp_path, fake_run):
+    """The CLI's own error message may name a path: results and report keep only its code."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    fake_run.message = "cannot read /QxPathH/QxFileH.mp4"
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (res,) = results_files(manifest).values()
+    (a,) = res["sources"]
+    assert a["run"]["error"] == {"code": "error"}
+    assert a["errors"] == ["analyze failed (error)"]
+    assert "QxPathH" not in json.dumps(res) and "QxFileH" not in json.dumps(res)
+
+
+def bench_logs(manifest: Path) -> list[Path]:
+    return sorted((manifest.parent / "logs").glob("*.log"))
+
+
+def test_a_run_writes_its_log_file_with_the_full_message_and_nowhere_else(tmp_path, fake_run):
+    """The run's log file holds the CLI's full error; results and report never name it."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    fake_run.message = "cannot read /QxPathH/QxFileH.mp4"
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (log,) = bench_logs(manifest)
+    text = log.read_text(encoding="utf-8")
+    assert "analyze failed (exit 1)" in text and "cannot read /QxPathH/QxFileH.mp4" in text
+    assert "INFO" in text and "ERROR" in text
+    out = manifest.parent / "results"
+    for f in out.iterdir():
+        seen = f.read_text(encoding="utf-8")
+        assert "QxPathH" not in seen and log.name not in seen and "logs" not in seen
+
+
+def test_the_log_file_holds_a_traceback_logged_with_exc_info(tmp_path, fake_run, monkeypatch):
+    """A traceback logged for a source reaches the log file."""
+
+    def boom(*args, **kw):
+        raise RuntimeError("QxTraceH")
+
+    monkeypatch.setattr(bench.me, "evaluate_video", boom)
+    labels = {"a.json": {"video": VIDEO, "keep": [[1, 2]]}}
+    manifest = write_manifest(tmp_path, [source("a", labels="a.json")], labels)
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    (log,) = bench_logs(manifest)
+    text = log.read_text(encoding="utf-8")
+    assert "a: ranking not scored" in text and "RuntimeError: QxTraceH" in text
+
+
+def test_an_unwritable_log_location_does_not_fail_the_run(tmp_path, fake_run, caplog):
+    """A file where the logs folder should be: one warning, and the run goes on."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    (manifest.parent / "logs").write_text("not a folder")
+    assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+    assert caplog.text.count("No log file") == 1
+    assert len(results_files(manifest)) == 1
+
+
+def test_two_runs_in_one_process_do_not_duplicate_log_lines(tmp_path, fake_run):
+    """The file handler is removed after each run."""
+    manifest = write_manifest(tmp_path, [source("a")])
+    fake_run.fail = {"a"}
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)  # a level the run lowers: it must put it back
+    try:
+        for _ in range(2):
+            assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
+    text = "".join(f.read_text(encoding="utf-8") for f in bench_logs(manifest))
+    assert text.count("analyze failed (exit 1)") == 2  # once per run
+
+
+def test_the_log_handler_and_level_are_cleaned_up_when_the_run_raises(tmp_path):
+    """An exception inside run_log still removes and closes the handler and restores the level."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)
+    seen = []
+    try:
+        with pytest.raises(RuntimeError, match="QxStopH"), bench.run_log(tmp_path, logging.INFO):
+            seen = [h for h in root.handlers if h not in handlers]
+            assert len(seen) == 1 and root.level == logging.INFO
+            raise RuntimeError("QxStopH")
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
+    assert seen[0].stream is None  # closed
+
+
+def test_a_malformed_log_record_does_not_drop_the_log_file(tmp_path, monkeypatch):
+    """A record that cannot be formatted is logging's own error: the file gets the next line."""
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    root = logging.getLogger()
+    with bench.run_log(tmp_path, logging.INFO) as path:
+        assert path is not None
+        logging.getLogger("bench-test").info("bad %d", "text")
+        logging.getLogger("bench-test").info("the next line")
+        kept = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+    assert kept, "the file handler was dropped"
+    assert "the next line" in path.read_text(encoding="utf-8")
+
+
+def test_a_log_file_that_cannot_be_written_never_ends_the_run(
+    tmp_path, fake_run, monkeypatch, capsys, caplog
+):
+    """A full disk: the write or flush fails, once warned, and results, report and exit code stand."""
+
+    class FullDisk:
+        def write(self, text):
+            return len(text)
+
+        def flush(self):
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(logging.FileHandler, "_open", lambda self: FullDisk())
+    manifest = write_manifest(tmp_path, [source("a"), source("b")])
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    root.setLevel(logging.WARNING)
+    try:
+        assert bench.main([str(manifest), "--sample-interval", "0"]) == 0
+        assert root.level == logging.WARNING
+    finally:
+        root.setLevel(level)
+    assert root.handlers == handlers
+    assert len(results_files(manifest)) == 1
+    assert list((manifest.parent / "results").glob("*-report.md"))
+    assert caplog.text.count("Log file write failed") == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "No space left" not in err  # no logging error per line
 
 
 def test_git_state_hashes_untracked_files(tmp_path, monkeypatch):
@@ -1349,6 +1494,74 @@ def test_no_comparable_coverage_is_its_own_verdict(tmp_path):
     assert bench.main(["--compare", str(a), str(b), "--advice"]) == 0
 
 
+def _labelled(sid, ranked=True, **over):
+    return {**entry(sid, **over), "labels": f"{sid}.json", **({} if ranked else {"ranking": None})}
+
+
+def test_labelled_sources_without_a_ranking_in_both_runs_are_named_not_gated(capsys, tmp_path):
+    """The gate passes, and says how many labelled sources it could not compare on ranking."""
+    both = [_labelled("u0", ranked=False), _labelled("u1", ranked=False)]
+    rest = [_labelled("g0"), _labelled("g1"), entry("g2")]  # g2 has no labels: not counted
+    a, b = run_result("A", [*rest, *both]), run_result("B", [*rest, *both])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"] == {"verdict": "pass", "failures": []}
+    assert cmp["ranking_not_compared"] == {"ids": ["u0", "u1"], "labelled": 4}
+    lines = bench.compare_lines(cmp)
+    assert "- ranking not compared for 2 of 4 labelled sources: u0, u1" in lines
+    assert lines.index("### Gate (tune split only): PASS") < len(lines) - 1
+    fa, fb = tmp_path / "a.json", tmp_path / "b.json"
+    fa.write_text(json.dumps(a))
+    fb.write_text(json.dumps(b))
+    assert bench.main(["--compare", str(fa), str(fb)]) == 0
+    assert "ranking not compared for 2 of 4 labelled sources: u0, u1" in capsys.readouterr().out
+    # the verdict and the exit code are those of the same runs without the line
+    plain = [{k: v for k, v in s.items() if k != "labels"} for s in (*rest, *both)]
+    same = bench.compare_results(run_result("A", plain), run_result("B", plain), bench.GateRules())
+    assert same["gate"] == cmp["gate"] and same["ranking_not_compared"]["ids"] == []
+    assert not any("ranking not compared" in line for line in bench.compare_lines(same))
+
+
+def test_no_ranking_line_when_every_labelled_source_is_scored():
+    """Nothing to say: no line."""
+    run = [_labelled("g0"), _labelled("g1")]
+    cmp = bench.compare_results(run_result("A", run), run_result("B", run), bench.GateRules())
+    assert cmp["ranking_not_compared"] == {"ids": [], "labelled": 2}
+    assert not any("ranking not compared" in line for line in bench.compare_lines(cmp))
+
+
+def test_a_source_scored_in_a_and_lost_in_b_is_in_the_failure_not_the_ranking_line():
+    """A source only A ranked fails the gate by its own rule; it is not listed twice."""
+    a = run_result("A", [_labelled("g0"), _labelled("g1"), _labelled("g2", ranked=False)])
+    b = run_result("B", [_labelled("g0"), _labelled("g1", ranked=False), _labelled("g2")])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "fail"
+    assert any(f.startswith("g1: scored in A") for f in cmp["gate"]["failures"])
+    assert cmp["ranking_not_compared"] == {"ids": ["g2"], "labelled": 3}  # A had none for g2
+
+
+def test_a_holdout_source_is_named_in_the_ranking_line_only_with_the_holdout_viewed():
+    """Without --holdout (or a run that did not view it) no holdout id or count appears."""
+    held = _labelled("h0", ranked=False, holdout=True)
+    a, b = (
+        run_result("A", [_labelled("g0"), held], holdout=True),
+        run_result("B", [_labelled("g0"), held], holdout=True),
+    )
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["ranking_not_compared"] == {"ids": [], "labelled": 1}
+    assert "h0" not in "\n".join(bench.compare_lines(cmp))
+    viewed = bench.compare_results(a, b, bench.GateRules(), holdout=True)
+    assert viewed["ranking_not_compared"] == {"ids": ["h0 (holdout)"], "labelled": 2}
+    assert (
+        "- ranking not compared for 1 of 2 labelled sources: h0 (holdout)"
+        in bench.compare_lines(viewed)
+    )
+    assert viewed["gate"] == cmp["gate"]
+    one = run_result("B", [_labelled("g0"), held])  # B did not view the holdout
+    assert bench.compare_results(a, one, bench.GateRules(), holdout=True)[
+        "ranking_not_compared"
+    ] == {"ids": [], "labelled": 1}
+
+
 def test_menu_recall_uses_the_narrowed_base_of_fn():
     labels = [
         {"start": 10.0, "end": 30.0, "category": "select", "menu": True},
@@ -1558,6 +1771,72 @@ def test_a_missing_events_json_is_named_without_the_project_path(tmp_path):
     assert out["kills"] is None
     kills = [e for e in out["errors"] if e.startswith("kills:")]
     assert kills == ["kills: events.json not readable (FileNotFoundError, errno 2)"]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def planted_source(tmp_path):
+    """A gameplay source with kill labels, as the problem-line tests score it."""
+    kills = {"covered": [(0.0, 600.0)], "kills": []}
+    return bench.Source("a", tmp_path / "none", "gameplay", "gameplay-kills", False, kills=kills)
+
+
+def test_a_project_without_highlights_json_is_named_without_its_path(tmp_path):
+    """The highlights.json problem line of a project folder holds no path."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (FileNotFoundError, errno 2)" in out["errors"]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def test_a_highlights_json_that_is_not_json_does_not_leak_its_content(tmp_path):
+    """The problem line of a highlights.json that is not JSON holds only the error type."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    (project / "highlights.json").write_text("QxContentH {", encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (JSONDecodeError)" in out["errors"]
+    assert "QxFolderH" not in json.dumps(out) and "QxContentH" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    ("events", "line"),
+    [
+        (None, "menus: events.json not readable (FileNotFoundError, errno 2)"),
+        ("QxContentH {", "menus: events.json not readable (JSONDecodeError)"),
+        ('{"stats": "QxContentH"}', "menus: events.json not readable (AttributeError)"),
+    ],
+)
+def test_menu_problem_lines_hold_no_path_and_no_file_content(tmp_path, events, line):
+    """A project with menu labels and a missing or malformed events.json: a fixed line."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    if events is not None:
+        (project / "events.json").write_text(events, encoding="utf-8")
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["menus"] is None
+    got = [e for e in out["errors"] if e.startswith("menus:")]
+    assert got == [line]
+    assert "QxFolderH" not in json.dumps(out) and "QxContentH" not in json.dumps(out)
+
+
+def test_the_benchs_own_menu_text_is_kept_and_content_cannot_enter_it(tmp_path):
+    """The fixed texts of the bench's own checks reach the line; planted content does not."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    write_events(project, [], sources=2)
+    doc = json.loads((project / "events.json").read_text(encoding="utf-8"))
+    doc["sources"] = ["QxContentH", "QxContentH2"]
+    (project / "events.json").write_text(json.dumps(doc), encoding="utf-8")
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["errors"][0] == (
+        "menus: events.json not readable (it must list one source for menu labels)"
+    )
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
 
 
 def test_no_player_name_reaches_the_results_or_report_and_kills_never_gate(
@@ -1622,6 +1901,252 @@ def test_kill_file_errors(tmp_path):
             (path.parent / over["input"]).mkdir()
         with pytest.raises(bench.ManifestError, match=message):
             bench.load_manifest(path)
+
+
+# -- labels from the user's edits (ui_labels, #1077) --------------------------------------------
+
+CLIP_B = "clip-b.mp4"
+HELD = "QxHeld9"  # a holdout id: never named without --holdout
+
+
+def ui_row(label: str, video: str, start: float, end: float) -> dict:
+    """A row as ``cutpoint ui`` writes it (``why``, ``rank`` and the like are never read)."""
+    return {"label": label, "video": video, "start": start, "end": end, "candidate": "h001",
+            "rank": 1, "score": 90.0, "labelled_by": "ui", "exported_at": "2026-12-01T10:00:00",
+            "cutpoint_version": "0.9.0"}  # fmt: skip
+
+
+def ui_file(rows: list[dict], **top) -> dict:
+    return {"schema": 1, "labelled_by": "ui", "exported_at": "2026-12-01T10:00:00",
+            "cutpoint_version": "0.9.0", **top, "rows": rows, "pairs": []}  # fmt: skip
+
+
+def ui_source(sid: str, video: str, **over) -> dict:
+    return source(sid, input=f"footage/{video}", ui_labels="ui.json", **over)
+
+
+def test_ui_labels_give_each_source_the_rows_of_its_own_video(tmp_path):
+    """A two-video file gives each source only its own rows, by name in any case; a one-video
+    file gives exactly its top-level keep and skip."""
+    rows = [ui_row("keep", "CLIP-A.MP4", 10, 20), ui_row("skip", "CLIP-A.MP4", 30, 40),
+            ui_row("keep", CLIP_B, 50, 60), ui_row("skip", CLIP_B, 70, 80)]  # fmt: skip
+    m = bench.load_manifest(
+        write_manifest(
+            tmp_path / "two",
+            [ui_source("a", VIDEO), ui_source("b", CLIP_B)],
+            {"ui.json": ui_file(rows)},
+        )
+    )
+    a, b = (s.ui_labels for s in m.sources)
+    assert (a["keep"], a["skip"], a["duration"]) == ([(10.0, 20.0)], [(30.0, 40.0)], None)
+    assert (b["keep"], b["skip"]) == ([(50.0, 60.0)], [(70.0, 80.0)])
+    assert m.sources[0].labels is None  # hand labels stay apart
+    one = [
+        ui_row("keep", VIDEO, 300, 310),
+        ui_row("keep", VIDEO, 10, 20),
+        ui_row("skip", VIDEO, 30, 40),
+    ]
+    top = {"video": VIDEO, "duration": 1000.0, "keep": [[300, 310], [10, 20]], "skip": [[30, 40]]}
+    m = bench.load_manifest(
+        write_manifest(tmp_path / "one", [ui_source("a", VIDEO)], {"ui.json": ui_file(one, **top)})
+    )
+    got = m.sources[0].ui_labels
+    assert [list(r) for r in got["keep"]] == top["keep"]
+    assert [list(r) for r in got["skip"]] == top["skip"] and got["duration"] == 1000.0
+
+
+def test_holdout_ui_labels_are_not_scored_or_named_and_other_rows_keep_the_hash(tmp_path, fake_run):
+    """Without --holdout a holdout source's labels from edits leave no trace; a re-export that
+    changes only another video's rows keeps a source's ui_labels_sha256."""
+    rows = [ui_row("keep", VIDEO, 0, 10), ui_row("skip", VIDEO, 500, 510),
+            ui_row("keep", CLIP_B, 0, 10)]  # fmt: skip
+    sources = [ui_source("a", VIDEO), ui_source(HELD, CLIP_B, holdout=True)]
+    manifest = write_manifest(tmp_path, sources, {"ui.json": ui_file(rows)})
+    before = {s.id: s.ui_labels_sha256 for s in bench.load_manifest(manifest).sources}
+    assert bench.main([str(manifest), *ARGV, "--runs", "10"]) == 0
+    (res,) = results_files(manifest).values()
+    report = next((manifest.parent / "results").glob("*-report.md")).read_text()
+    assert res["sources"][0]["ranking_ui"]["metrics"]["keep_top10"]["value"] == 1
+    assert "holdout" not in res["summary"] and "ranking_ui" in res["summary"]["tune"]
+    assert "ranking on labels from your edits" in report
+    assert HELD not in json.dumps(res) + report
+    changed = [*rows[:2], ui_row("keep", CLIP_B, 20, 30)]
+    (manifest.parent / "ui.json").write_text(
+        json.dumps(ui_file(changed, exported_at="2026-12-02T09:00:00")), encoding="utf-8"
+    )
+    after = {s.id: s.ui_labels_sha256 for s in bench.load_manifest(manifest).sources}
+    assert after["a"] == before["a"] and after[HELD] != before[HELD]
+
+
+@pytest.mark.parametrize(
+    ("sources", "data", "message"),
+    [
+        (
+            [ui_source("a", VIDEO), ui_source("b", "CLIP-A.mp4")],
+            ui_file([ui_row("keep", VIDEO, 0, 10)]),
+            "rows of its input are another source's too",
+        ),
+        ([ui_source("a", "clip-c.mp4")], None, "no row of the input's file 'clip-c.mp4'"),
+        ([ui_source("a", "folder")], None, "input of one file, not a folder"),
+        (
+            [source("a", input=f"footage/{VIDEO}", labels="ui.json")],
+            None,
+            "give it as 'ui_labels'",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            {**ui_file([]), "labelled_by": "owner"},
+            "not a file of cutpoint",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("skip", "Clip-A.MP4", 20, 30)]),
+            "more than one video named like the input",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", "QxOtherV.mp4", 0, 1), ui_row("maybe", VIDEO, 0, 10)]),
+            "row 2: 'label' must be keep or skip",
+        ),
+        (
+            [ui_source("a", VIDEO)],
+            ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("skip", VIDEO, 10, 10)]),
+            "row 2: needs 'start' and 'end'",
+        ),
+    ],
+)
+def test_ui_labels_refusals(tmp_path, sources, data, message):
+    """A manifest is refused for rows two sources would read, a source without rows, a folder
+    input, a ui file as hand labels, another file as ui labels and a bad row (named by number)."""
+    data = data or ui_file([ui_row("keep", VIDEO, 0, 10), ui_row("keep", "QxOtherV.mp4", 0, 1)])
+    path = write_manifest(tmp_path, sources, {"ui.json": data})
+    if sources[0]["input"].endswith("folder"):
+        (path.parent / sources[0]["input"]).unlink()
+        (path.parent / sources[0]["input"]).mkdir()
+    with pytest.raises(bench.ManifestError, match=message) as err:
+        bench.load_manifest(path)
+    assert "QxOtherV" not in str(err.value) and "maybe" not in str(err.value)
+
+
+def ui_entry(sid: str, keep30: float, digest: str = "u1", **over) -> dict:
+    """:func:`entry` with a ranking on labels from edits of ``keep30`` and group hash ``digest``."""
+    e = entry(sid, **over)
+    ui = json.loads(json.dumps(e["ranking"]))
+    ui["metrics"]["keep_30"]["value"] = keep30
+    return e | {"ranking_ui": ui, "ui_labels_sha256": digest}
+
+
+def test_ui_labels_never_gate_and_a_changed_group_leaves_only_their_delta(tmp_path):
+    """A collapse on labels from edits passes the gate; another group of a source drops only
+    its ranking_ui from the comparison, with a warning, and older results compare both ways."""
+    a = run_result("A", [ui_entry(f"g{i}", 8) for i in range(5)] + BASE[5:])
+    b = run_result("B", [ui_entry(f"g{i}", 0) for i in range(5)] + BASE[5:])
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "pass" and cmp["warnings"] == cmp["refusals"] == []
+    ui = cmp["tune"]["ranking_ui"]
+    assert [ui[r][bench.ALL]["metrics"]["keep_30"]["value"] for r in "ab"] == [40, 0]
+    assert "40 -> 0 (-40)" in "\n".join(bench.compare_lines(cmp))
+    c = run_result("C", [ui_entry("g0", 0, "u2"), *b["sources"][1:]])
+    cmp = bench.compare_results(a, c, bench.GateRules())
+    assert cmp["gate"]["verdict"] == "pass" and cmp["refusals"] == []
+    why = "other keeps and skips, or in one run only"
+    assert cmp["warnings"] == [f"labels from your edits not compared ({why}): g0"]
+    assert cmp["tune"]["ranking_ui"]["b"][bench.ALL]["videos"] == 4
+    assert cmp["tune"]["detection"]["b"][bench.ALL]["sources"] == 7  # g0 still compared
+    assert cmp["tune"]["ranking"]["b"][bench.ALL]["videos"] == 7
+    old = run_result("O", BASE)
+    for x, y in ((old, b), (b, old)):
+        assert bench.compare_results(x, y, bench.GateRules())["gate"]["verdict"] == "pass"
+
+
+def test_ui_labels_of_a_linked_input_are_its_targets_rows(tmp_path):
+    """cutpoint ui names a symlinked input's target, which may have another name: its rows are
+    read and scored; rows of both names are two videos, refused."""
+    target = tmp_path / "store" / VIDEO
+    target.parent.mkdir()
+    target.write_bytes(b"x")
+    rows = [ui_row("keep", "CLIP-A.mp4", 0, 10), ui_row("skip", "CLIP-A.mp4", 500, 510)]
+    path = write_manifest(tmp_path, [ui_source("a", "link.mp4")], {"ui.json": ui_file(rows)})
+    (path.parent / "footage" / "link.mp4").unlink()
+    link_file(path.parent / "footage" / "link.mp4", target)
+    (src,) = bench.load_manifest(path).sources
+    assert (src.ui_labels["keep"], src.ui_labels["skip"]) == ([(0.0, 10.0)], [(500.0, 510.0)])
+    write_highlights(tmp_path / "p")
+    assert bench.score_source(src, tmp_path / "p", 10, 7, 0.5)["ranking_ui"] is not None
+    both = [*rows, ui_row("keep", "link.mp4", 0, 10)]
+    (path.parent / "ui.json").write_text(json.dumps(ui_file(both)), encoding="utf-8")
+    with pytest.raises(bench.ManifestError, match="more than one video named like the input"):
+        bench.load_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("highlights", "line"),
+    [
+        (True, "ranking_ui: the labels say 50.0 s but the project's source is 1000.0 s "
+               "(labels for another file?)"),
+        (False, "ranking_ui: could not be scored (FileNotFoundError, errno 2)"),
+    ],
+)  # fmt: skip
+def test_a_ranking_ui_problem_line_names_no_path_or_video(tmp_path, highlights, line):
+    """A duration that is not the project's gives moment_eval's fixed text, any other error its
+    type: neither holds the project's path or the video's name."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    if highlights:
+        write_highlights(project)  # 1000 s
+    labels = {"video": VIDEO, "duration": 50.0, "keep": [(0.0, 10.0)], "skip": [],
+              "reference": [], "holdout": False, "note": ""}  # fmt: skip
+    src = bench.Source("a", tmp_path / VIDEO, "gameplay", "gameplay-kills", False, ui_labels=labels)
+    out = bench.score_source(src, project, 10, 7, 0.5)
+    assert out["ranking_ui"] is None
+    (got,) = [e for e in out["errors"] if e.startswith("ranking_ui:")]
+    assert got == line and "QxFolderH" not in got and VIDEO not in got
+
+
+def test_a_holdout_source_with_other_ui_labels_is_named_only_with_holdout():
+    """Another hash of a holdout source's labels from edits is named only in the holdout delta,
+    and only with --holdout."""
+    held = ui_entry(HELD, 8, holdout=True)
+    a = run_result("A", [ui_entry("g0", 8), held], holdout=True)
+    b = run_result("B", [ui_entry("g0", 8), held | {"ui_labels_sha256": "u2"}], holdout=True)
+    cmp = bench.compare_results(a, b, bench.GateRules())
+    assert HELD not in json.dumps(cmp) + "\n".join(bench.compare_lines(cmp))
+    cmp = bench.compare_results(a, b, bench.GateRules(), holdout=True)
+    assert cmp["holdout"]["ranking_ui"]["relabelled"] == [HELD]
+    assert cmp["tune"]["ranking_ui"]["relabelled"] == [] and HELD not in str(cmp["warnings"])
+
+
+def test_ui_labels_written_by_cutpoint_ui_give_each_source_its_rows(tmp_path):
+    """The package's writer and this reader agree: trimmed pieces, removed and rejected skips
+    and a range of the user's own, per video."""
+    from cutpoint.segments import moment_id  # noqa: PLC0415
+    from cutpoint.ui.labels import document  # noqa: PLC0415
+
+    a, b = f"D:\\Videos\\{VIDEO}", f"/videos/{CLIP_B}"
+    cands = [{"id": f"h{i}", "source": src, "start": t, "end": t + 10, "score": 90.0 - i}
+             for i, (src, t) in enumerate([(a, 0), (a, 100), (a, 200), (b, 0), (b, 300)])]  # fmt: skip
+
+    def seg(c, **over):
+        return {"id": moment_id(c["source"], c["start"], c["end"]), "source": c["source"],
+                "start": c["start"], "end": c["end"], **over}  # fmt: skip
+
+    piece = seg(cands[2]) | {"id": "p1", "start": 202.0, "end": 207.0}
+    piece["piece_of"] = seg(cands[2])["id"]
+    own = {"id": "mine", "source": b, "start": 400.0, "end": 420.0}
+    state = {"removed": [seg(cands[1])["id"]], "rejected": [seg(cands[4])["id"]]}
+    doc = document([seg(cands[0]), piece, seg(cands[3]), own], {"candidates": cands}, state,
+                   exported_at="2026-12-29T10:00:00")  # fmt: skip
+    assert any(r["candidate"] is None for r in doc["rows"])  # the user's own range
+    sources = [ui_source("a", VIDEO), ui_source("b", CLIP_B)]
+    got = bench.load_manifest(write_manifest(tmp_path, sources, {"ui.json": doc})).sources
+    assert (got[0].ui_labels["keep"], got[0].ui_labels["skip"]) == (
+        [(0.0, 10.0), (202.0, 207.0)],
+        [(100.0, 110.0)],
+    )
+    assert (got[1].ui_labels["keep"], got[1].ui_labels["skip"]) == (
+        [(0.0, 10.0), (400.0, 420.0)],
+        [(300.0, 310.0)],
+    )
 
 
 def test_git_state_looks_at_scripts_too():
@@ -1772,6 +2297,28 @@ def test_reuse_without_baseline_files_fails_the_source_clearly(tmp_path, fake_ru
     assert run["run"]["status"] == "failed"
     assert run["run"]["error"]["code"] == "reuse_missing"
     assert "baseline's cache" in run["errors"][0]
+    seen = json.dumps([run["run"]["error"], run["errors"]])  # the rest names the bench's own paths
+    assert str(tmp_path) not in seen and "stamp" not in seen
+    assert run["run"]["error"]["message"] == bench.reuse_missing_text(
+        bench.Variant("branch", reuse=["transcript", "dialogue"])
+    )
+
+
+def test_a_seeding_error_is_its_type_and_errno_only(tmp_path, fake_run, monkeypatch):
+    """An OSError while seeding the cache gives its type and errno, not its text."""
+
+    def refuse(*args, **kw):
+        raise PermissionError(13, "QxPlantedH")
+
+    monkeypatch.setattr(bench, "seed_cache", refuse)
+    manifest = reuse_manifest(tmp_path)
+    bench.main([str(manifest), *ARGV])
+    res = {r["variant"]["name"]: r for r in results_files(manifest).values()}
+    run = res["branch"]["sources"][0]
+    msg = "could not seed the cache (PermissionError, errno 13)"
+    assert run["run"]["error"] == {"code": "reuse_missing", "message": msg}
+    assert run["errors"] == [f"analyze failed: {msg}"]
+    assert "QxPlantedH" not in json.dumps(res)
 
 
 def test_reuse_is_validated():
@@ -2858,3 +3405,131 @@ def test_a_reused_transcript_with_the_same_audio_is_not_unrepeatable_recognition
     b = sounded(BASE, g1={"transcript_reused": True, "transcript_sha256": "x"})
     cmp, _ = audio_compare(sounded(BASE), b)
     assert REPEAT not in " ".join(cmp["warnings"]) and fired(cmp) == set()
+
+
+def ranked_out(tmp_path, labels_over, edit=None):
+    """``score_source`` of a ranked source in a planted folder: labels of VIDEO changed by
+    ``labels_over``, the project's highlights.json changed by ``edit`` (a function of its dict)."""
+    keeps = {"video": VIDEO, "keep": [[0, 10]], "skip": [[100, 110]]} | labels_over
+    m = bench.load_manifest(
+        write_manifest(tmp_path, [source("a", labels="k.json")], {"k.json": keeps})
+    )
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    if edit:
+        doc = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+        edit(doc)
+        (project / "highlights.json").write_text(json.dumps(doc), encoding="utf-8")
+    return bench.score_source(m.sources[0], project, 1, 7, 0.5)
+
+
+def test_ranking_names_labels_of_another_file_without_a_name_or_path(tmp_path):
+    """Labels of a video the project lacks: the fixed text, no video name, no folder."""
+    out = ranked_out(tmp_path, {"video": "QxVideoH.mp4"})
+    assert out["ranking"] is None
+    assert out["errors"] == [
+        "ranking: no candidates from the labelled source (labels for another file?)"
+    ]
+    assert "QxVideoH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_ranking_names_a_duration_mismatch_with_the_two_numbers_only(tmp_path):
+    """Labels of another duration than the project's source: the fixed text with the seconds."""
+    out = ranked_out(tmp_path, {"duration": 100})
+    assert out["errors"] == [
+        "ranking: the labels say 100.0 s but the project's source is 1000.0 s "
+        "(labels for another file?)"
+    ]
+    assert "QxFolderH" not in json.dumps(out)
+
+
+def test_ranking_of_any_other_error_is_its_type_only(tmp_path):
+    """A malformed highlights.json the evaluation trips on: the type, no content."""
+
+    def edit(doc):
+        doc["sources"][0]["duration"] = "QxContentH"
+
+    out = ranked_out(tmp_path, {}, edit)
+    assert out["errors"] == ["ranking: could not be scored (ValueError)"]
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.update(sources="QxContentH"),
+        lambda d: d.update(sources=["QxContentH"]),
+        lambda d: d.update(candidates="QxContentH"),
+        lambda d: d.update(candidates=["QxContentH"]),
+        lambda d: d.update(candidates=None),
+        lambda d: d["candidates"][0].update(score="QxContentH"),
+        lambda d: d["candidates"][0].update(start=None),
+        lambda d: d["sources"][0].update(path=5),
+    ],
+)
+def test_a_malformed_highlights_json_is_a_problem_line_not_a_crash(tmp_path, edit):
+    """A highlights.json object with a wrong shape inside gives a ranking line (the type only)."""
+    out = ranked_out(tmp_path, {}, edit)
+    assert out["ranking"] is None
+    (line,) = out["errors"]
+    assert line.startswith("ranking: could not be scored (")
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_a_ranking_error_logs_a_warning_only_for_an_unexpected_cause(tmp_path, caplog):
+    """A generic error logs the traceback with the source id, an OwnText cause does not; the
+    results hold neither."""
+
+    def edit(doc):
+        doc["sources"][0]["duration"] = "QxContentH"
+
+    out = ranked_out(tmp_path, {}, edit)
+    warned = [r for r in caplog.records if r.getMessage() == "a: ranking not scored"]
+    assert len(warned) == 1 and warned[0].exc_info
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+    caplog.clear()
+    ranked_out(tmp_path / "other", {"duration": 100})  # an OwnText cause
+    assert not [r for r in caplog.records if "not scored" in r.getMessage()]
+
+
+def test_a_ranking_ui_error_logs_a_warning_only_for_an_unexpected_cause(tmp_path, caplog):
+    """The same for ranking_ui: a project without highlights.json warns, a duration mismatch not."""
+    labels = {"video": VIDEO, "duration": 50.0, "keep": [(0.0, 10.0)], "skip": [],
+              "reference": [], "holdout": False, "note": ""}  # fmt: skip
+    src = bench.Source("a", tmp_path / VIDEO, "gameplay", "gameplay-kills", False, ui_labels=labels)
+    empty = tmp_path / "QxFolderH"
+    empty.mkdir()
+    out = bench.score_source(src, empty, 10, 7, 0.5)
+    assert [r.getMessage() for r in caplog.records] == ["a: ranking_ui not scored"]
+    assert "QxFolderH" not in json.dumps(out)
+    caplog.clear()
+    write_highlights(tmp_path / "p")  # 1000 s: an OwnText mismatch
+    bench.score_source(src, tmp_path / "p", 10, 7, 0.5)
+    assert not [r for r in caplog.records if "not scored" in r.getMessage()]
+
+
+def test_a_highlights_json_that_is_not_an_object_is_a_problem_line(tmp_path):
+    """A highlights.json holding a list is a fixed problem line, not a crash."""
+    project = tmp_path / "QxFolderH"
+    project.mkdir()
+    (project / "highlights.json").write_text('["QxContentH"]', encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert "highlights.json: not readable (not a JSON object)" in out["errors"]
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)
+
+
+def test_the_own_texts_of_the_menu_and_kill_reads_are_kept(tmp_path):
+    """No OCR stats and no events list: the bench's fixed texts reach the lines."""
+    a, la = menu_source("a", menus_file())
+    m = bench.load_manifest(write_manifest(tmp_path, [a], la))
+    project = tmp_path / "QxFolderH"
+    write_highlights(project)
+    write_events(project, [], ocr=False)
+    out = bench.score_source(m.sources[0], project, 1, 7, 0.5)
+    assert out["errors"][0] == (
+        "menus: events.json not readable (no OCR stats (stats.ocr): the HUD read did not run)"
+    )
+    (project / "events.json").write_text('{"events": "QxContentH"}', encoding="utf-8")
+    out = bench.score_source(planted_source(tmp_path), project, 1, 7, 0.5)
+    assert out["errors"][0] == "kills: events.json not readable (no events list)"
+    assert "QxContentH" not in json.dumps(out) and "QxFolderH" not in json.dumps(out)

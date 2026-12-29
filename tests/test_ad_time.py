@@ -199,7 +199,15 @@ def _row(start: float, end: float, **more: Any) -> dict[str, Any]:
         (_row(40, 65), {"max_end": 65}),  # added after the trim: held at the ad
         (_row(40, 80), {"end": 65, "max_end": 65, "ad_cut": True}),  # saved before: follows
         (_row(40, 80, sticky_end=True), {}),  # its edge at the ad was dragged: as saved
-        (_row(40, 70), {}),  # that edge moved into the ad (a roll): the user's edge wins
+        # a plain edge in the ad (a roll would be sticky): Cutpoint's, so the trim wins
+        (_row(40, 70), {"end": 65, "max_end": 65, "ad_cut": True}),
+        (_row(40, 70, sticky_end=True), {}),  # that edge rolled into the ad: the user's wins
+        (_row(40, 70, exact=True), {}),  # an exact edge in the ad: as saved
+        # a plain edge past the ad (the row covers it): the longer side is cut at the bound too
+        (_row(40, 100), {"end": 65, "max_end": 65, "ad_cut": True}),
+        (_row(40, 100, sticky_end=True), {}),  # dragged past the ad: kept
+        (_row(40, 100, exact=True), {}),  # exact past the ad: kept
+        (_row(70, 75), {}),  # wholly in the ad: nothing would be left, as saved
         (_row(40.0004, 80.0004), {"end": 65, "max_end": 65, "ad_cut": True}),  # 3 decimals
         (_row(40, 80, sticky_start=True), {"end": 65, "max_end": 65, "ad_cut": True}),
         (_row(40, 80, exact=True), {}),  # a word splice: its own edges
@@ -214,7 +222,13 @@ def _row(start: float, end: float, **more: Any) -> dict[str, Any]:
         "after-trim",
         "saved-before",
         "ad-edge-dragged",
-        "ad-edge-moved",
+        "plain-edge-in-ad",
+        "ad-edge-rolled",
+        "exact-edge-in-ad",
+        "plain-edge-past-ad",
+        "sticky-edge-past-ad",
+        "exact-edge-past-ad",
+        "wholly-in-ad",
         "rounded",
         "other-edge-dragged",
         "exact",
@@ -224,8 +238,8 @@ def _row(start: float, end: float, **more: Any) -> dict[str, Any]:
 )
 def test_a_sequence_row_of_a_trimmed_moment_is_held_out_of_its_ad(row, got) -> None:
     """#1862: a row of a trimmed moment gets the bound at its ad; an untouched edge of a row
-    saved before the trim follows it; an edge the user made stays, and a bound it lies past is
-    left out (no error)."""
+    saved before the trim follows it, and so does a plain edge in the ad; an edge the user made
+    (sticky, exact) stays, and a bound it lies past is left out (no error)."""
     from cutpoint.ad_mark import ad_bounds, ad_row_warnings, ad_rows_by_id  # noqa: PLC0415
 
     c = cand(40, 80)
@@ -241,6 +255,67 @@ def test_a_sequence_row_of_a_trimmed_moment_is_held_out_of_its_ad(row, got) -> N
     assert ad_bounds(dropped, by_id) == {}
     assert [w[0] for w in ad_row_warnings([dropped], [dropped], by_id)] == ["ad_in_pick"]
     assert ad_bounds(row, ad_rows_by_id([cand(40, 80)], lambda *s: repr(s))) == {}  # no ad
+
+
+@pytest.mark.parametrize(
+    ("row", "got"),
+    [
+        (_row(50, 80), {"min_start": 50}),  # added as trimmed: held at the ad
+        (_row(40, 80), {"start": 50, "min_start": 50, "ad_cut": True}),  # saved before: follows
+        (_row(45, 80), {"start": 50, "min_start": 50, "ad_cut": True}),  # plain, in the ad
+        (_row(45, 80, sticky_start=True), {}),  # dragged or trimmed into the ad: as saved
+        (_row(45, 80, exact=True), {}),  # cut where asked: as saved
+        (_row(42, 47), {}),  # wholly in the ad: nothing would be left, as saved
+        # the row covers the whole ad: a plain start is cut at the bound, a sticky one is kept
+        (_row(20, 80), {"start": 50, "min_start": 50, "ad_cut": True}),
+        (_row(20, 80, sticky_start=True), {}),
+    ],
+    ids=[
+        "after-trim",
+        "saved-before",
+        "plain-in-ad",
+        "sticky",
+        "exact",
+        "wholly-in-ad",
+        "plain-past-ad",
+        "sticky-past-ad",
+    ],
+)
+def test_a_plain_start_in_the_ad_before_a_trimmed_moment_follows_the_trim(row, got) -> None:
+    """#1862, the start's side: a row of the moment 40-80 trimmed to 50-80 by an ad at 30-50,
+    by the moment's id now (an ``add`` of it); a plain start in the ad is Cutpoint's (an add's
+    edge moved out of a dialogue stretch, or asked there without ``exact``): the trim wins."""
+    from cutpoint.ad_mark import ad_bounds, ad_row_warnings, ad_rows_by_id  # noqa: PLC0415
+
+    c = cand(40, 80)
+    mark_ad_time(hl_of(c), ev_of(ad(30, 50)))
+    assert (c["start"], c["min_start"], "max_end" in c) == (50, 50, False)
+    by_id = ad_rows_by_id([c], lambda *s: repr(s))
+    row["id"] = repr((SRC, 40.0, 80.0) if row["start"] == 40 else (SRC, 50.0, 80.0))
+    assert ad_bounds(row, by_id) == got
+    planned = [{**row, **ad_bounds(row, by_id)}]
+    warned = [code for code, _ in ad_row_warnings([row], planned, by_id)]
+    assert warned == (["ad_cut_in_sequence"] if got.get("ad_cut") else [])
+    assert ad_bounds(row, {}) == {}  # no ad marks: nothing laid over the row
+
+
+def test_the_real_path_of_a_source_is_resolved_once_per_plan(monkeypatch) -> None:
+    """Review F4 (#1862): a piece of no moment's id is matched by its source's real path, which
+    goes to the disk on Windows; many rows of one source ask it once."""
+    import os  # noqa: PLC0415
+
+    from cutpoint.ad_mark import ad_bounds, ad_rows_by_id  # noqa: PLC0415
+
+    c = cand(40, 80)
+    mark_ad_time(hl_of(c), ev_of(ad(65, 90)))
+    calls: list[str] = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p: calls.append(str(p)) or real(p))
+    by_id = ad_rows_by_id([c], lambda *s: repr(s))
+    rows = [_row(40 + i * 0.01, 70 + i * 0.01, id=f"r{i}") for i in range(50)]
+    got = [ad_bounds(r, by_id) for r in rows]
+    assert calls == [str(SRC)]
+    assert all(g == {"end": 65, "max_end": 65, "ad_cut": True} for g in got)
 
 
 def test_a_row_at_a_span_another_moment_has_now_is_that_moment_s() -> None:

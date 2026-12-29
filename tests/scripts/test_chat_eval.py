@@ -4,8 +4,10 @@ provider."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +154,22 @@ def test_cut_range_at_reads_the_edited_video_time() -> None:
     assert ce.check_cut_range_at({"edit_from": 102}, outcome(None)) == "no cut_range op"
 
 
+def test_starts_from_reads_the_planned_start_not_the_saved_row() -> None:
+    """The saved row of h002 starts at 15 s, the planned edge at the bound 20 s: it holds."""
+    out = outcome(["h001", "h002"])
+    out["after"][1] = {**out["after"][1], "start": 15.0}
+    assert ce.check_starts_from({"h002": 20.0}, out) is None
+    out["after_edges"]["h002"] = (15.0, 30.0)  # the bound ignored: planned as saved
+    assert ce.check_starts_from({"h002": 20.0}, out) == "h002 starts at 15.00, before 20"
+    out["after_edges"]["h002"] = (19.96, 30.0)  # within BOUND_EPS
+    assert ce.check_starts_from({"h002": 20.0}, out) is None
+    assert ce.check_starts_from({"h003": 45.0}, out) is None  # not in the edit
+    assert ce.check_starts_from({"h002": [None, 29.0]}, out) == "h002 ends at 30.00, after 29"
+    assert ce.check_starts_from({"h002": [19.0, 31.0]}, out) is None
+    # no proposal: the starting sequence as planned
+    assert ce.check_starts_from({"h003": 41.0}, outcome(None)) == "h003 starts at 40.00, before 41"
+
+
 def test_exact_ops_wants_each_op_with_exact_true() -> None:
     cut = {"op": "cut_range", "edit_from": 10.2, "edit_to": 11.0}
     out = outcome(["h001"])
@@ -285,7 +303,7 @@ def test_evaluate_fails_a_turn_that_did_not_finish() -> None:
 # -- cases and fixtures ---------------------------------------------------------------------------
 def test_cases_file_is_valid_and_covers_every_group() -> None:
     cases = ce.load_cases()
-    assert 50 <= len(cases) <= 125
+    assert 50 <= len(cases) <= 135
     groups = {c["group"] for c in cases}
     assert groups >= {
         "kill_credit",
@@ -384,10 +402,42 @@ def test_validate_case_reports_each_problem(tmp_path: Path) -> None:
     ]
     assert ce.validate_case({**good, "xfail": "#1370: planned tool"}) == []
     assert ce.validate_case({**good, "extra": 1}) == ["x: unknown key 'extra'"]
+    assert ce.validate_case({**good, "expect": {"starts_from": {"h004": 2110.7}}}) == []
+    assert ce.validate_case({**good, "expect": {"starts_from": {"h004": [None, 2150]}}}) == []
+    assert ce.validate_case({**good, "expect": {"starts_from": {"h999": 1.0}}}) == [
+        "x: starts_from names unknown moment 'h999'"
+    ]
+    for bad in ({"h004": "2110"}, {"h004": [None, None]}, {"h004": True}):
+        assert ce.validate_case({**good, "expect": {"starts_from": bad}}) == [
+            "x: starts_from h004 must be a time or [from, to] (null: no bound)"
+        ]
+    assert ce.validate_case({**good, "expect": {"starts_from": []}}) == [
+        "x: starts_from must map moment ids to times"
+    ]
     f = tmp_path / "cases.json"
     f.write_text(json.dumps({"cases": [good, good]}), "utf-8")
     with pytest.raises(ValueError, match="duplicate id"):
         ce.load_cases(f)
+
+
+@pytest.mark.parametrize("check", ce.RANGE_CHECKS)
+def test_a_range_check_refuses_a_bare_number(check: str) -> None:
+    """A bare number is no range (``_in_range`` would raise TypeError when the case ran)."""
+    case = {"id": "x", "group": "g", "fixture": "podcast_talk", "sequence": "mix", "message": "hi"}
+    for good in ({"min": 1}, {"max": 3}, {"min": 1, "max": 3}, [1, None], [None, 3.5]):
+        assert ce.validate_case({**case, "expect": {check: good}}) == [], good
+    for bad in (3, 3.0, {"min": "1"}, {"low": 1}, {}, [1], [1, 2, 3], [None, None], [True, 2]):
+        assert ce.validate_case({**case, "expect": {check: bad}}) == [
+            f"x: {check} must be a range: {{min, max}} or [min, max] (null: no bound)"
+        ], bad
+    any_of = {"any_of": [{check: 3}]}  # in a group too
+    assert ce.validate_case({**case, "expect": any_of})[0].startswith(f"x: {check} must be")
+
+
+def test_every_check_that_reads_a_range_is_validated_as_one() -> None:
+    """The checks calling ``_in_range`` are the RANGE_CHECKS the validator holds to a range."""
+    reads = {k for k, f in ce.CHECKS.items() if "_in_range(" in inspect.getsource(f)}
+    assert reads == set(ce.RANGE_CHECKS)
 
 
 @pytest.mark.parametrize(
@@ -1321,6 +1371,72 @@ def test_30_s_longer_still_passes_with_add_ops(work: Path) -> None:
     run = data["cases"][case["id"]]["runs"][0]
     assert [op["op"] for op in run["proposal"]["ops"]][:1] == ["add"], run["proposal"]
     assert run["passed"], (run["checks"], run["after_length"] - run["before_length"])
+
+
+def _trimmed_fixture(tmp_path: Path, mid: str, start: float) -> Path:
+    """A copy of the podcast_talk fixture whose moment ``mid`` was trimmed to start at
+    ``start`` for an ad before it (``min_start``, as the ads rule marks it)."""
+    fixtures = tmp_path / "fixtures"
+    shutil.copytree(ce.FIXTURES / "podcast_talk", fixtures / "podcast_talk")
+    path = fixtures / "podcast_talk" / "highlights.json"
+    hl = json.loads(path.read_text("utf-8"))
+    c = next(c for c in hl["candidates"] if c["id"] == mid)
+    c.update(
+        ad_status="trimmed",
+        ad_trimmed_from={"start": c["start"], "end": c["end"]},
+        start=start,
+        min_start=start,
+        duration=round(c["end"] - start, 2),
+    )
+    path.write_text(json.dumps(hl), "utf-8")
+    return fixtures
+
+
+def _add_with_times(start: float, end: float):
+    """A model that adds the moment listed at ``start`` with ``start`` and ``end`` as times."""
+
+    def add(messages: list[dict[str, Any]]) -> Any:
+        text = messages[1]["content"]
+        block = text.split("<<<DATA moments>>>", 1)[1].split("<<<END DATA>>>", 1)[0]
+        rows = [json.loads(x) for x in block.splitlines() if x.startswith("{")]
+        row = next(r for r in rows if r["start"] == start)
+        op = {"op": "add", "id": row["id"], "start": start, "end": end}
+        return call("propose_edit", summary="Added it", ops=[op])
+
+    return add
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_starts_from_fails_an_add_with_times_only_when_the_export_starts_in_the_ad(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bound: bool
+) -> None:
+    """#1862: an add given a trimmed moment's times saves a start in the ad, planned at the trim."""
+    from cutpoint.assistant import edges  # noqa: PLC0415
+
+    if not bound:  # the export before the trim's bounds held the row: as saved
+        monkeypatch.setattr(edges, "ad_bounds", lambda _row, _by_id: {})
+    fixtures = _trimmed_fixture(tmp_path, "h004", 2110.7)
+    case = {
+        "id": "t-add-trimmed",
+        "group": "talk",
+        "fixture": "podcast_talk",
+        "sequence": ["h007", "h015"],
+        "message": "add the fan questions",
+        "expect": {"outcome": "proposal", "starts_from": {"h004": 2110.7, "h002": 9999.0}},
+    }
+    assert ce.validate_case(case, fixtures) == []
+    fake = FakeProvider([_add_with_times(2110.7, 2160.06)])
+    fake.context_tokens = 128000  # the moments are listed up front
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work, fixtures=fixtures), [case])
+    run = data["cases"]["t-add-trimmed"]["runs"][0]
+    row = next(r for r in run["after"] if r["id"] == "h004")
+    assert row["start"] < 2110.7 - ce.BOUND_EPS, row  # moved out of a dialogue stretch, into the ad
+    planned = run["after_edges"]["h004"][0]
+    if bound:
+        assert planned == pytest.approx(2110.7) and run["passed"], run["checks"]
+    else:
+        assert planned == row["start"]  # h002, not in the edit, never fails
+        assert run["checks"]["starts_from"] == f"h004 starts at {planned:.2f}, before 2110.7"
 
 
 @pytest.mark.parametrize("seconds", [3, 4, 6])

@@ -38,6 +38,7 @@ One JSON file. Paths in it are relative to the manifest's folder.
 | `labels` | Optional moment label file. Without it the source is scored for detection only |
 | `menus`, `menus_sha256` | Optional menu-time label file and its sha256 (see [Menu-time labels](#menu-time-labels)) |
 | `kills`, `kills_sha256` | Optional kill label file and its sha256 (see [Kill labels](#kill-labels)) |
+| `ui_labels` | Optional `ui/labels.json` of `cutpoint ui` (a copy is safest: each "Export clips" rewrites it). The rows of the video named like the input are read; the input must be one file. Scored and reported apart, never gated (see [Labels from your edits](#labels-from-your-edits)) |
 | `holdout` | `true` keeps the source out of tuning (see [Holdout](#holdout)) |
 | `note` | Optional free text |
 | `variants` (top level) | Optional, see [Variants](#variants-a-vs-b) |
@@ -259,6 +260,17 @@ Per source, from `events.json` (events of type `kill` of the source's file; a `m
 - `kills_sha256` is not one of the fields that make a source labelled differently: a comparison leaves out only the kill labels of a source whose kill file or tolerance differs, and names it in a WARNING.
 - Events are matched to a file input by file name, also for a symlinked input (its target's name) and for a project made on Windows.
 
+## Labels from your edits
+
+- A source's `ui_labels` is the `ui/labels.json` that "Export clips" of `cutpoint ui` writes when labels from your edits are on (#1077): its `keep` and `skip` rows of the video whose file name is the input's (in any letter case) are ranked as `ranking_ui`, with the same metrics as hand labels.
+- One file can serve several sources, one per video; two sources that would read the same video's rows, a source with no row, rows of two videos whose names differ only in letter case, a folder input or a bad row of its video (named by its number) refuse the manifest (exit 2). Videos no source reads are left out, counted in one INFO line.
+- A symlinked input's rows are those of its target's file name, as `cutpoint ui` names it. Exactly one video name of the file may match the input's or its target's name in any letter case; rows of two such names are refused.
+- `why`, `rank`, `score`, `candidate` and the order `pairs` are not read: no metric uses the order of the edit.
+- They never take part in the gate, the coverage, the lost sources or the paired test, and a file with `labelled_by` `ui` given as `labels` is refused.
+- Each source records `ui_labels_sha256`, the hash of its own keeps and skips: another export that leaves that video's rows as they were keeps it.
+- A comparison reports `ranking_ui` only for the sources whose `ui_labels_sha256` is the same in both runs; the others are named in a WARNING and the rest of their scores are still compared.
+- A holdout source's labels from edits are scored and reported only with `--holdout`.
+
 ## Holdout
 
 Holdout sources are for the release check: never tune on them.
@@ -331,6 +343,8 @@ Per source and variant, one job at a time:
 
 Analysis takes long: run it in the background or overnight.
 
+Each run also writes its log, with timestamps and full error messages, to `<bench>/logs/<UTC time>.log`. The file stays local: the results and the report never mention it.
+
 ### Full and lite
 
 The bench works on both editions. The edition is recorded in each results file
@@ -388,7 +402,7 @@ Before the variant runs a source, the baseline's `transcript-*.json` and
 `fallback-transcript-*.json` (`transcript`) and `dialogue-*.json` (`dialogue`) of that source
 are copied into the variant's cache; everything else runs as usual. The baseline (the first
 variant) runs all its sources first, and a variant that reuses fails a source whose baseline
-cache has none of these files (the error names the baseline's cache and says how to run it again) instead of running
+cache has none of these files (the log names the baseline's cache; the results file and the report only say how to run it again, with no path) instead of running
 without them. The copied files' hashes are part of the variant's reuse stamp, so a changed
 baseline transcript runs the variant again. `reuse` needs a `cache` of its own for the variant
 (with a shared cache it has no effect, and the bench says so), is not allowed on the baseline and
@@ -475,6 +489,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
 - Per variant, with menu labels, menu time per source and per bucket (menu, tp, fp and fn
   seconds, precision, recall) and each source's false and missed spans of 1 s or more.
 - Per variant, with kills, kill credit per source and per bucket (see [Kill labels](#kill-labels)).
+- Per variant, with `ui_labels`, the ranking on labels from your edits per bucket, as the ranking table, under its own title: reported only, never gated (see [Labels from your edits](#labels-from-your-edits)).
 - With `--holdout`, the same for the holdout, apart.
 - Per comparison, the per-bucket deltas (accuracy, ambiguous rate, sure-wrong count, the ranking
   sums, the default and highlights edits, the menu seconds and the short menu labels missed as
@@ -482,6 +497,7 @@ Each run writes `<bench>/results/<timestamp>-<variant>.json` per variant and
   results file from before the short menu label count shows it as `?`, and one from before
   `auc_keep_skip` gives no paired test, each with a note to re-run the bench.
 - Per comparison, with kills in both runs, the kill credit per bucket as A -> B (reported only, never gated), and the sources whose kill labels were not compared.
+- Per comparison, the ranking on labels from your edits per bucket as A -> B (delta) over the sources with the same `ui_labels_sha256` in both runs (reported only, never gated), and the sources whose labels from edits were not compared.
 - Per comparison, under the per-source list, whether the two runs scored the same transcripts
   (the fields under [Variants](#variants-a-vs-b)): `transcripts identical on N of M sources (K
   unknown)` and the same for `dialogue readings`, then one line per source where either differs
@@ -547,6 +563,8 @@ release. B fails when, over the sources both runs scored:
 | More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
 | The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (32) |
 | With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05), `--gate-paired-category-videos` (3) |
+
+A comparison also prints, under the gate, `ranking not compared for N of M labelled sources: <ids>` for hand-labelled sources in both runs that A has no ranking for (holdout ids, marked, only with `--holdout` and the holdout viewed in both). It is information only and never changes the verdict; a source A ranked and B did not fails the gate as above and is not listed.
 
 Each failed limit is one line naming the bucket or source, the metric, the change and what was
 allowed. The short menu label rule needs the count in both files: a results file from before it

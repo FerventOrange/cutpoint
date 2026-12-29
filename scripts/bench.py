@@ -45,6 +45,9 @@ The manifest (keep it and the label files out of the repository; paths are relat
   source in a ``gameplay-*`` bucket or with one is reported on the kills of its ``events.json``
   (:func:`score_kills`); with one also on kill credit recall and precision. Reported only,
   never gated; no player name enters the results or the report.
+- ``ui_labels`` (optional): the ``ui/labels.json`` of ``cutpoint ui`` (:func:`load_ui_labels`),
+  labels from the user's own edits: the rows of the video named like the input (one file). The
+  source is then also ranked on them (``ranking_ui``), reported apart, never gated (#1077).
 - ``holdout``: never analyzed or reported unless ``--holdout``. ``holdout_sha256`` is the sha256
   of the sorted holdout ids joined by newlines; a manifest whose holdout ids do not give it is
   refused (``--rehash`` prints the hash to store; the script never rewrites the manifest).
@@ -91,7 +94,7 @@ import time
 import wave
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -393,6 +396,80 @@ def load_kill_file(path: Path, video: str) -> dict[str, Any]:
     return {"covered": covered, "kills": sorted(kills, key=lambda k: k["t"])}
 
 
+def _ui_made(path: Path) -> bool:
+    """Whether the JSON file ``path`` is one of ``cutpoint ui``'s labels (``labelled_by`` ui)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(data, dict) and data.get("labelled_by") == "ui"
+
+
+def load_ui_labels(
+    path: Path, videos: Sequence[str], holdout: bool
+) -> tuple[dict[str, Any], set[str]]:
+    """The keeps and skips of the rows of the video named one of ``videos`` (the input's file
+    name, then its link target's; matched case-insensitively) in a ``cutpoint ui`` label file
+    (``ui/labels.json``: ``"schema": 1``, ``"labelled_by": "ui"``) as
+    :func:`moment_eval.parse_labels` gives them, with ``video`` the name of ``videos`` the rows
+    hold, and the file's video names (lowercased). Only ``rows`` are read, for one video or
+    several alike; ``duration`` is the file's own when its ``video`` is this one; ``why``,
+    ``rank``, ``score``, ``candidate`` and ``pairs`` are not read. Errors name a row by its
+    number, never its content or the file's path.
+
+    Exactly one video name of the file, as written, may match: rows of names that differ
+    only in letter case, or of both a link's and its target's name, are of two videos.
+
+    Raises:
+        ValueError: The file is not one, a row is bad, or not exactly one video name matches.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("labelled_by") != "ui":
+        raise ValueError('not a file of cutpoint ui labels ("schema": 1, "labelled_by": "ui")')
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError("'rows' must be a list")
+    wanted = {v.lower(): v for v in reversed(videos)}  # the first name wins a tie of case
+    names: set[str] = set()
+    cased: set[str] = set()  # the matching names as the file writes them
+    ranges: dict[str, list[list[float]]] = {"keep": [], "skip": []}
+    for i, r in enumerate(rows, 1):
+        if not isinstance(r, dict) or not isinstance(r.get("video"), str):
+            raise ValueError(f"row {i}: not an object with a 'video' file name")
+        names.add(r["video"].lower())
+        if r["video"].lower() not in wanted:
+            continue
+        cased.add(r["video"])
+        label, start, end = r.get("label"), r.get("start"), r.get("end")
+        if label not in ranges:
+            raise ValueError(f"row {i}: 'label' must be keep or skip")
+        times = (start, end)
+        if any(isinstance(t, bool) or not isinstance(t, int | float) for t in times) or not (
+            0 <= start < end
+        ):
+            raise ValueError(f"row {i}: needs 'start' and 'end' in seconds, 0 <= start < end")
+        ranges[label].append([float(start), float(end)])
+    if not cased:
+        raise ValueError(f"no row of the input's file {videos[0]!r}")
+    if len(cased) > 1:
+        raise ValueError(
+            "has rows of more than one video named like the input (in another letter case, or "
+            "a link's and its target's name), so none is read"
+        )
+    want = next(iter(cased)).lower()
+    video = wanted[want]
+    top = data.get("video")
+    own = isinstance(top, str) and top.lower() == want and data.get("duration") is not None
+    labels = me.parse_labels(
+        {
+            "video": video,
+            **({"duration": data["duration"]} if own else {}),
+            **ranges,
+            "reference": [],
+            "holdout": holdout,
+        },
+        "ui_labels",
+    )
+    return labels, names
+
+
 @dataclass
 class Source:
     id: str
@@ -408,6 +485,9 @@ class Source:
     menus: list[dict[str, Any]] | None = None  # :func:`load_menu_file` spans
     kills_path: Path | None = None
     kills: dict[str, Any] | None = None  # :func:`load_kill_file` labels
+    ui_labels_path: Path | None = None
+    ui_labels: dict[str, Any] | None = None  # :func:`load_ui_labels` labels of this source
+    ui_labels_sha256: str | None = None  # of those keeps and skips, not of the whole file
 
 
 @dataclass
@@ -529,6 +609,8 @@ def load_manifest(path: Path) -> Manifest:
     errors: list[str] = []
     sources: list[Source] = []
     seen: set[str] = set()
+    ui_taken: set[tuple[Path, str]] = set()  # (ui_labels file, video name lowercased)
+    ui_videos: dict[Path, set[str]] = {}  # every video name of each ui_labels file
     for i, s in enumerate(raw, 1):
         where = f"source {i}"
         if not isinstance(s, dict):
@@ -568,6 +650,10 @@ def load_manifest(path: Path) -> Manifest:
         if s.get("labels"):
             src.labels_path = paths.absolute(base / s["labels"])
             try:
+                if _ui_made(src.labels_path):  # never in the gate: read apart, as ui_labels
+                    raise ValueError(
+                        "'labels' is a file of cutpoint ui labels; give it as 'ui_labels'"
+                    )
                 src.labels, own = load_label_file(src.labels_path)
             except (OSError, ValueError) as err:
                 errors.append(f"{where}: {err}")
@@ -586,7 +672,14 @@ def load_manifest(path: Path) -> Manifest:
             _load_kills(src, s, base, where, errors)
         elif "kills_sha256" in s:
             errors.append(f"{where}: 'kills_sha256' without 'kills'")
+        if s.get("ui_labels") is not None:
+            _load_ui_labels(src, s, base, where, errors, ui_taken, ui_videos)
         sources.append(src)
+    unread = sum(
+        len(names - {v for p, v in ui_taken if p == path}) for path, names in ui_videos.items()
+    )
+    if unread:  # a count only: the names are the user's
+        logger.info("ui_labels: %d video(s) of the files no source reads; left out", unread)
     variants: list[Variant] = []
     for i, v in enumerate(data.get("variants") or [], 1):
         try:
@@ -653,6 +746,48 @@ def _load_kills(
             f"{where}: 'kills_sha256' is {raw.get('kills_sha256')!r} but the kills file's sha256 "
             f"is {digest}; check the file and store that"
         )
+
+
+def _load_ui_labels(
+    src: Source,
+    raw: dict[str, Any],
+    base: Path,
+    where: str,
+    errors: list[str],
+    taken: set[tuple[Path, str]],
+    videos: dict[Path, set[str]],
+) -> None:
+    """``src.ui_labels`` from the source's ``ui_labels`` file (:func:`load_ui_labels`) and
+    ``src.ui_labels_sha256``, the hash of those keeps and skips: a re-export that changes only
+    another video's rows keeps it. ``taken`` holds the (file, video) pairs sources read, so two
+    sources never read the same rows, and ``videos`` each file's video names. Problems go to
+    ``errors``, with no path or content of the file."""
+    if not isinstance(raw["ui_labels"], str) or not raw["ui_labels"]:
+        errors.append(f"{where}: 'ui_labels' must be a file path")
+        return
+    src.ui_labels_path = paths.absolute(base / raw["ui_labels"])
+    if src.input.is_dir():
+        errors.append(f"{where}: 'ui_labels' needs an input of one file, not a folder")
+        return
+    # the writer names a linked input's target (find_videos resolves links), maybe another name
+    videos_of = list(dict.fromkeys([src.input.name, Path(os.path.realpath(src.input)).name]))
+    keys = {(src.ui_labels_path, v.lower()) for v in videos_of}
+    if keys & taken:
+        errors.append(f"{where}: the 'ui_labels' rows of its input are another source's too")
+        return
+    try:
+        labels, names = load_ui_labels(src.ui_labels_path, videos_of, src.holdout)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+        errors.append(f"{where}: 'ui_labels' not readable ({type(err).__name__}{code})")
+        return
+    except ValueError as err:
+        errors.append(f"{where}: 'ui_labels' {err}")
+        return
+    taken.update(keys)
+    videos.setdefault(src.ui_labels_path, set()).update(names)
+    src.ui_labels = labels
+    src.ui_labels_sha256 = content_sha256({k: sorted(labels[k]) for k in ("keep", "skip")})
 
 
 def holdout_hash(sources: Sequence[Source]) -> str:
@@ -1141,6 +1276,19 @@ def drop_seeded(variant: Variant, source: Source, cache: Path, stamp_path: Path)
     return removed
 
 
+class BaselineCacheMissing(ValueError):
+    """The baseline's cache has none of the files a variant reuses. Its text names the cache
+    folder (the log); results and report get :func:`reuse_missing_text` instead."""
+
+
+def reuse_missing_text(variant: Variant) -> str:
+    """The fixed text of a source that lost its baseline's cache: no path."""
+    return (
+        f"the baseline's cache has no {' or '.join(variant.reuse)} files for this source: its run "
+        "failed, or its cache was cleared after it ran (run the bench with --rerun)"
+    )
+
+
 def seed_cache(
     variant: Variant,
     source: Source,
@@ -1186,7 +1334,7 @@ def seed_cache(
                 source.id,
             )
             return seeded
-        raise ValueError(
+        raise BaselineCacheMissing(
             f"{variant.name} / {source.id}: the baseline's cache {baseline_cache} has no "
             f"{' or '.join(variant.reuse)} files for this source: its run failed, or its cache "
             f"was cleared after it ran (run the bench with --rerun, or delete {baseline_stamp})"
@@ -1572,7 +1720,8 @@ def run_job(
                 "project": str(project),
                 "returncode": None,
                 "seconds": 0.0,
-                "error": {"code": "start_failed", "message": str(err)},
+                # the error's text names a path: the results file and the report get its type
+                "error": {"code": "start_failed", "message": f"could not start ({_err_kind(err)})"},
                 "warnings": [],
                 "samples": None,
             }
@@ -1583,13 +1732,15 @@ def run_job(
             raise
     seconds = round(time.monotonic() - t0, 1)
     envelope = parse_envelope(stdout)
+    told = envelope.get("error") or None  # the CLI's own error: its message may hold a path
     ok = proc.returncode == 0 and (project / "highlights.json").is_file()
     out = {
         "status": "ok" if ok else "failed",
         "project": str(project),
         "returncode": proc.returncode,
         "seconds": seconds,
-        "error": envelope.get("error") or None,
+        # the results file and the report keep the error's code only; the message goes to the log
+        "error": {"code": told.get("code")} if isinstance(told, dict) else None,
         "warnings": sorted(
             {
                 w["code"]
@@ -1607,7 +1758,7 @@ def run_job(
             variant.name,
             source.id,
             proc.returncode,
-            f": {out['error']}" if out["error"] else "",
+            f": {told}" if told else "",
         )
     return out
 
@@ -1730,18 +1881,36 @@ def score_menus(
     }
 
 
+def _err_kind(err: Exception) -> str:
+    """An error's type and errno (``"FileNotFoundError, errno 2"``), never its text."""
+    code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
+    return f"{type(err).__name__}{code}"
+
+
+def _problem(what: str, err: Exception, how: str = "not readable") -> str:
+    """A problem line for ``what`` (a prefix and the thing: ``"kills: events.json"``) from the
+    error ``err`` of reading or scoring a project file: the error's type (and errno) only, as a
+    project is the user's own (a ``--reuse`` folder) and an error's text holds its path or the
+    file's content. A ``moment_eval.OwnText`` (a fixed text of the bench's or of moment_eval's)
+    gives its message."""
+    if isinstance(err, me.OwnText):
+        return f"{what} {how} ({err})"
+    return f"{what} {how} ({_err_kind(err)})"
+
+
 def detected_menu_spans(project: Path) -> list[tuple[float, float]]:
     """The menu spans the OCR layer recorded in the project's ``events.json`` (``stats.ocr``,
     read with :func:`cutpoint.events.menu_spans.source_menu_spans`).
 
     Raises:
-        OSError, ValueError: No events.json, no OCR stats in it, or not one source.
+        Exception: No events.json, no OCR stats in it, or not one source (any error of a
+        malformed file; the own checks are :class:`moment_eval.OwnText`).
     """
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     if not isinstance(ev, dict) or not (ev.get("stats") or {}).get("ocr"):
-        raise ValueError("events.json has no OCR stats (stats.ocr): the HUD read did not run")
+        raise me.OwnText("no OCR stats (stats.ocr): the HUD read did not run")
     if len(ev.get("sources") or []) != 1:
-        raise ValueError("events.json must list one source for menu labels")
+        raise me.OwnText("it must list one source for menu labels")
     return [(float(a), float(b)) for s in source_menu_spans(ev).values() for a, b in s]
 
 
@@ -1764,7 +1933,7 @@ def kill_events(project: Path, videos: Collection[str] | None) -> dict[str, Any]
     """
     ev = json.loads((project / "events.json").read_text(encoding="utf-8"))
     if not isinstance(ev, dict) or not isinstance(ev.get("events"), list):
-        raise ValueError("events.json has no events list")
+        raise me.OwnText("no events list")
     events = [e for e in ev["events"] if videos is None or _file_name(e.get("source")) in videos]
     kills = []
     for e in events:
@@ -1893,14 +2062,18 @@ def score_source(
     """Detection, (with labels) ranking, (with menu labels) menu time and (in a ``gameplay-*``
     bucket or with kill labels) kill credit of one analyzed project. Without kill labels a
     project without a readable events.json gets ``kills`` None and no problem line; with them
-    the problem line names the error's type (and errno) only: no content of the file, no path."""
+    the problem lines name the error's type (and errno) only (:func:`_problem`): no content of
+    a file, no path."""
     out: dict[str, Any] = {"detection": None, "ranking": None, "errors": []}
     if source.menus is not None:
         out["menus"] = None
+        spans = None
         try:
-            out["menus"] = score_menus(detected_menu_spans(project), source.menus)
-        except (OSError, ValueError) as err:
-            out["errors"].append(f"menus: {err}")
+            spans = detected_menu_spans(project)
+        except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
+            out["errors"].append(_problem("menus: events.json", err))
+        if spans is not None:
+            out["menus"] = score_menus(spans, source.menus)
     if source.kills is not None or source.bucket.startswith("gameplay-"):
         out["kills"] = None
         # events.json names a linked input's target (analyze resolves links); a --reuse project
@@ -1915,16 +2088,29 @@ def score_source(
             found = kill_events(project, videos)
         except Exception as err:  # noqa: BLE001 - report only: a malformed file must not stop the bench
             if source.kills is not None:
-                code = f", errno {err.errno}" if isinstance(err, OSError) and err.errno else ""
-                out["errors"].append(
-                    f"kills: events.json not readable ({type(err).__name__}{code})"
-                )
+                out["errors"].append(_problem("kills: events.json", err))
         if found is not None:
             out["kills"] = score_kills(found, source.kills, kill_tolerance)
+    if source.ui_labels is not None:  # labels from the user's edits: reported only, never gated
+        out["ranking_ui"] = None
+        try:
+            out["ranking_ui"] = me.evaluate_video(
+                project, source.ui_labels, runs, seed, min_overlap, None
+            )
+        except Exception as err:  # report only: it must not stop the bench
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking_ui not scored", source.id, exc_info=True)
+            out["errors"].append(  # as ranking: below
+                f"ranking_ui: {err}"
+                if isinstance(err, me.OwnText)
+                else _problem("ranking_ui:", err, "could not be scored")
+            )
     try:
         hl = json.loads((project / "highlights.json").read_text(encoding="utf-8"))
+        if not isinstance(hl, dict):
+            raise me.OwnText("not a JSON object")
     except (OSError, ValueError) as err:
-        out["errors"].append(f"highlights.json: {err}")
+        out["errors"].append(_problem("highlights.json:", err))
         return out
     out["detection"] = score_detection(source, hl)
     if out["detection"] is None:
@@ -1934,8 +2120,14 @@ def score_source(
             out["ranking"] = me.evaluate_video(
                 project, source.labels, runs, seed, min_overlap, None
             )
-        except (OSError, ValueError, KeyError) as err:
-            out["errors"].append(f"ranking: {err}")
+        except Exception as err:  # report only, as ranking_ui: a malformed file
+            if not isinstance(err, me.OwnText):  # the traceback goes to the log only
+                logger.warning("%s: ranking not scored", source.id, exc_info=True)
+            out["errors"].append(
+                f"ranking: {err}"
+                if isinstance(err, me.OwnText)
+                else _problem("ranking:", err, "could not be scored")
+            )
     return out
 
 
@@ -1957,6 +2149,11 @@ def source_entry(source: Source) -> dict[str, Any]:
         **(
             {"kills": str(source.kills_path), "kills_sha256": file_sha256(source.kills_path)}
             if source.kills_path
+            else {}
+        ),
+        **(
+            {"ui_labels": str(source.ui_labels_path), "ui_labels_sha256": source.ui_labels_sha256}
+            if source.ui_labels is not None
             else {}
         ),
     }
@@ -2003,13 +2200,16 @@ def _kind(metric: str) -> str:
     return "reference" if metric.startswith("ref") else metric.split("_")[0]
 
 
-def ranking_summary(sources: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def ranking_summary(
+    sources: Sequence[dict[str, Any]], which: str = "ranking"
+) -> dict[str, dict[str, Any]]:
     """Per bucket (and ``all``): each metric summed over the labelled videos, the labels it is
     out of, how many videos beat the random control and in how many that cannot be judged
-    (:func:`moment_eval.noise_verdict`, from the stored fields, so older files agree)."""
+    (:func:`moment_eval.noise_verdict`, from the stored fields, so older files agree). ``which``
+    is the ranking read: ``ranking`` (hand labels) or ``ranking_ui`` (labels from edits)."""
     out: dict[str, dict[str, Any]] = {}
     for s in sources:
-        r = s.get("ranking")
+        r = s.get(which)
         if r is None:
             continue
         for key in (s["bucket"], ALL):
@@ -2174,7 +2374,9 @@ def _split_summary(sources: Sequence[dict[str, Any]]) -> dict[str, Any]:
     out = {"detection": detection_summary(sources), "ranking": ranking_summary(sources)}
     menus = menu_summary(sources)
     kills = kill_summary(sources)
-    return out | ({"menus": menus} if menus else {}) | ({"kills": kills} if kills else {})
+    ui = ranking_summary(sources, "ranking_ui")
+    out |= {"menus": menus} if menus else {}
+    return out | ({"kills": kills} if kills else {}) | ({"ranking_ui": ui} if ui else {})
 
 
 def summarize(sources: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -2291,6 +2493,24 @@ def _dropped(
     ]
 
 
+def ranking_not_compared(
+    pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]], holdout_pairs: Sequence[Any] = ()
+) -> dict[str, Any]:
+    """The hand-labelled sources of both runs (``pairs``, and the holdout's when it was viewed
+    on both sides) that have no ranking to compare: A has none (B's may or may not). A source A
+    ranked and B did not is in ``lost``, which fails the gate, so it is not listed twice.
+    Information only: it never changes the verdict. ``labelled`` counts all the labelled pairs."""
+    ids, labelled = [], 0
+    for held, group in ((False, pairs), (True, holdout_pairs)):
+        for x, y in group:
+            if not (x.get("labels") and y.get("labels")):
+                continue
+            labelled += 1
+            if not x.get("ranking"):
+                ids.append(f"{y['id']} (holdout)" if held else y["id"])
+    return {"ids": ids, "labelled": labelled}
+
+
 def _covered(delta: dict[str, Any]) -> bool:
     """Whether any source was scored in both runs, for detection, ranking or menus."""
     return any(delta[k]["b"] for k in ("detection", "ranking", "menus"))
@@ -2319,6 +2539,25 @@ def kill_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[s
         xs.append(x)
         ys.append(y)
     return {"a": kill_summary(xs), "b": kill_summary(ys), "relabelled": relabelled}
+
+
+def ui_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """:func:`ranking_summary` of ``ranking_ui`` (labels from the user's edits) in A and B over
+    the sources both ranked on the same keeps and skips (``ui_labels_sha256``); the sources
+    whose hash differs (another export of their video's labels, or labels in one run only) are
+    listed in ``relabelled``. Reported only: never in the gate."""
+    xs, ys, relabelled = [], [], []
+    for x, y in pairs:
+        if x.get("ui_labels_sha256") != y.get("ui_labels_sha256"):
+            relabelled.append(y["id"])
+        elif x.get("ranking_ui") and y.get("ranking_ui"):
+            xs.append(x)
+            ys.append(y)
+    return {
+        "a": ranking_summary(xs, "ranking_ui"),
+        "b": ranking_summary(ys, "ranking_ui"),
+        "relabelled": relabelled,
+    }
 
 
 def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -2376,6 +2615,7 @@ def split_delta(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> dict[
         },
         "edit": edit_delta(rank_pairs),
         "kills": kill_delta(pairs),
+        "ranking_ui": ui_delta(pairs),
         "sources": rows,
         "lost": lost,
         "transcripts": transcript_identity(pairs),
@@ -2878,6 +3118,11 @@ def compare_results(
             "kill labels not compared (another kill file or tolerance): "
             + ", ".join(tune["kills"]["relabelled"])
         )
+    if tune["ranking_ui"]["relabelled"]:  # the tune split only, as above
+        warnings.append(
+            "labels from your edits not compared (other keeps and skips, or in one run only): "
+            + ", ".join(tune["ranking_ui"]["relabelled"])
+        )
     tune["lost"] += _dropped(a, b, False, list(skip))
     out: dict[str, Any] = {
         "a": _run_name(a),
@@ -2893,7 +3138,11 @@ def compare_results(
     if refusal:
         refusals.append(refusal)
     warnings += audio_warnings(tune["transcripts"], "", True, same_asr, bool(refusal))
-    if holdout and a.get("holdout_viewed") and b.get("holdout_viewed"):
+    viewed = holdout and a.get("holdout_viewed") and b.get("holdout_viewed")
+    out["ranking_not_compared"] = ranking_not_compared(
+        pairs, _split_pairs(a, b, True, list(skip)) if viewed else ()
+    )
+    if viewed:
         out["holdout"] = split_delta(_split_pairs(a, b, True, list(skip)))
         out["holdout"]["lost"] += _dropped(a, b, True, list(skip))
         warnings += transcript_warnings(out["holdout"]["transcripts"], "holdout ", True)
@@ -3138,6 +3387,47 @@ def _kill_delta_lines(kills: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _ranking_delta_rows(ra: dict[str, Any], rb: dict[str, Any]) -> list[str]:
+    """Per bucket of :func:`ranking_summary` ``rb``, A -> B (delta) of each report metric."""
+    lines = [
+        "| bucket | " + " | ".join(REPORT_METRICS) + " |",
+        "|---" * (1 + len(REPORT_METRICS)) + "|",
+    ]
+    for bucket in [*[b for b in BUCKETS if b in rb], ALL]:
+        cells = []
+        for name in REPORT_METRICS:
+            x, y = ra[bucket]["metrics"].get(name), rb[bucket]["metrics"].get(name)
+            cells.append(
+                f"{_n(x['value'])} -> {_n(y['value'])} ({y['value'] - x['value']:+g})"
+                if x and y
+                else "-"
+            )
+        lines.append(f"| {bucket} | " + " | ".join(cells) + " |")
+    return lines
+
+
+UI_TITLE = "ranking on labels from your edits"
+UI_APART = "`ui_labels`; reported only, never gated"
+UI_NOTE = (
+    "Labels from your own edits in `cutpoint ui` (Export clips), apart from the hand labels: "
+    "they never decide the gate."
+)
+
+
+def _ui_delta_lines(ui: dict[str, Any]) -> list[str]:
+    """Per bucket, A -> B of the ranking on labels from edits (none without it in both), then
+    the sources whose labels from edits were not compared."""
+    lines = []
+    if ui["b"]:
+        lines += ["", f"{UI_TITLE.capitalize()} ({UI_APART}; same labels in both; A -> B):", ""]
+        lines += _ranking_delta_rows(ui["a"], ui["b"])
+    if ui["relabelled"]:
+        ids = ", ".join(ui["relabelled"])
+        why = "other keeps and skips, or in one run only"
+        lines += ["", f"Labels from your edits not compared ({why}): {ids}"]
+    return lines
+
+
 def _delta_lines(delta: dict[str, Any]) -> list[str]:
     lines = ["Detection (sources scored in both):", ""]
     lines += [
@@ -3155,20 +3445,7 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
     lines += ["", "Ranking (labelled sources scored in both; A -> B (delta)):", ""]
     ra, rb = delta["ranking"]["a"], delta["ranking"]["b"]
     if rb:
-        lines += [
-            "| bucket | " + " | ".join(REPORT_METRICS) + " |",
-            "|---" * (1 + len(REPORT_METRICS)) + "|",
-        ]
-        for bucket in [*[b for b in BUCKETS if b in rb], ALL]:
-            cells = []
-            for name in REPORT_METRICS:
-                x, y = ra[bucket]["metrics"].get(name), rb[bucket]["metrics"].get(name)
-                cells.append(
-                    f"{_n(x['value'])} -> {_n(y['value'])} ({y['value'] - x['value']:+g})"
-                    if x and y
-                    else "-"
-                )
-            lines.append(f"| {bucket} | " + " | ".join(cells) + " |")
+        lines += _ranking_delta_rows(ra, rb)
     else:
         lines.append("No labelled source scored in both.")
     lines += [
@@ -3197,6 +3474,7 @@ def _delta_lines(delta: dict[str, Any]) -> list[str]:
             lines.append("")
             lines.append("?: short labels missed is not in this results file; re-run the bench")
     lines += _kill_delta_lines(delta["kills"])
+    lines += _ui_delta_lines(delta["ranking_ui"])
     if delta["lost"]:
         lines += ["", "Scored in A, not in B: " + ", ".join(delta["lost"])]
     lines += ["", "Per source:", ""]
@@ -3396,6 +3674,12 @@ def compare_lines(cmp: dict[str, Any]) -> list[str]:
     lines += [f"### Gate (tune split only): {verdict[g['verdict']]}", ""]
     lines += [f"- {f}" for f in g["failures"]]
     lines += [f"- note: {n}" for n in cmp.get("transcript_notes") or []]
+    nc = cmp.get("ranking_not_compared") or {}
+    if nc.get("ids"):  # information: the verdict above does not depend on it
+        lines.append(
+            f"- ranking not compared for {len(nc['ids'])} of {nc['labelled']} labelled sources: "
+            + ", ".join(nc["ids"])
+        )
     return lines
 
 
@@ -3442,6 +3726,9 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
         tune = r["summary"]["tune"]
         lines += ["", f"## {name}: detection (tune)", "", *_detection_table(tune["detection"])]
         lines += ["", f"## {name}: ranking (tune)", "", *_ranking_table(tune["ranking"])]
+        if tune.get("ranking_ui"):
+            ui = _ranking_table(tune["ranking_ui"])
+            lines += ["", f"## {name}: {UI_TITLE} (tune; {UI_APART})", "", *ui, "", UI_NOTE]
         tuned_edit = edit_summary([s for s in r["sources"] if not s["holdout"]])
         lines += ["", f"## {name}: {EDIT_TITLE} (tune)", "", *_edit_table(tuned_edit)]
         if tune.get("menus"):
@@ -3462,6 +3749,9 @@ def render_report(results: Sequence[dict[str, Any]], comparisons: Sequence[dict[
                 "",
                 *_edit_table(edit_summary([s for s in r["sources"] if s["holdout"]])),
             ]
+            if held.get("ranking_ui"):
+                lines += ["", f"{UI_TITLE.capitalize()} ({UI_APART}):", ""]
+                lines += _ranking_table(held["ranking_ui"])
             if held.get("menus"):
                 shown = [s for s in r["sources"] if s["holdout"]]
                 lines += ["", *_menu_table(held["menus"], shown)]
@@ -3551,7 +3841,12 @@ def run_bench(
                             "project": str(project),
                             "returncode": None,
                             "seconds": 0.0,
-                            "error": {"code": "reuse_missing", "message": str(err)},
+                            "error": {
+                                "code": "reuse_missing",
+                                "message": reuse_missing_text(variant)
+                                if isinstance(err, BaselineCacheMissing)
+                                else f"could not seed the cache ({_err_kind(err)})",
+                            },
                             "warnings": [],
                             "samples": None,
                         }
@@ -3569,7 +3864,14 @@ def run_bench(
             entry = source_entry(source) | {"run": run}
             if run["status"] == "failed":
                 why = (run.get("error") or {}).get("message")
-                err = f"analyze failed: {why}" if why else "analyze failed"
+                code = (run.get("error") or {}).get("code")
+                err = (
+                    f"analyze failed: {why}"
+                    if why
+                    else f"analyze failed ({code})"
+                    if code
+                    else "analyze failed"
+                )
                 entry |= {"detection": None, "ranking": None, "errors": [err]}
             else:
                 entry |= score_source(source, project, runs, seed, min_overlap, kill_tolerance)
@@ -3648,6 +3950,52 @@ def sampler_ollama_url() -> str | None:
         return backends.ollama_url()
     except ValueError:
         return None
+
+
+class _LogFile(logging.FileHandler):
+    """The run's log file; a failed write (a full disk) drops it with one warning, so the run
+    goes on with stderr only and the failure is not printed again for every line."""
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        err = sys.exc_info()[1]
+        if not isinstance(err, OSError):  # a malformed record, not the file: logging's own way
+            super().handleError(record)
+            return
+        logging.getLogger().removeHandler(self)
+        logger.warning("Log file write failed (%s); logging to stderr only", _err_kind(err))
+
+
+@contextlib.contextmanager
+def run_log(bench: Path, level: int) -> Iterator[Path | None]:
+    """Also write the log of a run to ``<bench>/logs/<UTC time>.log`` (local diagnostics: full
+    messages and paths; no result, report or comparison reads it). A file that cannot be opened
+    is one warning, and the log stays on stderr. The handler is removed on exit."""
+    root = logging.getLogger()
+    path = bench / "logs" / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}.log"
+    handler = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = _LogFile(path, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+        handler.setLevel(level)
+    except OSError as err:
+        logger.warning("No log file (%s); logging to stderr only", _err_kind(err))
+        path = None
+    before = root.level
+    if handler:
+        root.addHandler(handler)
+        if before == logging.NOTSET or before > level:
+            root.setLevel(level)
+    try:
+        yield path
+    finally:
+        if path:
+            logger.info("Log: %s", path)
+        if handler:
+            root.removeHandler(handler)
+            root.setLevel(before)
+            with contextlib.suppress(OSError):  # closing flushes: a full disk must not end the run
+                handler.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3808,52 +4156,57 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as err:  # JSONDecodeError is a ValueError
         logger.error("%s", err)
         return 2
-    try:
-        with stop_signals_as_interrupt(), bench_lock(machine_lock()):
-            os.environ.update(bench_env(bench, args.home, args.cache))
-            if os.environ.pop("CUTPOINT_CONFIG", None):  # the bench home's config.json, not yours
-                logger.warning(
-                    "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
-                    "home's config.json"
+    with run_log(bench, logging.DEBUG if args.verbose else logging.INFO):
+        try:
+            with stop_signals_as_interrupt(), bench_lock(machine_lock()):
+                os.environ.update(bench_env(bench, args.home, args.cache))
+                if os.environ.pop(
+                    "CUTPOINT_CONFIG", None
+                ):  # the bench home's config.json, not yours
+                    logger.warning(
+                        "CUTPOINT_CONFIG is set and ignored: the bench and its runs read the bench "
+                        "home's config.json"
+                    )
+                reset_state()  # the config of the bench home from here on
+                results = run_bench(
+                    m,
+                    bench,
+                    variants,
+                    holdout=args.holdout,
+                    rerun=args.rerun,
+                    reuse=reuse,
+                    cache=Path(os.environ["CUTPOINT_CACHE_DIR"]),
+                    interval=args.sample_interval,
+                    ollama_url=sampler_ollama_url() if args.sample_interval > 0 else None,
+                    runs=args.runs,
+                    seed=args.seed,
+                    min_overlap=args.min_overlap,
+                    argv=sys.argv[1:] if argv is None else list(argv),
+                    kill_tolerance=args.kill_tolerance,
                 )
-            reset_state()  # the config of the bench home from here on
-            results = run_bench(
-                m,
-                bench,
-                variants,
-                holdout=args.holdout,
-                rerun=args.rerun,
-                reuse=reuse,
-                cache=Path(os.environ["CUTPOINT_CACHE_DIR"]),
-                interval=args.sample_interval,
-                ollama_url=sampler_ollama_url() if args.sample_interval > 0 else None,
-                runs=args.runs,
-                seed=args.seed,
-                min_overlap=args.min_overlap,
-                argv=sys.argv[1:] if argv is None else list(argv),
-                kill_tolerance=args.kill_tolerance,
-            )
-            comparisons = [compare_results(results[0], r, rules, args.holdout) for r in results[1:]]
-            report = render_report(results, comparisons)
-            out_dir = bench / "results"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            stamp = results[0]["created"]
-            for r in results:
-                path = out_dir / f"{stamp}-{r['variant']['name']}.json"
-                path.write_text(json.dumps(r, indent=2) + "\n", encoding="utf-8")
-                logger.info("Wrote %s", path)
-            report_path = out_dir / f"{stamp}-report.md"
-            report_path.write_text(report, encoding="utf-8")
-            logger.info("Wrote %s", report_path)
-    except BenchBusyError as err:
-        logger.error("%s", err)
-        return 1
-    except KeyboardInterrupt:
-        logger.error("Interrupted; finished runs keep their stamps, so a re-run reuses them")
-        return 130
-    except (OSError, ValueError) as err:
-        logger.error("%s: %s", type(err).__name__, err)
-        return 1
+                comparisons = [
+                    compare_results(results[0], r, rules, args.holdout) for r in results[1:]
+                ]
+                report = render_report(results, comparisons)
+                out_dir = bench / "results"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stamp = results[0]["created"]
+                for r in results:
+                    path = out_dir / f"{stamp}-{r['variant']['name']}.json"
+                    path.write_text(json.dumps(r, indent=2) + "\n", encoding="utf-8")
+                    logger.info("Wrote %s", path)
+                report_path = out_dir / f"{stamp}-report.md"
+                report_path.write_text(report, encoding="utf-8")
+                logger.info("Wrote %s", report_path)
+        except BenchBusyError as err:
+            logger.error("%s", err)
+            return 1
+        except KeyboardInterrupt:
+            logger.error("Interrupted; finished runs keep their stamps, so a re-run reuses them")
+            return 130
+        except (OSError, ValueError) as err:
+            logger.error("%s: %s", type(err).__name__, err)
+            return 1
     print(report)
     return gate_exit([c["gate"]["verdict"] for c in comparisons], args.advice)
 

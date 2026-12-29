@@ -89,6 +89,7 @@ TURN_TIMEOUT_S = 900.0
 POLL_S = 0.05
 TARGET_TOLERANCE = 0.02  # intent target_seconds agrees within 2%, as in intent_eval
 WORD_EPS = 0.05  # an edge this close to a word's start or end is not inside it
+BOUND_EPS = 0.05  # starts_from: an exported edge this close past its time still holds it
 OUTCOMES = ("proposal", "no_proposal", "reply_only", "any")
 CASE_KEYS = {"id", "group", "fixture", "sequence", "message", "prior", "expect", "xfail", "tags"}
 
@@ -317,6 +318,32 @@ def check_changes_within(want: dict[str, Any], out: dict[str, Any]) -> str | Non
     return f"{outside} changed outside the {want.get('from', 'start')} window" if outside else None
 
 
+def check_starts_from(want: dict[str, Any], out: dict[str, Any]) -> str | None:
+    """Each moment of ``want`` in the edit (the proposal's, else the starting sequence) starts
+    as exported no earlier than its time (within :data:`BOUND_EPS`); a ``[from, to]`` pair
+    (``null`` for no bound) also ends no later than ``to``. As exported: the planned edges
+    (``after_edges``, :meth:`cutpoint.assistant.edges.EdgePlanner.plan`, which holds a row of a
+    moment trimmed for an ad to its ``min_start`` / ``max_end``), not the saved row, whose
+    start an ``add`` with times may leave inside the ad (#1862). A moment not in the edit
+    passes; a piece a range op cut with a new id is not one of its rows. It reads no ``exact`` or
+    sticky flag: an edge the user asked for inside the bound fails it too, so do not use it in a
+    case whose message asks for such a cut."""
+    rows = out["after"] if out.get("after") is not None else out["before"]
+    edges = (out.get("after_edges") if out.get("after") is not None else out["before_edges"]) or {}
+    by_id = {r["id"]: r for r in rows}  # the edges are planned per id: one check per id
+    off = []
+    for mid, bound in want.items():
+        if mid not in by_id:
+            continue
+        lo, hi = bound if isinstance(bound, list) else (bound, None)
+        a, b = edges.get(mid, (by_id[mid]["start"], by_id[mid]["end"]))  # unplanned: as saved
+        if lo is not None and a < lo - BOUND_EPS:
+            off.append(f"{mid} starts at {a:.2f}, before {lo:g}")
+        if hi is not None and b > hi + BOUND_EPS:
+            off.append(f"{mid} ends at {b:.2f}, after {hi:g}")
+    return "; ".join(off) if off else None
+
+
 def mid_word_cuts(out: dict[str, Any]) -> list[str]:
     """``id@time`` of the exported edges (of rows not marked exact) that fall inside a word."""
     rows = out["after"] if out.get("after") is not None else out["before"]
@@ -472,6 +499,7 @@ CHECKS: dict[str, Check] = {
     "cut_range_at": check_cut_range_at,
     "exact_ops": check_exact_ops,
     "changes_within": check_changes_within,
+    "starts_from": check_starts_from,
     "no_mid_word": check_no_mid_word,
     "ends_at_sentence": check_ends_at_sentence,
     "reply_match": check_reply_match,
@@ -513,6 +541,31 @@ def sequence_of(case: dict[str, Any], meta: dict[str, Any]) -> list[Any]:
     return list(meta["sequences"][seq]) if isinstance(seq, str) else list(seq)
 
 
+RANGE_CHECKS = ("removed_count", "added_count", "length_after", "length_delta")  # _in_range's
+
+
+def _number(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool)
+
+
+def _pair(v: Any) -> bool:
+    """``v`` is ``[n, n]``, ``null`` for no bound, with at least one bound."""
+    return (
+        isinstance(v, list)
+        and len(v) == 2
+        and all(x is None or _number(x) for x in v)
+        and any(x is not None for x in v)
+    )
+
+
+def _range_spec(v: Any) -> bool:
+    """``v`` is a range :func:`_in_range` reads: ``{"min": n, "max": n}`` (either left out) or
+    ``[min, max]``; a bare number is not one."""
+    if isinstance(v, dict):
+        return set(v) <= {"min", "max"} and _pair([v.get("min"), v.get("max")])
+    return _pair(v)
+
+
 def _validate_expect(cid: str, expect: dict[str, Any], ids: set[str]) -> list[str]:
     """What is wrong with the checks of ``expect`` (a case's, or a group of its ``any_of``)."""
     errs: list[str] = []
@@ -521,6 +574,18 @@ def _validate_expect(cid: str, expect: dict[str, Any], ids: set[str]) -> list[st
             errs.append(f"{cid}: unknown check {k!r}")
         elif k == "outcome" and v not in OUTCOMES:
             errs.append(f"{cid}: outcome must be one of {OUTCOMES}")
+        elif k in RANGE_CHECKS and not _range_spec(v):
+            errs.append(f"{cid}: {k} must be a range: {{min, max}} or [min, max] (null: no bound)")
+        elif k == "starts_from":
+            if not isinstance(v, dict) or not v:
+                errs.append(f"{cid}: starts_from must map moment ids to times")
+                continue
+            errs += [f"{cid}: starts_from names unknown moment {i!r}" for i in v if i not in ids]
+            errs += [
+                f"{cid}: starts_from {i} must be a time or [from, to] (null: no bound)"
+                for i, t in v.items()
+                if not (_number(t) or _pair(t))
+            ]
         elif k in (
             "remove",
             "keep",

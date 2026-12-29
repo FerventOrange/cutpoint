@@ -252,7 +252,10 @@ def build_pool(
     """
     ranked, durations = [], []
     for project in projects:
-        info = me.load_project(project, video)
+        try:
+            info = me.load_project(project, video)
+        except me.OwnText as err:  # the fixed text names neither; this command line may
+            raise ValueError(f"{project}: {video!r}: {err}") from err
         if not info["duration"]:
             raise ValueError(f"{project}: highlights.json does not list the source {video!r}")
         ranked.append((str(project), info["candidates"]))

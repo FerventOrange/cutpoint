@@ -133,7 +133,7 @@ command that `edit` runs gives it there too.
 | `chat_consent_needed` | `analyze` (so `edit`) | The text model of the dialogue and ads steps (a hosted AI Chat model, or an Ollama on another machine) lacks the AI Chat consent. No transcript was sent | Allow it in the AI Chat tab of `cutpoint ui`, or add the key to `assistant.consent` |
 | `ads_not_checked` | `analyze` (so `edit`) | A source has speech but no ad check: no usable text model, no consent (beside `chat_consent_needed`), or no piece answered. Nothing new is marked there; earlier ad marks of that source, if any, are kept. Once per run; not with `--skip ads` | Set up the AI Chat model or a local Ollama (and its consent), run again, or pass `--skip ads` |
 | `ad_in_pick` | `clips` (so `assemble`), `360 director` | `--ids` or `--sequence` has moments dropped as ads (a trimmed one holds no ad), or a `--segments` span overlaps ad reads by 0.1 s or more (its share in the message). They are exported as they are. Once per run | Tell the user which moments hold an ad; pick others if they did not mean it |
-| `ad_cut_in_sequence` | `clips` / `assemble` `--sequence`, the workspace export (its job log and its warnings list) | A row saved before its moment was trimmed for an ad is exported with the trimmed edge, so the ad is left out (old and new range in the message). ui/review.json is not changed. Once per run | Tell the user the clip is shorter than the saved row and why |
+| `ad_cut_in_sequence` | `clips` / `assemble` `--sequence`, the workspace export (its job log and its warnings list) | A row saved before its moment's ad trim, or with an edge in or past the ad that is not sticky (dragged, rolled, `trim`, `shorten`) or exact, is exported trimmed (old and new range in the message). ui/review.json stays. Once per run | Tell the user which clip is shorter and why |
 | `vlm_unavailable` | `events` (so `edit --events`) | The VLM layer's vision model is not available, or stopped answering | Tell the user cached descriptions were used. Run again to describe the rest |
 | `vision_check_missing` | `analyze`, `detect` (so `edit`) | `--style auto` decided unsure sources without the vision answer | Start a vision model, allow the Vision consent, or give `--style` |
 | `context_not_applied` | `crashes`, `profile`, `analyze`, `edit`, `events` (crash step or layer) | `--context` was not applied to the activity profile | Read the reason in the message: Ollama or the LLM did not answer, or gave no usable profile |
@@ -871,7 +871,9 @@ record.
   `ui/exports.kept-<date>-<time>.json`; do not delete that file yourself.
 - `ui/labels.json` ([`ui_labels`](configuration.md#ui_labels) on): the keeps, skips and moved-clip
   pairs of the last "Export clips" of the sequence: `rows` and `pairs`, plus, when all its
-  moments are from one video, the benchmark's label fields (`video`, `keep`, `skip`). Each skip row has `why`:
+  moments are from one video, `video`, `keep`, `skip` and, when known, `duration`. The benchmark reads its rows
+  as a source's `ui_labels` (see [Labels from your edits](workflows/benchmark.md#labels-from-your-edits)),
+  never as hand `labels`. Each skip row has `why`:
   `removed` (you removed it from the sequence) or `rejected` (an AI Chat proposal you discarded
   would have added it).
 - `ui/labels-state.json` ([`ui_labels`](configuration.md#ui_labels) on): the moments you removed

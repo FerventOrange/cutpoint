@@ -101,6 +101,14 @@ def test_fewer_random_windows_when_the_free_time_runs_out(tmp_path: Path, caplog
     assert "Only 0 of 6 random windows fit" in caplog.text
 
 
+def test_a_project_without_the_video_is_named_in_the_error(tmp_path: Path) -> None:
+    """A project with no candidates of the video is named with the video (review of #2269)."""
+    project = write_project(tmp_path, "a", [(100, 110)])
+    with pytest.raises(ValueError, match=r"other\.mp4.*no candidates") as err:
+        lp.build_pool("other.mp4", [project], top=2, share=0.0, seed=1, max_moment=30.0)
+    assert str(project) in str(err.value)
+
+
 def test_an_existing_pool_file_is_not_overwritten(tmp_path: Path) -> None:
     project = write_project(tmp_path, "a", [(100, 110)])
     out = tmp_path / "pool.json"
