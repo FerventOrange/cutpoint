@@ -1,0 +1,33 @@
+{
+ "name": "podcast_ads",
+ "sources": {
+  "source1.mp4": 3916.278
+ },
+ "words": true,
+ "sequences": {
+  "mix": [
+   "h018",
+   "h019",
+   "h007",
+   "h014",
+   "h005",
+   "h015",
+   "h009",
+   "h003",
+   "h017",
+   "h001",
+   "h013",
+   "h004",
+   "h010",
+   "h002"
+  ],
+  "bits": [
+   "h007",
+   "h015",
+   "h017",
+   "h004",
+   "h002"
+  ]
+ },
+ "notes": "podcast_talk with three invented sponsor reads in place of its words: two moments dropped as mostly an ad (h002, h007) and one trimmed (h004). Hand-made: the sponsor lines (transcript, words, the dialogue titles of h002 and h007) and h002's score, raised from 50 to 52 so the top-scored moment is an ad. The ad rows are the ads reader's on these words and the ad fields are mark_ad_time's; the dropped moments come last, as analyze and a re-rank order them, keeping their ids."
+}
