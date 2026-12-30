@@ -985,8 +985,7 @@
      "h013",
      "h010"
     ]
-   },
-   "xfail": "a dialogue-only request: the model is not given which moments are dialogue; code is to build the edit from the marks (#2278)"
+   }
   },
   {
    "id": "mx-add-doctor-bit",
@@ -1103,8 +1102,7 @@
      "h013",
      "h010"
     ]
-   },
-   "xfail": "a dialogue-only request: the model is not given which moments are dialogue; code is to build the edit from the marks (#2278)"
+   }
   },
   {
    "id": "ed-time-order",

@@ -45,6 +45,7 @@ from typing import Any
 from cutpoint.assistant import (
     best_talk,
     context,
+    dialogue_only,
     errtext,
     intent,
     intent_reader,
@@ -514,7 +515,10 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _run(self) -> None:
         try:
             self._read_intent()
-            self._loop()
+            if dialogue_only.offer(self, self.reader):  # from the dialogue marks: no model call
+                self._finish("done")
+            else:
+                self._loop()
         except RepeatAbortedError as err:
             self._failed(f"{err} Try again, or reword your message.")
         except ProviderError as err:
