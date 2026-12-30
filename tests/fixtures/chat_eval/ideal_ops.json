@@ -266,7 +266,7 @@
     ]
    ]
   },
-  "tk-podcast-add-dead-twin": {
+  "tk-podcast-add-old-rival": {
    "alternatives": [
     [
      {
@@ -276,7 +276,7 @@
     ]
    ]
   },
-  "mx-add-audition-story": {
+  "mx-add-tryout-story": {
    "alternatives": [
     [
      {
@@ -791,12 +791,12 @@
      {
       "op": "rename",
       "id": "h004",
-      "label": "Evil twin questions"
+      "label": "Bad roommate questions"
      },
      {
       "op": "rename",
       "id": "h002",
-      "label": "Twin festival trip"
+      "label": "Marrowby fair trip"
      }
     ]
    ]

@@ -439,7 +439,7 @@ def test_a_message_not_read_as_by_talk_is_not_offered_the_tool(
 
 # clips to add about a subject: a message, and whether it wants one particular thing in
 ADDS = [
-    ("add the dead twin theory", True),
+    ("add the old rival theory", True),
     ("füg die Geschichte mit dem Hund noch ein", True),
     ("añade la parte en la que habla de su abuela", True),
     ("犬が逃げた話も入れて", True),
@@ -454,7 +454,7 @@ ADDS = [
 def test_one_particular_thing_to_add_is_found_by_the_chat(
     text: str, one: bool, tmp_path: Path
 ) -> None:
-    """ "add the dead twin theory" was read as more about the theory: best_talk added another
+    """ "add the old rival theory" was read as more about the theory: best_talk added another
     conversation (#1870). One thing the message points at goes the way of any other message."""
     read = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY}
     read |= {"subject_is": "topic", "clips": "add", "edit": True}
