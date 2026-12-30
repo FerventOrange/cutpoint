@@ -189,13 +189,25 @@ def check_ops_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
 
 def check_output_is(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     """The proposal's set_output op sets each field of ``want`` to its value and no other field
-    (#1385): a model copying the rule's ``"vertical": true`` example into another request fails."""
+    (#1385): a model copying the rule's ``"vertical": true`` example into another request fails.
+    A field not asked for passes only when it changes nothing in the export (``output_flags``
+    gives no flag for it, as for ``"vertical": false``, #2278); an odd value or an unknown field
+    never passes. That holds for one turn on a fresh project, which is all a run plays: after an
+    earlier set_output a false would undo it, so a runner with several turns has to revisit this."""
+    from cutpoint.assistant.ops import OUTPUT_FIELDS, output_flags  # noqa: PLC0415
+
     ops = (out.get("proposal") or {}).get("ops") or []
     got = next((o for o in ops if isinstance(o, dict) and o.get("op") == "set_output"), None)
     if got is None:
         return "no set_output op"
     off = [f"{k}={got.get(k)!r}" for k, v in want.items() if got.get(k) != v]
-    off += [f"{k}={got[k]!r} (not asked)" for k in sorted(set(got) - {"op"} - set(want))]
+    extra = sorted(set(got) - {"op"} - set(want))
+    # output_flags reads an odd value (None, a list, a number) as "no flag": only a bool passes
+    off += [
+        f"{k}={got[k]!r} (not asked)"
+        for k in extra
+        if k not in OUTPUT_FIELDS or not isinstance(got[k], bool) or output_flags({k: got[k]})
+    ]
     return f"set_output {', '.join(off)}" if off else None
 
 

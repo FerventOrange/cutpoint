@@ -88,6 +88,43 @@ def test_output_is_compares_the_set_output_fields() -> None:
     assert ce.check_output_is({"vertical": True}, outcome(None)) == "no set_output op"
 
 
+def test_output_is_lets_an_unasked_field_through_only_when_it_changes_nothing() -> None:
+    def sent(**fields: object) -> dict:
+        return outcome(["h001"], ops=[{"op": "set_output", "captions": True, **fields}])
+
+    want = {"captions": True}
+    assert ce.check_output_is(want, sent(vertical=False)) is None
+    assert ce.check_output_is(want, sent(vertical=True)) == ("set_output vertical=True (not asked)")
+    assert ce.check_output_is(want, sent(transition="cut")) == (
+        "set_output transition='cut' (not asked)"
+    )
+    assert ce.check_output_is(want, sent(smart_tail=False)) == (
+        "set_output smart_tail=False (not asked)"
+    )
+    # an odd value is not a no-op, and never raises out of the check
+    assert ce.check_output_is(want, sent(captions=True, vertical=None)) == (
+        "set_output vertical=None (not asked)"
+    )
+    assert ce.check_output_is({"vertical": True}, sent(captions=[])) == (
+        "set_output vertical=None, captions=[] (not asked)"
+    )
+    assert ce.check_output_is(want, sent(unknown=False)) == "set_output unknown=False (not asked)"
+    # an asked false must still be sent
+    assert ce.check_output_is({"captions": True, "loudnorm": False}, sent()) == (
+        "set_output loudnorm=None"
+    )
+
+
+def test_output_is_themed_captions_and_cuts_with_vertical_false() -> None:
+    """The themed request for "captions and hard cuts" whose proposal also sends
+    ``vertical: false`` was counted as a failure (issue #2278's bench)."""
+    prop = outcome(
+        ["h001"],
+        ops=[{"op": "set_output", "captions": True, "transition": "cut", "vertical": False}],
+    )
+    assert ce.check_output_is({"captions": True, "transition": "cut"}, prop) is None
+
+
 def test_removal_checks() -> None:
     out = outcome(["h001", "h003"])
     assert ce.removed(out) == ["h002"]
