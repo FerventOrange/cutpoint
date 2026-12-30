@@ -18,7 +18,6 @@ from cutpoint.assistant import (
     best_talk,
     context,
     errtext,
-    intent,
     lookfor,
     ops,
     ranking,
@@ -743,12 +742,11 @@ class ToolCalls(TurnHost):
         return "", True
 
     def _named_output(self) -> frozenset[str]:
-        """The export settings the message names: the reader's, and the English words' when the
-        message names them (:func:`intent.output_fields`: none for a platform or the settings
-        as a whole, which leave them to the model). Only set_output's own fields."""
+        """The export settings the message names, by the reader's own reading only (the English
+        word table matches loosely: "talk" or "end" would name a setting nobody asked for).
+        Only set_output's own fields; none without a reading."""
         read = self._model_read
-        named = set(read.settings or ()) if read is not None else set()
-        named |= intent.output_fields(self.text) or set()
+        named = read.settings or () if read is not None else ()
         return frozenset(k for k in named if k in ops.OUTPUT_FIELDS)
 
     def _none_picked(self, text: str, look: bool = False) -> tuple[str, bool]:

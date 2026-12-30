@@ -15,6 +15,14 @@ from test_assistant_best_talk import PICK, TOPIC, edit, project, proposal, turn_
 
 BOTH = {"output": True, "settings": ["vertical", "captions"], **TOPIC}
 ONE = {"output": True, "settings": ["vertical"], **TOPIC}
+TEXT = "make a 2 minute video about their work, vertical with subtitles"
+# messages whose ordinary words ("talk", "speak", "end") the English setting words would read as
+# a setting: only the reader's own reading names one
+LOOSE = [
+    "make a vertical video of where they talk about their work",
+    "a vertical video of the moments they speak about food",
+    "a vertical video about the end of the trip",
+]
 
 
 def vertical(**more: Any) -> Reply:
@@ -24,7 +32,7 @@ def vertical(**more: Any) -> Reply:
 def test_a_named_setting_the_model_leaves_out_is_asked_for_again(tmp_path: Path) -> None:
     both = [vertical(), edit({"op": "set_output", "captions": True})]
     fake = FakeProvider([call("best_talk", theme="it"), *PICK, *both])
-    event = proposal(turn_of(fake, project(tmp_path), **BOTH))
+    event = proposal(turn_of(fake, project(tmp_path), TEXT, **BOTH))
     assert event["output"] == {"vertical": True, "captions": True}
     assert event["summary"].endswith("Also: vertical on, captions on.")
     assert "the export settings (captions): call" in fake.requests[-1]["messages"][-1]["content"]
@@ -32,7 +40,7 @@ def test_a_named_setting_the_model_leaves_out_is_asked_for_again(tmp_path: Path)
 
 def test_a_named_setting_still_left_out_is_named_in_the_not_done_line(tmp_path: Path) -> None:
     fake = FakeProvider([call("best_talk", theme="it"), *PICK, vertical(), vertical()])
-    event = proposal(turn_of(fake, project(tmp_path), **BOTH))
+    event = proposal(turn_of(fake, project(tmp_path), TEXT, **BOTH))
     assert event["output"] == {"vertical": True}
     assert event["summary"].endswith(
         "Also: vertical on. Not done yet: the export settings (captions). Ask for that next."
@@ -42,7 +50,7 @@ def test_a_named_setting_still_left_out_is_named_in_the_not_done_line(tmp_path: 
 def test_two_set_output_ops_in_one_proposal_are_one_op(tmp_path: Path) -> None:
     rest = edit({"op": "set_output", "vertical": True}, {"op": "set_output", "captions": True})
     fake = FakeProvider([call("best_talk", theme="it"), *PICK, rest])
-    event = proposal(turn_of(fake, project(tmp_path), **BOTH))
+    event = proposal(turn_of(fake, project(tmp_path), TEXT, **BOTH))
     assert event["output"] == {"vertical": True, "captions": True}
     assert "Not done" not in event["summary"]
 
@@ -50,16 +58,37 @@ def test_two_set_output_ops_in_one_proposal_are_one_op(tmp_path: Path) -> None:
 def test_a_message_that_names_one_setting_is_asked_as_before(tmp_path: Path) -> None:
     """One setting named: any output counts as done, and a second set_output is not taken."""
     plain = FakeProvider([call("best_talk", theme="it"), *PICK, vertical()])
-    event = proposal(turn_of(plain, project(tmp_path), **ONE))
+    event = proposal(turn_of(plain, project(tmp_path), TEXT, **ONE))
     assert event["output"] == {"vertical": True} and "Not done" not in event["summary"]
     spare = FakeProvider(
         [call("best_talk", theme="it"), *PICK, vertical(), vertical(captions=True)]
     )
     again = tmp_path / "again"  # a folder of its own: the first run's read of the talk is cached
     again.mkdir()
-    other = proposal(turn_of(spare, project(again), **ONE))
+    other = proposal(turn_of(spare, project(again), TEXT, **ONE))
     assert {**other, "id": 0} == {**event, "id": 0}  # the ids differ by the turn
     assert len(spare.requests) == len(plain.requests)  # the second reply is never asked for
+
+
+@pytest.mark.parametrize("text", LOOSE)
+def test_ordinary_words_of_the_message_name_no_setting(text: str, tmp_path: Path) -> None:
+    """The reader named vertical only: no other setting is required, so the turn is the one-setting
+    turn of main (no ask again, no "Not done" line)."""
+    base = FakeProvider([call("best_talk", theme="it"), *PICK, vertical()])
+    event = proposal(turn_of(base, project(tmp_path), TEXT, **ONE))
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, vertical(), vertical()])
+    got = proposal(turn_of(fake, project(loose), text, **ONE))
+    assert got["output"] == {"vertical": True} and "Not done" not in got["summary"]
+    assert got["summary"] == event["summary"]
+    assert len(fake.requests) == len(base.requests)
+
+
+def test_without_a_reading_of_the_settings_nothing_is_required(tmp_path: Path) -> None:
+    fake = FakeProvider([call("best_talk", theme="it"), *PICK, vertical()])
+    event = proposal(turn_of(fake, project(tmp_path), TEXT, output=True, **TOPIC))
+    assert event["output"] == {"vertical": True} and "Not done" not in event["summary"]
 
 
 @pytest.mark.parametrize(
@@ -86,7 +115,7 @@ def test_odd_readings_and_ops_end_in_a_proposal(
     fields: dict[str, Any], rest: list[Reply], tmp_path: Path
 ) -> None:
     fake = FakeProvider([call("best_talk", theme="it"), *PICK, *rest, *rest])
-    turn = turn_of(fake, project(tmp_path), **fields)
+    turn = turn_of(fake, project(tmp_path), TEXT, **fields)
     assert turn.status == "done", turn.error
     assert proposal(turn)["kind"] == "proposal"
 
