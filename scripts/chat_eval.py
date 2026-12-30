@@ -62,7 +62,12 @@ and the ``by_talk`` that
 the dialogue marks (:func:`cutpoint.assistant.dialogue_only.offer` returned true), False when
 it was asked and did not, None when it was not asked (the turn failed before it), when it
 raised, or when the tree has
-no such function; a timed-out turn's thread may set it for the next run. ``--without KEY``
+no such function; a timed-out turn's thread may set it for the next run. ``follow_ups`` holds
+one entry per answer to one of the reader's follow-up questions (``kind`` ``values``, the export
+settings' values: the ``named`` asked, the reply's ``given`` values and what was ``parsed``; or
+``kind`` ``more``, whether a dialogue-only request asks for more: its ``given`` and ``parsed``
+bool); empty when none was asked, a cached answer included, or when the tree has no such
+functions. ``--without KEY``
 (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
@@ -941,6 +946,31 @@ def _plain(obj: Any) -> Any:
     return asdict(obj) if is_dataclass(obj) and not isinstance(obj, type) else obj
 
 
+def _cut(value: str, size: int) -> str:
+    return value[:size].encode("utf-8", "replace").decode("utf-8")  # no lone surrogate
+
+
+def _kept(value: Any) -> Any:
+    if isinstance(value, str):
+        return _cut(value, 20)
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and -1e15 < value < 1e15:  # no NaN, inf or huge int
+        return value
+    return type(value).__name__
+
+
+def _cut_listing(listing: Any) -> Any:
+    """A reply's ``settings`` (or ``values``) bounded: a list's strings or a mapping's string
+    keys, up to 12, each cut to 20 characters; None for any other shape."""
+    if isinstance(listing, list):
+        return [_cut(s, 20) for s in listing if isinstance(s, str)][:12]
+    if isinstance(listing, dict):
+        items = [(k, v) for k, v in listing.items() if isinstance(k, str)][:12]
+        return {_cut(k, 20): _kept(v) for k, v in items}
+    return None
+
+
 def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
     """What to keep of an intent reader's ``reply`` and its :func:`parse` result ``found`` (None
     for a reply it does not take): the short fields that say what was read, no other text.
@@ -948,30 +978,11 @@ def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
     only when the reply has it; ``flags`` and ``numbers`` the true and numeric fields of
     ``found``, by name, whatever fields its tree has."""
 
-    def cut(value: str, size: int) -> str:
-        return value[:size].encode("utf-8", "replace").decode("utf-8")  # no lone surrogate
-
     def short(name: str, size: int) -> str | None:
         value = reply.get(name)
-        return cut(value, size) if isinstance(value, str) else None
+        return _cut(value, size) if isinstance(value, str) else None
 
-    def kept(value: Any) -> Any:
-        if isinstance(value, str):
-            return cut(value, 20)
-        if value is None or isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)) and -1e15 < value < 1e15:  # no NaN, inf or huge int
-            return value
-        return type(value).__name__
-
-    settings: Any = reply.get("settings")
-    if isinstance(settings, list):
-        settings = [cut(s, 20) for s in settings if isinstance(s, str)][:12]
-    elif isinstance(settings, dict):
-        items = [(k, v) for k, v in settings.items() if isinstance(k, str)][:12]
-        settings = {cut(k, 20): kept(v) for k, v in items}
-    else:
-        settings = None
+    settings = _cut_listing(reply.get("settings"))
     values = (
         {f.name: getattr(found, f.name, None) for f in fields(found)}
         if is_dataclass(found) and not isinstance(found, type)
@@ -1053,6 +1064,7 @@ class Runner:
         self.send_backs: list[dict[str, Any]] = []  # the turn's, as the hook is told of them
         self.reads: list[dict[str, Any]] = []  # the turn's intent reader replies, as parsed
         self.built: bool | None = None  # the turn's dialogue_only.offer results (None: no call)
+        self.follows: list[dict[str, Any]] = []  # the turn's follow-up answers, as parsed
         self.projects_dir, self.fixtures, self.timeout = projects_dir, fixtures, timeout
         self.project_map = project_map or {}
         self.staged: dict[str, Path | None] = {}
@@ -1074,6 +1086,14 @@ class Runner:
             dialogue_only = None
         offer = getattr(dialogue_only, "offer", None)
         offers = () if offer is None else ((dialogue_only, "offer", self.noting_offers(offer)),)
+        follows = tuple(
+            (intent_reader, name, noting(fn))
+            for name, noting in (
+                ("parse_values", self.noting_values),
+                ("parse_more", self.noting_more),
+            )
+            if (fn := getattr(intent_reader, name, None)) is not None
+        )
         stubs = (
             fixture_stubs(self.durations) if self.projects_dir is None else contextlib.nullcontext()
         )
@@ -1086,6 +1106,7 @@ class Runner:
                 (proposing, "SEND_BACK_SEEN", self.note_send_back),
                 (intent_reader, "parse", self.noting_reads(intent_reader.parse)),
                 *offers,
+                *follows,
             ),
         ):
             self.app = ui.create_app(PORT)
@@ -1111,6 +1132,47 @@ class Runner:
                     self.reads.append(read_note(reply, found))
             except Exception:  # a note never changes the turn
                 logger.debug("chat_eval: intent reply not noted", exc_info=True)
+            return found
+
+        return noting
+
+    def noting_values(self, parse: Callable[..., Any]) -> Callable[..., Any]:
+        """``parse_values`` that also notes each answer in :attr:`follows`; the result and what
+        it raises are its own, whatever the note does."""
+
+        def noting(reply: Any, named: Any, *args: Any, **kwargs: Any) -> Any:
+            found = parse(reply, named, *args, **kwargs)
+            try:
+                given = reply.get("values") if isinstance(reply, dict) else None
+                self.follows.append(
+                    {
+                        "kind": "values",
+                        "named": [_cut(n, 20) for n in named if isinstance(n, str)][:12],
+                        "given": _cut_listing(given),
+                        "parsed": _cut_listing(found) if isinstance(found, dict) else None,
+                    }
+                )
+            except Exception:  # a note never changes the turn
+                logger.debug("chat_eval: follow-up values not noted", exc_info=True)
+            return found
+
+        return noting
+
+    def noting_more(self, parse: Callable[..., Any]) -> Callable[..., Any]:
+        """``parse_more`` that also notes each answer in :attr:`follows`; the result and what
+        it raises are its own, whatever the note does."""
+
+        def noting(reply: Any, *args: Any, **kwargs: Any) -> Any:
+            found = parse(reply, *args, **kwargs)
+            try:
+                given = None
+                if isinstance(reply, dict) and "more" in reply:
+                    more = reply["more"]
+                    given = more if isinstance(more, bool) else type(more).__name__
+                parsed = found if isinstance(found, bool) else None
+                self.follows.append({"kind": "more", "given": given, "parsed": parsed})
+            except Exception:  # a note never changes the turn
+                logger.debug("chat_eval: follow-up more not noted", exc_info=True)
             return found
 
         return noting
@@ -1199,6 +1261,7 @@ class Runner:
         self.send_backs = []
         self.reads = []
         self.built = None
+        self.follows = []
         t0 = time.perf_counter()
         r = self.client.post(
             f"/api/projects/{p.name}/assistant/turns",
@@ -1239,6 +1302,7 @@ class Runner:
             ],
             "intent": _plain(getattr(turn, "intent", None)),
             "reader": list(self.reads),
+            "follow_ups": list(self.follows),
             "code_built": self.built,
             "before": before,
             "before_edges": {cli.get(k, k): v for k, v in before_edges.items()},
