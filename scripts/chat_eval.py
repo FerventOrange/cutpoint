@@ -64,7 +64,8 @@ it was asked and did not, None when it was not asked (the turn failed before it)
 raised, or when the tree has
 no such function; a timed-out turn's thread may set it for the next run. ``follow_ups`` holds
 one entry per answer to one of the reader's follow-up questions (``kind`` ``values``, the export
-settings' values: the ``named`` asked, the reply's ``given`` values and what was ``parsed``, each
+settings' values: the ``named`` asked when the function is given names, the ``given`` values
+(the reply's ``values``, or the reply when it has no such key) and what was ``parsed``, each
 bounded as ``settings`` is; or ``kind`` ``more``, whether a dialogue-only request asks for more:
 its ``given`` (the bool, a type name for another value, None without one) and the ``parsed``
 bool or None); empty when none was asked, a cached answer included, or when the tree has no such
@@ -1139,17 +1140,25 @@ class Runner:
         return noting
 
     def noting_values(self, parse: Callable[..., Any]) -> Callable[..., Any]:
-        """``parse_values`` that also notes each answer in :attr:`follows`; the result and what
-        it raises are its own, whatever the note does."""
+        """``parse_values`` that also notes each answer in :attr:`follows`, whatever arguments
+        its tree's function takes after the reply (``named`` is noted when it is given the
+        names; ``given`` is the reply's ``values``, or the reply itself when it has none); the
+        result and what it raises are its own, whatever the note does."""
 
-        def noting(reply: Any, named: Any, *args: Any, **kwargs: Any) -> Any:
-            found = parse(reply, named, *args, **kwargs)
+        def noting(reply: Any, *args: Any, **kwargs: Any) -> Any:
+            found = parse(reply, *args, **kwargs)
             try:
-                given = reply.get("values") if isinstance(reply, dict) else None
+                given = reply.get("values", reply) if isinstance(reply, dict) else None
+                named = args[0] if args else kwargs.get("named")
+                asked = (
+                    {}
+                    if named is None
+                    else {"named": [_cut(n, 20) for n in named if isinstance(n, str)][:12]}
+                )
                 self.follows.append(
                     {
                         "kind": "values",
-                        "named": [_cut(n, 20) for n in named if isinstance(n, str)][:12],
+                        **asked,
                         "given": _cut_listing(given),
                         "parsed": _cut_listing(found) if isinstance(found, dict) else None,
                     }

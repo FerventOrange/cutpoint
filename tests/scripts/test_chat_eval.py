@@ -1297,7 +1297,7 @@ def test_the_values_wrapper_notes_names_given_and_parsed_and_is_put_back(
 def test_the_values_wrapper_answers_and_raises_as_the_function_does(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A reply that is no dict notes ``given`` None; what the function raises goes through."""
+    """No dict: ``given`` None; no ``values`` key: the reply; the function's error is its own."""
     from cutpoint.assistant import intent_reader  # noqa: PLC0415
 
     _fake_follow_ups(monkeypatch)
@@ -1310,7 +1310,7 @@ def test_the_values_wrapper_answers_and_raises_as_the_function_does(
         }
         with pytest.raises(ValueError, match="values' own"):
             intent_reader.parse_values("raise", ["captions"])
-    assert [f["given"] for f in runner.follows] == [None, None]
+    assert [f["given"] for f in runner.follows] == [None, {"other": 1}]
     assert runner.follows[0]["parsed"] is None
 
 
@@ -1363,6 +1363,45 @@ def test_a_run_records_the_follow_ups_of_its_turn_only(
     runner.follows.append({"kind": "more", "given": True, "parsed": True})
     data = ce.run_all(runner, [CASE, {**CASE, "id": "t-next"}])
     assert [data["cases"][k]["runs"][0]["follow_ups"] for k in ("t-remove-2", "t-next")] == [[], []]
+
+
+def test_the_values_wrapper_takes_a_function_of_the_reply_alone(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the wrapper required names and raised on a ``parse_values(reply)`` (#2290)."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    def parse_values(reply: Any) -> Any:
+        return {k: v == "on" for k, v in reply.items() if v != "none"}
+
+    monkeypatch.setattr(intent_reader, "parse_values", parse_values, raising=False)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"captions": "off", "vertical": "on", "loudnorm": "none"}  # no "values" key
+    with runner.session():
+        assert intent_reader.parse_values(reply) == {"captions": False, "vertical": True}
+        with pytest.raises(TypeError):
+            intent_reader.parse_values(reply, ["captions"])  # the function's own error
+    assert runner.follows == [
+        {
+            "kind": "values",
+            "given": {"captions": "off", "vertical": "on", "loudnorm": "none"},
+            "parsed": {"captions": False, "vertical": True},
+        }
+    ]
+
+
+def test_the_values_wrapper_notes_names_given_by_keyword_and_none_for_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``named=`` is noted like a second argument; a ``named`` of None leaves the key out."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        intent_reader.parse_values({"values": {}}, named=["captions"])
+        intent_reader.parse_values({"values": {}}, named=None)
+    assert [f.get("named", "absent") for f in runner.follows] == [["captions"], "absent"]
 
 
 def test_a_run_records_a_follow_up_answered_in_its_turn(
