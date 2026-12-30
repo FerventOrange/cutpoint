@@ -58,7 +58,11 @@ reading included, or when its reply is no JSON object). Not seen from here: a re
 or timed out (its thread, left running by a timed-out turn, may add its entry to the next run's),
 and the ``by_talk`` that
 :class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
-(``intent`` has the final one). ``code_built`` says whether code built the turn's proposal from
+(``intent`` has the final one). A reading is not the same every time: between two runs of one
+prompt a few cases were read differently (2 to 5 of the 132 cases then in cases.json, local
+qwen3.5:9b, 2026-12-30), so a prompt's effect on readings is its difference from a same-prompt
+run made beside it, not from one earlier run. ``code_built`` says whether code built the
+turn's proposal from
 the dialogue marks (:func:`cutpoint.assistant.dialogue_only.offer` returned true), False when
 it was asked and did not, None when it was not asked (the turn failed before it), when it
 raised, or when the tree has
