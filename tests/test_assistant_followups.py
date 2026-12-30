@@ -228,6 +228,21 @@ def test_another_ask_goes_to_the_model_alone(tmp_path: Path) -> None:
     assert "the colors" in rest and "export settings" not in rest
 
 
+def test_a_setting_the_model_was_not_asked_for_and_nobody_named_is_left_out(
+    tmp_path: Path,
+) -> None:
+    """The model asked for the colors alone also sends a vertical the message never names: the
+    filter of the model's ops keeps vertical, the reader's settings op does not take it."""
+    script = Script(
+        {**THEMED, "color": True, "settings": ["captions"]}, values={"values": {"captions": "on"}}
+    )
+    model = {"op": "set_output", "captions": False, "vertical": True}
+    chat = [edit({"op": "color", "mode": "auto"}, model)]
+    fake, turn = themed(tmp_path, "their work, brighter colours, with subtitles", script, chat)
+    assert "export settings" not in fake.requests[-1]["messages"][-1]["content"]
+    assert proposal(turn)["output"] == {"captions": True}
+
+
 def test_settings_the_picks_cannot_take_are_left_to_the_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -395,6 +410,11 @@ def test_a_provider_without_schemas_is_asked_for_json_in_words() -> None:
     for r in fake.requests:
         assert r["schema"] is None and "Reply with JSON only" in r["messages"][0]["content"]
         assert r["deterministic"] and r["messages"][1] == {"role": "user", "content": "t"}
+    values, more = (r["messages"][0]["content"] for r in fake.requests)
+    # each shape shown is a safe one to copy: no valid value, or the model's turn
+    assert values.endswith('{"values":{"captions":"on|off"}}')
+    assert more.endswith('in this shape: {"more":true}')
+    assert intent_reader.parse_values({"values": {"captions": "on|off"}}, ["captions"]) is None
 
 
 def test_the_schemas_hold_the_named_settings_only() -> None:

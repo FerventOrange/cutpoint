@@ -823,12 +823,19 @@ class ToolCalls(TurnHost):
         mapped, _left = self._asked_output(mapped)
         sent = [o for o in (mapped if isinstance(mapped, list) else []) if isinstance(o, dict)]
         if (code := next((o for o in picked.ops if o["op"] == "set_output"), None)) is not None:
-            # one set_output: the fields of the model's that the filter above keeps, with the
-            # values code read for the settings the reader named (#2278)
-            joined = {k: v for o in sent if o.get("op") == "set_output" for k, v in o.items()}
-            joined |= code
-            both = [joined if o is code else o for o in picked.ops]
-            if joined != code and self._with_picks(picked, both)[0] is not None:
+            # one set_output: the values code read for the settings the reader named (#2278),
+            # with the model's for the others the message names (the regexes found them); the
+            # filter above keeps vertical and captions whatever the message names
+            extra = set(self._read_settings or ()) - set(code)
+            joined = {
+                k: v
+                for o in sent
+                if o.get("op") == "set_output"
+                for k, v in o.items()
+                if k in extra
+            }
+            both = [{**code, **joined} if o is code else o for o in picked.ops]
+            if joined and self._with_picks(picked, both)[0] is not None:
                 picked.ops = both
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}

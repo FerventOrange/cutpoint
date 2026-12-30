@@ -305,15 +305,17 @@ Examples:
 "Lass nur die Stellen drin, wo jemand redet." -> {"more":false}
 "人が話しているところ以外は全部消して" -> {"more":false}
 "garde seulement les conversations, plus le moment où le chien aboie" -> {"more":true}
-"deja solo lo hablado, pero únicamente en los primeros diez minutos" -> {"more":true}
-"reduce it to people talking, then open with the funniest exchange" -> {"more":true}"""
+"quédate solo con lo que se habla y ponle subtítulos" -> {"more":true}
+"nothing but people chatting, trimmed to roughly sixty seconds" -> {"more":true}"""
 MORE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {"more": {"type": "boolean"}},
     "required": ["more"],
     "additionalProperties": False,
 }
-MORE_JSON_ONLY = '\nReply with JSON only, no other text, in this shape: {"more":false}'
+# the shape shows true, the safe answer (the model's turn), as ONE_JSON_ONLY shows "several": a
+# model that copies it does not have code drop the rest of the request
+MORE_JSON_ONLY = '\nReply with JSON only, no other text, in this shape: {"more":true}'
 
 
 def values_prompt(named: Sequence[str]) -> str:
