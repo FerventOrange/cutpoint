@@ -88,6 +88,63 @@ def test_output_is_compares_the_set_output_fields() -> None:
     assert ce.check_output_is({"vertical": True}, outcome(None)) == "no set_output op"
 
 
+def test_output_is_lets_an_unasked_field_through_only_when_it_changes_nothing() -> None:
+    def sent(**fields: object) -> dict:
+        return outcome(["h001"], ops=[{"op": "set_output", "loudnorm": True, **fields}])
+
+    want = {"loudnorm": True}
+    for field in ("vertical", "captions"):
+        assert ce.check_output_is(want, sent(**{field: False})) is None
+        for odd in (True, 0, "false", "", None, []):  # only a boolean false changes nothing
+            assert ce.check_output_is(want, sent(**{field: odd})) == (
+                f"set_output {field}={odd!r} (not asked)"
+            )
+    # a false of these is a change (the Export panel has them on) or no value of the field
+    for field, value in (
+        ("smart_tail", False),
+        ("speech_aware", False),
+        ("transition", "cut"),
+        ("transition", False),
+        ("unknown", False),
+    ):
+        assert ce.check_output_is(want, sent(**{field: value})) == (
+            f"set_output {field}={value!r} (not asked)"
+        )
+    quiet = outcome(["h001"], ops=[{"op": "set_output", "captions": True, "loudnorm": False}])
+    assert ce.check_output_is({"captions": True}, quiet) == (
+        "set_output loudnorm=False (not asked)"
+    )
+    # an asked false must still be sent
+    assert ce.check_output_is({"loudnorm": True, "captions": False}, sent()) == (
+        "set_output captions=None"
+    )
+
+
+def test_the_fields_whose_false_changes_nothing_are_off_in_the_export_panel() -> None:
+    """Guard for ``NO_OP_WHEN_FALSE``: the Export panel's default of each is off, and no other
+    boolean set_output field's is (an unasked ``loudnorm: false`` switches loudness
+    normalisation off for the user, and passed the check when it asked ``output_flags``)."""
+    import cutpoint  # noqa: PLC0415
+
+    source = (Path(cutpoint.__file__).parent / "web" / "app.js").read_text("utf-8")
+    block = source[source.index("const OPT_DEFAULTS = {") :]
+    block = block[: block.index("};")]
+    defaults = dict(re.findall(r"(\w+): (true|false)\b", block))
+    booleans = [k for k, values in ops.OUTPUT_FIELDS.items() if values == (True, False)]
+    assert set(booleans) <= set(defaults), "a boolean output field has no Export panel default"
+    assert sorted(ce.NO_OP_WHEN_FALSE) == sorted(k for k in booleans if defaults[k] == "false")
+
+
+def test_output_is_themed_captions_and_cuts_with_vertical_false() -> None:
+    """The themed request for "captions and hard cuts" whose proposal also sends
+    ``vertical: false`` was counted as a failure (issue #2278's bench)."""
+    prop = outcome(
+        ["h001"],
+        ops=[{"op": "set_output", "captions": True, "transition": "cut", "vertical": False}],
+    )
+    assert ce.check_output_is({"captions": True, "transition": "cut"}, prop) is None
+
+
 def test_removal_checks() -> None:
     out = outcome(["h001", "h003"])
     assert ce.removed(out) == ["h002"]
