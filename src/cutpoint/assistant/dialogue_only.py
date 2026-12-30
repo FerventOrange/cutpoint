@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from cutpoint.assistant.intent_reader import IntentReader
 
 MAX_SUMMARY = 500  # as offers.MAX_SUMMARY: the page's summary of a proposal
+# Said of every proposal of code's, whatever else the message asked: only the removals are made,
+# so a new order, a trim or a clip to add is never dropped without a word (#2278)
+ONLY_REMOVALS = "Only removals were made; ask next to reorder, trim or add clips."
 
 # the fields a dialogue-only reading may set: any other one asks for more than the marks give
 # (a length, an export setting, a question), which only the model's turn does
@@ -106,7 +109,7 @@ def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
         return False
     kept = len(main.get("after") or [])
     left = len(rows) - len(known)
-    line = kept_line(kept - left, len(rows) - kept, left)
+    line = f"{kept_line(kept - left, len(rows) - kept, left)} {ONLY_REMOVALS}"
     note = turn._edge_note(main, MAX_SUMMARY - len(line) - 1)
     turn._noted(main)
     event = {"kind": "proposal", **turn._numbered("p", f"{line} {note}".strip(), main)}
