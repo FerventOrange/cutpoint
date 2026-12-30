@@ -292,7 +292,7 @@ Examples:
             "sin subtítulos, y que los clips terminen solos",
             {"edit": True, "output": True, "settings": {"captions": "off", "smart_tail": "on"}},
         ),
-        ("export it as an instagram reel with subtitles", {"edit": True, "output": True}),
+        ("put it up on tiktok and even out the volume", {"edit": True, "output": True}),
         (
             "drop clip 4 and play the rest from last to first",
             {"edit": True, "remove": True, "other": True},
