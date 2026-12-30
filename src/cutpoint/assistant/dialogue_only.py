@@ -6,7 +6,8 @@ model is asked: the rows whose moment a talk stretch nominated or widened
 (:mod:`cutpoint.dialogue_mark`) stay in their order, the other moments are removed and a clip
 that is no analysed moment stays as it is (#2278). The model can tell a dialogue bit only by its
 label and snippet; the marks say it exactly. A sequence with no marked row, or nothing to remove,
-is left to the model as before.
+is left to the model as before, and so is a message the reader's follow-up question finds asks
+for more than the dialogue.
 """
 
 from __future__ import annotations
@@ -86,13 +87,24 @@ def about_talk(text: str, reader: IntentReader | None) -> bool:
     return last is not None and last[0] == text and last[1].kind in _KINDS
 
 
+def nothing_more(turn: TurnHost, reader: IntentReader | None) -> bool:
+    """Whether the reader's follow-up question (:meth:`IntentReader.asks_more`) finds that the
+    turn's message asks for nothing beyond the dialogue: another clip, a part, an order beside
+    it is the model's turn. False for a true, no answer or no reader, the complete side (#2278).
+    Asked last, on a turn code would build only, so no other turn makes the extra request."""
+    if reader is None:
+        return False
+    return reader.asks_more(turn.text, lambda: turn.status != "running") is False
+
+
 def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     """Propose the sequence without its moments that are not dialogue, when the message asks for
     it (:func:`asked`): a row is matched to its moment by its id, as the page's badge finds it;
     a moment that is not :func:`marked` goes, a marked one stays, and a row of no moment (added
     by hand, a range, a piece with an id of its own) stays as it is: nothing says what it is.
-    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed
-    or the removals do not apply: the model's turn goes on."""
+    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed,
+    the removals do not apply or the message asks for more (:func:`nothing_more`, asked last):
+    the model's turn goes on."""
     rows = turn.project.segments
     if not rows or not asked(turn.intent) or not about_talk(turn.text, reader):
         return False
@@ -105,7 +117,7 @@ def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     if not dialogue or not gone:
         return False
     main = turn._checked_real([{"op": "remove", "id": i} for i in gone])[0]
-    if main is None:
+    if main is None or not nothing_more(turn, reader):
         return False
     kept = len(main.get("after") or [])
     left = len(rows) - len(known)

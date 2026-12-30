@@ -63,6 +63,13 @@ class _Reader:
         self.last = (text, subject) if found is not None and subject is not None else None
         return found
 
+    more: bool | None = False  # the answer to whether the message asks for more
+    asked_more = 0
+
+    def asks_more(self, text: str, cancelled: Any = None) -> bool | None:
+        self.asked_more += 1
+        return self.more
+
 
 def turn(
     fields: dict[str, Any],
@@ -354,6 +361,8 @@ def test_the_bench_case_passes_its_checks_offline(
     def step(messages: list[dict[str, Any]]) -> Reply:
         if messages[0]["content"].startswith(intent_reader.PROMPT):
             return Reply(read, [], {})
+        if messages[0]["content"].startswith(intent_reader.MORE_PROMPT):
+            return Reply(json.dumps({"more": False}), [], {})
         return Reply("Here is what I would do.", [], {})
 
     fake = FakeProvider([step] * 8)
@@ -363,4 +372,4 @@ def test_the_bench_case_passes_its_checks_offline(
     runner = ce.Runner(fake, ce.Budget(), work)
     run = ce.run_all(runner, [CASES[cid]])["cases"][cid]["runs"][0]
     assert {k: v for k, v in run["checks"].items() if v is not None} == {}
-    assert run["requests"] == 1  # the reader's alone
+    assert run["requests"] == 2  # the reader's alone: its reading and whether it asks for more

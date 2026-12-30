@@ -352,6 +352,12 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   gets the picker offered first, and the model decides; a message about a topic or the talk that
   asks for no new clips keeps it on offer. A filled edit that cannot set the export settings you
   named says so.
+- After such a themed pick, the export settings the reading of your message names are set by
+  Cutpoint with the values a short second reading of your message gives (on, off, fade or cut;
+  an off is sent as off, also for loudness normalisation, which the Export panel turns on by
+  default); the chat model's own values for them are not used. A setting only the chat's word
+  match finds (not the reading) is left to the model as before. Without that reading
+  (`assistant.read_intent` off, a failed or invalid answer) the model sets them as before.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
   name ("the sponsor read") and the chat can still add it.
@@ -394,7 +400,9 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   the reading of your message, so not with `assistant.read_intent` off): the clips of
   moments a talk stretch made or widened stay in their order, the other moments are removed and
   a clip that is not an analysed moment (added by hand, a range) stays as it is, as one proposal
-  to review. It says that only removals were made: ask next to reorder, trim or add clips.
+  to review. It says that only removals were made: ask next to reorder, trim or add clips. A
+  short second reading first checks that your message asks for nothing more (another clip, a
+  part, an order); when it does, or gives no answer, the chat model does the request.
 
 </details>
 

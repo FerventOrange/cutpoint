@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from cutpoint.assistant import best_talk, context, intent, lookfor, watch
+    from cutpoint.assistant.intent_reader import IntentReader
     from cutpoint.assistant.providers import Provider
     from cutpoint.assistant.session import Project
 
@@ -35,6 +36,8 @@ class TurnHost(Protocol):
     _found_words: bool
     _read_talk: bool  # best_talk was called in this turn
     _model_read: intent.Intent | None  # the reader's own reading (None: no reader or none)
+    reader: IntentReader | None  # the turn's intent reader, for its follow-up questions
+    _read_settings: tuple[str, ...] | None  # the export settings the message names, if read
     _picked: best_talk.Picked | None  # its picks, until they are proposed
     _unpicked: bool  # it picked nothing and the turn went on
     _splice: str | None
