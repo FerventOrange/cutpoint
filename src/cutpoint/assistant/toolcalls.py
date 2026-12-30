@@ -724,6 +724,15 @@ class ToolCalls(TurnHost):
                 f"error: the conversations found could not be put into the sequence: {problem}. "
                 "Tell the user",
             )
+        if values := self._output_values(picked):
+            # the reading decides the settings it mentions (#2278): the model is not asked for
+            # them, but still for one only the regexes found, as before (ToolCalls._rest joins it)
+            before = picked.also
+            if set(self._read_settings or ()) <= set(values):
+                picked.also = tuple(a for a in before if "set_output" not in a.ops)
+            picked.ops = [{"op": "set_output", **values}]
+            if self._with_picks(picked, picked.ops)[0] is None:
+                picked.ops, picked.also = [], before
         self._picked = picked
         self._talks = False
         if picked.doable():
@@ -755,6 +764,27 @@ class ToolCalls(TurnHost):
         )
 
     # -- the picks and the rest of the message -------------------------------------------
+    def _output_values(self, picked: best_talk.Picked) -> dict[str, bool | str]:
+        """The values of the export settings the message mentions, which code sets beside the
+        picks itself (#2278), as the reader's follow-up question reads them
+        (:meth:`IntentReader.settings_values`: it decides, also of a setting the reading did not
+        name, as one only turned off is not); ``{}``, and nothing asked, unless the reader's own
+        reading asks for the export or names a setting and the merged reading is a themed pick
+        (``by_talk``). ``{}`` too for an answer that is not valid or mentions no setting: the
+        turn goes on as before, the model asked for the settings."""
+        # the reader's own reading only: the regexes' word table is loose on purpose ("talk" is
+        # speech_aware), to keep the fields of a model's op, not to have code ask
+        read, reader = self._model_read, self.reader
+        if (
+            reader is None
+            or read is None
+            or not (read.output or read.settings)
+            or self.intent.by_talk is None
+        ):
+            return {}
+        got = reader.settings_values(self.text, lambda: self.status != "running")
+        return {k: v for k, v in (got or {}).items() if k in ops.OUTPUT_FIELDS}
+
     def _with_picks(
         self, picked: best_talk.Picked, ops: Iterable[Mapping[str, Any]] = ()
     ) -> tuple[dict[str, Any] | None, str]:
@@ -788,6 +818,22 @@ class ToolCalls(TurnHost):
         mapped, problem = _real_ops(args.get("ops"), self.table)
         mapped = _model_snaps(mapped)  # the model's ops
         mapped, _left = self._asked_output(mapped)
+        sent = [o for o in (mapped if isinstance(mapped, list) else []) if isinstance(o, dict)]
+        if (code := next((o for o in picked.ops if o["op"] == "set_output"), None)) is not None:
+            # one set_output: the values code read for the settings the reader named (#2278),
+            # with the model's for the others the message names (the regexes found them); the
+            # filter above keeps vertical and captions whatever the message names
+            extra = set(self._read_settings or ()) - set(code)
+            joined = {
+                k: v
+                for o in sent
+                if o.get("op") == "set_output"
+                for k, v in o.items()
+                if k in extra
+            }
+            both = [{**code, **joined} if o is code else o for o in picked.ops]
+            if joined and self._with_picks(picked, both)[0] is not None:
+                picked.ops = both
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}
         ops = [

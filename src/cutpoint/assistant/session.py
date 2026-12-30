@@ -515,7 +515,8 @@ class Turn(Prompting, ToolCalls, Proposing):
     def _run(self) -> None:
         try:
             self._read_intent()
-            if dialogue_only.offer(self, self.reader):  # from the dialogue marks: no model call
+            # from the dialogue marks: one reader question, no chat-model call
+            if dialogue_only.offer(self, self.reader):
                 self._finish("done")
             else:
                 self._loop()

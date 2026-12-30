@@ -63,6 +63,13 @@ class _Reader:
         self.last = (text, subject) if found is not None and subject is not None else None
         return found
 
+    more: bool | None = False  # the answer to whether the message asks for more
+    asked_more = 0
+
+    def asks_more(self, text: str, cancelled: Any = None) -> bool | None:
+        self.asked_more += 1
+        return self.more
+
 
 def turn(
     fields: dict[str, Any],
@@ -248,6 +255,21 @@ def test_what_no_reading_tells_apart_is_still_built_from_the_marks(
     assert fake.requests == [] and len(proposals(t)) == 1
 
 
+@pytest.mark.parametrize(("text", "fields"), STILL_BUILT, ids=[t for t, _f in STILL_BUILT])
+def test_a_message_found_to_ask_more_gets_the_same_edit_and_says_the_rest_is_not_done(
+    monkeypatch: pytest.MonkeyPatch, text: str, fields: dict[str, Any]
+) -> None:
+    (plain,) = proposals(turn(fields, text=text)[0])
+    monkeypatch.setattr(_Reader, "more", True)
+    t, fake = turn(fields, text=text)
+    (p,) = proposals(t)
+    assert fake.requests == [] and p["ops"] == plain["ops"] and p["after"] == plain["after"]
+    assert p["summary"] == plain["summary"].replace(
+        dialogue_only.ONLY_REMOVALS, dialogue_only.REST_NOT_DONE
+    )
+    assert dialogue_only.REST_NOT_DONE in t.record()["reply"]
+
+
 @pytest.mark.parametrize(
     ("text", "fields"),
     [("only keep the dialogue bits", KEEP), ("start over with only the dialogue bits", START_OVER)],
@@ -354,6 +376,8 @@ def test_the_bench_case_passes_its_checks_offline(
     def step(messages: list[dict[str, Any]]) -> Reply:
         if messages[0]["content"].startswith(intent_reader.PROMPT):
             return Reply(read, [], {})
+        if messages[0]["content"].startswith(intent_reader.MORE_PROMPT):
+            return Reply(json.dumps({"more": False}), [], {})
         return Reply("Here is what I would do.", [], {})
 
     fake = FakeProvider([step] * 8)
@@ -363,4 +387,4 @@ def test_the_bench_case_passes_its_checks_offline(
     runner = ce.Runner(fake, ce.Budget(), work)
     run = ce.run_all(runner, [CASES[cid]])["cases"][cid]["runs"][0]
     assert {k: v for k, v in run["checks"].items() if v is not None} == {}
-    assert run["requests"] == 1  # the reader's alone
+    assert run["requests"] == 2  # the reader's alone: its reading and whether it asks for more

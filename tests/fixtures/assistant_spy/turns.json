@@ -1,0 +1,32 @@
+{
+  "themed-platform": {
+    "requests": 7,
+    "kinds": ["tool", "proposal"],
+    "requests_sha": "f05a779bc00807901e836284de6474120c8a406c0ff562b404e35c26257c8d5d",
+    "events_sha": "99651d1345afaba67105a81984d0ad8829806250fe22205ec408f230ce1405d2"
+  },
+  "general-settings": {
+    "requests": 1,
+    "kinds": ["proposal"],
+    "requests_sha": "46d12f6f89c15384f21ebf277a3ecc1477c90a45d8ec9565b4656748bbe6bf84",
+    "events_sha": "fa3dae04c212ccdc0198fc3227170381542eca00d81e1b119ccb533aefa69e29"
+  },
+  "dialogue-plain": {
+    "requests": 0,
+    "kinds": ["proposal"],
+    "requests_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "events_sha": "ccc8cd01346f646f2c84539db03b01f0e05cc44f4f8bfc4b7efb321283e0d820"
+  },
+  "length": {
+    "requests": 2,
+    "kinds": ["proposal"],
+    "requests_sha": "fcbc6ea877d35bb140179f45fb57bed3a4f8d65fbab8b69d418a1130f4ce78f7",
+    "events_sha": "b40a6e5a46e61f9017febb002b1a3ca533d841535a407b387dcc05d04a8d279e"
+  },
+  "remove": {
+    "requests": 1,
+    "kinds": ["proposal"],
+    "requests_sha": "7e5e1de8408048fb0b6054b9e84bbc4087301bf78aaa0202f577e14d110b2b88",
+    "events_sha": "0b77126474f6cd6f1dcf9b50496eb0fb9e9a000620a8d21f05512380a1cce2c0"
+  }
+}
