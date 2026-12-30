@@ -83,7 +83,18 @@ def about_talk(text: str, reader: IntentReader | None) -> bool:
     ("the funny ones") picks among the dialogue, which the marks do not tell. False without a
     reading of this text (no reader, a failed one), the conservative side."""
     last = reader.last if reader is not None else None
-    return last is not None and last[0] == text and last[1].kind in _KINDS
+    if last is None or last[0] != text or (subject := last[1].subject) is None:
+        return False
+    return subject.kind in _KINDS
+
+
+def nothing_else(text: str, reader: IntentReader | None) -> bool:
+    """Whether the model's reading of ``text`` says it asks for nothing beyond what the reading's
+    fields hold (its ``other`` false): an order, a part or another clip asked beside the dialogue
+    is the model's turn. False without that reading (no reader, a failed one, ``other`` left
+    out), the complete side (#2278)."""
+    last = reader.last if reader is not None else None
+    return last is not None and last[0] == text and last[1].other is False
 
 
 def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
@@ -91,10 +102,13 @@ def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     it (:func:`asked`): a row is matched to its moment by its id, as the page's badge finds it;
     a moment that is not :func:`marked` goes, a marked one stays, and a row of no moment (added
     by hand, a range, a piece with an id of its own) stays as it is: nothing says what it is.
-    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed
+    False, and nothing shown, when it is not asked, the reading does not say it asks for nothing
+    else (:func:`nothing_else`), no row is dialogue, nothing is to be removed
     or the removals do not apply: the model's turn goes on."""
     rows = turn.project.segments
     if not rows or not asked(turn.intent) or not about_talk(turn.text, reader):
+        return False
+    if not nothing_else(turn.text, reader):
         return False
     if intent.names_one_clip(turn.text):  # a clip named beside the dialogue ("and m7")
         return False

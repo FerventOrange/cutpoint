@@ -724,6 +724,13 @@ class ToolCalls(TurnHost):
                 f"error: the conversations found could not be put into the sequence: {problem}. "
                 "Tell the user",
             )
+        if values := self._output_values():
+            # the reading decides the settings it names (#2278): the model is not asked for them
+            output = [a for a in picked.also if "set_output" in a.ops]
+            picked.also = tuple(a for a in picked.also if a not in output)
+            picked.ops = [{"op": "set_output", **values}]
+            if self._with_picks(picked, picked.ops)[0] is None:
+                picked.ops, picked.also = [], (*output, *picked.also)
         self._picked = picked
         self._talks = False
         if picked.doable():
@@ -755,6 +762,16 @@ class ToolCalls(TurnHost):
         )
 
     # -- the picks and the rest of the message -------------------------------------------
+    def _output_values(self) -> dict[str, bool | str]:
+        """The export settings the reader read in this message, with their values, which code
+        sets beside the picks itself (#2278); ``{}`` when it read none, or when its own reading
+        or the merged one does not ask for the export (a contradictory reply, a word for what
+        the footage shows)."""
+        read, values = self._model_read, self._read_output
+        if read is None or not read.output or not self.intent.output or not values:
+            return {}
+        return {k: v for k, v in values.items() if k in ops.OUTPUT_FIELDS}
+
     def _with_picks(
         self, picked: best_talk.Picked, ops: Iterable[Mapping[str, Any]] = ()
     ) -> tuple[dict[str, Any] | None, str]:
@@ -790,6 +807,10 @@ class ToolCalls(TurnHost):
         mapped, _left = self._asked_output(mapped)
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}
+        read = next((op for op in picked.ops if op["op"] == "set_output"), None)
+        for op in mapped if read is not None and isinstance(mapped, list) else []:
+            if isinstance(op, dict) and op.get("op") == "set_output" and op != read:
+                logger.info("assistant: set_output %s as read, not %s", read, op)
         ops = [
             op
             for op in (mapped if isinstance(mapped, list) else [])

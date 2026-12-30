@@ -10,8 +10,9 @@ provider reports JSON-schema output (Ollama's ``format``, an OpenAI-compatible
 a window, a change or a share of the length, the time taken off and where, a shorter or longer
 length with no amount (schema 6, #1833), what the clips asked for are about (schema 8, #1870), a
 clip's length, a range kept or cut, the pauses and which clips they come out of (schema 9,
-#1462), the export and the settings it names (#1855) and the names; it copies numbers and does
-no sums, code checks them and the turn builds the ops.
+#1462), the export and the settings it names (#1855), on or off (schema 10, #2278), the names,
+and whether it asks for anything those fields do not hold (``other``, #2278); it copies numbers
+and does no sums, code checks them and the turn builds the ops.
 :func:`parse` keeps a valid reply, a
 field left out read as unread; anything else, an error, the deadline (:data:`LOCAL_DEADLINE_S`, :data:`HOSTED_DEADLINE_S`) or a
 cancelled turn gives None, and the turn reads the message with the regexes alone
@@ -49,7 +50,7 @@ from cutpoint.utils import json_object
 logger = logging.getLogger(__name__)
 
 # bump when the SCHEMA changes or a cached reading would mean something else (the cache key)
-INTENT_VERSION = 9
+INTENT_VERSION = 10
 LOCAL_DEADLINE_S = 25.0  # an Ollama on this machine
 HOSTED_DEADLINE_S = 15.0  # every other model: hosted, or on another machine
 MAX_TARGET_S = 36000.0  # a longer target is read as this (10 h)
@@ -67,8 +68,23 @@ PAUSES = ("none", "dead_air", "every_pause")
 PAUSES_CLIPS = ("none", "all", "named")
 SUBJECTS = ("none", "topic", "talk", "event", "quality")
 CLIPS = ("none", "new", "add", "add_one", "kept")
-# the export settings a message may name (ops.OUTPUT_FIELDS), for its set_output op (#1821)
-SETTINGS = ("vertical", "captions", "loudnorm", "transition", "smart_tail", "speech_aware")
+# the export settings a message may name (ops.OUTPUT_FIELDS), for its set_output op (#1821), and
+# the values it may ask for each (#2278): words, as a plain true is what a small model confuses
+# with "this setting was named". Every reply gives all six, NOT_NAMED for one the message does
+# not name: Anthropic's structured output makes every property of an object required, so a
+# mapping of the named ones only would have every setting named there
+NOT_NAMED = "none"
+SETTING_VALUES: dict[str, tuple[str, ...]] = {
+    "vertical": (NOT_NAMED, "on", "off"),
+    "captions": (NOT_NAMED, "on", "off"),
+    "loudnorm": (NOT_NAMED, "on", "off"),
+    "transition": (NOT_NAMED, "fade", "cut"),
+    "smart_tail": (NOT_NAMED, "on", "off"),
+    "speech_aware": (NOT_NAMED, "on", "off"),
+}
+SETTINGS = tuple(SETTING_VALUES)
+# the set_output value of each setting value read
+_ON_OFF = {"on": True, "off": False}
 NUMBERS = (
     "target_seconds",
     "max_seconds",
@@ -113,7 +129,8 @@ FIELDS = (
     "subject",  # after the flags: read before them, a question became an edit
     "subject_is",
     "clips",
-    "pauses_clips",  # last: read before the flags, it moved them (#1462)
+    "pauses_clips",  # read before the flags, it moved them (#1462)
+    "other",  # last: whether the fields above hold all the message asks, judged after them
 )
 _TYPES: dict[str, dict[str, Any]] = {
     **{name: {"type": ["number", "null"]} for name in NUMBERS},
@@ -121,10 +138,15 @@ _TYPES: dict[str, dict[str, Any]] = {
     **{name: {"type": "boolean"} for name in FLAGS},
     "subject": {"type": ["string", "null"]},
     "settings": {
-        "type": "array",
-        "items": {"type": "string", "enum": list(SETTINGS)},
-        "uniqueItems": True,
+        "type": "object",
+        "properties": {
+            name: {"type": "string", "enum": list(values)}
+            for name, values in SETTING_VALUES.items()
+        },
+        "required": list(SETTING_VALUES),
+        "additionalProperties": False,
     },
+    "other": {"type": "boolean"},
 }
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -140,8 +162,9 @@ EMPTY: dict[str, Any] = {
     **dict.fromkeys(NUMBERS),
     **{name: values[0] for name, values in CHOICES.items()},
     **dict.fromkeys(FLAGS, False),
-    "settings": [],
+    "settings": dict.fromkeys(SETTINGS, NOT_NAMED),
     "subject": None,
+    "other": False,
 }
 MAX_FACTOR = 10.0  # a share of the current length up to this
 
@@ -149,8 +172,10 @@ MAX_FACTOR = 10.0  # a share of the current length up to this
 def _example(**fields: Any) -> str:
     """A reply of :data:`SCHEMA`: :data:`EMPTY` with ``fields``, at :data:`INTENT_VERSION`; but
     ``pauses_clips`` only where it is not none: shown in every example, the field alone moved
-    the readings of other fields (#1462)."""
+    the readings of other fields (#1462). ``settings`` gives the ones named: the others are
+    shown :data:`NOT_NAMED`, as the schema has every one in every reply."""
     reply = {"v": INTENT_VERSION, **{name: EMPTY[name] for name in FIELDS[1:]}, **fields}
+    reply["settings"] = {**EMPTY["settings"], **reply["settings"]}
     if reply["pauses_clips"] == "none":
         del reply["pauses_clips"]
     return json.dumps(reply, separators=(",", ":"), ensure_ascii=False)
@@ -172,11 +197,12 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - mix: it asks to mix in, break up, alternate or spread one kind of moment between others. A word for how often something happens ("the audio occasionally cuts out") is no mix.
 - dialogue: it asks for talk, conversation, banter or commentary moments.
 - color: it asks to fix or change the picture's colors. output: it asks to set or turn off an export setting (vertical 9:16, captions or subtitles, smart tails, loudness, transitions or fades between clips, a platform format such as shorts, reels or tiktok). rename: it asks to name or rename clips.
-- settings: each export setting the message names, to turn on or off: vertical (9:16, portrait, upright), captions (subtitles), loudnorm (the loudness, volume or sound levels), transition (fades or hard cuts between clips), smart_tail (how clips end, letting them play out), speech_aware (not cutting into speech). Empty when it names none. Also empty when it names a platform or its format (tiktok, shorts, reels, youtube), the export settings as a whole ("the best settings") or those of an earlier message, even beside a named setting: the assistant chooses them then. A word for what the footage shows ("the vertical wall", "a quiet moment") names no setting: output false and settings empty.
+- settings: every export setting, with what the message asks for it: vertical (9:16, portrait, upright), captions (subtitles), loudnorm (the loudness, volume or sound levels), smart_tail (how clips end, letting them play out) and speech_aware (not cutting into speech) are none, on or off; transition (fades or hard cuts between clips) is none, fade or cut. A setting it turns off, does not want or wants the video without is off. none for every setting it does not name. Every setting is none also when it names a platform or its format (tiktok, shorts, reels, youtube), the export settings as a whole ("the best settings") or those of an earlier message, even beside a named setting: the assistant chooses them then. A word for what the footage shows ("the vertical wall", "a quiet moment") names no setting: output false and every setting none.
 - subject: what the video or the clips it asks for should be about or show, in the message's own words; null when it names nothing of the kind: only a length, an order, the sound, the look, or that they be the best.
 - subject_is: topic: something a film can be about: a person, a place, a thing, an idea, an opinion, an experience, a feeling someone has or shows, what is between people. talk: the talk itself, when it asks for the best or most interesting of what is said and names no topic. event: something one has to see or hear happen, not something that someone tells. quality: only how good, funny or exciting the clips should be. none: there is no subject.
 - clips: what it wants done with that subject. new: a video, a film, or the moments, parts or passages of it put together; also when the message names only the subject, or the subject and a length. add: more clips about it, beside the ones already there. add_one: one particular thing that was said or happened, which the message points at, put in. kept: it says that of the clips the video has now only some stay. none: there is no subject, or it only asks to cut out, shorten, move, change or find something, or a question about the video. A clip it wants put in, put back or swapped in is add or add_one also beside a shorter video or another change, and so is a question why it is missing.
-Anything the message says it does not want is false, none or null.
+- other: true when the message asks for anything the fields above leave out: a clip or a part named by its number, place, time or content, an order or a place for clips, a second subject, or any other request or question. false when the fields above hold all it asks.
+Anything the message says it does not want is false, none or null; but an export setting it does not want is off in settings.
 Examples:
 """ + "\n".join(
     f'"{message}" -> {_example(**fields)}'
@@ -185,7 +211,7 @@ Examples:
             "make each clip about 5 s and the whole video 3 minutes",
             {"target_seconds": 180, "clip_seconds": 5, "edit": True},
         ),
-        ("remove the clip at 4:10", {"edit": True, "remove": True}),
+        ("remove the clip at 4:10", {"edit": True, "remove": True, "other": True}),
         (
             "Kannst du daraus ein Video von höchstens zwei Minuten machen?",
             {"target_seconds": 120, "length_bound": "at_most", "edit": True},
@@ -226,7 +252,7 @@ Examples:
             "can you tighten the whole thing up a bit",
             {"pauses": "dead_air", "pauses_clips": "all", "edit": True},
         ),
-        ("cut the bit where he says hello to the chat", {"edit": True}),
+        ("cut the bit where he says hello to the chat", {"edit": True, "other": True}),
         ("it runs 5 minutes now. which clip would you drop?", {"advice": True}),
         ("it runs 6 minutes, make it a third of that", {"change_factor": 0.333, "edit": True}),
         (
@@ -236,7 +262,7 @@ Examples:
                 "clear": True,
                 "remove": True,
                 "output": True,
-                "settings": ["vertical", "captions"],
+                "settings": {"vertical": "on", "captions": "on"},
             },
         ),
         (
@@ -253,6 +279,22 @@ Examples:
                 "subject_is": "event",
                 "clips": "add_one",
             },
+        ),
+        (
+            "leave the volume alone, no captions, and crossfade the clips",
+            {
+                "edit": True,
+                "output": True,
+                "settings": {"loudnorm": "off", "captions": "off", "transition": "fade"},
+            },
+        ),
+        (
+            "sin subtítulos, y que los clips terminen solos",
+            {"edit": True, "output": True, "settings": {"captions": "off", "smart_tail": "on"}},
+        ),
+        (
+            "drop clip 4 and play the rest from last to first",
+            {"edit": True, "remove": True, "other": True},
         ),
     ]
 )
@@ -273,6 +315,19 @@ ONE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 ONE_JSON_ONLY = '\nReply with JSON only, no other text, in this shape: {"wants":"several"}'
+
+
+@dataclasses.dataclass(frozen=True)
+class Reading:
+    """What the model read in a message beside its :class:`Intent`, which cannot hold it
+    (#2278): the :class:`Subject` (None: not read), ``output``, the value of each export setting
+    it names in set_output's terms (on true, off false, a transition as it is; ``{}``: none
+    named; None: not read), and ``other``, whether it asks for more than the fields hold (None:
+    not read)."""
+
+    subject: Subject | None
+    output: dict[str, bool | str] | None
+    other: bool | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -297,6 +352,22 @@ def subject_of(reply: Any) -> Subject | None:
     return Subject(words, _kind(reply), str(reply["clips"]))
 
 
+def reading_of(reply: Any) -> Reading:
+    """The :class:`Reading` of a ``reply`` :func:`parse` takes: the settings it names (not
+    :data:`NOT_NAMED`) in the order of :data:`SETTINGS` (as set_output's fields)."""
+    if not isinstance(reply, dict):
+        return Reading(None, None, None)
+    named = reply.get("settings")
+    output: dict[str, bool | str] | None = None
+    if isinstance(named, dict):
+        output = {}
+        for k in SETTINGS:
+            if isinstance(value := named.get(k), str) and value != NOT_NAMED:
+                output[k] = _ON_OFF.get(value, value)
+    other = reply.get("other")
+    return Reading(subject_of(reply), output, other if isinstance(other, bool) else None)
+
+
 def _kind(reply: dict[str, Any]) -> str:
     """``subject_is`` of ``reply``, topic for a new video whose subject the reply names in words
     but calls none: the owner's "stop switching the picker off when a subject was read"
@@ -307,9 +378,9 @@ def _kind(reply: dict[str, Any]) -> str:
     return "topic" if kind == "none" and named and reply.get("clips") == "new" else kind
 
 
-# (provider name, endpoint, model, INTENT_VERSION, text) -> the reading and its subject, most
+# (provider name, endpoint, model, INTENT_VERSION, text) -> the reading and the rest of it, most
 # recently used last
-_CACHE: OrderedDict[tuple[str, str, str, int, str], tuple[Intent, Subject | None]] = (
+_CACHE: OrderedDict[tuple[str, str, str, int, str], tuple[Intent, Reading]] = (
     state.register_container(__name__, "_CACHE", OrderedDict())
 )
 _LOCK = threading.Lock()
@@ -350,8 +421,10 @@ def parse(reply: Any) -> Intent | None:
     say; ``subject``, which the model names before it says what it is, is not used.
     ``pauses_clips`` all or named is the clips the pauses come out of, None beside pauses none
     (#1462). ``clips``
-    add or add_one is ``adds``, kept ``keeps`` (#1855), whatever the subject; ``settings``, a
-    list of :data:`SETTINGS`, are the export settings named, none for an empty list. A false
+    add or add_one is ``adds``, kept ``keeps`` (#1855), whatever the subject; ``settings``, an
+    object of exactly the :data:`SETTINGS`, each with one of its :data:`SETTING_VALUES`, names
+    those not :data:`NOT_NAMED`, none when all are; ``other`` must be true or false (its value
+    is in :func:`reading_of`, as Intent has no field for it). A false
     flag means "not said": the merge (:func:`cutpoint.assistant.intent.merge`) never lets it
     undo a regex that fired."""
     if not isinstance(reply, dict) or not set(reply) <= set(FIELDS):
@@ -365,9 +438,13 @@ def parse(reply: Any) -> Intent | None:
     if any(got[name] not in values for name, values in CHOICES.items()):
         return None
     settings = got["settings"]
-    if not isinstance(settings, list) or any(
-        not isinstance(name, str) or name not in SETTINGS for name in settings
+    if (
+        not isinstance(settings, dict)
+        or set(settings) != set(SETTINGS)
+        or any(value not in SETTING_VALUES[name] for name, value in settings.items())
     ):
+        return None
+    if type(got["other"]) is not bool:
         return None
     try:
         num = {name: _number(got[name]) for name in NUMBERS}
@@ -450,7 +527,7 @@ def parse(reply: Any) -> Intent | None:
         by_talk=by_talk,
         adds=got["clips"] in ("add", "add_one"),
         keeps=got["clips"] == "kept",
-        settings=tuple(sorted(set(settings))) or None,
+        settings=tuple(sorted(k for k, v in settings.items() if v != NOT_NAMED)) or None,
         unread=unread,
         **flags,
     )
@@ -470,10 +547,10 @@ class IntentReader:
     def __init__(self, provider: Provider, deadline: float | None = None) -> None:
         self.provider = provider
         self.deadline = _deadline(provider) if deadline is None else deadline
-        # the text of the last reading :meth:`read` gave and its subject: a turn takes it only
-        # for its own text
-        self.last: tuple[str, Subject] | None = None
-        self._subject: Subject | None = None
+        # the text of the last reading :meth:`read` gave and the rest of it: a turn takes it
+        # only for its own text
+        self.last: tuple[str, Reading] | None = None
+        self._reading: Reading | None = None
 
     def read(self, text: str, cancelled: Callable[[], bool] | None = None) -> Intent | None:
         """The model's :class:`Intent` of ``text``, or None (logged) when the request fails, its
@@ -484,13 +561,13 @@ class IntentReader:
         given, not cached (F19 of #1967)."""
         self.last = None
         found = self._read(text, cancelled)
-        if found is not None and (subject := self._subject) is not None:
-            self.last = (text, subject)
+        if found is not None and (reading := self._reading) is not None:
+            self.last = (text, reading)
         return found
 
     def _read(self, text: str, cancelled: Callable[[], bool] | None) -> Intent | None:
-        """:meth:`read`; the subject of the reading it gives is :attr:`_subject`."""
-        self._subject = None
+        """:meth:`read`; the rest of the reading it gives is :attr:`_reading`."""
+        self._reading = None
         done = threading.Event()
         stop = threading.Event()  # the read was given up: the request stops at its next chance
         box: dict[str, Any] = {}
@@ -522,7 +599,7 @@ class IntentReader:
                         self.provider.model,
                         self.deadline,
                     )
-                    self._subject = box.get("subject")
+                    self._reading = box.get("reading")
                     return first
                 logger.info(
                     "assistant: %s gave no intent within %g s; reading the message with the "
@@ -537,7 +614,7 @@ class IntentReader:
                 box["error"],
             )
             return None
-        self._subject = box.get("subject")
+        self._reading = box.get("reading")
         return box.get("intent")
 
     def _ask(self, text: str, stopped: Callable[[], bool], box: dict[str, Any]) -> Intent | None:
@@ -556,7 +633,7 @@ class IntentReader:
         with _LOCK:
             if (hit := _CACHE.get(key)) is not None:
                 _CACHE.move_to_end(key)
-                box["subject"] = hit[1]
+                box["reading"] = hit[1]
                 return hit[0]
         schema = SCHEMA if caps.json_schema else None
         messages = [
@@ -574,7 +651,7 @@ class IntentReader:
                 self.provider.model,
             )
             return None
-        box["subject"] = subject = subject_of(got)
+        box["reading"] = reading = reading_of(got)
         if found.by_talk == "add":
             box["first"] = found
             one = self._one(text, schema is not None, stopped)
@@ -583,7 +660,7 @@ class IntentReader:
             if one:
                 found = dataclasses.replace(found, by_talk=None)
         with _LOCK:
-            _CACHE[key] = (found, subject)
+            _CACHE[key] = (found, reading)
             while len(_CACHE) > MAX_CACHED:
                 _CACHE.popitem(last=False)
         return found

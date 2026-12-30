@@ -520,13 +520,17 @@ def test_vertical_and_captions_are_never_left_out(text: str) -> None:
 
 
 class _Reads:
-    """An intent reader that reads every message as the reply ``fields``."""
+    """An intent reader that reads every message as the reply ``fields``; ``settings``, the
+    names of the settings read, each read on and every other none (these turns use only the
+    names)."""
 
     def __init__(self, **fields: Any) -> None:
         self.fields = fields
 
     def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
         reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
+        on = dict.fromkeys(self.fields.get("settings", ()), "on")
+        reply["settings"] = {**intent_reader.EMPTY["settings"], **on}
         return intent_reader.parse(reply)
 
 

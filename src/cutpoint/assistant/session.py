@@ -325,6 +325,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         self._model_read: intent.Intent | None = None  # the reader's own, before the merge
         # what the reader read the clips are to be about (IntentReader.last), for this text
         self._subject: intent_reader.Subject | None = None
+        # the export settings it read with their values (None: not read), for ToolCalls
+        self._read_output: dict[str, bool | str] | None = None
         self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
         # it picked nothing and the turn went on (ToolCalls._none_picked), for what else the
         # message asks (said as not done if the turn proposes nothing)
@@ -570,7 +572,7 @@ class Turn(Prompting, ToolCalls, Proposing):
             self._styles = []
         last = getattr(self.reader, "last", None)  # a reader without one reads no subject
         if isinstance(last, tuple) and last[0] == self.text:
-            self._subject = last[1]
+            self._subject, self._read_output = last[1].subject, last[1].output
         if (
             model is not None
             and model.by_talk is None

@@ -54,14 +54,18 @@ class _Reader:
     def __init__(self, **fields: Any) -> None:
         self.fields = fields
 
-    last: tuple[str, intent_reader.Subject] | None = None
+    last: tuple[str, intent_reader.Reading] | None = None
 
     def read(self, text: str, cancelled: Any = None) -> intent.Intent | None:
         reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
+        reply = {k: v for k, v in reply.items() if v is not LEFT_OUT}
         found = intent_reader.parse(reply)
-        subject = intent_reader.subject_of(reply)  # as IntentReader.read keeps it
-        self.last = (text, subject) if found is not None and subject is not None else None
+        reading = intent_reader.reading_of(reply)  # as IntentReader.read keeps it
+        self.last = (text, reading) if found is not None else None
         return found
+
+
+LEFT_OUT = object()  # a field's value in ``_Reader``'s fields: left out of the reply
 
 
 def turn(
@@ -248,6 +252,50 @@ def test_what_no_reading_tells_apart_is_still_built_from_the_marks(
     assert fake.requests == [] and len(proposals(t)) == 1
 
 
+@pytest.mark.parametrize(("text", "fields"), STILL_BUILT, ids=[t for t, _f in STILL_BUILT])
+def test_what_the_reader_calls_more_than_its_fields_is_left_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, text: str, fields: dict[str, Any]
+) -> None:
+    """The same readings with ``other`` true: sent as with no code proposal (#2278)."""
+    got, main = _main_like(monkeypatch, fields | {"other": True}, text=text)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+ASKS_BESIDE = [  # the shapes of the request beside the dialogue, read with other true (#2278)
+    (
+        "keep the dialogue bits only, the newest first",
+        KEEP | {"subject": "the dialogue bits", "other": True},
+    ),
+    (
+        "cooking banter and dialogue only, plus the clip at the end",
+        KEEP | {"subject": "cooking banter and dialogue", "other": True},
+    ),
+    ("keep the talking and only its first half", KEEP | {"other": True}),
+]
+
+
+@pytest.mark.parametrize(("text", "fields"), ASKS_BESIDE, ids=[t for t, _f in ASKS_BESIDE])
+def test_an_order_a_part_or_another_clip_beside_the_dialogue_is_the_model_s(
+    monkeypatch: pytest.MonkeyPatch, text: str, fields: dict[str, Any]
+) -> None:
+    got, main = _main_like(monkeypatch, fields, text=text)
+    assert got and json.dumps(got, sort_keys=True) == json.dumps(main, sort_keys=True)
+
+
+@pytest.mark.parametrize(("other", "built"), [(False, True), (True, False), (LEFT_OUT, False)])
+def test_only_a_reading_of_nothing_else_is_built_by_code(other: Any, built: bool) -> None:
+    """``other`` false: code's proposal, no chat request; true or left out: the model's turn."""
+    t, fake = turn(KEEP | {"other": other}, text="leave only the parts where people chat")
+    assert (fake.requests == []) is built
+    said = [p["summary"].endswith(dialogue_only.ONLY_REMOVALS) for p in proposals(t)]
+    assert any(said) is built
+
+
+def test_a_clip_named_by_number_is_the_model_s_beside_nothing_else_read() -> None:
+    t, fake = turn(KEEP | {"other": False}, text="keep only the dialogue and m4")
+    assert fake.requests and t.status == "done"
+
+
 @pytest.mark.parametrize(
     ("text", "fields"),
     [("only keep the dialogue bits", KEEP), ("start over with only the dialogue bits", START_OVER)],
@@ -270,7 +318,8 @@ def test_without_the_reading_of_this_text_the_model_s_turn_goes_on(why: str) -> 
     text = "start over with only the dialogue"  # the regexes read dialogue and clear
     t = session.Turn(fake, proj, text, reader=None if why == "no-reader" else reader)
     if why == "other-text":  # the reading is of another message: its subject is not this one's
-        reader.last = ("another", intent_reader.Subject(None, "talk", "new"))
+        subject = intent_reader.Subject(None, "talk", "new")
+        reader.last = ("another", intent_reader.Reading(subject, {}, False))
     t.start()
     assert t.done.wait(10)
     assert t.intent.dialogue and t.intent.clear

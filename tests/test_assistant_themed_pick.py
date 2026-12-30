@@ -350,13 +350,22 @@ def test_a_turn_without_a_subject_sends_what_it_sent_before(tmp_path: Path) -> N
 
 
 # -- (D) the code's fill and the settings read --------------------------------------------------
-@pytest.mark.parametrize("settings", [["captions", "vertical"], []])
-def test_the_fill_says_the_settings_it_did_not_set(settings: list[str], tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {**intent_reader.EMPTY["settings"], "captions": "on", "vertical": "on"},
+        intent_reader.EMPTY["settings"],  # none named
+    ],
+)
+def test_the_fill_says_the_settings_it_did_not_set(
+    settings: dict[str, str], tmp_path: Path
+) -> None:
     fake = FakeProvider([Reply("Here you go.", [], {})] * 3, Capabilities(True, True))
-    read = reader(target_seconds=300, output=bool(settings), settings=settings, edit=True)
-    turn = turn_of(fake, f"make it 5 minutes {settings}", read, project(tmp_path, segments=SEQ))
+    names = sorted(k for k, v in settings.items() if v != intent_reader.NOT_NAMED)
+    read = reader(target_seconds=300, output=bool(names), settings=settings, edit=True)
+    turn = turn_of(fake, f"make it 5 minutes {names}", read, project(tmp_path, segments=SEQ))
     event = next(e for e in turn.events if e["kind"] == "proposal")
     assert "Auto-filled" in event["summary"]
     not_done = "Not done yet: the export settings. Ask for that next."
-    assert event["summary"].endswith(not_done) is bool(settings)
+    assert event["summary"].endswith(not_done) is bool(names)
     assert "output" not in event

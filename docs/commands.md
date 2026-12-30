@@ -351,7 +351,9 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   message. A request for new clips about a topic, or naming what a new video should be about,
   gets the picker offered first, and the model decides; a message about a topic or the talk that
   asks for no new clips keeps it on offer. A filled edit that cannot set the export settings you
-  named says so.
+  named says so. After a themed pick, the export settings your message names are set by Cutpoint
+  as the reading of your message read them (on, off, fade or cut), whatever the model proposes
+  for them; an off is sent as off, also for a setting the Export panel has on by default.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
   name ("the sponsor read") and the chat can still add it.
@@ -394,7 +396,8 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   the reading of your message, so not with `assistant.read_intent` off): the clips of
   moments a talk stretch made or widened stay in their order, the other moments are removed and
   a clip that is not an analysed moment (added by hand, a range) stays as it is, as one proposal
-  to review. It says that only removals were made: ask next to reorder, trim or add clips.
+  to review. It says that only removals were made: ask next to reorder, trim or add clips. A
+  message that asks for more as well (an order, a part, another clip) goes to the chat model.
 
 </details>
 

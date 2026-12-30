@@ -37,7 +37,7 @@ from assistant_helpers import (
     rs_text,
 )
 from conftest import set_config
-from cutpoint.assistant import intent, intent_reader, providers, session
+from cutpoint.assistant import intent, intent_reader, ops, providers, session
 from cutpoint.assistant.intent import AT_LEAST, AT_MOST, BETWEEN, EXACTLY, Intent
 from cutpoint.assistant.intent_reader import (
     HOSTED_DEADLINE_S,
@@ -72,6 +72,11 @@ def answer(**fields: Any) -> dict[str, Any]:
 
 def reply(**fields: Any) -> Reply:
     return Reply(json.dumps(answer(**fields)))
+
+
+def named(**values: Any) -> dict[str, Any]:
+    """A reply's ``settings``: ``values`` for the settings named, none for every other."""
+    return {**intent_reader.EMPTY["settings"], **values}
 
 
 def without(*names: str, **fields: Any) -> dict[str, Any]:
@@ -210,16 +215,19 @@ PARSED = [
     (answer(subject_is="event", clips="add"), Intent(adds=True)),
     (answer(subject_is="event", clips="kept", edit=True), Intent(edit=True, keeps=True)),
     (answer(clips="none", edit=True, length_direction="shorter"), Intent(edit=True, shorter=True)),
-    # the export settings it names (#1855), sorted; none for an empty list
+    # the export settings it names (#1855), sorted, whatever their values (#2278); none when
+    # every one is none, as schema 9's empty list
     (
-        answer(output=True, settings=["vertical", "captions"]),
+        answer(output=True, settings=named(vertical="on", captions="off")),
         Intent(output=True, settings=("captions", "vertical")),
     ),
     (
-        answer(output=True, settings=["loudnorm", "loudnorm"]),
-        Intent(output=True, settings=("loudnorm",)),
+        answer(output=True, settings=named(transition="cut")),
+        Intent(output=True, settings=("transition",)),
     ),
-    (answer(output=True, settings=[]), Intent(output=True)),
+    (answer(output=True, settings=named()), Intent(output=True)),
+    (answer(output=True, settings=named(transition="none")), Intent(output=True)),
+    (answer(other=True, edit=True), Intent(edit=True)),  # other is the Reading's (#2278)
     (answer(subject_is="topic", clips="none", advice=True), Intent(advice=True)),
     # a shorter or longer length with no amount (#1833)
     (answer(length_direction="shorter", edit=True), Intent(edit=True, shorter=True)),
@@ -253,10 +261,23 @@ INVALID = [
     answer(length_direction="less"),  # #1833
     answer(length_direction=None),
     answer(length_direction=True),
-    answer(settings="vertical"),  # a list of the settings (#1855)
+    # an object of all six settings, each with one of its values (#2278)
+    answer(settings=["vertical"]),  # schema 9's list
+    answer(settings="vertical"),
     answer(settings=None),
-    answer(settings=["portrait"]),  # not one of them
-    answer(settings=[True]),
+    answer(settings=True),
+    answer(settings={}),
+    answer(settings={"vertical": "on"}),  # the named ones only: every one is in every reply
+    answer(settings={k: v for k, v in named().items() if k != "loudnorm"}),  # one missing
+    answer(settings=named(portrait="on")),  # not one of them
+    answer(settings=named(vertical=True)),
+    answer(settings=named(vertical="fade")),  # another setting's value
+    answer(settings=named(transition="on")),
+    answer(settings=named(vertical=None)),
+    answer(settings=named(captions=["on"])),
+    answer(other="yes"),  # true or false
+    answer(other=1),
+    answer(other=None),
     answer(target_seconds="90"),
     answer(target_seconds=True),
     answer(target_seconds=0),  # no length: null
@@ -322,8 +343,11 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
         "subject",
         "subject_is",
         "clips",
+        "other",
     }
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) == want
+    assert INTENT_VERSION == 10 and intent_reader.FIELDS[-1] == "other"
+    assert "other" not in FLAGS  # Intent has no field for it
     assert {"output", "rename"} <= set(FLAGS)
     props = SCHEMA["properties"]
     assert props["length_bound"]["enum"] == ["about", "at_most", "at_least", "exactly"]
@@ -334,15 +358,22 @@ def test_the_schema_requires_every_field_and_no_other() -> None:
     assert props["length_direction"]["enum"] == ["none", "shorter", "longer"]
     assert props["subject_is"]["enum"] == ["none", "topic", "talk", "event", "quality"]
     assert props["clips"]["enum"] == ["none", "new", "add", "add_one", "kept"]
-    assert props["settings"]["items"]["enum"] == [
-        "vertical",
-        "captions",
-        "loudnorm",
-        "transition",
-        "smart_tail",
-        "speech_aware",
-    ]
-    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 9
+    settings = props["settings"]
+    assert settings["type"] == "object" and settings["additionalProperties"] is False
+    # every setting in every reply, none when not named: Anthropic's structured output makes
+    # every property of an object required, so this is its form too
+    assert settings["required"] == list(settings["properties"])
+    assert {k: v["enum"] for k, v in settings["properties"].items()} == {
+        "vertical": ["none", "on", "off"],
+        "captions": ["none", "on", "off"],
+        "loudnorm": ["none", "on", "off"],
+        "transition": ["none", "fade", "cut"],
+        "smart_tail": ["none", "on", "off"],
+        "speech_aware": ["none", "on", "off"],
+    }
+    assert providers.structured_schema(SCHEMA) == SCHEMA
+    assert props["other"] == {"type": "boolean"}
+    assert props["v"]["enum"] == [INTENT_VERSION] and INTENT_VERSION == 10
     assert SCHEMA["additionalProperties"] is False
 
 
@@ -899,7 +930,8 @@ def test_clips_kept_are_the_models_alone() -> None:
 def test_the_settings_named_are_the_models_and_the_regexes_only_add(
     text: str, settings: list[str], want: tuple[str, ...] | None
 ) -> None:
-    got = merged(text, output=True, edit=True, settings=settings)
+    on = named(**dict.fromkeys(settings, "on"))
+    got = merged(text, output=True, edit=True, settings=on)
     assert got.settings == want
 
 
@@ -1225,6 +1257,76 @@ def test_a_reading_is_cached_per_model_and_text() -> None:
     other.model = "other-model"  # type: ignore[misc]
     assert IntentReader(other).read("rends-le plus court") == Intent(advice=True, unread=NULLS)
     assert len(fake.requests) == 2 and len(other.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("settings", "output"),
+    [
+        ({"captions": "off", "vertical": "on"}, {"vertical": True, "captions": False}),
+        ({"transition": "cut", "captions": "on"}, {"captions": True, "transition": "cut"}),
+        ({}, {}),
+    ],
+)
+def test_the_reading_holds_each_setting_s_value_in_set_output_s_terms(
+    settings: dict[str, str], output: dict[str, Any]
+) -> None:
+    """On true, off false, a transition as it is, in the order of set_output's fields; a setting
+    read none is not named (#2278)."""
+    reply = answer(output=True, settings=named(**settings), other=True)
+    assert intent_reader.parse(reply) is not None
+    got = intent_reader.reading_of(reply)
+    assert got.output == output and list(got.output) == list(output) and got.other is True
+    assert tuple(ops.OUTPUT_FIELDS) == intent_reader.SETTINGS
+
+
+def test_settings_or_other_left_out_are_not_read() -> None:
+    got = intent_reader.reading_of(without("settings", "other"))
+    assert got.output is None and got.other is None
+    assert intent_reader.reading_of(None) == intent_reader.Reading(None, None, None)
+
+
+def test_the_reading_is_cached_and_kept_as_the_last() -> None:
+    fake = FakeProvider([reply(edit=True, output=True, settings=named(captions="off"))])
+    reader = IntentReader(fake)
+    first = reader.read("ohne Untertitel")
+    none = intent_reader.Subject(None, "none", "none")
+    assert reader.last == (
+        "ohne Untertitel",
+        intent_reader.Reading(none, {"captions": False}, False),
+    )
+    hit = reader.last
+    reader.last = None
+    assert reader.read("ohne Untertitel") == first and reader.last == hit  # from the cache
+    assert len(fake.requests) == 1
+    key = next(k for k in intent_reader._CACHE if k[-1] == "ohne Untertitel")
+    assert key[3] == 10
+
+
+def test_a_reading_cached_under_another_version_is_not_used() -> None:
+    fake = FakeProvider([reply(edit=True)])
+    key = (fake.name, providers.endpoint(fake), fake.model, INTENT_VERSION - 1, "older one")
+    intent_reader._CACHE[key] = (Intent(advice=True), intent_reader.Reading(None, {}, False))
+    assert IntentReader(fake).read("older one") == Intent(edit=True, unread=NULLS)
+
+
+def test_the_question_s_path_caches_the_reading_too() -> None:
+    fake = FakeProvider([reply(**ADD, other=True), Reply('{"wants": "several"}')])
+    reader = IntentReader(fake)
+    reader.read("add more on the rival theory")
+    hit = reader.last
+    assert hit is not None and hit[1].other is True and hit[1].subject is not None
+    assert reader.read("add more on the rival theory") is not None and reader.last == hit
+    assert len(fake.requests) == 2
+
+
+def test_the_examples_teach_an_off_value_and_other_true() -> None:
+    shown = [
+        json.loads(line.split(" -> ", 1)[1])
+        for line in intent_reader.PROMPT.split("Examples:\n", 1)[1].splitlines()
+    ]
+    assert all(isinstance(x["settings"], dict) for x in shown)
+    assert any("off" in x["settings"].values() for x in shown)
+    assert any(x["other"] is True for x in shown) and all(parse(x) is not None for x in shown)
 
 
 def test_an_invalid_reading_is_not_cached() -> None:
