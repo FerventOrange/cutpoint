@@ -1365,6 +1365,44 @@ def test_a_run_records_the_follow_ups_of_its_turn_only(
     assert [data["cases"][k]["runs"][0]["follow_ups"] for k in ("t-remove-2", "t-next")] == [[], []]
 
 
+def test_a_run_records_a_follow_up_answered_in_its_turn(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer parsed while the turn runs is in that run's ``follow_ups``."""
+    from cutpoint.assistant import dialogue_only, intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    monkeypatch.setattr(
+        dialogue_only, "offer", lambda turn, reader: intent_reader.parse_more({"more": False})
+    )
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["follow_ups"] == [
+        {"kind": "more", "given": False, "parsed": False}
+    ]
+
+
+def test_a_follow_up_note_that_fails_changes_no_answer(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note that raises (names that are no sequence, a reply that cannot be searched) is
+    dropped: the function's answer is returned and nothing is noted."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    class Unsearchable(dict[str, Any]):
+        def __contains__(self, key: object) -> bool:
+            raise RuntimeError("no lookup")
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse_values({"values": {}}, 5) == {
+            "captions": False,
+            "transition": "cut",
+        }
+        assert intent_reader.parse_more(Unsearchable(more=True)) is True
+    assert runner.follows == []
+
+
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
     """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
     have too little room, so Auto-fill adds moments, up to 15% over the length and not past

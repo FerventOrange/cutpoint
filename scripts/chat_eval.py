@@ -64,10 +64,12 @@ it was asked and did not, None when it was not asked (the turn failed before it)
 raised, or when the tree has
 no such function; a timed-out turn's thread may set it for the next run. ``follow_ups`` holds
 one entry per answer to one of the reader's follow-up questions (``kind`` ``values``, the export
-settings' values: the ``named`` asked, the reply's ``given`` values and what was ``parsed``; or
-``kind`` ``more``, whether a dialogue-only request asks for more: its ``given`` and ``parsed``
-bool); empty when none was asked, a cached answer included, or when the tree has no such
-functions. ``--without KEY``
+settings' values: the ``named`` asked, the reply's ``given`` values and what was ``parsed``, each
+bounded as ``settings`` is; or ``kind`` ``more``, whether a dialogue-only request asks for more:
+its ``given`` (the bool, a type name for another value, None without one) and the ``parsed``
+bool or None); empty when none was asked, a cached answer included, or when the tree has no such
+functions. An answer that comes after its question's deadline is noted when it comes, so it may
+be in the next run's list, with a ``parsed`` the turn never used. ``--without KEY``
 (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
