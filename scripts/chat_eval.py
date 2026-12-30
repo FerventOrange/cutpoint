@@ -517,6 +517,36 @@ def check_max_requests(want: int, out: dict[str, Any]) -> str | None:
     return None if out["requests"] <= want else f"{out['requests']} requests"
 
 
+CLOSINGS = ("only_removals", "rest_not_done")
+
+
+def check_closing(want: str, out: dict[str, Any]) -> str | None:
+    """The proposal's summary holds the closing sentence ``want`` names (the constant of
+    :mod:`cutpoint.assistant.dialogue_only` named ``want.upper()``) and not the other one.
+    Neither sentence passes unless code built the proposal (``code_built`` true); no proposal
+    passes."""
+    prop = out.get("proposal")
+    if prop is None:
+        return None
+    try:
+        from cutpoint.assistant import dialogue_only  # noqa: PLC0415
+    except ImportError:
+        dialogue_only = None
+    sentences = {k: getattr(dialogue_only, k.upper(), None) for k in CLOSINGS}
+    missing = [k.upper() for k, s in sentences.items() if not isinstance(s, str)]
+    if missing:
+        return f"no dialogue_only.{' or dialogue_only.'.join(missing)} in this tree"
+    summary = prop.get("summary") or ""
+    other = next(k for k in CLOSINGS if k != want)
+    if sentences[other] in summary:
+        return f"summary has the {other} sentence, wanted {want}"
+    if sentences[want] in summary:
+        return None
+    if out.get("code_built") is True:
+        return "code built the proposal without its closing sentence"
+    return None
+
+
 CHECKS: dict[str, Check] = {
     "outcome": check_outcome,
     "ops_required": check_ops_required,
@@ -551,6 +581,7 @@ CHECKS: dict[str, Check] = {
     "intent": check_intent,
     "any_of": check_any_of,
     "max_requests": check_max_requests,
+    "closing": check_closing,
 }
 
 
@@ -636,6 +667,8 @@ def _validate_expect(cid: str, expect: dict[str, Any], ids: set[str]) -> list[st
             "order_is",
         ):
             errs += [f"{cid}: {k} names unknown moment {i!r}" for i in v if i not in ids]
+        elif k == "closing" and v not in CLOSINGS:
+            errs.append(f"{cid}: closing must be one of {CLOSINGS}")
         elif k == "output_is" and (not isinstance(v, dict) or not v):
             errs.append(f"{cid}: output_is must name set_output fields and their values")
         elif k in ("reply_match", "answer_match", "reply_forbid", "remove_label"):
