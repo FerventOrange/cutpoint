@@ -1365,6 +1365,32 @@ def test_a_run_records_the_follow_ups_of_its_turn_only(
     assert [data["cases"][k]["runs"][0]["follow_ups"] for k in ("t-remove-2", "t-next")] == [[], []]
 
 
+def test_the_values_wrapper_takes_a_function_of_the_reply_alone(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a ``parse_values(reply)`` without names raised TypeError in the wrapper,
+    which required a second argument; it is called as given and its note has no ``named``."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    def parse_values(reply: Any) -> Any:
+        return {k: v == "on" for k, v in reply["values"].items() if v != "none"}
+
+    monkeypatch.setattr(intent_reader, "parse_values", parse_values, raising=False)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"values": {"captions": "off", "vertical": "on", "loudnorm": "none"}}
+    with runner.session():
+        assert intent_reader.parse_values(reply) == {"captions": False, "vertical": True}
+        with pytest.raises(TypeError):
+            intent_reader.parse_values(reply, ["captions"])  # the function's own error
+    assert runner.follows == [
+        {
+            "kind": "values",
+            "given": {"captions": "off", "vertical": "on", "loudnorm": "none"},
+            "parsed": {"captions": False, "vertical": True},
+        }
+    ]
+
+
 def test_a_run_records_a_follow_up_answered_in_its_turn(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
