@@ -403,8 +403,9 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   moments a talk stretch made or widened stay in their order, the other moments are removed and
   a clip that is not an analysed moment (added by hand, a range) stays as it is, as one proposal
   to review. It says that only removals were made: ask next to reorder, trim or add clips. A
-  short second reading first checks that your message asks for nothing more (another clip, a
-  part, an order); when it does, or gives no answer, the chat model does the request.
+  short second reading checks whether your message asks for more as well (another clip, a part,
+  an order): the edit is built from the marks all the same, and the proposal says instead that
+  the other part is not done yet, so ask for it next.
 
 </details>
 

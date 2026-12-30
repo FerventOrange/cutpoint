@@ -255,6 +255,21 @@ def test_what_no_reading_tells_apart_is_still_built_from_the_marks(
     assert fake.requests == [] and len(proposals(t)) == 1
 
 
+@pytest.mark.parametrize(("text", "fields"), STILL_BUILT, ids=[t for t, _f in STILL_BUILT])
+def test_a_message_found_to_ask_more_gets_the_same_edit_and_says_the_rest_is_not_done(
+    monkeypatch: pytest.MonkeyPatch, text: str, fields: dict[str, Any]
+) -> None:
+    (plain,) = proposals(turn(fields, text=text)[0])
+    monkeypatch.setattr(_Reader, "more", True)
+    t, fake = turn(fields, text=text)
+    (p,) = proposals(t)
+    assert fake.requests == [] and p["ops"] == plain["ops"] and p["after"] == plain["after"]
+    assert p["summary"] == plain["summary"].replace(
+        dialogue_only.ONLY_REMOVALS, dialogue_only.REST_NOT_DONE
+    )
+    assert dialogue_only.REST_NOT_DONE in t.record()["reply"]
+
+
 @pytest.mark.parametrize(
     ("text", "fields"),
     [("only keep the dialogue bits", KEEP), ("start over with only the dialogue bits", START_OVER)],

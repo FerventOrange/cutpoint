@@ -6,8 +6,8 @@ model is asked: the rows whose moment a talk stretch nominated or widened
 (:mod:`cutpoint.dialogue_mark`) stay in their order, the other moments are removed and a clip
 that is no analysed moment stays as it is (#2278). The model can tell a dialogue bit only by its
 label and snippet; the marks say it exactly. A sequence with no marked row, or nothing to remove,
-is left to the model as before, and so is a message the reader's follow-up question finds asks
-for more than the dialogue.
+is left to the model as before. A message the reader's follow-up question finds asks for more
+than the dialogue gets the same proposal, which says that the rest is not done yet.
 """
 
 from __future__ import annotations
@@ -27,6 +27,11 @@ MAX_SUMMARY = 500  # as offers.MAX_SUMMARY: the page's summary of a proposal
 # Said of every proposal of code's, whatever else the message asked: only the removals are made,
 # so a new order, a trim or a clip to add is never dropped without a word (#2278)
 ONLY_REMOVALS = "Only removals were made; ask next to reorder, trim or add clips."
+# Said instead when the message asks for more than the dialogue: the edit is the same, the rest
+# of the request is not made, and the user is told so (#2278)
+REST_NOT_DONE = (
+    "This keeps only the dialogue; the other thing you asked for is not done yet: ask for it next."
+)
 
 # the fields a dialogue-only reading may set: any other one asks for more than the marks give
 # (a length, an export setting, a question), which only the model's turn does
@@ -87,14 +92,16 @@ def about_talk(text: str, reader: IntentReader | None) -> bool:
     return last is not None and last[0] == text and last[1].kind in _KINDS
 
 
-def nothing_more(turn: TurnHost, reader: IntentReader | None) -> bool:
-    """Whether the reader's follow-up question (:meth:`IntentReader.asks_more`) finds that the
-    turn's message asks for nothing beyond the dialogue: another clip, a part, an order beside
-    it is the model's turn. False for a true, no answer or no reader, the complete side (#2278).
-    Asked last, on a turn code would build only, so no other turn makes the extra request."""
+def closing(turn: TurnHost, reader: IntentReader | None) -> str:
+    """The last sentence of code's proposal: :data:`REST_NOT_DONE` when the reader's follow-up
+    question (:meth:`IntentReader.asks_more`) finds that the turn's message asks for more beyond
+    the dialogue (another clip, a part, an order), else :data:`ONLY_REMOVALS`, for a false, no
+    answer or no reader. It never changes the edit (#2278). Asked last, on a turn code builds,
+    so no other turn makes the extra request."""
     if reader is None:
-        return False
-    return reader.asks_more(turn.text, lambda: turn.status != "running") is False
+        return ONLY_REMOVALS
+    more = reader.asks_more(turn.text, lambda: turn.status != "running")
+    return REST_NOT_DONE if more is True else ONLY_REMOVALS
 
 
 def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
@@ -102,9 +109,9 @@ def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     it (:func:`asked`): a row is matched to its moment by its id, as the page's badge finds it;
     a moment that is not :func:`marked` goes, a marked one stays, and a row of no moment (added
     by hand, a range, a piece with an id of its own) stays as it is: nothing says what it is.
-    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed,
-    the removals do not apply or the message asks for more (:func:`nothing_more`, asked last):
-    the model's turn goes on."""
+    False, and nothing shown, when it is not asked, no row is dialogue, nothing is to be removed
+    or the removals do not apply: the model's turn goes on. The last sentence is
+    :func:`closing`'s."""
     rows = turn.project.segments
     if not rows or not asked(turn.intent) or not about_talk(turn.text, reader):
         return False
@@ -117,11 +124,11 @@ def offer(turn: TurnHost, reader: IntentReader | None) -> bool:
     if not dialogue or not gone:
         return False
     main = turn._checked_real([{"op": "remove", "id": i} for i in gone])[0]
-    if main is None or not nothing_more(turn, reader):
+    if main is None:
         return False
     kept = len(main.get("after") or [])
     left = len(rows) - len(known)
-    line = f"{kept_line(kept - left, len(rows) - kept, left)} {ONLY_REMOVALS}"
+    line = f"{kept_line(kept - left, len(rows) - kept, left)} {closing(turn, reader)}"
     note = turn._edge_note(main, MAX_SUMMARY - len(line) - 1)
     turn._noted(main)
     event = {"kind": "proposal", **turn._numbered("p", f"{line} {note}".strip(), main)}

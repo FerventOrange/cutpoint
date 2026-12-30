@@ -2298,7 +2298,6 @@
      "captions": true
     }
    },
-   "xfail": "after a themed pick the proposal often carries no set_output (#2278)",
    "tags": [
     "themed"
    ]
@@ -2422,7 +2421,7 @@
      "h010"
     ]
    },
-   "xfail": "code builds the dialogue-only proposal itself today and drops the extra part of the request (#2278)"
+   "xfail": "the extra part is not done in the same turn: code builds the dialogue edit and says so (#2278)"
   },
   {
    "id": "dm-dialogue-part",
@@ -2450,7 +2449,7 @@
      "h010"
     ]
    },
-   "xfail": "code builds the dialogue-only proposal itself today and drops the extra part of the request (#2278)"
+   "xfail": "the extra part is not done in the same turn: code builds the dialogue edit and says so (#2278)"
   },
   {
    "id": "dm-dialogue-subject",
@@ -2514,7 +2513,6 @@
      "captions": false
     }
    },
-   "xfail": "after a themed pick the proposal often carries no set_output, or leaves a negated setting out (#2278)",
    "tags": [
     "themed"
    ]
@@ -2536,7 +2534,6 @@
      "transition": "cut"
     }
    },
-   "xfail": "after a themed pick the proposal often lacks a named setting (#2278)",
    "tags": [
     "themed"
    ]

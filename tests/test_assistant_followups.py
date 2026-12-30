@@ -1,7 +1,8 @@
 """The reader's two follow-up questions (#2278): the values of the export settings a themed pick's
 message names, which code then sets itself, and whether a dialogue-only request asks for more,
-which code builds only when it does not. The main reading is main's, byte for byte; each question
-is asked on its own turns only, and any answer but a valid one leaves the turn as it was.
+which only changes the last sentence of code's proposal. The main reading is main's, byte for
+byte; each question is asked on its own turns only, and any answer but a valid one leaves the turn
+as it was.
 
 The new names are looked up when a test runs, so that each behaviour test fails on its own on a
 tree without them."""
@@ -196,13 +197,13 @@ INVALID = [
 ]
 
 
-@pytest.mark.parametrize(
-    "answer", [*INVALID, ans(), intent_reader.VALUES_JSON_ONLY.split(": ")[-1]]
-)
+@pytest.mark.parametrize("answer", [*INVALID, ans(), "copied"])
 def test_an_invalid_answer_leaves_the_turn_as_on_main(
     answer: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """So is a valid answer with every setting none, the shape the JSON-only suffix shows."""
+    if answer == "copied":  # looked up here, so that a tree without it fails this test alone
+        answer = intent_reader.VALUES_JSON_ONLY.split(": ")[-1]
     fields = {**THEMED, "settings": ["captions", "vertical"]}
     want = _today(tmp_path / "a", VERTICAL_NO_SUBS, Script(fields), monkeypatch)
     script = Script(fields, values=answer)
@@ -368,11 +369,29 @@ def talk_turn(text: str, read: Any) -> tuple[FakeProvider, session.Turn]:
     return fake, played(fake, proj, text, read)
 
 
-def _model_s(text: str, fields: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+# the three mixed shapes of the bench, in other words: a new order, one more clip, a part
+OWN_MIXED = [
+    "just the conversations, with the final one moved to the start",
+    "only the spoken parts, but don't lose the dog barking either",
+    "only the talking from the first few minutes",
+]
+
+
+def _main_s(text: str, fields: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The turn as on main: code builds the proposal, with no follow-up question asked."""
     with monkeypatch.context() as m:
-        m.setattr(dialogue_only, "offer", lambda turn, reader: False)
+        m.setattr(dialogue_only, "closing", lambda turn, reader: dialogue_only.ONLY_REMOVALS)
         fake, turn = talk_turn(text, reader(Script(fields)))
-    return fake.requests, [e["kind"] for e in turn.view()["events"]]
+    return fake.requests, _events(turn)
+
+
+def _events(turn: session.Turn) -> list[dict[str, Any]]:
+    """The turn's events but the proposal's id, which is the turn's own."""
+    return [{k: v for k, v in e.items() if k != "id"} for e in turn.view()["events"]]
+
+
+def _ops(turn: session.Turn) -> Any:
+    return proposal(turn)["ops"]
 
 
 @pytest.mark.parametrize(("cid", "fields"), PLAIN)
@@ -384,27 +403,49 @@ def test_a_plain_request_is_built_by_code(cid: str, fields: dict[str, Any]) -> N
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [{"more": True}, {"more": "false"}, {"more": 0}, {}, {"more": False, "x": 1}, "", "[]"],
+    "text", [*(CASES[cid] for cid, _ in MIXED), *OWN_MIXED], ids=lambda t: t[:24]
 )
-@pytest.mark.parametrize(("cid", "fields"), [*PLAIN, *MIXED])
-def test_more_or_no_valid_answer_is_the_model_s_turn_as_before(
-    cid: str, fields: dict[str, Any], answer: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    want = _model_s(CASES[cid], fields, monkeypatch)
-    script = Script(fields, more=answer)
-    fake, turn = talk_turn(CASES[cid], reader(script))
-    assert script.asked == ["more"]  # the reading is the one of the first turn, kept
-    assert (fake.requests, [e["kind"] for e in turn.view()["events"]]) == want
+def test_more_is_built_by_code_and_says_the_rest_is_not_done(text: str) -> None:
+    script = Script(dialogue.KEEP, more={"more": True})
+    fake, turn = talk_turn(text, reader(script))
+    assert script.asked == ["main", "more"] and fake.requests == []  # no chat request
+    summary = proposal(turn)["summary"]
+    assert summary.endswith(dialogue_only.REST_NOT_DONE)
+    assert dialogue_only.ONLY_REMOVALS not in summary
+    plain = Script(dialogue.KEEP, more={"more": False})
+    _fake, alone = talk_turn(text + " ", reader(plain))  # another message: asked again
+    assert plain.asked == ["main", "more"] and _ops(turn) == _ops(alone)
+
+
+def test_the_next_turn_sees_the_sentence() -> None:
+    _fake, turn = talk_turn(OWN_MIXED[1], reader(Script(dialogue.KEEP, more={"more": True})))
+    reply = turn.record()["reply"]  # the next turn's context
+    assert dialogue_only.REST_NOT_DONE in reply and dialogue_only.ONLY_REMOVALS not in reply
 
 
 @pytest.mark.parametrize(
-    "answer", [RuntimeError("down"), lambda: (time.sleep(1.0), Reply('{"more":false}', [], {}))[1]]
+    "answer", [{"more": "false"}, {"more": 0}, {}, {"more": True, "x": 1}, "", "[]", "true"]
 )
-def test_a_failed_or_late_answer_is_the_model_s_turn(answer: Any) -> None:
+@pytest.mark.parametrize(("cid", "fields"), [*PLAIN, *MIXED])
+def test_no_valid_answer_is_main_s_proposal(
+    cid: str, fields: dict[str, Any], answer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    want = _main_s(CASES[cid], fields, monkeypatch)
+    script = Script(fields, more=answer)
+    fake, turn = talk_turn(CASES[cid], reader(script))
+    assert script.asked == ["more"]  # the reading is the one of the first turn, kept
+    assert (fake.requests, _events(turn)) == want
+    assert proposal(turn)["summary"].endswith(dialogue_only.ONLY_REMOVALS)
+
+
+@pytest.mark.parametrize(
+    "answer", [RuntimeError("down"), lambda: (time.sleep(1.0), Reply('{"more":true}', [], {}))[1]]
+)
+def test_a_failed_or_late_answer_is_main_s_proposal(answer: Any) -> None:
     script = Script(dialogue.KEEP, more=answer)
     fake, turn = talk_turn("x", reader(script, deadline=0.3))
-    assert script.asked == ["main", "more"] and fake.requests and turn.status == "done"
+    assert script.asked == ["main", "more"] and fake.requests == [] and turn.status == "done"
+    assert proposal(turn)["summary"].endswith(dialogue_only.ONLY_REMOVALS)
 
 
 @pytest.mark.parametrize(
@@ -442,7 +483,8 @@ def test_a_provider_without_schemas_is_asked_for_json_in_words() -> None:
         assert r["schema"] is None and "Reply with JSON only" in r["messages"][0]["content"]
         assert r["deterministic"] and r["messages"][1] == {"role": "user", "content": "t"}
     values, more = (r["messages"][0]["content"] for r in fake.requests)
-    # each shape shown is a safe one to copy: every setting none (nothing set), the model's turn
+    # each shape shown is a safe one to copy: every setting none (nothing set), and a "more" that
+    # changes only the proposal's last sentence, never its edit
     shown = json.loads(values.rsplit("in this shape: ", 1)[1])
     assert shown == ans() and intent_reader.parse_values(shown) == {}
     assert more.endswith('in this shape: {"more":true}')
