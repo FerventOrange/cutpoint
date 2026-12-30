@@ -64,8 +64,9 @@ it was asked and did not, None when it was not asked (the turn failed before it)
 raised, or when the tree has
 no such function; a timed-out turn's thread may set it for the next run. ``follow_ups`` holds
 one entry per answer to one of the reader's follow-up questions (``kind`` ``values``, the export
-settings' values: the ``named`` asked when the function is given names, the reply's ``given``
-values and what was ``parsed``, each bounded as ``settings`` is; or ``kind`` ``more``, whether a dialogue-only request asks for more:
+settings' values: the ``named`` asked when the function is given names, the ``given`` values
+(the reply's ``values``, or the reply when it has no such key) and what was ``parsed``, each
+bounded as ``settings`` is; or ``kind`` ``more``, whether a dialogue-only request asks for more:
 its ``given`` (the bool, a type name for another value, None without one) and the ``parsed``
 bool or None); empty when none was asked, a cached answer included, or when the tree has no such
 functions. An answer that comes after its question's deadline is noted when it comes, so it may
@@ -1141,12 +1142,13 @@ class Runner:
     def noting_values(self, parse: Callable[..., Any]) -> Callable[..., Any]:
         """``parse_values`` that also notes each answer in :attr:`follows`, whatever arguments
         its tree's function takes after the reply (``named`` is noted when it is given the
-        names); the result and what it raises are its own, whatever the note does."""
+        names; ``given`` is the reply's ``values``, or the reply itself when it has none); the
+        result and what it raises are its own, whatever the note does."""
 
         def noting(reply: Any, *args: Any, **kwargs: Any) -> Any:
             found = parse(reply, *args, **kwargs)
             try:
-                given = reply.get("values") if isinstance(reply, dict) else None
+                given = reply.get("values", reply) if isinstance(reply, dict) else None
                 named = args[0] if args else kwargs.get("named")
                 asked = (
                     {}
