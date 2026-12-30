@@ -346,9 +346,42 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   5 s") is not read as the video's length.
 - Themed picks for talk footage (`best_talk`) keep conversations whole, so the edit can be 25%
   longer than asked. The reply gives the real length.
+- A request about what is said ("only the scary stories they tell") gets the themed picker even
+  when the model answers without asking for it: the chat runs it with the subject of your
+  message. A request about a topic, or naming what a new video should be about, gets the picker
+  offered first, and the model decides. A filled edit that cannot set the export settings you
+  named says so.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
-  name ("the sponsor read") or search for it, and the chat can still add it.
+  name ("the sponsor read") and the chat can still add it.
+- The model's moment searches (`find_moments`, `look_for`) leave such moments out too, unless the
+  query has two words of 3 or more letters of the moment's title ("meal box") or one of 5 or more
+  ("sponsor"), or your message names its id or title (its own or the one the moments list
+  shows); what it says does not count.
+- The model's word search (`find_words`) leaves out a hit that starts inside such a moment, or inside
+  the ad cut out of a moment, unless your message names that moment's id or title; a search whose
+  words are said only there reads as one nobody says.
+- When the model adds such a moment by an id it was never given (no search or details result in
+  this chat found it, and your message names neither its id nor its title), or adds a range
+  (`add_range`) that lies half or more inside one, the proposal goes back to it once; if it adds
+  it again, the chat leaves that add out and says so, and when nothing else is left the turn ends
+  with that line and how to add it anyway. `sequence apply` adds it by id as before.
+- A chat edge the model marks exact inside the ad cut out of a moment stays there only when your
+  message gives a time ("35:05", "2105 s", "from 12 minutes"); otherwise the export holds it out
+  of the ad and warns of the shortened row. Dragged edges and `sequence apply` are unchanged.
+- The same holds for a chat trim of such a moment's clip, or of a piece a cut left of it: without
+  a time in your message, an edge it puts into or past the cut-out ad stops at the ad's edge, and
+  an end the phrase snap would carry into the ad stops at the last phrase end before it. An edge
+  you dragged into the ad stays, moved no further out. A trim that then changes nothing goes back
+  to the model.
+- A chat range (`add_range`) that lies half or more inside the ad cut out of a moment goes back to
+  the model once, told it lies in that ad, and is then left out with a line naming the moment,
+  unless your message gives a time or names that moment.
+- A time here is a position, not a length: a clock time ("35:05") always counts, and a number
+  with a unit ("2105 s") counts unless the chat reads it as the length you ask for ("make it 60
+  seconds long", "5 seconds longer").
+- When such an exact edge is held out of the ad, the whole op becomes plain: its other edge may
+  move as a plain edge does.
 - The model sees which of the moments it is shown are mostly an ad or had an ad cut out, and a
   proposal's rows show the same "Ad" / "Ad cut" badges as the moments list.
 - Themed talk picks leave out a conversation that is half or more in an ad, unless you ask for

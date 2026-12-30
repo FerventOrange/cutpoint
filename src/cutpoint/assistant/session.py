@@ -42,7 +42,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cutpoint.assistant import best_talk, context, errtext, intent, lookfor, ranking, talk, watch
+from cutpoint.assistant import (
+    best_talk,
+    context,
+    errtext,
+    intent,
+    intent_reader,
+    lookfor,
+    ranking,
+    talk,
+    watch,
+)
 from cutpoint.assistant.edges import EdgePlanner, TimedPlanner
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.ops import change_counts
@@ -249,6 +259,15 @@ class Turn(Prompting, ToolCalls, Proposing):
         ]
         # how many of the edges are the earlier turns' (the rest are this turn's find_words)
         self._earlier_words = len(self._word_edges)
+        # the ad moments the earlier turns gave the model or named (Proposing._unseen_ads), of
+        # this ranking only: after a re-analysis a stored id may be another moment
+        self._earlier_ads = frozenset(
+            x
+            for t, e in zip(earlier, self.earlier, strict=True)
+            if not e["ids_changed"] and isinstance(ads := t.get("shown_ads"), list)
+            for x in ads
+            if isinstance(x, str)
+        )
         self.intent = intent.Intent.from_regex(text)  # read once; the readers use it
         # earlier turns the last request did not show the model (window or room), for the page
         self.earlier_left_out = 0
@@ -303,6 +322,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         self.progress: dict[str, Any] | None = None
         self._read_talk = False  # best_talk was called in this turn
         self._model_read: intent.Intent | None = None  # the reader's own, before the merge
+        # what the reader read the clips are to be about (IntentReader.last), for this text
+        self._subject: intent_reader.Subject | None = None
         self._picked: best_talk.Picked | None = None  # its picks, until they are proposed
         # it picked nothing and the turn went on (ToolCalls._none_picked), for what else the
         # message asks (said as not done if the turn proposes nothing)
@@ -424,6 +445,9 @@ class Turn(Prompting, ToolCalls, Proposing):
                 out["ranking_key"] = self.project.ranking_key
             if self.earlier_left_out:  # earlier turns the model was not shown, for the page's note
                 out["earlier_left_out"] = self.earlier_left_out
+            # the ad moments this conversation gave the model or named, for a later turn's adds
+            if (hidden := self.table.hidden()) and (ads := self._shown_ads(hidden)):
+                out["shown_ads"] = sorted(ads)
             return out
 
     def proposal(self, pid: str) -> dict[str, Any] | None:
@@ -522,7 +546,8 @@ class Turn(Prompting, ToolCalls, Proposing):
         (:attr:`intent.Intent.mix`): a re-ranked list builds none. Other edit asks keep it.
 
         ``best_talk`` is offered when the model read that the clips are chosen by what is said
-        (#1870), and when there is no reading of that."""
+        (#1870), when there is no reading of that, and when it read a subject to pick by
+        (:func:`_picks_by`) without reading new or added clips of it (#2278)."""
         model = None
         if self.reader is not None:
             regex = self.intent
@@ -539,7 +564,15 @@ class Turn(Prompting, ToolCalls, Proposing):
             or self.intent.mix
         ):
             self._styles = []
-        if model is not None and model.by_talk is None and "by_talk" not in model.unread:
+        last = getattr(self.reader, "last", None)  # a reader without one reads no subject
+        if isinstance(last, tuple) and last[0] == self.text:
+            self._subject = last[1]
+        if (
+            model is not None
+            and model.by_talk is None
+            and "by_talk" not in model.unread
+            and not _picks_by(self._subject)
+        ):
             self._talks = False
 
     def _ask(
@@ -682,6 +715,16 @@ class Turn(Prompting, ToolCalls, Proposing):
             else:
                 messages.append(reply.message)
                 calls, text = reply.tool_calls, reply.text.strip()
+            # a call code makes, or one the model wrote in its text, has no call of the
+            # provider's to answer: its result goes back as in JSON mode
+            by_code = False
+            if (
+                not calls
+                and not closing
+                and self._talks
+                and (written := _written_call(text, alone=not self._leads())) is not None
+            ):
+                calls, by_code = [written], True
             if not calls:
                 # this reply's own text, before an earlier nudged one stands in for it: only it can
                 # answer the send-back
@@ -709,13 +752,16 @@ class Turn(Prompting, ToolCalls, Proposing):
                     self._asked_answer = False
                     messages.append({"role": "user", "content": nudge})
                     continue
-                # the earlier proposal beats an answer in text; else a start over gets the
-                # clear, a short sequence the fill to review. Any card is code's: the text, which may contradict it ("I
-                # cannot reach it"), is not shown above it (#1713)
-                if not self._offered_end(messages, json_mode, answer):
-                    self._emit({"kind": "reply", "text": text})
-                self._finish("done")
-                return
+                if (made := self._picker_call(closing)) is not None:
+                    calls, by_code = [made], True
+                else:
+                    # the earlier proposal beats an answer in text; else a start over gets the
+                    # clear, a short sequence the fill to review. Any card is code's: the text,
+                    # which may contradict it ("I cannot reach it"), is not shown above it (#1713)
+                    if not self._offered_end(messages, json_mode, answer):
+                        self._emit({"kind": "reply", "text": text})
+                    self._finish("done")
+                    return
             self._closing = closing
             for i, call in enumerate(calls):
                 if closing and call.name != FINAL_TOOL:
@@ -726,13 +772,16 @@ class Turn(Prompting, ToolCalls, Proposing):
                 # strict: a text after any other call (a read tool too) is not taken as the answer
                 self._asked_answer = result == ANSWER_ASKED
                 if final:
-                    self._answer_round(messages, json_mode, calls[i:])
+                    if by_code and self._answer_due:  # as _answer_round answers a pending call
+                        shown = f"{call.name} result:\n{SHOWN}"
+                        messages.append({"role": "user", "content": shown})
+                    self._answer_round(messages, json_mode, [] if by_code else calls[i:])
                     self._finish("done")
                     return
                 result = context.cut_result(
                     result, context.MAX_RESULT_CHARS
                 )  # a data block keeps its end
-                if json_mode:
+                if json_mode or by_code:
                     sent = {"role": "user", "content": f"{call.name} result:\n{result}"}
                 else:
                     sent = self.provider.tool_result(call, result)
@@ -839,6 +888,21 @@ class Turn(Prompting, ToolCalls, Proposing):
             return NUDGE
         return PROMISE_NUDGE if intent.promises(text) else None
 
+    def _picker_call(self, closing: bool) -> ToolCall | None:
+        """The ``best_talk`` call code makes itself when the model answered in text after
+        :data:`best_talk.NUDGE` to a message read as chosen by what is said: its theme is the
+        subject the reader read, in the message's own words (#2278). Only for a subject read as
+        the talk itself (``talk``): the reader calls a thing that is only seen a ``topic`` too,
+        which the model rightly declines, so a topic stays the model's call.
+        None in the closing round, once ``best_talk`` ran (so at most once a turn), on any other
+        turn and without a subject."""
+        said = self._subject is not None and self._subject.kind == "talk"
+        words = self._subject.words if self._subject is not None else None
+        if closing or self._read_talk or not self._leads() or not said or words is None:
+            return None
+        logger.info("assistant: the model did not call %s: code calls it", best_talk.NAME)
+        return ToolCall(best_talk.NAME, {"theme": words})
+
     def _no_answer(self) -> str:
         """The reply of a turn whose model gave none: the last rejection of its proposals, or
         what was looked for; and what to do."""
@@ -908,6 +972,61 @@ def _from_json(text: str) -> tuple[list[ToolCall], str, str | None]:
     if not isinstance(args, dict):
         return [ToolCall(data["tool"], {}, "arguments must be a JSON object")], "", None
     return [ToolCall(data["tool"], args)], "", None
+
+
+def _picks_by(subject: intent_reader.Subject | None) -> bool:
+    """Whether the reader read a subject ``best_talk`` can pick by (a topic, or the talk
+    itself) where it read no new or added clips of it: such a message keeps the tool offered,
+    not leading (#2278). One that keeps some of the clips, or wants one particular thing in,
+    does not."""
+    return subject is not None and subject.kind in ("topic", "talk") and subject.clips == "none"
+
+
+# best_talk's arguments and the JSON types each takes (bool is not a number)
+_WRITTEN_ARGS: dict[str, tuple[type, ...]] = {
+    "theme": (str,),
+    "seconds": (int, float),
+    "add": (bool,),
+    "adverts": (bool,),
+}
+_WRITTEN = re.compile(r"```(?:json)?[ \t]*\n(.*?)\n?[ \t]*```", re.S)
+
+
+def _no_constant(name: str) -> Any:
+    """NaN and Infinity are not JSON: a call written with one is text."""
+    raise ValueError(name)
+
+
+def _written_call(text: str, alone: bool = False) -> ToolCall | None:
+    """A ``best_talk`` call the model wrote in its text instead of making it
+    (``{"op": "best_talk", "theme": "..."}``, as the whole text or in one fenced block):
+    taken only as one well-formed object of ``op`` and best_talk's own arguments, each of its
+    type, and only when the text has no other such block. ``alone``: only when the object or
+    its block is the whole text, as on a turn the tool does not lead, where a reply that
+    describes the call and asks the user first is an answer. Anything else is text (#2278)."""
+    stripped = text.strip()
+    blocks = _WRITTEN.findall(stripped)
+    if len(blocks) > 1 or (alone and blocks and not _WRITTEN.fullmatch(stripped)):
+        return None
+    try:
+        data = json.loads(blocks[0] if blocks else stripped, parse_constant=_no_constant)
+    except (ValueError, RecursionError):  # a nesting too deep for the parser is no call
+        return None
+    if not isinstance(data, dict) or data.get("op") != best_talk.NAME:
+        return None
+    args = {k: v for k, v in data.items() if k != "op"}
+    for key, value in args.items():
+        kinds = _WRITTEN_ARGS.get(key)
+        if kinds is None or isinstance(value, bool) is not (bool in kinds):
+            return None
+        if not isinstance(value, kinds):
+            return None
+        if kinds == (int, float):
+            try:  # 400 digits are an int no float holds: no length a call can have
+                float(value)
+            except OverflowError:
+                return None
+    return ToolCall(best_talk.NAME, args)
 
 
 class Turns:

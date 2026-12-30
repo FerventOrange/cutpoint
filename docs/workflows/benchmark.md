@@ -343,6 +343,8 @@ Per source and variant, one job at a time:
 
 Analysis takes long: run it in the background or overnight.
 
+Each run also writes its log, with timestamps and full error messages, to `<bench>/logs/<UTC time>.log`. The file stays local: the results and the report never mention it.
+
 ### Full and lite
 
 The bench works on both editions. The edition is recorded in each results file
@@ -561,6 +563,8 @@ release. B fails when, over the sources both runs scored:
 | More of a bucket's menu labels of 2 s or less (too short for recall, which narrows each by 1 s at both ends) have no detected menu span overlapping them | - |
 | The paired test's 95% interval of the mean delta AUC reaches below minus the harm margin, with at least N qualifying videos (no-harm; with fewer, a warning; see [Paired test](#paired-test)) | `--gate-paired-harm-margin` (0.03), `--gate-paired-block-videos` (32) |
 | With `--claim-gain`: the paired test does not show the gain, or has too few labels to judge | `--gate-paired-gain` (0.05), `--gate-paired-alpha` (0.05), `--gate-paired-category-videos` (3) |
+
+A comparison also prints, under the gate, `ranking not compared for N of M labelled sources: <ids>` for hand-labelled sources in both runs that A has no ranking for (holdout ids, marked, only with `--holdout` and the holdout viewed in both). It is information only and never changes the verdict; a source A ranked and B did not fails the gate as above and is not listed.
 
 Each failed limit is one line naming the bucket or source, the metric, the change and what was
 allowed. The short menu label rule needs the count in both files: a results file from before it

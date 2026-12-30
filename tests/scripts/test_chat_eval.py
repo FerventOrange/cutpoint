@@ -986,6 +986,70 @@ def test_stubs_are_put_back(work: Path) -> None:
     assert after == before
 
 
+def test_the_reader_s_reply_is_noted_and_parse_is_put_back(work: Path) -> None:
+    """A reply parse is given is noted with what it returned; parse is put back afterwards."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    original = intent_reader.parse
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"v": intent_reader.INTENT_VERSION, "subject": "x" * 100, "subject_is": "topic"}
+    with runner.session():
+        found = intent_reader.parse(reply)
+        assert found == original(reply)
+    assert intent_reader.parse is original
+    (note,) = runner.reads
+    assert note["subject"] == "x" * 80 and note["subject_is"] == "topic"
+    assert note["clips"] is None and note["parsed"] is True
+    assert note["by_talk"] is None and "clips" in note["unread"] and "by_talk" in note["unread"]
+
+
+def test_a_reply_of_another_shape_is_not_noted_and_parse_answers_as_before(work: Path) -> None:
+    """A reply that is no object, or that parse refuses, leaves no free text and no error."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse("not an object") is None
+        assert intent_reader.parse(None) is None
+        assert intent_reader.parse({"v": 99, "subject": "s", "clips": "free text " * 10}) is None
+    assert len(runner.reads) == 1
+    note = runner.reads[0]
+    assert note["parsed"] is False and note["unread"] == [] and len(note["clips"]) == 20
+
+
+def test_a_run_whose_reader_is_asked_records_its_reply(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn whose reader is asked has one ``reader`` entry for the reply it parsed."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    reply = {"v": intent_reader.INTENT_VERSION, "subject": "s", "subject_is": "topic"}
+    fake = FakeProvider([providers.Reply(text=json.dumps(reply)), remove_at(2)])
+    data = ce.run_all(ce.Runner(fake, ce.Budget(), work), [CASE])
+    (note,) = data["cases"]["t-remove-2"]["runs"][0]["reader"]
+    assert note["parsed"] is True and note["subject"] == "s" and note["subject_is"] == "topic"
+
+
+def test_a_reader_reply_that_is_no_json_object_records_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn whose reader is asked and answers with no JSON object has ``reader`` empty."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    monkeypatch.setattr(intent_reader, "reader_for", intent_reader.IntentReader)
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["reader"] == []
+
+
+def test_a_lone_surrogate_in_a_read_field_does_not_lose_the_report() -> None:
+    """A lone surrogate in a read field (a reply's ``"\\ud800"``) lost the whole report."""
+    reply = json.loads('{"subject": "a\\ud800b", "subject_is": "\\ud800", "clips": "\\udfff"}')
+    entry = ce.read_note(reply, None)
+    assert json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    assert entry["subject"].startswith("a") and entry["subject"].endswith("b")
+
+
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
     """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
     have too little room, so Auto-fill adds moments, up to 15% over the length and not past
