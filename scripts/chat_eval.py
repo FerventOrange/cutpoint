@@ -187,26 +187,27 @@ def check_ops_forbidden(want: list[str], out: dict[str, Any]) -> str | None:
     return f"ops include {bad}" if bad else None
 
 
+# set_output fields whose false changes nothing where a proposal's output is applied: the Export
+# panel's defaults for them are off (OPT_DEFAULTS in web/app.js). Not loudnorm: its default is on.
+NO_OP_WHEN_FALSE = ("vertical", "captions")
+
+
 def check_output_is(want: dict[str, Any], out: dict[str, Any]) -> str | None:
     """The proposal's set_output op sets each field of ``want`` to its value and no other field
     (#1385): a model copying the rule's ``"vertical": true`` example into another request fails.
-    A field not asked for passes only when it changes nothing in the export (``output_flags``
-    gives no flag for it, as for ``"vertical": false``, #2278); an odd value or an unknown field
-    never passes. That holds for one turn on a fresh project, which is all a run plays: after an
-    earlier set_output a false would undo it, so a runner with several turns has to revisit this."""
-    from cutpoint.assistant.ops import OUTPUT_FIELDS, output_flags  # noqa: PLC0415
-
+    A field not asked for passes only when it changes nothing (#2278): a false of a field of
+    :data:`NO_OP_WHEN_FALSE`, as ``"vertical": false``. That holds with the Export panel at its
+    defaults, which is how a run plays: where the user or an earlier turn switched the field on,
+    the false switches it off, so a runner with several turns has to revisit this."""
     ops = (out.get("proposal") or {}).get("ops") or []
     got = next((o for o in ops if isinstance(o, dict) and o.get("op") == "set_output"), None)
     if got is None:
         return "no set_output op"
     off = [f"{k}={got.get(k)!r}" for k, v in want.items() if got.get(k) != v]
-    extra = sorted(set(got) - {"op"} - set(want))
-    # output_flags reads an odd value (None, a list, a number) as "no flag": only a bool passes
     off += [
         f"{k}={got[k]!r} (not asked)"
-        for k in extra
-        if k not in OUTPUT_FIELDS or not isinstance(got[k], bool) or output_flags({k: got[k]})
+        for k in sorted(set(got) - {"op"} - set(want))
+        if not (k in NO_OP_WHEN_FALSE and got[k] is False)
     ]
     return f"set_output {', '.join(off)}" if off else None
 
