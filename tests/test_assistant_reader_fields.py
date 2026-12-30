@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from assistant_helpers import SEQ, FakeProvider
-from cutpoint.assistant import intent_reader
+from assistant_helpers import SEQ, FakeProvider, call
+from cutpoint.assistant import intent_reader, toolcalls
 from cutpoint.assistant.intent_reader import IntentReader
 from cutpoint.assistant.providers import Reply
-from test_assistant_best_talk import PICK, edit, project
+from test_assistant_best_talk import ADD, PICK, edit, project
 from test_assistant_themed_pick import TEXT, THEMED, reader, turn_of
 
 DONE = [Reply("Done.", [], {}) for _ in range(4)]
@@ -98,6 +98,48 @@ def test_without_values_read_the_model_sets_them_as_before(
     assert event["output"] == {"vertical": True}
     asked = fake.requests[len(TEXT) + len(PICK)]["messages"][-1]["content"]
     assert "The user also asked for the export settings" in asked
+
+
+def test_settings_the_picks_cannot_take_go_to_the_model_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picks with the settings read fail their check: the model is asked for the export
+    settings, and its op is the one set."""
+    real = toolcalls.ToolCalls._with_picks
+    refused: list[list[dict[str, Any]]] = []
+
+    def with_picks(self: toolcalls.ToolCalls, picked: Any, ops: Any = ()) -> Any:
+        ops = list(ops)
+        if not refused and any(op["op"] == "set_output" for op in ops):
+            refused.append(ops)
+            return None, "refused once"
+        return real(self, picked, ops)
+
+    monkeypatch.setattr(toolcalls.ToolCalls, "_with_picks", with_picks)
+    read = reader(edit=True, output=True, settings=NO_CAPTIONS, **THEMED)
+    rest = edit({"op": "set_output", "vertical": True})
+    text = "a vertical video about their work, without subtitles"
+    event, fake = picked(tmp_path, text, read, rest)
+    assert refused == [[{"op": "set_output", "vertical": True, "captions": False}]]
+    assert event["output"] == {"vertical": True}
+    asked = fake.requests[len(TEXT) + len(PICK)]["messages"][-1]["content"]
+    assert "The user also asked for the export settings" in asked
+
+
+def test_settings_read_beside_clips_added_are_set_too(tmp_path: Path) -> None:
+    """The model calls the picker to add clips about a topic; the settings read go with them."""
+    reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, "edit": True}
+    reply |= {"output": True, "settings": NO_CAPTIONS, **ADD, "subject": "the market"}
+    several = Reply(json.dumps({"wants": "several"}), [], {})
+    read = IntentReader(FakeProvider([Reply(json.dumps(reply), [], {}), several] * 2))
+    fake = FakeProvider([call("best_talk", theme="the market"), *PICK, *DONE])
+    text = "add some clips about the market, upright and with no subtitles"
+    turn = turn_of(fake, text, read, project(tmp_path, segments=SEQ))
+    (event,) = [e for e in turn.events if e["kind"] == "proposal"]
+    assert [r["id"] for r in event["after"]][: len(SEQ)] == [s["id"] for s in SEQ]
+    assert event["output"] == {"vertical": True, "captions": False}
+    assert "Also: vertical on, captions off." in event["summary"]
+    assert len(fake.requests) == 1 + len(PICK)  # nothing asked after the picks
 
 
 def test_a_reading_that_asks_for_no_export_sets_nothing(tmp_path: Path) -> None:

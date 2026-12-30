@@ -950,10 +950,14 @@ def reply_of(read: dict[str, Any]) -> dict[str, Any]:
     :data:`ROLE_FIELDS`), for :func:`replay`. It names no subject: the recorded flags already
     hold what a subject changed. A reading recorded before ``adds``, ``keeps`` and ``settings``
     (#1855) leaves ``clips`` and ``settings`` out, so they are unread, as from a provider that
-    drops a field: the regexes' stand there."""
+    drops a field: the regexes' stand there. A recorded reading holds setting names only, so
+    each named one is replayed with its first value: the replay scores which settings were
+    named, not their values."""
     from cutpoint.assistant import intent_reader  # noqa: PLC0415
 
     window, span, bound = read["window"], read["range"], read["bound"]
+    named = set(read.get("settings") or ())
+    none = intent_reader.NOT_NAMED
     clips = "kept" if read.get("keeps") else "add" if read.get("adds") else "none"
     reply = {
         "v": intent_reader.INTENT_VERSION,
@@ -972,7 +976,10 @@ def reply_of(read: dict[str, Any]) -> dict[str, Any]:
         "length_direction": read["direction"],
         **{flag: read[flag] for flag in intent_reader.FLAGS},
         "clips": clips,
-        "settings": list(read.get("settings") or ()),
+        "settings": {
+            k: next(v for v in values if v != none) if k in named else none
+            for k, values in intent_reader.SETTING_VALUES.items()
+        },
     }
     if "adds" not in read:
         del reply["clips"]

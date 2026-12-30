@@ -201,7 +201,7 @@ PROMPT = """You read one message that a user wrote to a video editing assistant 
 - subject: what the video or the clips it asks for should be about or show, in the message's own words; null when it names nothing of the kind: only a length, an order, the sound, the look, or that they be the best.
 - subject_is: topic: something a film can be about: a person, a place, a thing, an idea, an opinion, an experience, a feeling someone has or shows, what is between people. talk: the talk itself, when it asks for the best or most interesting of what is said and names no topic. event: something one has to see or hear happen, not something that someone tells. quality: only how good, funny or exciting the clips should be. none: there is no subject.
 - clips: what it wants done with that subject. new: a video, a film, or the moments, parts or passages of it put together; also when the message names only the subject, or the subject and a length. add: more clips about it, beside the ones already there. add_one: one particular thing that was said or happened, which the message points at, put in. kept: it says that of the clips the video has now only some stay. none: there is no subject, or it only asks to cut out, shorten, move, change or find something, or a question about the video. A clip it wants put in, put back or swapped in is add or add_one also beside a shorter video or another change, and so is a question why it is missing.
-- other: true when the message asks for anything the fields above leave out: a clip or a part named by its number, place, time or content, an order or a place for clips, a second subject, or any other request or question. false when the fields above hold all it asks.
+- other: true when the message asks for anything that no field above holds: a clip or a part named by its number, place or time, an order or a place for clips, a second subject, or any other request or question. What a field holds (a subject is one) is not other: false when the fields above hold all it asks.
 Anything the message says it does not want is false, none or null; but an export setting it does not want is off in settings.
 Examples:
 """ + "\n".join(
@@ -292,6 +292,7 @@ Examples:
             "sin subtítulos, y que los clips terminen solos",
             {"edit": True, "output": True, "settings": {"captions": "off", "smart_tail": "on"}},
         ),
+        ("export it as an instagram reel with subtitles", {"edit": True, "output": True}),
         (
             "drop clip 4 and play the rest from last to first",
             {"edit": True, "remove": True, "other": True},

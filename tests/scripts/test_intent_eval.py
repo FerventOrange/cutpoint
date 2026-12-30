@@ -320,6 +320,7 @@ def test_a_reading_with_clips_and_settings_parses_back_as_it_was() -> None:
         Intent(edit=True, adds=True),
         Intent(edit=True, keeps=True),
         Intent(edit=True, output=True, settings=("captions", "vertical")),
+        Intent(edit=True, output=True, settings=("transition",)),
     ):
         words = ie.roles(asdict(read))
         back = intent_reader.parse(ie.reply_of(words))
