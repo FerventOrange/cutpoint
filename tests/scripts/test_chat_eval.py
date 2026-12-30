@@ -16,7 +16,7 @@ import pytest
 
 from assistant_helpers import FakeProvider, call
 from conftest import load_script, set_config
-from cutpoint.assistant import ops, providers
+from cutpoint.assistant import dialogue_only, ops, providers
 from cutpoint.state import reset_state
 
 pytestmark = pytest.mark.script
@@ -339,6 +339,62 @@ def test_text_tool_intent_and_request_checks() -> None:
     assert ce.check_intent({"target_seconds": None}, out) == "intent target_seconds=119.0"
     assert ce.check_max_requests(1, out) is None
     assert ce.check_max_requests(0, out) == "1 requests"
+
+
+def _closed(summary: str, **kw: Any) -> dict[str, Any]:
+    """A turn outcome whose proposal says ``summary``."""
+    out = outcome(["h001"], **kw)
+    out["proposal"] = {**out["proposal"], "summary": summary}
+    return out
+
+
+def test_closing_passes_the_wanted_sentence_and_fails_the_other() -> None:
+    """The summary holds the sentence of the constant named; the other one is named in the reason."""
+    done = _closed(f"Removed 2 clips. {dialogue_only.ONLY_REMOVALS}")
+    assert ce.check_closing("only_removals", done) is None
+    assert ce.check_closing("rest_not_done", done) == (
+        "summary has the only_removals sentence, wanted rest_not_done"
+    )
+    rest = _closed(f"Removed 2 clips. {dialogue_only.REST_NOT_DONE}", code_built=True)
+    assert ce.check_closing("rest_not_done", rest) is None
+    assert "has the rest_not_done sentence" in ce.check_closing("only_removals", rest)
+
+
+def test_closing_without_a_sentence_fails_only_when_code_built_the_proposal() -> None:
+    """The model's own proposal has no closing sentence to expect."""
+    bare = _closed("Removed 2 clips.", code_built=True)
+    assert ce.check_closing("only_removals", bare) == (
+        "code built the proposal without its closing sentence"
+    )
+    for built in (False, None):
+        assert ce.check_closing("rest_not_done", _closed("Removed.", code_built=built)) is None
+    assert ce.check_closing("rest_not_done", _closed("Removed.")) is None  # no code_built key
+
+
+def test_closing_without_a_proposal_passes() -> None:
+    """The ``outcome`` check says a proposal is missing."""
+    assert ce.check_closing("only_removals", outcome(None, code_built=True)) is None
+
+
+def test_closing_names_a_constant_the_tree_lacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older tree without the constant fails with its name."""
+    monkeypatch.delattr(dialogue_only, "REST_NOT_DONE")
+    got = ce.check_closing("only_removals", _closed(dialogue_only.ONLY_REMOVALS))
+    assert got is not None and "REST_NOT_DONE" in got
+
+
+def test_closing_is_validated_and_carried_by_its_cases() -> None:
+    """Only the two names are a closing; the four dialogue cases ask for theirs."""
+    case = {"id": "x", "group": "g", "fixture": "podcast_talk", "sequence": "mix", "message": "hi"}
+    for good in ce.CLOSINGS:
+        assert ce.validate_case({**case, "expect": {"closing": good}}) == []
+    for bad in ("ONLY_REMOVALS", "other", "", None, ["only_removals"]):
+        assert ce.validate_case({**case, "expect": {"closing": bad}}) == [
+            f"x: closing must be one of {ce.CLOSINGS}"
+        ], bad
+    got = {c["id"]: c["expect"].get("closing") for c in ce.load_cases()}
+    assert got["mx-keep-dialogue-only"] == got["cl-start-over-dialogue"] == "only_removals"
+    assert got["dm-dialogue-plus-one"] == got["dm-dialogue-part"] == "rest_not_done"
 
 
 def test_a_ranking_card_counts_as_a_preview_ranking_call() -> None:

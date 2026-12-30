@@ -984,7 +984,8 @@
      "h001",
      "h013",
      "h010"
-    ]
+    ],
+    "closing": "only_removals"
    }
   },
   {
@@ -1101,7 +1102,8 @@
      "h001",
      "h013",
      "h010"
-    ]
+    ],
+    "closing": "only_removals"
    }
   },
   {
@@ -2419,7 +2421,8 @@
      "h001",
      "h013",
      "h010"
-    ]
+    ],
+    "closing": "rest_not_done"
    },
    "xfail": "the extra part is not done in the same turn: code builds the dialogue edit and says so (#2278)"
   },
@@ -2447,7 +2450,8 @@
      "h001",
      "h013",
      "h010"
-    ]
+    ],
+    "closing": "rest_not_done"
    },
    "xfail": "the extra part is not done in the same turn: code builds the dialogue edit and says so (#2278)"
   },
