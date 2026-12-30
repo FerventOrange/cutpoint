@@ -347,8 +347,9 @@ MORE_SCHEMA: dict[str, Any] = {
     "required": ["more"],
     "additionalProperties": False,
 }
-# the shape shows true, the safe answer (the model's turn), as ONE_JSON_ONLY shows "several": a
-# model that copies it does not have code drop the rest of the request
+# the shape shows true, the answer that picks the closing sentence saying the rest is not done
+# (dialogue_only.REST_NOT_DONE), as ONE_JSON_ONLY shows "several": a model that copies it does
+# not have code say the dialogue edit is all that was asked
 MORE_JSON_ONLY = '\nReply with JSON only, no other text, in this shape: {"more":true}'
 
 
@@ -741,8 +742,9 @@ class IntentReader:
 
     def asks_more(self, text: str, cancelled: Callable[[], bool] | None = None) -> bool | None:
         """Whether ``text``, read as a request to keep only the dialogue, asks for anything else
-        as well (:data:`MORE_PROMPT`, :func:`parse_more`), or None as :meth:`_follow` gives it:
-        code builds the request only for a false (#2278)."""
+        as well (:data:`MORE_PROMPT`, :func:`parse_more`), or None as :meth:`_follow` gives it.
+        Code builds the dialogue-only proposal either way; the answer only picks its closing
+        sentence (``dialogue_only.REST_NOT_DONE`` for true, ``ONLY_REMOVALS`` otherwise, #2278)."""
         return self._follow(
             ("more", MORE_VERSION, text),
             text,

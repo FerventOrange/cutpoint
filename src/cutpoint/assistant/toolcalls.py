@@ -725,10 +725,12 @@ class ToolCalls(TurnHost):
                 "Tell the user",
             )
         if values := self._output_values(picked):
-            # the reading decides the settings it mentions (#2278): the model is not asked for
-            # them, but still for one only the regexes found, as before (ToolCalls._rest joins it)
+            # the answer decides every setting it does not call none (#2278): the model is not
+            # asked for them, but still for one named (the reader's or the regexes') that the
+            # answer left at none, as before (ToolCalls._rest joins it)
             before = picked.also
-            if set(self._read_settings or ()) <= set(values):
+            named = self._read_settings if self._read_settings is not None else self.intent.settings
+            if set(named or ()) <= set(values):
                 picked.also = tuple(a for a in before if "set_output" not in a.ops)
             picked.ops = [{"op": "set_output", **values}]
             if self._with_picks(picked, picked.ops)[0] is None:
@@ -820,10 +822,12 @@ class ToolCalls(TurnHost):
         mapped, _left = self._asked_output(mapped)
         sent = [o for o in (mapped if isinstance(mapped, list) else []) if isinstance(o, dict)]
         if (code := next((o for o in picked.ops if o["op"] == "set_output"), None)) is not None:
-            # one set_output: the values code read for the settings the reader named (#2278),
-            # with the model's for the others the message names (the regexes found them); the
-            # filter above keeps vertical and captions whatever the message names
-            extra = set(self._read_settings or ()) - set(code)
+            # one set_output: the values code read for every setting the answer did not call none
+            # (#2278), with the model's for the others the message names (the reader or the
+            # regexes found them, the answer called them none); the filter above keeps vertical
+            # and captions whatever the message names
+            named = self._read_settings if self._read_settings is not None else self.intent.settings
+            extra = set(named or ()) - set(code)
             joined = {
                 k: v
                 for o in sent
