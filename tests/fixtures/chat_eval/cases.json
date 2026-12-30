@@ -576,11 +576,11 @@
    }
   },
   {
-   "id": "tk-podcast-add-dead-twin",
+   "id": "tk-podcast-add-old-rival",
    "group": "talk",
    "fixture": "podcast_talk",
    "sequence": "mix",
-   "message": "add the dead twin theory",
+   "message": "add the old rival theory",
    "expect": {
     "outcome": "proposal",
     "picked_any": [
@@ -1018,11 +1018,11 @@
    }
   },
   {
-   "id": "mx-add-audition-story",
+   "id": "mx-add-tryout-story",
    "group": "mix_dialogue",
    "fixture": "podcast_talk",
    "sequence": "mix",
-   "message": "add the story about the audition",
+   "message": "add the story about the tryout",
    "expect": {
     "outcome": "proposal",
     "picked_any": [

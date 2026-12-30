@@ -248,8 +248,8 @@
      "dialogue": 0.801
     }
    },
-   "label": "twin-festival-trip",
-   "transcript": "you do. Nah, buddy. Every fine group. We need to head to the Twin Festival though. Oh my gosh. That biggest yearly meetup. Oh, the Twin Festival yep. a TV channel just got this wild (beep) clip of it. Oh, did he do that? Yep, he made a wild",
+   "label": "marrowby-fair-trip",
+   "transcript": "you do. Nah, buddy. Every fine group. We need to head to the Marrowby Fair though. Oh my gosh. That biggest yearly meetup. Oh, the Marrowby Fair yep. a TV channel just got this wild (beep) clip of it. Oh, did he do that? Yep, he made a wild",
    "score_pre_events": 35.6,
    "vision_skipped": [
     2878.63,
@@ -260,9 +260,9 @@
     "end": 2906.4,
     "label": "all-laughing",
     "title_conf": 0.801,
-    "title_label": "twin-festival-trip"
+    "title_label": "marrowby-fair-trip"
    },
-   "dialogue_title": "Twin Festival Trip"
+   "dialogue_title": "Marrowby Fair Trip"
   },
   {
    "id": "h003",
@@ -297,7 +297,7 @@
     }
    },
    "label": "laughing",
-   "transcript": "banal evil. It works quite easily. Nietzsche once stated this, this is Tom actually by the way. (",
+   "transcript": "banal mischief. It works quite easily. Nietzsche once stated this, this is Tom actually by the way. (",
    "score_pre_events": 32.0,
    "vision_label": "mundane conversation",
    "vision_rated": {
@@ -341,8 +341,8 @@
      "dialogue": 0.968
     }
    },
-   "label": "evil-twin-fan-questions",
-   "transcript": "The web clearly thinks you're the bad brothers. Share ten magazine tips for the ideal summer shape? I can't grasp why I enjoy that bit. You enjoy that bit. I enjoy that bit. Wow, whoever sent that in. That's wild. Here is a great one. You w",
+   "label": "bad-roommate-fan-questions",
+   "transcript": "The web clearly thinks you're the bad roommates. Share ten magazine tips for the ideal summer shape? I can't grasp why I enjoy that bit. You enjoy that bit. I enjoy that bit. Wow, whoever sent that in. That's wild. Here is a great one. You",
    "score_pre_events": 27.6,
    "vision_skipped": [
     2097.59,
@@ -353,9 +353,9 @@
     "end": 2113.2,
     "label": "wow",
     "title_conf": 0.968,
-    "title_label": "evil-twin-fan-questions"
+    "title_label": "bad-roommate-fan-questions"
    },
-   "dialogue_title": "Evil Twin Fan Questions"
+   "dialogue_title": "Bad Roommate Fan Questions"
   },
   {
    "id": "h005",
@@ -389,7 +389,7 @@
     }
    },
    "label": "laughter",
-   "transcript": "He wakes for cash offers [laughter]",
+   "transcript": "He wakes for early orders [laughter]",
    "score_pre_events": 31.7,
    "vision_label": "funny reaction to in-game event",
    "vision_rated": {
@@ -526,7 +526,7 @@
     }
    },
    "label": "all-laughing",
-   "transcript": "your big part in a horror comedy. Who cares? (all la",
+   "transcript": "your big shift in a creepy restaurant. Who cares? (all la",
    "score_pre_events": 30.2,
    "vision_label": "unrelated commentary",
    "vision_rated": {
@@ -663,7 +663,7 @@
     }
    },
    "label": "the-sock-roast",
-   "transcript": "show segment. Yet, I feel deep self-hate too. equal measure. Yep. No way, see these socks. I love them so much. They seemed cool, matching your shoes. Thanks, since they",
+   "transcript": "podcast segment. Yet, I feel deep self-hate too. equal measure. Yep. No way, see these socks. I love them so much. They seemed cool, matching your shoes. Thanks, since they",
    "dialogue_title": "The Sock Roast",
    "grid_score": 10.8,
    "score_pre_events": 23.939999999999998,
@@ -806,7 +806,7 @@
     }
    },
    "label": "laughter",
-   "transcript": "me. What occurred? Just one podcast episode and half my supporters vanished. I dislike this person. Alright, I want to inform you. I worked hard not to",
+   "transcript": "me. What occurred? Just one cooking episode and half my supporters vanished. I dislike this person. Alright, I want to inform you. I worked hard not to",
    "grid_score": 12.8,
    "score_pre_events": 21.7,
    "vision_label": "unrelated conversation",
@@ -851,17 +851,17 @@
      "dialogue": 0.2
     }
    },
-   "label": "the-dead-twin-theory",
-   "transcript": "film I adore him Twins are gone Oh, twins are gone Twins are gone Oh, nope Alright Gone twins Gone twins Let's discuss... Let's discuss deceased siblings. That actor. a new film, they portrayed twins. One passed and turned into a beast. Dea",
+   "label": "the-old-rival-theory",
+   "transcript": "book I adore him Rivals are gone Oh, rivals are gone Rivals are gone Oh, no Alright Gone rivals Gone rivals Let's discuss... Let's discuss forgotten rivals. That baker. a new book, they described rivals. One lost and then wrote a book. Old",
    "score_pre_events": 25.3,
    "widened_from": {
     "start": 3034.29,
     "end": 3040.4,
     "label": "oh-no",
     "title_conf": 0.2,
-    "title_label": "the-dead-twin-theory"
+    "title_label": "the-old-rival-theory"
    },
-   "dialogue_title": "The Dead Twin Theory"
+   "dialogue_title": "The Old Rival Theory"
   },
   {
    "id": "h068",
@@ -896,9 +896,9 @@
      ]
     }
    },
-   "label": "same-actor-at-every-audition",
-   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that actor three hundred times. The secret agent child. The secret agent child. I feel like I saw that actor three hundred times. And it's since many of those rooms wer",
-   "dialogue_title": "Same Actor At Every Audition",
+   "label": "same-cook-at-every-tryout",
+   "transcript": "faces. Like one person who stands out always is, I feel like we spotted that cook three hundred times. The bow tie guy. The bow tie guy. I feel like I saw that cook three hundred times. And it's since many of those rooms were alike. Now, he",
+   "dialogue_title": "Same Cook At Every Tryout",
    "grid_score": 13.7,
    "score_pre_events": 23.939999999999998
   }
