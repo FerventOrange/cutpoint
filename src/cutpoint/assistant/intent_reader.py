@@ -423,7 +423,7 @@ def parse(reply: Any) -> Intent | None:
     pauses_clips = got["pauses_clips"] if pauses != "none" else "none"
     flags = {FLAG_FIELDS.get(name, name): got[name] for name in FLAGS}
     by_talk = None
-    if got["subject_is"] in ("topic", "talk") and got["clips"] in ("new", "add"):
+    if _kind(got) in ("topic", "talk") and got["clips"] in ("new", "add"):
         by_talk = got["clips"]
         # a message that only names the subject is read as a question too
         flags |= {"edit": True, "advice": False}

@@ -13,7 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from cutpoint import ad_mark, default_fit, pool_record
-from cutpoint.assistant import intent
+from cutpoint.assistant import best_talk, intent
 from cutpoint.assistant.amounts import WORD_EDGE_S, row_at, tolerance
 from cutpoint.assistant.edges import length
 from cutpoint.assistant.host import TurnHost
@@ -529,6 +529,11 @@ class Offers(TurnHost):
         if "auto" not in main:
             return False
         summary, main = self._paced(summary, main)
+        if self.intent.output and self.intent.settings:
+            # the settings read are named, not whether each goes on or off: they are not set by
+            # guess, and the user is told they are not in it (#2278)
+            asked = [a for a in best_talk.ALSO if "set_output" in a.ops]
+            summary = f"{summary.strip()} {best_talk.not_done(asked)}"
         event = {"kind": "proposal", **self._numbered("p", summary.strip(), main)}
         return self._emit({**event, "suggestions": []})
 
