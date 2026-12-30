@@ -7,7 +7,8 @@ apart: a follow-up question is asked on the dialogue-only turn and on the themed
 What the hash sees is the same on every machine (:func:`_normal`): the run's folder in any
 spelling is ``<tmp>`` and the rest of a path in it has ``/`` separators, the turn's random id is
 ``<turn>``, and a moment's id, a hash of its source's real path (on Windows with the drive of the
-current folder), is ``<moment>`` where it is the id of the source and span beside it.
+current folder), is ``<moment START-END>`` where it is the id of the source and span beside it:
+two moments keep two tokens, so a swap of one for the other changes the hash.
 
 The fixture is recorded on main's source, not on a branch: extract it (``git archive origin/main
 src | tar -x -C <dir>``), check that ``cutpoint.__file__`` is in ``<dir>/src``, then run
@@ -115,14 +116,16 @@ def _folders(tmp: Path) -> list[str]:
     return sorted(forms | {f.replace("\\", "/") for f in forms}, key=len, reverse=True)
 
 
-def _moment_ids(value: Any) -> set[str]:
-    """The ids in ``value`` of a moment beside its source and span: the hash of the source's
-    real path (:func:`segments.moment_id`), which differs between machines."""
-    found: set[str] = set()
+def _moment_ids(value: Any) -> dict[str, str]:
+    """The ids in ``value`` of a moment beside its source and span, each with its token
+    ``<moment START-END>``: the id is the hash of the source's real path
+    (:func:`segments.moment_id`), which differs between machines, and the span, which does not,
+    keeps two moments apart."""
+    found: dict[str, str] = {}
     if isinstance(value, dict):
         span = (value.get("source"), value.get("start"), value.get("end"))
         if isinstance(span[0], str) and value.get("id") == segments.moment_id(*span):
-            found.add(value["id"])
+            found[value["id"]] = f"<moment {span[1]}-{span[2]}>"
         value = list(value.values())
     if isinstance(value, list):
         for item in value:
@@ -139,7 +142,7 @@ def _normal(value: Any, folders: Iterable[str], turn_id: str) -> str:
     """``value`` as JSON, the same on every machine: each of ``folders`` written as ``<tmp>``
     (in a prompt's data block a path is JSON in JSON, so escaped twice; on Windows in any case)
     and the rest of the path with ``/``, the turn's id as ``<turn>`` and a moment's id as
-    ``<moment>``."""
+    ``<moment START-END>`` (its own span)."""
     text = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
     flags = re.IGNORECASE if os.name == "nt" else 0
     for folder in folders:
@@ -147,8 +150,8 @@ def _normal(value: Any, folders: Iterable[str], turn_id: str) -> str:
         for form in (json.dumps(once)[1:-1], once):
             text = re.sub(re.escape(form), "<tmp>", text, flags=flags)
     text = _TAIL.sub(lambda m: "<tmp>" + re.sub(r"[\\/]+", "/", m[1]), text)
-    for moment in _moment_ids(value):
-        text = text.replace(moment, "<moment>")
+    for moment, token in _moment_ids(value).items():
+        text = text.replace(moment, token)
     return text.replace(turn_id, "<turn>")
 
 
@@ -214,9 +217,24 @@ def test_a_moment_id_of_another_drive_hashes_the_same(
     moment = {"id": segments.moment_id("/v/a.mp4", 1.0, 2.0), "source": "/v/a.mp4"}
     moment |= {"start": 1.0, "end": 2.0}
     assert _normal([moment, {"op": "add", "id": moment["id"]}], [POSIX], "t1") == (
-        '[{"end": 2.0, "id": "<moment>", "source": "/v/a.mp4", "start": 1.0}, '
-        '{"id": "<moment>", "op": "add"}]'
+        '[{"end": 2.0, "id": "<moment 1.0-2.0>", "source": "/v/a.mp4", "start": 1.0}, '
+        '{"id": "<moment 1.0-2.0>", "op": "add"}]'
     )
+
+
+def test_two_moments_get_two_tokens_and_a_swap_changes_the_hash(tmp_path: Path) -> None:
+    moments = []
+    for start, end in ((1.0, 2.0), (5.0, 9.5)):
+        found = {"source": "/v/a.mp4", "start": start, "end": end}
+        moments.append(found | {"id": segments.moment_id("/v/a.mp4", start, end)})
+    ids = _moment_ids(moments)
+    assert sorted(ids.values()) == ["<moment 1.0-2.0>", "<moment 5.0-9.5>"]
+
+    def hashed(wanted: str) -> str:
+        text = _normal([*moments, {"op": "add", "id": wanted}], [str(tmp_path)], "t1")
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    assert hashed(moments[0]["id"]) != hashed(moments[1]["id"])
 
 
 def test_one_changed_character_changes_the_hash(tmp_path: Path) -> None:

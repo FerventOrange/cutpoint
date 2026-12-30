@@ -343,6 +343,42 @@ def test_only_the_settings_the_reader_names_are_asked_and_set_by_code(
     assert asks_settings(fake)  # asked as on main, for the setting the reader did not name
 
 
+def _without_settings(fields: dict[str, Any], **said: str) -> Script:
+    """A reader whose valid reply leaves the ``settings`` list out (a JSON-only provider can),
+    and whose answer to the settings question is ``said``."""
+    script = Script(fields, values=ans(**said))
+    del script.main["settings"]
+    return script
+
+
+@pytest.mark.parametrize("sends", [False, True], ids=["model-sends-vertical", "model-sends-both"])
+@pytest.mark.parametrize(("text", "extra"), ONLY_REGEX)
+def test_a_reply_without_settings_leaves_the_regexes_setting_to_the_model(
+    text: str, extra: str, sends: bool, tmp_path: Path
+) -> None:
+    """No list of settings from the reader: the ones the regexes name stand in for it, so the
+    answer sets vertical, and the model is still asked for the setting only they found, whose
+    value of its own is kept (#2278)."""
+    assert extra in (intent.Intent.from_regex(text).settings or ())  # what the test is about
+    script = _without_settings({**THEMED}, vertical="on")
+    model = {"op": "set_output", "vertical": False, **({extra: True} if sends else {})}
+    fake = FakeProvider([*TEXT, *PICK, edit(model), *DONE])
+    turn = played(fake, project(tmp_path, segments=SEQ), text, reader(script))
+    assert script.asked == ["main", "values"]
+    assert proposal(turn)["output"] == {"vertical": True, **({extra: True} if sends else {})}
+    assert asks_settings(fake)
+
+
+def test_a_reply_without_settings_and_an_answer_for_all_named_asks_no_model(
+    tmp_path: Path,
+) -> None:
+    text = "a piece on their work, upright"
+    assert set(intent.Intent.from_regex(text).settings or ()) == {"vertical"}
+    script = _without_settings({**THEMED}, vertical="on")
+    fake, turn = themed(tmp_path, text, script)
+    assert proposal(turn)["output"] == {"vertical": True} and not asks_settings(fake)
+
+
 def test_the_same_message_is_asked_once(tmp_path: Path) -> None:
     fields = {**THEMED, "settings": ["captions"]}
     first = Script(fields, values=ans(captions="off"))
