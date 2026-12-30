@@ -705,14 +705,7 @@ class ToolCalls(TurnHost):
         gone = [] if add else list(dict.fromkeys(s["id"] for s in p.segments))
         clips = "add" if add else "replace" if gone else ""
         picked = best_talk.Picked(
-            ids,
-            gone,
-            got,
-            theme,
-            asked,
-            clips,
-            best_talk.also(self.intent, add),
-            named=self._named_output(),
+            ids, gone, got, theme, asked, clips, best_talk.also(self.intent, add)
         )
         main, problem = self._with_picks(picked)
         if main is None and add:
@@ -740,14 +733,6 @@ class ToolCalls(TurnHost):
             return self._ask_rest(picked.also), False
         self._offer_picked()
         return "", True
-
-    def _named_output(self) -> frozenset[str]:
-        """The export settings the message names, by the reader's own reading only (the English
-        word table matches loosely: "talk" or "end" would name a setting nobody asked for).
-        Only set_output's own fields; none without a reading."""
-        read = self._model_read
-        named = read.settings or () if read is not None else ()
-        return frozenset(k for k in named if k in ops.OUTPUT_FIELDS)
 
     def _none_picked(self, text: str, look: bool = False) -> tuple[str, bool]:
         """Nothing to propose: the user reads ``text``. The turn goes on with the other tools to
@@ -805,8 +790,6 @@ class ToolCalls(TurnHost):
         mapped, _left = self._asked_output(mapped)
         here = {s["id"] for s in self.project.segments if s["id"] not in picked.gone}
         have = {op["op"] for op in picked.ops}
-        if len(picked.named) > 1:  # a later set_output may add the settings left out
-            have.discard("set_output")
         ops = [
             op
             for op in (mapped if isinstance(mapped, list) else [])
@@ -816,10 +799,9 @@ class ToolCalls(TurnHost):
             and (op["op"] != "rename" or op.get("id") in here.union(picked.ids))
         ]
         if ops:
-            held = picked.more(ops)
-            main, problem = self._with_picks(picked, held)
+            main, problem = self._with_picks(picked, [*picked.ops, *ops])
             if main is not None:
-                picked.ops = held
+                picked.ops += ops
         main = self._with_picks(picked, picked.ops)[0]
         can = picked.doable()
         missing = [

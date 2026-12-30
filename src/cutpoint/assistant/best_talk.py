@@ -15,12 +15,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from cutpoint.assistant import intent
 from cutpoint.assistant.ops import change_counts
-from cutpoint.assistant.ops.claims import OUTPUT_NAMES
 from cutpoint.assistant.talk import LONGEST, Exchange, Progress, Skipped, TalkPick
 from cutpoint.clips import MIN_EXPORT_S
 from cutpoint.events.dialogue import Line
@@ -147,9 +146,6 @@ class Picked:
     left: int = 0  # picks left out, as they would play a clip the sequence has again
     ops: list[dict[str, Any]] = field(default_factory=list)  # for the rest, checked
     tries: int = 0
-    # the export settings the reading names (set_output's fields): the settings count as done
-    # only when the proposal gives every one (#2278); empty: any setting does
-    named: frozenset[str] = frozenset()
 
     def doable(self) -> list[str]:
         """The ops that do what else was asked; on the clips there only when they stay."""
@@ -166,48 +162,21 @@ class Picked:
             *(dict(op) for op in rest if op["op"] not in ON_CLIPS),
         ]
 
-    def more(self, rest: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        """The ops held with ``rest`` added. A proposal holds one set_output op: when the message
-        names several settings, a later one only adds the fields the held one lacks, so asking
-        again can fill what was left out. With one setting or none, ``rest`` is added as it is."""
-        held = [dict(op) for op in self.ops]
-        for op in rest:
-            first = next((h for h in held if h["op"] == "set_output"), None)
-            if op["op"] == "set_output" and len(self.named) > 1 and first is not None:
-                first.update({k: v for k, v in op.items() if k not in first})
-            else:
-                held.append(dict(op))
-        return held
-
-    def left_out(self, main: Mapping[str, Any]) -> list[str]:
-        """The settings the reading names that the checked proposal ``main`` does not give, in
-        the order of :data:`OUTPUT_NAMES`."""
-        output = main.get("output")
-        given = output if isinstance(output, Mapping) else {}
-        return [k for k in OUTPUT_NAMES if k in self.named and k not in given]
-
     def missing(self, main: Mapping[str, Any]) -> tuple[Also, ...]:
-        """What else was asked and the checked proposal ``main`` does not do. The settings, when
-        some of those named are given and others not, are named by the ones left out."""
+        """What else was asked and the checked proposal ``main`` does not do."""
         there = [r for r in main["diff"] if r["id"] not in (*self.ids, *self.gone)]
         changed = {c for r in there for c in r["changes"]}
         kinds = {op["op"] for op in self.ops}
-        left = self.left_out(main) if len(self.named) > 1 else []
         done = {
-            "set_output": bool(main.get("output")) and not left,
+            "set_output": bool(main.get("output")),
             "color": bool(main.get("color")),
             "rename": "rename" in kinds,
             "remove": "removed" in changed,
         }
         cut = bool(changed - {"relabelled", "moved"})  # a tighten without a pause changes nothing
-        out = tuple(
+        return tuple(
             a for a in self.also if not any(op in kinds and done.get(op, cut) for op in a.ops)
         )
-        if not (left and main.get("output")):  # none given: the settings as a whole
-            return out
-        say = ", ".join(OUTPUT_NAMES[k] for k in left)
-        name = f"the export settings ({say})"
-        return tuple(replace(a, name=name) if "set_output" in a.ops else a for a in out)
 
     def rest_said(self, main: Mapping[str, Any]) -> str:
         """What ``main`` does beside the picks, and what was asked and is not done."""

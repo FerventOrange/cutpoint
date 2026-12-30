@@ -351,8 +351,7 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   message. A request for new clips about a topic, or naming what a new video should be about,
   gets the picker offered first, and the model decides; a message about a topic or the talk that
   asks for no new clips keeps it on offer. A filled edit that cannot set the export settings you
-  named says so, and so does one that leaves out some of them: a "Not done yet" line names
-  them.
+  named says so.
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
   name ("the sponsor read") and the chat can still add it.
