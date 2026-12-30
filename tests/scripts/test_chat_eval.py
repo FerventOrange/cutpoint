@@ -1050,6 +1050,128 @@ def test_a_lone_surrogate_in_a_read_field_does_not_lose_the_report() -> None:
     assert entry["subject"].startswith("a") and entry["subject"].endswith("b")
 
 
+def test_an_old_shape_reply_s_settings_list_is_noted_without_other() -> None:
+    """An older tree's reply: ``settings`` a list of names, no ``other``: no ``other`` noted."""
+    note = ce.read_note({"settings": ["vertical", "captions", 3]}, None)
+    assert note["settings"] == ["vertical", "captions"]
+    assert "other" not in note and note["flags"] == [] and note["numbers"] == {}
+
+
+def test_a_new_shape_reply_s_settings_mapping_and_other_are_noted_as_given() -> None:
+    settings = {"vertical": "on", "captions": "off", "transition": "cut"}
+    note = ce.read_note({"settings": settings, "other": True}, None)
+    assert note["settings"] == settings and note["other"] is True
+    assert ce.read_note({"settings": {}, "other": False}, None)["settings"] == {}
+
+
+def test_a_malformed_settings_or_other_is_noted_bounded_and_does_not_raise() -> None:
+    assert ce.read_note({"settings": "vertical", "other": "yes"}, None)["settings"] is None
+    assert ce.read_note({"settings": "vertical", "other": "yes"}, None)["other"] == "str"
+    reply = {"settings": {"k" * 30: ["on"], "transition": "f" * 30, "n": None}, "other": None}
+    note = ce.read_note(reply, None)
+    assert note["settings"] == {"k" * 20: "list", "transition": "f" * 20, "n": None}
+    assert note["other"] == "NoneType"
+    many = ce.read_note({"settings": [f"s{i}" for i in range(15)]}, None)["settings"]
+    wide = ce.read_note({"settings": {f"s{i}": "on" for i in range(15)}}, None)["settings"]
+    assert len(many) == 12 == len(wide)
+    assert json.dumps(note, ensure_ascii=False).encode("utf-8")
+
+
+def test_a_reading_s_true_flags_and_set_numbers_are_noted_by_name() -> None:
+    from cutpoint.assistant import intent  # noqa: PLC0415
+
+    found = intent.Intent(edit=True, remove=True, target_seconds=60.0, clip_seconds=5)
+    note = ce.read_note({}, found)
+    assert note["flags"] == ["edit", "remove"]
+    assert note["numbers"] == {"target_seconds": 60.0, "clip_seconds": 5}  # no bool, no None
+
+
+def _offer_returning(result: bool, calls: list[Any]):
+    def offer(turn: Any, reader: Any) -> bool:
+        calls.append(turn)
+        return result
+
+    return offer
+
+
+@pytest.mark.parametrize("result", [True, False])
+def test_a_run_records_whether_code_built_its_proposal(
+    work: Path, monkeypatch: pytest.MonkeyPatch, result: bool
+) -> None:
+    """``code_built`` is what the turn's ``dialogue_only.offer`` returned."""
+    from cutpoint.assistant import dialogue_only  # noqa: PLC0415
+
+    calls: list[Any] = []
+    monkeypatch.setattr(dialogue_only, "offer", _offer_returning(result, calls))
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["code_built"] is result and len(calls) == 1
+
+
+def test_a_run_whose_offer_is_not_asked_records_code_built_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """None for a turn that fails before the offer, also after a run whose offer was true."""
+    from cutpoint.assistant import dialogue_only, intent_reader  # noqa: PLC0415
+
+    class FailingOn:
+        def read(self, text: str, *args: Any, **kwargs: Any) -> Any:
+            if text == "fail":
+                raise RuntimeError("no reading")
+            return None  # no reading: the regexes' stands
+
+    monkeypatch.setattr(dialogue_only, "offer", _offer_returning(True, []))
+    monkeypatch.setattr(intent_reader, "reader_for", lambda provider: FailingOn())
+    cases = [CASE, {**CASE, "id": "t-next", "message": "fail"}]
+    data = ce.run_all(ce.Runner(FakeProvider([]), ce.Budget(), work), cases)
+    first, second = (data["cases"][k]["runs"][0] for k in ("t-remove-2", "t-next"))
+    assert first["code_built"] is True
+    assert second["status"] == "failed" and second["code_built"] is None
+
+
+def test_a_tree_without_dialogue_only_offer_still_runs_and_records_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older tree with no ``offer``: the session starts, its runs record None."""
+    from cutpoint.assistant import dialogue_only  # noqa: PLC0415
+
+    monkeypatch.delattr(dialogue_only, "offer")  # this tree's turn fails on it: no matter here
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["code_built"] is None
+
+
+def test_a_turn_asks_dialogue_only_offer_through_the_module_attribute(work: Path) -> None:
+    """Guard: the real ``offer`` is reached through ``dialogue_only.offer`` on a plain turn (it
+    returns false for "remove clip 2"); were ``session.py`` to call it another way, the run would
+    record None here and ``code_built`` would say nothing."""
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    run = data["cases"]["t-remove-2"]["runs"][0]
+    assert run["code_built"] is False and run["proposal"] is not None
+
+
+def test_the_offer_wrapper_answers_and_raises_as_offer_and_is_put_back(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cutpoint.assistant import dialogue_only  # noqa: PLC0415
+
+    answer = object()
+
+    def offer(turn: Any, reader: Any) -> Any:
+        if turn == "raise":
+            raise ValueError("offer's own")
+        return answer if turn else turn
+
+    monkeypatch.setattr(dialogue_only, "offer", offer)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert dialogue_only.offer is not offer
+        assert dialogue_only.offer(0, None) == 0 and runner.built is False
+        with pytest.raises(ValueError, match="offer's own"):
+            dialogue_only.offer("raise", None)
+        assert dialogue_only.offer(1, None) is answer and runner.built is True
+        assert dialogue_only.offer(0, None) == 0 and runner.built is True  # once true, true
+    assert dialogue_only.offer is offer
+
+
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
     """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
     have too little room, so Auto-fill adds moments, up to 15% over the length and not past
