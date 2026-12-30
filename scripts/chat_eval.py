@@ -48,12 +48,22 @@ sent back), and the report says how many runs each key fired in. It records too 
 reader's model answered (``reader``, JSON only: per reply that
 :func:`cutpoint.assistant.intent_reader.parse` was given, its ``subject`` (80 characters at
 most), ``subject_is`` and ``clips``, whether it ``parsed``, and the ``by_talk`` and ``unread``
-it returned; empty when no reader was asked, a cached
+it returned; its ``settings`` as given (a list of names or a mapping of name to value, 12 at
+most, strings cut to 20 characters; entries and names that are no strings are dropped, and a
+value that is a list, a mapping or no finite small number is its type name; None for another
+shape) and its ``other`` (a type name when
+no bool), absent when the reply has none; the reading's ``flags`` (its fields that are true) and
+``numbers`` (its numeric fields that are set); empty when no reader was asked, a cached
 reading included, or when its reply is no JSON object). Not seen from here: a reader that failed
 or timed out (its thread, left running by a timed-out turn, may add its entry to the next run's),
 and the ``by_talk`` that
 :class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
-(``intent`` has the final one). ``--without KEY`` (repeatable)
+(``intent`` has the final one). ``code_built`` says whether code built the turn's proposal from
+the dialogue marks (:func:`cutpoint.assistant.dialogue_only.offer` returned true), False when
+it was asked and did not, None when it was not asked (the turn failed before it), when it
+raised, or when the tree has
+no such function; a timed-out turn's thread may set it for the next run. ``--without KEY``
+(repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
 ``fit_to`` send-back, so ``--without fit_to`` stops it too. The same keys name code's repairs
@@ -83,7 +93,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -920,22 +930,59 @@ def _plain(obj: Any) -> Any:
 
 def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
     """What to keep of an intent reader's ``reply`` and its :func:`parse` result ``found`` (None
-    for a reply it does not take): the short fields that say what was read, no other text."""
+    for a reply it does not take): the short fields that say what was read, no other text.
+    ``settings`` as the reply gave them, a list (an older tree) or a mapping, bounded; ``other``
+    only when the reply has it; ``flags`` and ``numbers`` the true and numeric fields of
+    ``found``, by name, whatever fields its tree has."""
+
+    def cut(value: str, size: int) -> str:
+        return value[:size].encode("utf-8", "replace").decode("utf-8")  # no lone surrogate
 
     def short(name: str, size: int) -> str | None:
         value = reply.get(name)
-        if not isinstance(value, str):
-            return None
-        return value[:size].encode("utf-8", "replace").decode("utf-8")  # no lone surrogate
+        return cut(value, size) if isinstance(value, str) else None
 
-    return {
+    def kept(value: Any) -> Any:
+        if isinstance(value, str):
+            return cut(value, 20)
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and -1e15 < value < 1e15:  # no NaN, inf or huge int
+            return value
+        return type(value).__name__
+
+    settings: Any = reply.get("settings")
+    if isinstance(settings, list):
+        settings = [cut(s, 20) for s in settings if isinstance(s, str)][:12]
+    elif isinstance(settings, dict):
+        items = [(k, v) for k, v in settings.items() if isinstance(k, str)][:12]
+        settings = {cut(k, 20): kept(v) for k, v in items}
+    else:
+        settings = None
+    values = (
+        {f.name: getattr(found, f.name, None) for f in fields(found)}
+        if is_dataclass(found) and not isinstance(found, type)
+        else {}
+    )
+    note = {
         "subject": short("subject", 80),
         "subject_is": short("subject_is", 20),
         "clips": short("clips", 20),
         "parsed": found is not None,
         "by_talk": getattr(found, "by_talk", None),
         "unread": list(getattr(found, "unread", ())),
+        "settings": settings,
+        "flags": sorted(k for k, v in values.items() if v is True),
+        "numbers": {
+            k: v
+            for k, v in values.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        },
     }
+    if "other" in reply:
+        other = reply["other"]
+        note["other"] = other if isinstance(other, bool) else type(other).__name__
+    return note
 
 
 def _row(seg: dict[str, Any], cli: dict[str, str]) -> dict[str, Any]:
@@ -992,6 +1039,7 @@ class Runner:
         self.without = frozenset(without)  # send-back checks switched off (proposing.SEND_BACKS)
         self.send_backs: list[dict[str, Any]] = []  # the turn's, as the hook is told of them
         self.reads: list[dict[str, Any]] = []  # the turn's intent reader replies, as parsed
+        self.built: bool | None = None  # the turn's dialogue_only.offer results (None: no call)
         self.projects_dir, self.fixtures, self.timeout = projects_dir, fixtures, timeout
         self.project_map = project_map or {}
         self.staged: dict[str, Path | None] = {}
@@ -1007,6 +1055,12 @@ class Runner:
         from cutpoint.assistant import intent_reader, proposing  # noqa: PLC0415
         from cutpoint.ui.routes import assistant as route  # noqa: PLC0415
 
+        try:  # an older tree has none: its runs record None
+            from cutpoint.assistant import dialogue_only  # noqa: PLC0415
+        except ImportError:
+            dialogue_only = None
+        offer = getattr(dialogue_only, "offer", None)
+        offers = () if offer is None else ((dialogue_only, "offer", self.noting_offers(offer)),)
         stubs = (
             fixture_stubs(self.durations) if self.projects_dir is None else contextlib.nullcontext()
         )
@@ -1018,6 +1072,7 @@ class Runner:
                 (proposing, "SEND_BACK_OFF", self.without),
                 (proposing, "SEND_BACK_SEEN", self.note_send_back),
                 (intent_reader, "parse", self.noting_reads(intent_reader.parse)),
+                *offers,
             ),
         ):
             self.app = ui.create_app(PORT)
@@ -1044,6 +1099,20 @@ class Runner:
             except Exception:  # a note never changes the turn
                 logger.debug("chat_eval: intent reply not noted", exc_info=True)
             return found
+
+        return noting
+
+    def noting_offers(self, offer: Callable[..., Any]) -> Callable[..., Any]:
+        """``offer`` that also notes in :attr:`built` whether code built the turn's proposal
+        (true once any call returned true); the result and what it raises are its own."""
+
+        def noting(*args: Any, **kwargs: Any) -> Any:
+            result = offer(*args, **kwargs)
+            try:
+                self.built = bool(self.built) or bool(result)
+            except Exception:  # a note never changes the turn
+                logger.debug("chat_eval: dialogue offer not noted", exc_info=True)
+            return result
 
         return noting
 
@@ -1116,6 +1185,7 @@ class Runner:
         self.budget.sent = []
         self.send_backs = []
         self.reads = []
+        self.built = None
         t0 = time.perf_counter()
         r = self.client.post(
             f"/api/projects/{p.name}/assistant/turns",
@@ -1156,6 +1226,7 @@ class Runner:
             ],
             "intent": _plain(getattr(turn, "intent", None)),
             "reader": list(self.reads),
+            "code_built": self.built,
             "before": before,
             "before_edges": {cli.get(k, k): v for k, v in before_edges.items()},
             "before_length": round(ai_edges.length(segments, before_edges), 2),
