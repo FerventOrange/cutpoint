@@ -8,6 +8,7 @@ import inspect
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1075,6 +1076,10 @@ def test_a_malformed_settings_or_other_is_noted_bounded_and_does_not_raise() -> 
     wide = ce.read_note({"settings": {f"s{i}": "on" for i in range(15)}}, None)["settings"]
     assert len(many) == 12 == len(wide)
     assert json.dumps(note, ensure_ascii=False).encode("utf-8")
+    odd = {"a": float("nan"), "b": float("inf"), "c": 10**400, "d": 2, "e": 0.5, "f": True}
+    numbers = ce.read_note({"settings": odd}, None)["settings"]
+    assert numbers == {"a": "float", "b": "float", "c": "int", "d": 2, "e": 0.5, "f": True}
+    assert json.dumps(numbers, allow_nan=False)  # strict JSON: no NaN or Infinity token
 
 
 def test_a_reading_s_true_flags_and_set_numbers_are_noted_by_name() -> None:
@@ -1137,6 +1142,22 @@ def test_a_tree_without_dialogue_only_offer_still_runs_and_records_none(
     monkeypatch.delattr(dialogue_only, "offer")  # this tree's turn fails on it: no matter here
     data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
     assert data["cases"]["t-remove-2"]["runs"][0]["code_built"] is None
+
+
+def test_a_tree_without_the_dialogue_only_module_still_runs_and_records_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tree where the bench cannot import ``dialogue_only`` at all: the session starts and
+    ends, the turn is played, its run records None."""
+    import cutpoint.assistant as package  # noqa: PLC0415
+
+    monkeypatch.delattr(package, "dialogue_only")  # ``from package import name`` looks here first
+    monkeypatch.setitem(sys.modules, "cutpoint.assistant.dialogue_only", None)  # then ImportError
+    with pytest.raises(ImportError):
+        from cutpoint.assistant import dialogue_only  # noqa: F401, PLC0415
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    run = data["cases"]["t-remove-2"]["runs"][0]
+    assert run["code_built"] is None and run["proposal"] is not None
 
 
 def test_a_turn_asks_dialogue_only_offer_through_the_module_attribute(work: Path) -> None:

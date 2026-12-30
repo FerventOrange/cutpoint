@@ -49,7 +49,9 @@ reader's model answered (``reader``, JSON only: per reply that
 :func:`cutpoint.assistant.intent_reader.parse` was given, its ``subject`` (80 characters at
 most), ``subject_is`` and ``clips``, whether it ``parsed``, and the ``by_talk`` and ``unread``
 it returned; its ``settings`` as given (a list of names or a mapping of name to value, 12 at
-most, strings cut to 20 characters; None for another shape) and its ``other`` (a type name when
+most, strings cut to 20 characters; entries and names that are no strings are dropped, and a
+value that is a list, a mapping or no finite small number is its type name; None for another
+shape) and its ``other`` (a type name when
 no bool), absent when the reply has none; the reading's ``flags`` (its fields that are true) and
 ``numbers`` (its numeric fields that are set); empty when no reader was asked, a cached
 reading included, or when its reply is no JSON object). Not seen from here: a reader that failed
@@ -58,7 +60,8 @@ and the ``by_talk`` that
 :class:`~cutpoint.assistant.intent_reader.IntentReader` changes after ``parse``
 (``intent`` has the final one). ``code_built`` says whether code built the turn's proposal from
 the dialogue marks (:func:`cutpoint.assistant.dialogue_only.offer` returned true), False when
-it was asked and did not, None when it was not asked (the turn failed before it) or the tree has
+it was asked and did not, None when it was not asked (the turn failed before it), when it
+raised, or when the tree has
 no such function; a timed-out turn's thread may set it for the next run. ``--without KEY``
 (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
@@ -942,7 +945,9 @@ def read_note(reply: dict[str, Any], found: Any) -> dict[str, Any]:
     def kept(value: Any) -> Any:
         if isinstance(value, str):
             return cut(value, 20)
-        if value is None or isinstance(value, (bool, int, float)):
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and -1e15 < value < 1e15:  # no NaN, inf or huge int
             return value
         return type(value).__name__
 
