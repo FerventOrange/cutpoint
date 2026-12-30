@@ -3,7 +3,7 @@
     "requests": 7,
     "kinds": ["tool", "proposal"],
     "requests_sha": "f05a779bc00807901e836284de6474120c8a406c0ff562b404e35c26257c8d5d",
-    "events_sha": "ecd6f71bef567769f0e61c63434f7e413255aeb81d1983312612176c8d3d919b"
+    "events_sha": "99651d1345afaba67105a81984d0ad8829806250fe22205ec408f230ce1405d2"
   },
   "general-settings": {
     "requests": 1,
