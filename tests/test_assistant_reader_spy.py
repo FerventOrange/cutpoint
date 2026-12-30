@@ -2,7 +2,7 @@
 (#2278): a themed pick with a platform named, a general settings turn, a plain dialogue-only
 turn, a length and a remove, scripted (no model). The fixture holds what the turns sent and
 showed on main: a hash of each, as the requests are long. The reader's own requests are counted
-apart: a follow-up question is asked on the dialogue-only turn only."""
+apart: a follow-up question is asked on the dialogue-only turn and on the themed pick only."""
 
 from __future__ import annotations
 
@@ -48,7 +48,9 @@ def themed_platform(tmp: Path) -> tuple[FakeProvider, session.Turn]:
     # two answers in text: then code calls the picker with the subject read
     text = [Reply("None is about that.", [], {}), Reply("Still none.", [], {})]
     fake = FakeProvider([*text, *PICK, rest, *DONE])
-    read = reader(edit=True, output=True, **THEMED)
+    # a platform named: the settings question answers every setting none (the assistant chooses)
+    unsaid = Reply(json.dumps(dict.fromkeys(intent_reader.SETTINGS, "none")), [], {})
+    read = reader(unsaid, edit=True, output=True, **THEMED)
     text = "a short on their work for the phone app with the dances"
     return fake, played(fake, project(tmp, segments=SEQ), text, read)
 
@@ -87,8 +89,9 @@ TURNS: dict[str, Callable[[Path], tuple[FakeProvider, session.Turn]]] = {
     "remove": remove,
 }
 # the reader's requests of each turn: the main reading; the dialogue-only turn, which code
-# builds, also asks whether the message asks for more
-READER_CALLS = dict.fromkeys(TURNS, 1) | {"dialogue-plain": 2}
+# builds, also asks whether the message asks for more, and the themed pick that asks for the
+# export the values of the settings (all none: the turn is main's)
+READER_CALLS = dict.fromkeys(TURNS, 1) | {"dialogue-plain": 2, "themed-platform": 2}
 
 
 def _hash(value: Any, tmp: Path, turn: session.Turn) -> str:

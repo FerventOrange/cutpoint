@@ -352,12 +352,14 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   gets the picker offered first, and the model decides; a message about a topic or the talk that
   asks for no new clips keeps it on offer. A filled edit that cannot set the export settings you
   named says so.
-- After such a themed pick, the export settings the reading of your message names are set by
-  Cutpoint with the values a short second reading of your message gives (on, off, fade or cut;
-  an off is sent as off, also for loudness normalisation, which the Export panel turns on by
-  default); the chat model's own values for them are not used. A setting only the chat's word
-  match finds (not the reading) is left to the model as before. Without that reading
-  (`assistant.read_intent` off, a failed or invalid answer) the model sets them as before.
+- After such a themed pick, when the reading of your message asks for the export or names a
+  setting, a short second reading gives each export setting a value: on, off, fade or cut, or
+  none when your message does not mention it. Cutpoint sets every setting that is not none,
+  also one you only turn off ("no subtitles"); an off is sent as off, also for loudness
+  normalisation, which the Export panel turns on by default. The chat model's own values for
+  those are not used. A setting only the chat's word match finds is left to the model as
+  before, and so is everything when every value is none or there is no second reading
+  (`assistant.read_intent` off, a failed or invalid answer).
 - Moments that are mostly an ad are left out of the moments the chat's model picks from, so it
   does not take one as one of the best; a clip already in the edit stays in view. Ask for one by
   name ("the sponsor read") and the chat can still add it.

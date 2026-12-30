@@ -371,6 +371,9 @@ class _Reader:
         reply = {"v": intent_reader.INTENT_VERSION, **intent_reader.EMPTY, **self.fields}
         return intent_reader.parse(reply)
 
+    def settings_values(self, text: str, cancelled: Any = None) -> dict[str, bool | str] | None:
+        return None  # unread: the turn goes on as today
+
 
 def asked(
     proj: session.Project, caps: Capabilities, text: str = "ein Video daraus", **fields: Any

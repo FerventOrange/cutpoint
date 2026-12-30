@@ -725,8 +725,8 @@ class ToolCalls(TurnHost):
                 "Tell the user",
             )
         if values := self._output_values(picked):
-            # the reading decides the settings it names (#2278): the model is not asked for them,
-            # but still for a setting only the regexes found, as before (ToolCalls._rest joins it)
+            # the reading decides the settings it mentions (#2278): the model is not asked for
+            # them, but still for one only the regexes found, as before (ToolCalls._rest joins it)
             before = picked.also
             if set(self._read_settings or ()) <= set(values):
                 picked.also = tuple(a for a in before if "set_output" not in a.ops)
@@ -765,27 +765,24 @@ class ToolCalls(TurnHost):
 
     # -- the picks and the rest of the message -------------------------------------------
     def _output_values(self, picked: best_talk.Picked) -> dict[str, bool | str]:
-        """The values of the export settings the message names, which code sets beside the
+        """The values of the export settings the message mentions, which code sets beside the
         picks itself (#2278), as the reader's follow-up question reads them
-        (:meth:`IntentReader.settings_values`); ``{}``, and nothing asked, unless the reader's
-        own reading named settings and asks for the export, the merged reading does too and is
-        a themed pick (``by_talk``), and the rest of the message asks for the settings. ``{}``
-        too when the answer is not valid: the model is asked for them as before."""
-        # the reader's own settings only: the regexes' word table is loose on purpose ("talk" is
-        # speech_aware), to keep the fields of a model's op, not to name a setting for code to set
+        (:meth:`IntentReader.settings_values`: it decides, also of a setting the reading did not
+        name, as one only turned off is not); ``{}``, and nothing asked, unless the reader's own
+        reading asks for the export or names a setting and the merged reading is a themed pick
+        (``by_talk``). ``{}`` too for an answer that is not valid or mentions no setting: the
+        turn goes on as before, the model asked for the settings."""
+        # the reader's own reading only: the regexes' word table is loose on purpose ("talk" is
+        # speech_aware), to keep the fields of a model's op, not to have code ask
         read, reader = self._model_read, self.reader
-        named = read.settings if read is not None and "settings" not in read.unread else None
         if (
             reader is None
             or read is None
-            or not read.output
-            or not named
-            or not self.intent.output
+            or not (read.output or read.settings)
             or self.intent.by_talk is None
-            or not any("set_output" in a.ops for a in picked.also)
         ):
             return {}
-        got = reader.settings_values(self.text, named, lambda: self.status != "running")
+        got = reader.settings_values(self.text, lambda: self.status != "running")
         return {k: v for k, v in (got or {}).items() if k in ops.OUTPUT_FIELDS}
 
     def _with_picks(
