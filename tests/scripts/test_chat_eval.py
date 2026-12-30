@@ -1250,6 +1250,198 @@ def test_the_offer_wrapper_answers_and_raises_as_offer_and_is_put_back(
     assert dialogue_only.offer is offer
 
 
+def _fake_follow_ups(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    def parse_values(reply: Any, named: Any) -> Any:
+        if reply == "raise":
+            raise ValueError("values' own")
+        return {"captions": False, "transition": "cut"} if isinstance(reply, dict) else None
+
+    def parse_more(reply: Any) -> Any:
+        if reply == "raise":
+            raise ValueError("more's own")
+        more = reply.get("more") if isinstance(reply, dict) else None
+        return more if isinstance(more, bool) else None
+
+    monkeypatch.setattr(intent_reader, "parse_values", parse_values, raising=False)
+    monkeypatch.setattr(intent_reader, "parse_more", parse_more, raising=False)
+    return parse_values, parse_more
+
+
+def test_the_values_wrapper_notes_names_given_and_parsed_and_is_put_back(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A follow-up values answer is noted with the names, the cut reply and the result."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    parse_values, _ = _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"values": {"captions": "off", "transition": "x" * 30, 3: "no"}}
+    named = ["captions", "transition", 7, "n" * 30]
+    with runner.session():
+        assert intent_reader.parse_values is not parse_values
+        found = intent_reader.parse_values(reply, named)
+        assert found == {"captions": False, "transition": "cut"}
+    assert intent_reader.parse_values is parse_values
+    assert runner.follows == [
+        {
+            "kind": "values",
+            "named": ["captions", "transition", "n" * 20],
+            "given": {"captions": "off", "transition": "x" * 20},
+            "parsed": {"captions": False, "transition": "cut"},
+        }
+    ]
+
+
+def test_the_values_wrapper_answers_and_raises_as_the_function_does(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No dict: ``given`` None; no ``values`` key: the reply; the function's error is its own."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse_values("not a dict", ["captions"]) is None
+        assert intent_reader.parse_values({"other": 1}, ["captions"]) == {
+            "captions": False,
+            "transition": "cut",
+        }
+        with pytest.raises(ValueError, match="values' own"):
+            intent_reader.parse_values("raise", ["captions"])
+    assert [f["given"] for f in runner.follows] == [None, {"other": 1}]
+    assert runner.follows[0]["parsed"] is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "given", "parsed"),
+    [({"more": True}, True, True), ({"more": False}, False, False), ({"more": "yes"}, "str", None)],
+)
+def test_the_more_wrapper_notes_the_answer_and_returns_the_result(
+    work: Path, monkeypatch: pytest.MonkeyPatch, reply: Any, given: Any, parsed: Any
+) -> None:
+    """A ``more`` answer of true, false or a non-bool is noted and parsed as the function does."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse_more(reply) is parsed
+        assert intent_reader.parse_more("not a dict") is None
+        with pytest.raises(ValueError, match="more's own"):
+            intent_reader.parse_more("raise")
+    assert runner.follows == [
+        {"kind": "more", "given": given, "parsed": parsed},
+        {"kind": "more", "given": None, "parsed": None},
+    ]
+
+
+def test_a_tree_without_the_follow_up_functions_patches_nothing_and_records_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older tree with neither function: nothing is patched, ``follow_ups`` is empty."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    for name in ("parse_values", "parse_more"):
+        monkeypatch.delattr(intent_reader, name, raising=False)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert not hasattr(intent_reader, "parse_values")
+        assert not hasattr(intent_reader, "parse_more")
+    assert not hasattr(intent_reader, "parse_values")
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["follow_ups"] == []
+
+
+def test_a_run_records_the_follow_ups_of_its_turn_only(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note made before a turn is not in its run's ``follow_ups``."""
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([remove_at(2)] * 2), ce.Budget(), work)
+    runner.follows.append({"kind": "more", "given": True, "parsed": True})
+    data = ce.run_all(runner, [CASE, {**CASE, "id": "t-next"}])
+    assert [data["cases"][k]["runs"][0]["follow_ups"] for k in ("t-remove-2", "t-next")] == [[], []]
+
+
+def test_the_values_wrapper_takes_a_function_of_the_reply_alone(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the wrapper required names and raised on a ``parse_values(reply)`` (#2290)."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    def parse_values(reply: Any) -> Any:
+        return {k: v == "on" for k, v in reply.items() if v != "none"}
+
+    monkeypatch.setattr(intent_reader, "parse_values", parse_values, raising=False)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    reply = {"captions": "off", "vertical": "on", "loudnorm": "none"}  # no "values" key
+    with runner.session():
+        assert intent_reader.parse_values(reply) == {"captions": False, "vertical": True}
+        with pytest.raises(TypeError):
+            intent_reader.parse_values(reply, ["captions"])  # the function's own error
+    assert runner.follows == [
+        {
+            "kind": "values",
+            "given": {"captions": "off", "vertical": "on", "loudnorm": "none"},
+            "parsed": {"captions": False, "vertical": True},
+        }
+    ]
+
+
+def test_the_values_wrapper_notes_names_given_by_keyword_and_none_for_none(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``named=`` is noted like a second argument; a ``named`` of None leaves the key out."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        intent_reader.parse_values({"values": {}}, named=["captions"])
+        intent_reader.parse_values({"values": {}}, named=None)
+    assert [f.get("named", "absent") for f in runner.follows] == [["captions"], "absent"]
+
+
+def test_a_run_records_a_follow_up_answered_in_its_turn(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer parsed while the turn runs is in that run's ``follow_ups``."""
+    from cutpoint.assistant import dialogue_only, intent_reader  # noqa: PLC0415
+
+    _fake_follow_ups(monkeypatch)
+    monkeypatch.setattr(
+        dialogue_only, "offer", lambda turn, reader: intent_reader.parse_more({"more": False})
+    )
+    data = ce.run_all(ce.Runner(FakeProvider([remove_at(2)]), ce.Budget(), work), [CASE])
+    assert data["cases"]["t-remove-2"]["runs"][0]["follow_ups"] == [
+        {"kind": "more", "given": False, "parsed": False}
+    ]
+
+
+def test_a_follow_up_note_that_fails_changes_no_answer(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note that raises (names that are no sequence, a reply that cannot be searched) is
+    dropped: the function's answer is returned and nothing is noted."""
+    from cutpoint.assistant import intent_reader  # noqa: PLC0415
+
+    class Unsearchable(dict[str, Any]):
+        def __contains__(self, key: object) -> bool:
+            raise RuntimeError("no lookup")
+
+    _fake_follow_ups(monkeypatch)
+    runner = ce.Runner(FakeProvider([]), ce.Budget(), work)
+    with runner.session():
+        assert intent_reader.parse_values({"values": {}}, 5) == {
+            "captions": False,
+            "transition": "cut",
+        }
+        assert intent_reader.parse_more(Unsearchable(more=True)) is True
+    assert runner.follows == []
+
+
 def test_an_at_least_length_is_auto_filled_into_the_window_not_far_past_it(work: Path) -> None:
     """The ``in-length-at-least`` case with a model that proposes ``fit_to`` 120: the clips
     have too little room, so Auto-fill adds moments, up to 15% over the length and not past
