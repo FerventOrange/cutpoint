@@ -2298,7 +2298,7 @@
      "captions": true
     }
    },
-   "xfail": "the intent reader sets no by_talk for this themed request, so best_talk is not offered for the turn (#2278)",
+   "xfail": "after a themed pick the proposal often carries no set_output (#2278)",
    "tags": [
     "themed"
    ]
@@ -2363,6 +2363,183 @@
      "h004": 2110.7
     }
    }
+  },
+  {
+   "id": "dm-dialogue-then-reorder",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "only keep the dialogue bits, and put the last of them first",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h002",
+     "h004",
+     "h007",
+     "h015",
+     "h017"
+    ],
+    "remove": [
+     "h018",
+     "h019",
+     "h005",
+     "h009",
+     "h003",
+     "h001",
+     "h013",
+     "h010"
+    ],
+    "first": [
+     "h002"
+    ]
+   },
+   "xfail": "a dialogue-only request with an order is read as adding one clip, and the model's edit keeps clips that are not dialogue (#2278)"
+  },
+  {
+   "id": "dm-dialogue-plus-one",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "keep only the dialogue bits, and keep the cooking banter too",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h002",
+     "h004",
+     "h007",
+     "h015",
+     "h017",
+     "h014"
+    ],
+    "remove": [
+     "h018",
+     "h019",
+     "h005",
+     "h009",
+     "h003",
+     "h001",
+     "h013",
+     "h010"
+    ]
+   },
+   "xfail": "code builds the dialogue-only proposal itself today and drops the extra part of the request (#2278)"
+  },
+  {
+   "id": "dm-dialogue-part",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "keep only the dialogue bits from the second half of the edit",
+   "expect": {
+    "outcome": "proposal",
+    "keep": [
+     "h002",
+     "h004"
+    ],
+    "remove": [
+     "h007",
+     "h015",
+     "h014",
+     "h018",
+     "h019",
+     "h005",
+     "h009",
+     "h003",
+     "h001",
+     "h013",
+     "h010"
+    ]
+   },
+   "xfail": "code builds the dialogue-only proposal itself today and drops the extra part of the request (#2278)"
+  },
+  {
+   "id": "dm-dialogue-subject",
+   "group": "mix_dialogue",
+   "fixture": "podcast_talk",
+   "sequence": "mix",
+   "message": "start over with only the conversation about getting ill",
+   "expect": {
+    "outcome": "proposal",
+    "remove": [
+     "h015",
+     "h017",
+     "h004",
+     "h002"
+    ],
+    "any_of": [
+     {
+      "tools_required": [
+       {
+        "name": "best_talk"
+       }
+      ]
+     },
+     {
+      "keep": [
+       "h007"
+      ],
+      "remove": [
+       "h018",
+       "h019",
+       "h014",
+       "h005",
+       "h009",
+       "h003",
+       "h001",
+       "h013",
+       "h010"
+      ]
+     }
+    ]
+   },
+   "xfail": "the request is read as adding one clip, so the themed picker is not offered and the model seldom keeps only the one clip (#2278)",
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-themed-no-captions",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a 2 minute video about their work, vertical, no subtitles",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ],
+    "output_is": {
+     "vertical": true,
+     "captions": false
+    }
+   },
+   "xfail": "after a themed pick the proposal often carries no set_output, or leaves a negated setting out (#2278)",
+   "tags": [
+    "themed"
+   ]
+  },
+  {
+   "id": "bt-themed-cut",
+   "group": "best_talk",
+   "fixture": "podcast_talk",
+   "sequence": [],
+   "message": "make a 2 minute video about their work, no fades between the clips, with subtitles",
+   "expect": {
+    "tools_required": [
+     {
+      "name": "best_talk"
+     }
+    ],
+    "output_is": {
+     "captions": true,
+     "transition": "cut"
+    }
+   },
+   "xfail": "after a themed pick the proposal often lacks a named setting (#2278)",
+   "tags": [
+    "themed"
+   ]
   }
  ]
 }
