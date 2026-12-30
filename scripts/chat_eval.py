@@ -521,9 +521,10 @@ CLOSINGS = ("only_removals", "rest_not_done")
 
 
 def check_closing(want: str, out: dict[str, Any]) -> str | None:
-    """The proposal's summary ends as ``want`` says: it holds the sentence of the constant of
-    :mod:`cutpoint.assistant.dialogue_only` named ``want.upper()``. Neither sentence passes
-    unless code built the proposal (``code_built`` true); no proposal passes."""
+    """The proposal's summary holds the closing sentence ``want`` names (the constant of
+    :mod:`cutpoint.assistant.dialogue_only` named ``want.upper()``) and not the other one.
+    Neither sentence passes unless code built the proposal (``code_built`` true); no proposal
+    passes."""
     prop = out.get("proposal")
     if prop is None:
         return None
@@ -536,11 +537,11 @@ def check_closing(want: str, out: dict[str, Any]) -> str | None:
     if missing:
         return f"no dialogue_only.{' or dialogue_only.'.join(missing)} in this tree"
     summary = prop.get("summary") or ""
-    if sentences[want] in summary:
-        return None
     other = next(k for k in CLOSINGS if k != want)
     if sentences[other] in summary:
         return f"summary has the {other} sentence, wanted {want}"
+    if sentences[want] in summary:
+        return None
     if out.get("code_built") is True:
         return "code built the proposal without its closing sentence"
     return None

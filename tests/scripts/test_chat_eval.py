@@ -349,7 +349,7 @@ def _closed(summary: str, **kw: Any) -> dict[str, Any]:
 
 
 def test_closing_passes_the_wanted_sentence_and_fails_the_other() -> None:
-    """The summary holds the sentence of the constant named; the other one is named in the reason."""
+    """The summary holds the sentence of the constant named; the other one is in the reason."""
     done = _closed(f"Removed 2 clips. {dialogue_only.ONLY_REMOVALS}")
     assert ce.check_closing("only_removals", done) is None
     assert ce.check_closing("rest_not_done", done) == (
@@ -358,6 +358,8 @@ def test_closing_passes_the_wanted_sentence_and_fails_the_other() -> None:
     rest = _closed(f"Removed 2 clips. {dialogue_only.REST_NOT_DONE}", code_built=True)
     assert ce.check_closing("rest_not_done", rest) is None
     assert "has the rest_not_done sentence" in ce.check_closing("only_removals", rest)
+    both = _closed(f"{dialogue_only.ONLY_REMOVALS} {dialogue_only.REST_NOT_DONE}")
+    assert all(ce.check_closing(want, both) for want in ce.CLOSINGS)
 
 
 def test_closing_without_a_sentence_fails_only_when_code_built_the_proposal() -> None:
