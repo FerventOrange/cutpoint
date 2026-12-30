@@ -99,10 +99,12 @@ def test_the_marked_rows_stay_in_order_and_the_others_go(fields: dict[str, Any],
     assert {c for r in p["diff"] for c in r["changes"]} == {"removed"}
     assert p["summary"] == (
         "Kept 2 dialogue clips, removed 2 other clips and left 1 clip that is not an analysed "
-        "moment as it is."
+        "moment as it is. Only removals were made; ask next to reorder, trim or add clips."
     )
     assert p["suggestions"] == []
-    assert t.record()["reply"].endswith("(changes: 2 removed)")
+    reply = t.record()["reply"]  # the next turn's context holds the sentence too
+    assert "Only removals were made; ask next to reorder, trim or add clips." in reply
+    assert reply.endswith("(changes: 2 removed)")
 
 
 def test_a_piece_of_a_marked_moment_stays_and_its_edges_are_kept() -> None:
@@ -110,7 +112,10 @@ def test_a_piece_of_a_marked_moment_stays_and_its_edges_are_kept() -> None:
     t, _ = turn(KEEP, seq=[row("l1"), piece, row("l2")])
     (p,) = proposals(t)
     assert [(r["id"], r["start"], r["end"]) for r in p["after"]] == [("d1", 2.0, 5.0)]
-    assert p["summary"] == "Kept 1 dialogue clip and removed 2 other clips."
+    assert p["summary"] == (
+        "Kept 1 dialogue clip and removed 2 other clips. "
+        "Only removals were made; ask next to reorder, trim or add clips."
+    )
 
 
 @pytest.mark.parametrize("of", ["d1", "l1"], ids=["of-a-marked-moment", "of-an-unmarked-one"])

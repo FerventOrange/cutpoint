@@ -394,7 +394,7 @@ The chat edits with the ops of [`sequence`](#sequence), with these limits:
   the reading of your message, so not with `assistant.read_intent` off): the clips of
   moments a talk stretch made or widened stay in their order, the other moments are removed and
   a clip that is not an analysed moment (added by hand, a range) stays as it is, as one proposal
-  to review.
+  to review. It says that only removals were made: ask next to reorder, trim or add clips.
 
 </details>
 
