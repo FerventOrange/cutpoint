@@ -70,7 +70,10 @@ bounded as ``settings`` is; or ``kind`` ``more``, whether a dialogue-only reques
 its ``given`` (the bool, a type name for another value, None without one) and the ``parsed``
 bool or None); empty when none was asked, a cached answer included, or when the tree has no such
 functions. An answer that comes after its question's deadline is noted when it comes, so it may
-be in the next run's list, with a ``parsed`` the turn never used. ``--without KEY``
+be in the next run's list, with a ``parsed`` the turn never used. A reading is not the same
+every time: between two runs of one prompt, 2 to 5 of the 132 messages were read differently
+(local qwen3.5:9b, 2026-12-30), so a prompt's effect on readings is its difference from a
+same-prompt run made beside it, not from one earlier run. ``--without KEY``
 (repeatable)
 switches that send-back check off, for the forced-arm comparison: the proposal goes on as if the
 check had found nothing. It is not only that check that changes: ``summary`` fires only with a
