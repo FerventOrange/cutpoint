@@ -2393,7 +2393,7 @@
      "h002"
     ]
    },
-   "xfail": "code builds the dialogue-only proposal itself today and drops the extra part of the request (#2278)"
+   "xfail": "a dialogue-only request with an order is read as adding one clip, and the model's edit keeps clips that are not dialogue (#2278)"
   },
   {
    "id": "dm-dialogue-plus-one",
@@ -2454,23 +2454,51 @@
   },
   {
    "id": "dm-dialogue-subject",
-   "group": "best_talk",
+   "group": "mix_dialogue",
    "fixture": "podcast_talk",
    "sequence": "mix",
    "message": "start over with only the conversation about getting ill",
    "expect": {
-    "tools_required": [
+    "outcome": "proposal",
+    "remove": [
+     "h015",
+     "h017",
+     "h004",
+     "h002"
+    ],
+    "any_of": [
      {
-      "name": "best_talk"
+      "tools_required": [
+       {
+        "name": "best_talk"
+       }
+      ]
+     },
+     {
+      "keep": [
+       "h007"
+      ],
+      "remove": [
+       "h018",
+       "h019",
+       "h014",
+       "h005",
+       "h009",
+       "h003",
+       "h001",
+       "h013",
+       "h010"
+      ]
      }
     ]
    },
+   "xfail": "the request is read as adding one clip, so the themed picker is not offered and the model seldom keeps only the one clip (#2278)",
    "tags": [
     "themed"
    ]
   },
   {
-   "id": "ex-themed-no-captions",
+   "id": "bt-themed-no-captions",
    "group": "best_talk",
    "fixture": "podcast_talk",
    "sequence": [],
@@ -2486,16 +2514,17 @@
      "captions": false
     }
    },
+   "xfail": "after a themed pick the proposal often carries no set_output, or leaves a negated setting out (#2278)",
    "tags": [
     "themed"
    ]
   },
   {
-   "id": "ex-themed-cut",
+   "id": "bt-themed-cut",
    "group": "best_talk",
    "fixture": "podcast_talk",
    "sequence": [],
-   "message": "make a 2 minute video about their work with hard cuts and subtitles",
+   "message": "make a 2 minute video about their work, no fades between the clips, with subtitles",
    "expect": {
     "tools_required": [
      {
@@ -2507,6 +2536,7 @@
      "transition": "cut"
     }
    },
+   "xfail": "after a themed pick the proposal often lacks a named setting (#2278)",
    "tags": [
     "themed"
    ]

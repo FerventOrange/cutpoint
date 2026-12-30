@@ -927,6 +927,64 @@
     ]
    ]
   },
+  "dm-dialogue-subject": {
+   "alternatives": [
+    [
+     {
+      "op": "remove",
+      "id": "h015"
+     },
+     {
+      "op": "remove",
+      "id": "h017"
+     },
+     {
+      "op": "remove",
+      "id": "h004"
+     },
+     {
+      "op": "remove",
+      "id": "h002"
+     },
+     {
+      "op": "remove",
+      "id": "h018"
+     },
+     {
+      "op": "remove",
+      "id": "h019"
+     },
+     {
+      "op": "remove",
+      "id": "h014"
+     },
+     {
+      "op": "remove",
+      "id": "h005"
+     },
+     {
+      "op": "remove",
+      "id": "h009"
+     },
+     {
+      "op": "remove",
+      "id": "h003"
+     },
+     {
+      "op": "remove",
+      "id": "h001"
+     },
+     {
+      "op": "remove",
+      "id": "h013"
+     },
+     {
+      "op": "remove",
+      "id": "h010"
+     }
+    ]
+   ]
+  },
   "in-each-clip-3s": {
    "alternatives": [
     [
@@ -1154,8 +1212,7 @@
   "dm-dialogue-then-reorder": "removing 8 clips needs the removal intent the model reads; code refuses a mass removal without it",
   "dm-dialogue-plus-one": "removing 8 clips needs the removal intent the model reads; code refuses a mass removal without it",
   "dm-dialogue-part": "removing 11 clips needs the removal intent the model reads; code refuses a mass removal without it",
-  "dm-dialogue-subject": "the ideal is a best_talk tool call, not a sequence op",
-  "ex-themed-no-captions": "the ideal starts with a best_talk tool call, not a sequence op",
-  "ex-themed-cut": "the ideal starts with a best_talk tool call, not a sequence op"
+  "bt-themed-no-captions": "the ideal starts with a best_talk tool call, not a sequence op",
+  "bt-themed-cut": "the ideal starts with a best_talk tool call, not a sequence op"
  }
 }
