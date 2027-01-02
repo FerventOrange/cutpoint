@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from cutpoint import procs
 from cutpoint.assistant import keys as ai_keys
+from cutpoint.ffmpeg_utils import find_tool
 from cutpoint.projectfiles import UI_DIR
 
 logger = logging.getLogger("cutpoint.ui")
@@ -164,6 +165,9 @@ def spawn(
     ``cwd``: the folder it runs in (jobs: the projects folder), else the server's own.
     ``binary``: stdout is raw bytes and stderr is dropped, not merged into it.
     """
+    # Resolve before adding the nice prefix. The managed build need not be on PATH.
+    if args[0] == "ffmpeg":
+        args = [find_tool("ffmpeg"), *args[1:]]
     creationflags = 0
     new_session = False
     if os.name == "nt":
