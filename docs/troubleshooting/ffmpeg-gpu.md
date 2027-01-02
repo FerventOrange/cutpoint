@@ -14,6 +14,8 @@ another ffmpeg on your computer is not changed. `cutpoint capabilities` shows wh
 Cutpoint looks for ffmpeg in this order: `CUTPOINT_FFMPEG` / `CUTPOINT_FFPROBE` (full paths), the
 tested build in its own folder, `PATH`, then (Windows) the WinGet package folder.
 
+The browser previews use the same lookup. You do not need to add the tested build to `PATH`.
+
 **Without internet on that computer:** run the command once. It fails and prints the address of the
 archive and the folder to put it in. Download the archive elsewhere, copy it there and run the
 command again: it checks the file and unpacks it.
